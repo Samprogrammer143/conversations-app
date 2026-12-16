@@ -289,8 +289,9 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     this.steerRefused = null;
     this.stopping = false;
     const read = (m: Steered) => !!m.accepted && this.replies > (m.repliesAtAccept ?? Infinity);
-    const rest = how === "finished" ? left.filter((m) => !read(m)) : left;
-    if (how === "finished" && this.writer) {
+    // Read ones are in the thread already: written here whatever happened, never handed back or sent twice.
+    const rest = left.filter((m) => !read(m));
+    if (this.writer) {
       const accepted = left.filter(read);
       if (accepted.length) {
         this.write(accepted.map((m) => this.writer!.user(m.text, m.attachments)));
