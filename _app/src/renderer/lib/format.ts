@@ -82,6 +82,9 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 /** "claude-opus-5-5" -> "Opus 5.5". */
 export function modelLabel(model: string | null | undefined): string | null {
   if (!model) return null;
+  // OpenAI's, through Codex: "gpt-6-sol" → "GPT-6 Sol".
+  const gpt = /^gpt-([\d.]+)-([a-z]+)$/i.exec(model);
+  if (gpt) return `GPT-${gpt[1]} ${gpt[2].charAt(0).toUpperCase()}${gpt[2].slice(1).toLowerCase()}`;
   if (/^(opus|sonnet|haiku|fable)(\[.*\])?$/i.test(model)) return model.charAt(0).toUpperCase() + model.slice(1).replace(/\[.*\]$/, "");
   const m = model.match(/claude-([a-z]+)-(\d+)(?:-(\d+))?/i);
   if (!m) return model;

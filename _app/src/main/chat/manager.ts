@@ -22,6 +22,9 @@ import { projectsDir } from "../paths";
 import { encodeCwd } from "../resume-folder";
 import { agentLogFile, mergeAgentLogs, readAgentLog, type AgentResult } from "./agents";
 import { PC } from "../words";
+import { CodexChatSession } from "../codex/session";
+import { codexModels, isCodexModel } from "../codex/models";
+import { encodeCwd as encodeFolder } from "../resume-folder";
 
 export interface ChatManagerLike extends EventEmitter {
   isRunning(id: string): boolean;
@@ -59,6 +62,8 @@ export interface SessionLike extends EventEmitter {
   readonly busy: boolean;
   lastActivity: number;
   lastWriteAt: number;
+  /** "codex" for a chat an OpenAI model answers through Codex; Claude Code otherwise. */
+  readonly engine?: "codex";
   /** Something has been handed to it (a message or a command's record), not just started for /mcp. */
   readonly used?: boolean;
   /** Agents still at work: they end with the session, so it isn't closed as idle. */
@@ -448,12 +453,15 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     if (!p) return false;
     try {
       const mtime = fs.statSync(p).mtimeMs;
-      const ours = this.sessions.get(id)?.lastWriteAt ?? 0;
+      const ours = Math.max(this.sessions.get(id)?.lastWriteAt ?? 0, this.ownWrites.get(id) ?? 0);
       return Date.now() - mtime < LIVE_MS && mtime > ours + 3000;
     } catch {
       return false;
     }
   }
+
+  /** When each conversation was last written by a session of this app that has since closed (a switch of engine). */
+  private ownWrites = new Map<string, number>();
 
   async send(args: StartArgs): Promise<SendResult> {
     const claudePath = this.deps.claudePath();
@@ -463,6 +471,17 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     // While a "!" command runs here, a message would race its record into the conversation.
     if (this.shells.has(id)) return { ok: false, err: SHELL_RUNNING };
     if (this.starting.has(id)) return { ok: false, err: STILL_STARTING };
+    // The model chosen now is the other company's: the session that answered so far ends
+    // (once it is idle), and the chat goes on with the other one, from the same transcript.
+    const live = this.sessions.get(id);
+    if (live?.alive && args.model && !live.busy && engineOf(live) !== engineFor(args.model)) {
+      await live.settle?.();
+      // Its writes stay ours: the next engine's start mustn't take them for a terminal's.
+      this.ownWrites.set(id, live.lastWriteAt);
+      live.close();
+      if (this.sessions.get(id) === live) this.sessions.delete(id);
+      log("chat", `${id} switches to ${engineFor(args.model) === "codex" ? "Codex" : "Claude Code"} (${args.model})`);
+    }
     if (this.sessions.get(id)?.alive) {
       // Someone may have resumed it in a terminal since the app started its session.
       if (await this.openInTerminal(id)) return { ok: false, err: OPEN_IN_TERMINAL };
@@ -587,7 +606,9 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
   }
 
   private create(opts: SessionOptions): SessionLike {
-    return this.deps.createSession ? this.deps.createSession(opts) : new ChatSession(opts);
+    if (this.deps.createSession) return this.deps.createSession(opts);
+    if (engineFor(opts.model) === "codex") return new CodexChatSession({ ...opts, transcript: opts.resume ? (this.deps.localTranscript(opts.resume) ?? path.join(projectsDir(), encodeFolder(opts.cwd), `${opts.resume}.jsonl`)) : undefined });
+    return new ChatSession(opts);
   }
 
   private attach(s: SessionLike) {
@@ -755,11 +776,19 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
 
   /** A live session's list when there is one; otherwise the list kept on disk (refreshed in the background). */
   async models(): Promise<ModelChoice[]> {
+    // Claude's from a live Claude Code (newest), else the kept list; then Codex's, when it answers soon.
+    let claude: ModelChoice[] = [];
     for (const s of this.sessions.values()) {
+      if (engineOf(s) === "codex") continue;
       const list = await s.models();
-      if (list.length) return list;
+      if (list.length) {
+        claude = list;
+        break;
+      }
     }
-    return knownModels(this.deps.claudePath());
+    if (!claude.length) claude = knownModels(this.deps.claudePath());
+    const codex = await Promise.race([codexModels(), new Promise<ModelChoice[]>((r) => setTimeout(() => r([]), 4000))]);
+    return [...claude.map((m) => ({ ...m, company: m.company ?? ("Anthropic" as const) })), ...codex];
   }
 
   closeAll() {
@@ -792,3 +821,9 @@ export class NoChat extends EventEmitter implements ChatManagerLike {
     return [];
   }
 }
+
+/** Which engine answers a chat on this model: Codex for OpenAI's, Claude Code for the rest. */
+export function engineFor(model: string | null | undefined): "codex" | "claude" {
+  return isCodexModel(model) ? "codex" : "claude";
+}
+const engineOf = (s: SessionLike): "codex" | "claude" => (s.engine === "codex" ? "codex" : "claude");

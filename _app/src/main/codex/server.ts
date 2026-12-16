@@ -1,0 +1,113 @@
+// The app's one Codex app server (for the workspace this copy of the app is in), started on
+// first use and again after it ends. Codex chats share it: its notifications and requests
+// carry a thread id, and each goes to the chat with that thread. It also reports the ChatGPT
+// plan's usage, kept here for the sidebar.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+import { AppServer } from "./rpc";
+import { codexInstall } from "./locate";
+import { appDataDir } from "../paths";
+import { log } from "../log";
+
+/** What the app remembers of each chat's Codex thread: where Codex is up to in the transcript. */
+export interface ThreadLink {
+  threadId: string;
+  /** The last transcript entry the thread has seen (its own, or one injected into it). */
+  seenUuid: string | null;
+}
+
+const linksFile = () => path.join(appDataDir(), "codex-threads.json");
+
+export function readLinks(): Record<string, ThreadLink> {
+  try {
+    const v = JSON.parse(fs.readFileSync(linksFile(), "utf8"));
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+export function linkFor(conversationId: string): ThreadLink | null {
+  const l = readLinks()[conversationId];
+  return l && typeof l.threadId === "string" ? l : null;
+}
+
+export function saveLink(conversationId: string, link: ThreadLink | null) {
+  const all = readLinks();
+  if (link) all[conversationId] = link;
+  else delete all[conversationId];
+  try {
+    fs.mkdirSync(path.dirname(linksFile()), { recursive: true });
+    fs.writeFileSync(linksFile(), JSON.stringify(all));
+  } catch (e) {
+    log("codex", `couldn't save the thread links: ${(e as Error).message}`);
+  }
+}
+
+/** Routes the server's traffic by thread. Events: "rateLimits" (snapshot), "account" (). */
+class CodexHub extends EventEmitter {
+  private server: AppServer | null = null;
+  private starting: Promise<AppServer> | null = null;
+  private threads = new Map<string, { onNote: (method: string, params: Record<string, unknown>) => void; onRequest: (id: number | string, method: string, params: Record<string, unknown>) => void }>();
+  /** The environment Codex runs with (its folder for this workspace). Set when the app starts. */
+  env: NodeJS.ProcessEnv = process.env;
+
+  /** The running server, started when needed. Rejects when Codex isn't installed or won't start. */
+  get(): Promise<AppServer> {
+    if (this.server?.alive) return Promise.resolve(this.server);
+    if (this.starting) return this.starting;
+    const exe = codexInstall().path;
+    if (!exe) return Promise.reject(new Error("Codex isn't installed on this PC"));
+    const env = { ...this.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const s = new AppServer(exe, env, os.homedir());
+    s.on("notification", (method: string, params: Record<string, unknown>) => this.onNote(method, params ?? {}));
+    s.on("request", (id: number | string, method: string, params: Record<string, unknown>) => {
+      const t = typeof params?.threadId === "string" ? this.threads.get(params.threadId) : undefined;
+      if (t) t.onRequest(id, method, params);
+      // Nobody to ask (the chat has closed): no.
+      else s.respondError(id, "Nobody is there to answer this request");
+    });
+    s.on("exit", (why: string) => {
+      log("codex", `app server ended: ${why}`);
+      if (this.server === s) this.server = null;
+      for (const t of this.threads.values()) t.onNote("app/exited", { why });
+    });
+    this.starting = s.ready
+      .then(() => {
+        this.server = s;
+        return s;
+      })
+      .finally(() => {
+        this.starting = null;
+      });
+    return this.starting;
+  }
+
+  private onNote(method: string, params: Record<string, unknown>) {
+    if (method === "account/rateLimits/updated") this.emit("rateLimits", params.rateLimits);
+    if (method === "account/updated" || method === "account/login/completed") this.emit("account", params);
+    const id = typeof params.threadId === "string" ? params.threadId : typeof (params.thread as { id?: unknown })?.id === "string" ? (params.thread as { id: string }).id : null;
+    if (id) this.threads.get(id)?.onNote(method, params);
+  }
+
+  /** A chat listens to its thread's traffic. */
+  attach(threadId: string, handlers: { onNote: (method: string, params: Record<string, unknown>) => void; onRequest: (id: number | string, method: string, params: Record<string, unknown>) => void }) {
+    this.threads.set(threadId, handlers);
+  }
+
+  detach(threadId: string) {
+    this.threads.delete(threadId);
+  }
+
+  /** Ends the server (the app is quitting, or the workspace changed). */
+  stop() {
+    this.server?.close();
+    this.server = null;
+  }
+}
+
+export const codexHub = new CodexHub();

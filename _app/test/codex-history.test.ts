@@ -1,0 +1,179 @@
+// One transcript whichever company answers: Claude Code's transcript as Codex's history,
+// and Codex's items written back into it in Claude Code's shape.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { appendEntries, EntryWriter, historyFor, lastUuid, patchFromDiff, readEntries, stepsFor, toResponseItems, toTurns, unwrapShell, type Entry } from "../src/main/codex/history";
+import { codexPolicy, decisionFor, denyFor, labelFor, limitError, sharedInstructions } from "../src/main/codex/session";
+import { modelLabel, toChoices } from "../src/main/codex/models";
+import { parseToolCalls } from "./helpers/parse-calls";
+
+const user = (uuid: string, parent: string | null, content: unknown, extra: Partial<Entry> = {}): Entry => ({ type: "user", uuid, parentUuid: parent, isSidechain: false, message: { role: "user", content }, ...extra });
+const assistant = (uuid: string, parent: string | null, content: unknown[], extra: Partial<Entry> = {}): Entry => ({ type: "assistant", uuid, parentUuid: parent, isSidechain: false, message: { role: "assistant", model: "claude-opus-5-5", content }, ...extra });
+
+const CLAUDE_CHAT: Entry[] = [
+  { type: "mode", sessionId: "s" } as Entry,
+  user("u1", null, "Make the season picker roll over after October"),
+  assistant("a1", "u1", [{ type: "text", text: "Looking at it." }, { type: "tool_use", id: "t1", name: "Read", input: { file_path: "lib/seasons.ts" } }]),
+  user("r1", "a1", [{ type: "tool_result", tool_use_id: "t1", content: "export const x = 1" }]),
+  assistant("a2", "r1", [{ type: "text", text: "Done: it rolls over now." }]),
+  user("side", "a2", "an agent's prompt", { isSidechain: true }),
+  user("note", "a2", [{ type: "text", text: "Thanks" }, { type: "text", text: "<referenced-chats>\nThe user's message links…" }]),
+];
+
+describe("the transcript as Codex's history", () => {
+  it("reads the conversation as turns, with each step written out and the app's notes left out", () => {
+    const turns = toTurns(CLAUDE_CHAT);
+    expect(turns.map((t) => t.role)).toEqual(["user", "assistant", "user"]);
+    expect(turns[1].text).toContain("Looking at it.");
+    expect(turns[1].text).toContain("[Used Read]");
+    expect(turns[1].text).toContain("export const x = 1");
+    expect(turns[1].text).toContain("Done: it rolls over now.");
+    expect(turns[2].text).toBe("Thanks");
+    expect(JSON.stringify(turns)).not.toContain("an agent's prompt");
+  });
+
+  it("makes Responses API message items, keeping the newest part when the chat is long", () => {
+    const items = toResponseItems([{ role: "user", text: "a".repeat(10) }, { role: "assistant", text: "b".repeat(10) }, { role: "user", text: "c".repeat(10) }], 25) as { role: string; content: { type: string; text: string }[] }[];
+    expect(items[0].content[0].text).toMatch(/first 1 turns of this chat are left out/);
+    expect(items.slice(1).map((i) => [i.role, i.content[0].type])).toEqual([
+      ["assistant", "output_text"],
+      ["user", "input_text"],
+    ]);
+  });
+
+  it("hands over only what the thread hasn't seen: Claude's turns since, never Codex's own", () => {
+    const later: Entry[] = [...CLAUDE_CHAT, assistant("x1", "note", [{ type: "text", text: "Codex said this" }], { codex: { threadId: "t", model: "gpt-6-sol" } }), user("u2", "x1", "Back to Claude"), assistant("c2", "u2", [{ type: "text", text: "Claude again" }])];
+    const items = JSON.stringify(historyFor(later, "note"));
+    expect(items).toContain("Back to Claude");
+    expect(items).toContain("Claude again");
+    expect(items).not.toContain("Codex said this");
+    expect(items).not.toContain("Make the season picker");
+    // A thread that lost its place (the entry is gone) gets the whole chat.
+    expect(JSON.stringify(historyFor(later, "missing"))).toContain("Make the season picker");
+    expect(historyFor(CLAUDE_CHAT, "note")).toEqual([]);
+  });
+});
+
+describe("Codex's turns written into the transcript", () => {
+  const ctx = { sessionId: "chat-1", cwd: "C:\\proj", threadId: "th-1", model: "gpt-6-sol", version: "codex 0.177.4" };
+
+  it("chains entries, marks them as Codex's (not your message), in Claude Code's shape", () => {
+    const w = new EntryWriter(ctx, "a2");
+    const u = w.user("Carry on");
+    const a = w.assistantText("On it.");
+    expect(u.parentUuid).toBe("a2");
+    expect(a.parentUuid).toBe(u.uuid);
+    expect(u.codex).toBeUndefined();
+    expect(a.codex).toEqual({ threadId: "th-1", model: "gpt-6-sol" });
+    expect(a.message).toMatchObject({ role: "assistant", model: "gpt-6-sol", content: [{ type: "text", text: "On it." }] });
+    expect(a.sessionId).toBe("chat-1");
+    expect(w.last).toBe(a.uuid);
+  });
+
+  it("writes a command as Bash, with its output, and a declined or failed one as an error", () => {
+    const w = new EntryWriter(ctx, null);
+    const ok = stepsFor(w, { type: "commandExecution", command: '"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" -Command \'npm test\'', status: "completed", aggregatedOutput: "12 passed", exitCode: 0 });
+    expect(ok).toHaveLength(2);
+    expect((ok[0].message!.content as { name: string; input: { command: string } }[])[0]).toMatchObject({ name: "Bash", input: { command: "npm test" } });
+    expect((ok[1].message!.content as { tool_use_id: string; content: string; is_error?: boolean }[])[0]).toMatchObject({ content: "12 passed" });
+    expect((ok[1].message!.content as { tool_use_id: string }[])[0].tool_use_id).toBe((ok[0].message!.content as { id: string }[])[0].id);
+    const no = stepsFor(w, { type: "commandExecution", command: "rm -rf x", status: "declined", aggregatedOutput: null, exitCode: null });
+    expect((no[1].message!.content as { is_error?: boolean; content: string }[])[0]).toMatchObject({ is_error: true, content: "The user declined this command." });
+    const bad = stepsFor(w, { type: "commandExecution", command: "npm test", status: "completed", aggregatedOutput: "1 failed", exitCode: 1 });
+    expect((bad[1].message!.content as { is_error?: boolean; content: string }[])[0].content).toContain("[exit code 1]");
+  });
+
+  it("writes each changed file as Edit or Write, with its diff for the chat to draw", () => {
+    const w = new EntryWriter(ctx, null);
+    const steps = stepsFor(w, {
+      type: "fileChange",
+      status: "completed",
+      changes: [
+        { path: "lib/seasons.ts", kind: { type: "update", move_path: null }, diff: "--- a/lib/seasons.ts\n+++ b/lib/seasons.ts\n@@ -1,2 +1,2 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n" },
+        { path: "lib/new.ts", kind: { type: "add" }, diff: "@@ -0,0 +1,2 @@\n+line one\n+line two\n" },
+      ],
+    });
+    expect(steps).toHaveLength(4);
+    expect((steps[0].message!.content as { name: string }[])[0].name).toBe("Edit");
+    expect(steps[1].toolUseResult).toMatchObject({ filePath: "lib/seasons.ts", structuredPatch: [{ lines: [" const a = 1;", "-const b = 2;", "+const b = 3;"] }] });
+    expect((steps[2].message!.content as { name: string; input: { content: string } }[])[0]).toMatchObject({ name: "Write", input: { content: "line one\nline two" } });
+    // The app's own transcript reader draws them as edits with their diffs.
+    const calls = parseToolCalls(steps);
+    expect(calls.map((c) => [c.kind, c.diff?.additions, c.diff?.removals])).toEqual([
+      ["edit", 1, 1],
+      ["write", 2, 0],
+    ]);
+  });
+
+  it("writes MCP tool calls under the server's name, and web searches as WebSearch", () => {
+    const w = new EntryWriter(ctx, null);
+    const mcp = stepsFor(w, { type: "mcpToolCall", server: "figma", tool: "get_screenshot", arguments: { node: "1:2" }, result: { content: [{ type: "text", text: "ok" }] }, error: null });
+    expect((mcp[0].message!.content as { name: string }[])[0].name).toBe("mcp__figma__get_screenshot");
+    expect((stepsFor(w, { type: "webSearch", query: "codex docs" })[0].message!.content as { name: string }[])[0].name).toBe("WebSearch");
+    expect(stepsFor(w, { type: "reasoning", summary: [] })).toEqual([]);
+  });
+
+  it("appends to the file, and finds the last entry of the conversation itself", () => {
+    const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "codex-hist-")), "x.jsonl");
+    appendEntries(f, CLAUDE_CHAT);
+    fs.appendFileSync(f, "{half a line\n");
+    const back = readEntries(f);
+    expect(back).toHaveLength(CLAUDE_CHAT.length);
+    expect(lastUuid(back)).toBe("note");
+  });
+
+  it("finds the command inside Codex's shell wrapper, and diff hunks in a unified diff", () => {
+    expect(unwrapShell(`"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'echo hello'`)).toBe("echo hello");
+    expect(unwrapShell("/bin/bash -lc 'ls -la'")).toBe("ls -la");
+    expect(unwrapShell("npm test")).toBe("npm test");
+    expect(patchFromDiff("@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@\n c\n")).toEqual([{ lines: ["-a", "+b"] }, { lines: [" c"] }]);
+  });
+});
+
+describe("Codex's settings, answers and names", () => {
+  it("maps the four permission modes onto Codex's approvals and sandbox", () => {
+    expect(codexPolicy("default")).toEqual({ approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user" });
+    expect(codexPolicy("acceptEdits").approvalPolicy).toBe("on-request");
+    expect(codexPolicy("auto").approvalsReviewer).toBe("auto_review");
+    expect(codexPolicy("plan").sandbox).toBe("read-only");
+  });
+  it("answers Codex's requests in each request's own words", () => {
+    expect(decisionFor("item/commandExecution/requestApproval", "allow", {})).toEqual({ decision: "accept" });
+    expect(decisionFor("item/fileChange/requestApproval", "allow-always", {})).toEqual({ decision: "acceptForSession" });
+    expect(decisionFor("item/commandExecution/requestApproval", "deny", {})).toEqual({ decision: "decline" });
+    expect(decisionFor("item/permissions/requestApproval", "allow", { permissions: { network: { enabled: true } } })).toEqual({ permissions: { network: { enabled: true } }, scope: "turn" });
+    expect(decisionFor("execCommandApproval", "allow-always", {})).toEqual({ decision: "approved_for_session" });
+    expect(denyFor("item/tool/requestUserInput")).toEqual({ answers: {} });
+    expect(denyFor("mcpServer/elicitation/request")).toEqual({ action: "decline", content: null, _meta: null });
+  });
+  it("names models as the menu does, and keeps hidden ones out", () => {
+    expect(labelFor("gpt-6-sol")).toBe("GPT-6 Sol");
+    expect(modelLabel("GPT-6-Luna", "gpt-6-luna")).toBe("GPT-6 Luna");
+    expect(modelLabel("", "gpt-5.6-terra")).toBe("GPT-5.6 Terra");
+    const list = toChoices([{ model: "gpt-6-luna", displayName: "GPT-6-Luna", description: "Fast", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "weird" }] }, { model: "gpt-reserve", hidden: true }]);
+    expect(list).toEqual([{ value: "gpt-6-luna", label: "GPT-6 Luna", hint: "Fast", current: true, company: "OpenAI", efforts: ["low"] }]);
+  });
+  it("says when ChatGPT's usage limit is reached", () => {
+    expect(limitError("You've hit your usage limit. Try again later.")).toMatchObject({ kind: "limit" });
+    expect(limitError("network error")).toBeNull();
+  });
+  it("hands Codex the CLAUDE.md instructions, yours and the project's", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
+    const proj = fs.mkdtempSync(path.join(os.tmpdir(), "codex-proj-"));
+    fs.mkdirSync(path.join(home, ".claude"));
+    fs.writeFileSync(path.join(home, ".claude", "CLAUDE.md"), "No em dashes.");
+    fs.writeFileSync(path.join(proj, "CLAUDE.md"), "Use pnpm.");
+    const prev = process.env.CLAUDE_CONFIG_DIR;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    try {
+      const t = sharedInstructions(proj, home);
+      expect(t).toContain("No em dashes.");
+      expect(t).toContain("Use pnpm.");
+      expect(sharedInstructions(fs.mkdtempSync(path.join(os.tmpdir(), "empty-")), fs.mkdtempSync(path.join(os.tmpdir(), "empty-")))).toBe("");
+    } finally {
+      if (prev) process.env.CLAUDE_CONFIG_DIR = prev;
+    }
+  });
+});

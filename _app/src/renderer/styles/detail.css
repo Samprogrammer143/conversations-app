@@ -1743,3 +1743,33 @@
 .model-menu .menu-item[data-active="true"] .icon.logo {
   color: var(--label-on-accent);
 }
+.model-menu .menu-note {
+  max-width: 260px;
+  padding: 4px 10px 6px;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.chip .icon.logo-claude {
+  color: var(--brand-assistant);
+}
+
+/* Where a chat moved between companies' models (Figma: "Codex (for review)" C3, Agent Switch). */
+.agent-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 4px;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.agent-switch::before,
+.agent-switch::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--separator-default);
+}
+.agent-switch .icon {
+  flex: none;
+  color: var(--icon-secondary);
+}

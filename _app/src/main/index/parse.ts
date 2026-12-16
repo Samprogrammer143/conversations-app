@@ -915,6 +915,9 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
 /** "claude-opus-5-5" -> "Opus 5.5"; "claude-fable-5-1" -> "Fable 5.1". */
 export function modelLabel(model: string | null | undefined): string | null {
   if (!model) return null;
+  // OpenAI's, through Codex: "gpt-6-sol" → "GPT-6 Sol".
+  const gpt = /^gpt-([\d.]+)-([a-z]+)$/i.exec(model);
+  if (gpt) return `GPT-${gpt[1]} ${gpt[2].charAt(0).toUpperCase()}${gpt[2].slice(1).toLowerCase()}`;
   const m = model.match(/claude-([a-z]+)-(\d+)(?:-(\d+))?/i);
   if (!m) return model;
   const name = m[1].charAt(0).toUpperCase() + m[1].slice(1);

@@ -1,7 +1,7 @@
 // A conversation, rendered tail-first: the newest page arrives at once and older
 // pages stream in above as you scroll up, keeping your place.
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { DiffBlock, ToolCall, ToolKind, TranscriptItem } from "../../shared/types";
 import { summariseCalls } from "../../shared/summary";
 import { Icon, ToolIcon } from "../components/Icon";
@@ -165,6 +165,40 @@ function ClaudeTurn({ items, last, running }: { items: TranscriptItem[]; last: b
           <span>{[modelLabel(meta.model), time24(meta.ts), meta.pc].filter(Boolean).join(SEP)}</span>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Whose model wrote a reply: OpenAI's (through Codex) or Anthropic's. */
+export const companyOf = (model: string | null | undefined): "OpenAI" | "Anthropic" | null => (!model ? null : /^(gpt|o\d|codex)/i.test(model) ? "OpenAI" : "Anthropic");
+
+/**
+ * Where the chat moved from one company's model to the other's (Figma: "Codex (for review)" C3):
+ * the prompt that started the first reply of the new one, with that reply's model and time.
+ */
+export function companySwitches(blocks: Block[]): Map<number, { model: string; ts: string | null }> {
+  const out = new Map<number, { model: string; ts: string | null }>();
+  let was: string | null = null;
+  let prompt = -1;
+  blocks.forEach((b, i) => {
+    if (b.kind === "you") prompt = i;
+    if (b.kind !== "claude") return;
+    const meta = b.items.find((x) => x.kind === "meta") as Extract<TranscriptItem, { kind: "meta" }> | undefined;
+    const company = companyOf(meta?.model);
+    if (!company || !meta?.model) return;
+    if (was && company !== was && prompt >= 0 && !out.has(prompt)) out.set(prompt, { model: meta.model, ts: meta.ts ?? null });
+    was = company;
+  });
+  return out;
+}
+
+/** The line in the chat where it changed company: "Switched to GPT-6 Sol (OpenAI) · it has the whole conversation · 14:50". */
+function AgentSwitch({ model, ts }: { model: string; ts: string | null }) {
+  const company = companyOf(model);
+  return (
+    <div className="agent-switch" role="separator">
+      <Icon name="arrow-left-right" size={14} />
+      <span>{[`Switched to ${modelLabel(model)} (${company})`, "it has the whole conversation", time24(ts)].filter(Boolean).join(SEP)}</span>
     </div>
   );
 }
@@ -442,6 +476,7 @@ export function Transcript({
 
   const blocks = toBlocks(items);
   const lastClaude = blocks.map((b) => b.kind).lastIndexOf("claude");
+  const switches = companySwitches(blocks);
   return (
     <div
       ref={ref}
@@ -459,10 +494,13 @@ export function Transcript({
         {blocks.map((b, i) => {
           if (b.kind === "you")
             return (
-              <div className="you" key={`u${b.item.seq}`}>
-                <UserImages images={b.item.images} />
-                {b.item.text && <div className="bubble selectable">{b.item.text}</div>}
-              </div>
+              <Fragment key={`u${b.item.seq}`}>
+                {switches.has(i) && <AgentSwitch model={switches.get(i)!.model} ts={switches.get(i)!.ts} />}
+                <div className="you">
+                  <UserImages images={b.item.images} />
+                  {b.item.text && <div className="bubble selectable">{b.item.text}</div>}
+                </div>
+              </Fragment>
             );
           if (b.kind === "claude") return <ClaudeTurn key={`c${b.items[0].seq}`} items={b.items} last={i === lastClaude} running={running} />;
           return <Other key={`o${b.item.seq}`} item={b.item} />;

@@ -14,7 +14,7 @@ import { Transcript } from "./Transcript";
 import { McpPanel } from "./McpPanel";
 import { signInWorkspace } from "./Workspaces";
 import { slots } from "../lib/slots";
-import { allMenu, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, shortMenu, type Company } from "../lib/models";
+import { allMenu, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, parseModel, shortMenu, type Company } from "../lib/models";
 
 const MODES: { value: string; label: string; icon: string; hint: string }[] = [
   { value: "default", label: "Ask first", icon: "shield-check", hint: "Asks before each tool runs" },
@@ -532,6 +532,13 @@ function ModelMenu({ models, value, onPick, onClose, anchor }: { models: ModelCh
             <span>All models</span>
             <Icon name="chevron-right" className="trail" />
           </button>
+          {/* Both companies in the list: choosing the other one hands it this chat. */}
+          {new Set(groups.flatMap((g) => g.models.map((m) => m.company))).size > 1 && (
+            <>
+              <div className="menu-sep" />
+              <div className="menu-note">Switching hands this whole chat to the other model. Your files stay as they are.</div>
+            </>
+          )}
         </>
       )}
     </div>
@@ -900,7 +907,10 @@ function Composer({
   const modelEfforts = (chosen && models.find((m) => m.value === chosen)?.efforts) ?? null;
   const effortChoices = modelEfforts ? EFFORTS.filter((e) => modelEfforts.includes(e.value)) : EFFORTS;
   const effortInfo = effort ? EFFORTS.find((e) => e.value === effort) : null;
-  const placeholder = !id ? "Ask Claude… (/ for commands and skills, ! for the shell)" : running ? "Message Claude while it works…" : "Reply to Claude…";
+  // Named after whoever answers: Claude, or the OpenAI model chosen ("Reply to GPT-6 Luna…").
+  const chosenModel = chosen ? models.find((m) => m.value === chosen) : null;
+  const who = chosenModel && parseModel(chosenModel)?.company === "OpenAI" ? chosenModel.label : "Claude";
+  const placeholder = !id ? `Ask ${who}… (/ for commands and skills, ! for the shell)` : running ? `Message ${who} while it works…` : `Reply to ${who}…`;
   const contextPercent = status?.contextPercent ?? savedContextPercent;
   // "!" at the start: the message is a shell command for this chat's folder.
   const shellMode = text.trimStart().startsWith("!");
@@ -998,7 +1008,12 @@ function Composer({
         ) : (
           <>
             <button type="button" className="chip" aria-label="Model" title={`${shownModel}. Switch model: Up and Down in the message box, or ${ctrlLabel("Ctrl+M")}`} aria-haspopup="menu" aria-expanded={menu?.kind === "model"} onClick={(e) => setMenu({ kind: "model", at: (e.currentTarget as HTMLElement).getBoundingClientRect() })}>
-              <Icon name="sparkle" size={14} />
+              {(() => {
+                // The company's mark for a model the menu knows; the plain sparkle before the list arrives.
+                const known = chosen ? models.find((m) => m.value === chosen) : null;
+                const company = known ? (parseModel(known)?.company ?? null) : null;
+                return company ? <Icon name={LOGO[company]} size={14} className={`logo ${LOGO[company]}`} /> : <Icon name="sparkle" size={14} />;
+              })()}
               <span className="chip-label always">{shownModel}</span>
               <Icon name="chevron-down" size={12} />
             </button>
