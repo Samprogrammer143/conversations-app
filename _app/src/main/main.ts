@@ -612,6 +612,16 @@ function registerBrowser() {
     settingsWorkspace(event, id);
     dropImports();
   });
+  // Export (B8): every saved password to a CSV you choose, after Windows Hello. Written only where you say.
+  ipcMain.handle("browser:exportPasswords", async (event, id: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    const out = await vaultFor(workspace.dataDir).exportCsv();
+    const picked = await dialog.showSaveDialog(settingsWin!, { title: "Export saved passwords", defaultPath: path.join(app.getPath("downloads"), `${workspace.name} passwords.csv`), filters: [{ name: "CSV", extensions: ["csv"] }] });
+    if (picked.canceled || !picked.filePath) return null;
+    fs.writeFileSync(picked.filePath, out.csv, { mode: 0o600 });
+    out.csv = "";
+    return { count: out.count, fileName: path.basename(picked.filePath) };
+  });
   // Google accounts (B5b): signed in to by you, on Google's own page, in this workspace's browser.
   ipcMain.handle("browser:googleAccounts", async (event, id: unknown) => {
     const accounts = await googleAccounts(settingsWorkspace(event, id).id);

@@ -496,6 +496,26 @@ export class Vault {
     return { added, skipped };
   }
 
+  /**
+   * Every saved password as a CSV in Chrome's columns (name,url,username,password), for another
+   * browser to import (B8 > Export). Windows Hello asks once first. Anyone with the file can read them.
+   */
+  async exportCsv(): Promise<{ csv: string; count: number }> {
+    const f = this.vault();
+    if (!f || !Object.keys(f.logins).length) throw new VaultUnavailable("There are no saved passwords to export.");
+    const { priv } = await this.unlock(f, "Export every saved password to a file");
+    const L = this.listKey(f);
+    // Quoted as CSV needs, never changed: a password starting with = or - must import back as it is.
+    const cell = (v: string) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+    const rows = ["name,url,username,password"];
+    for (const l of Object.values(f.logins)) {
+      const m = this.meta(L, l);
+      if (!m) continue;
+      rows.push([new URL(m.origin).host, m.origin, m.username, this.openSecret(priv, l.secret)].map(cell).join(","));
+    }
+    return { csv: rows.join("\r\n") + "\r\n", count: rows.length - 1 };
+  }
+
   async reveal(id: string, reason: string): Promise<string> {
     const f = this.vault();
     const login = f?.logins[id];

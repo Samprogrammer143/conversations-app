@@ -128,6 +128,7 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       importPick: (workspaceId) => invoke("browser:importPick", workspaceId),
       importRun: (workspaceId, token, options) => invoke("browser:importRun", workspaceId, token, options),
       importCancel: (workspaceId) => invoke("browser:importCancel", workspaceId),
+      exportPasswords: (workspaceId) => invoke("browser:exportPasswords", workspaceId),
       googleAccounts: (workspaceId) => invoke("browser:googleAccounts", workspaceId),
       googleAdd: (workspaceId) => invoke("browser:googleAdd", workspaceId),
       googleSignOut: (workspaceId) => invoke("browser:googleSignOut", workspaceId),

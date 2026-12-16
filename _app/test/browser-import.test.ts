@@ -102,4 +102,15 @@ describe("importing them", () => {
     // A "never save" site you import a password for is saved now.
     expect(v.never("https://b.example")).toBe(false);
   });
+
+  it("export gives a file the importer reads back exactly, odd passwords included", async () => {
+    const v = new Vault(fs.mkdtempSync(path.join(os.tmpdir(), "vault-export-")), protector(), async (c) => Buffer.from(c));
+    const odd = ['=SUM(1)', '-dash, "quoted"', "line\nbreak"];
+    for (const [i, pw] of odd.entries()) await v.save(`https://s${i}.example`, `me${i}`, pw, false);
+    const out = await v.exportCsv();
+    expect(out.count).toBe(3);
+    const back = readExport(out.csv);
+    expect(back.source).toBe("Chrome or Edge");
+    expect(back.logins.map((l) => l.password).sort()).toEqual([...odd].sort());
+  });
 });

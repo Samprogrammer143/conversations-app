@@ -749,6 +749,7 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<string | null>(null);
   const importRow = useRef<HTMLButtonElement>(null);
+  const [exporting, setExporting] = useState(false);
   const [view, setView] = useState<"main" | "recovery-new" | "recovery-use">("main");
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -908,6 +909,28 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
             </div>
             <Value>{""}</Value>
           </button>
+          {(data?.logins.length ?? 0) > 0 && (
+            <Row label="Export…" detail="A CSV file another browser can import. Anyone who opens it can read every password.">
+              {exporting ? (
+                <>
+                  <Button kind="plain" onClick={() => setExporting(false)}>Cancel</Button>
+                  <Button
+                    kind="danger"
+                    onClick={() =>
+                      void api.browser.exportPasswords(workspace.id).then(
+                        (r) => (setExporting(false), r && setImported(`${plural(r.count, "password")} exported to ${r.fileName}. Delete it once it's imported where you need it.`)),
+                        (e) => (setExporting(false), setImported(errorText(e))),
+                      )
+                    }
+                  >
+                    Export unencrypted
+                  </Button>
+                </>
+              ) : (
+                <Button onClick={() => setExporting(true)}>Export…</Button>
+              )}
+            </Row>
+          )}
         </Group>
       )}
       {/* Mounted from the start, so the result is announced when it arrives. */}

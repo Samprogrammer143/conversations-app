@@ -185,6 +185,8 @@ export interface ConversationsApi {
     /** Import (B9b): saves them (skipping those already saved) and, if asked, moves the file to the Recycle Bin. */
     importRun(workspaceId: string, token: string, options: { signIn: boolean; deleteFile: boolean }): Promise<{ added: number; skipped: number; deleted: boolean }>;
     importCancel(workspaceId: string): Promise<void>;
+    /** Export (B8): every saved password to a CSV you choose, after Windows Hello (null: you cancelled). */
+    exportPasswords(workspaceId: string): Promise<{ count: number; fileName: string } | null>;
     /** The Google accounts signed in to in this workspace's built-in browser, first one first (B5b). */
     googleAccounts(workspaceId: string): Promise<{ accounts: { email: string; name: string }[]; error?: string }>;
     /** Opens Google's own sign-in in the main window's built-in browser: you sign in there yourself. */
@@ -353,6 +355,7 @@ export const CHANNELS = [
   "browser:importPick",
   "browser:importRun",
   "browser:importCancel",
+  "browser:exportPasswords",
   "browser:googleAccounts",
   "browser:googleAdd",
   "browser:googleSignOut",
