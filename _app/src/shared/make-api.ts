@@ -102,6 +102,14 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       disconnect: (id, force) => invoke("workspace:disconnect", id, force === true),
       reconnect: (id) => invoke("workspace:reconnect", id),
     },
+    keys: {
+      list: (workspaceId) => invoke("keys:list", workspaceId),
+      save: (workspaceId, input) => invoke("keys:save", workspaceId, input),
+      setChats: (workspaceId, keyId, chats) => invoke("keys:setChats", workspaceId, keyId, chats),
+      remove: (workspaceId, keyId) => invoke("keys:remove", workspaceId, keyId),
+      copy: (workspaceId, keyId) => invoke("keys:copy", workspaceId, keyId),
+      importEnv: (workspaceId) => invoke("keys:importEnv", workspaceId),
+    },
     codex: {
       account: () => invoke("codex:account"),
       signIn: () => invoke("codex:signIn"),

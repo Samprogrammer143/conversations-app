@@ -32,6 +32,7 @@ import { codexInstall } from "./locate";
 import { codexModels } from "./models";
 import { codexOwnServers, sharedServers, toPanelRows, withoutOwn, withShared } from "./mcp";
 import { throughHub } from "../mcp-hub";
+import { chatKeys } from "../chat-keys";
 import type { McpServerInfo } from "../../shared/types";
 import { log } from "../log";
 import { projectsDir } from "../paths";
@@ -865,10 +866,13 @@ export function insideFolder(file: string, folder: string): boolean {
 }
 
 /** A thread's extra settings: the reasoning effort, and the MCP servers handed over from Claude Code. */
-export function threadConfig(effort: EffortLevel | null, servers: Record<string, unknown>): Record<string, unknown> | undefined {
+export function threadConfig(effort: EffortLevel | null, servers: Record<string, unknown>, keys: Record<string, string> = chatKeys()): Record<string, unknown> | undefined {
   const c: Record<string, unknown> = {};
   if (effort) c.model_reasoning_effort = effort;
   if (Object.keys(servers).length) c.mcp_servers = servers;
+  // The workspace's API keys (Settings > Keys): set for the commands Codex runs, which otherwise
+  // leave out anything named like a key, secret or token.
+  if (Object.keys(keys).length) c.shell_environment_policy = { set: keys };
   return Object.keys(c).length ? c : undefined;
 }
 

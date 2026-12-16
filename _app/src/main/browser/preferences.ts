@@ -10,10 +10,12 @@ export const DEFAULT_BROWSER_PREFERENCES: BrowserPreferences = {
   savePasswords: true,
   signInForModels: true,
   helloFirst: true,
+  keysToChats: true,
+  helloToCopyKeys: true,
   sites: [],
 };
 
-const SETTINGS = ["enabled", "showForModels", "chromeForClaude", "savePasswords", "signInForModels", "helloFirst"] as const;
+const SETTINGS = ["enabled", "showForModels", "chromeForClaude", "savePasswords", "signInForModels", "helloFirst", "keysToChats", "helloToCopyKeys"] as const;
 
 export function browserOrigin(input: unknown): string | null {
   if (typeof input !== "string" || !input.trim() || input.length > 8000) return null;

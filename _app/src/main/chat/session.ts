@@ -4,6 +4,7 @@
 
 import { BROWSER_SERVER, browserForModels, registerChat } from "../browser/owners";
 import { hubServers } from "../mcp-hub";
+import { chatKeys } from "../chat-keys";
 import type { BrowserApproval } from "../browser/pane";
 import fs from "node:fs";
 import path from "node:path";
@@ -290,7 +291,8 @@ export class ChatSession extends EventEmitter {
   private open() {
     // CLAUDE_SYNC_IN_APP: the sync's hooks know the app brought the newest copy before
     // starting, and don't tell Claude to have you /resume (a terminal's step).
-    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_SYNC_INCLUDE_HEADLESS: "1", CLAUDE_SYNC_IN_APP: "1" };
+    // The workspace's API keys for chats (Settings > Keys) come with it.
+    const env: Record<string, string | undefined> = { ...process.env, ...chatKeys(), CLAUDE_SYNC_INCLUDE_HEADLESS: "1", CLAUDE_SYNC_IN_APP: "1" };
     delete env.ELECTRON_RUN_AS_NODE;
     try {
       fs.mkdirSync(refsDir(), { recursive: true });

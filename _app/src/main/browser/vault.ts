@@ -74,6 +74,34 @@ interface SharedLogin {
   /** HMAC with L over id, meta, secret and updated: only the workspace's PCs make one. */
   mac: string;
 }
+/**
+ * An API key (Settings > Keys, Figma K1, K2). Its name and a hint (the first and last few
+ * characters) are sealed with L like a sign-in's site. Its value: one chats get is sealed with L
+ * too (the app hands it to every chat without asking: the operating system's key opens it); one
+ * only you use is sealed to the public key like a password (opened only after Windows Hello).
+ */
+interface SharedSecret {
+  id: string;
+  meta: string;
+  /** "L:" + sealed with L, or "P:" + sealed to the public key. */
+  value: string;
+  updated: string;
+  mac: string;
+}
+interface SecretMeta {
+  name: string;
+  chats: boolean;
+  hint: string;
+  created: string;
+}
+export interface SecretInfo {
+  id: string;
+  name: string;
+  /** Chats in the workspace get it (as an environment variable); otherwise only you, by copying it. */
+  chats: boolean;
+  hint: string;
+  created: string;
+}
 interface Removal {
   id: string;
   at: string;
@@ -129,6 +157,8 @@ interface Local {
   logins: Record<string, SharedLogin>;
   removed: Record<string, Removal>;
   never: Record<string, NeverEntry>;
+  /** API keys (none in a file from before they came). */
+  secrets?: Record<string, SharedSecret>;
   asking?: Asking | null;
   answering?: Record<string, Answering>;
   /** How often this PC answered asking PCs lately (all of them together): each answer is a chance at a code. */
@@ -181,6 +211,15 @@ const openAes = (key: Buffer, sealed: string): Buffer => {
   return Buffer.concat([d.update(raw.subarray(28)), d.final()]);
 };
 const helloKey = (signature: Buffer, challenge: Buffer) => Buffer.from(hkdfSync("sha256", signature, challenge, "conversations browser passwords", 32));
+/** An environment variable's name. */
+const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+/** What a key shows in the list: its first few characters (a kind, like sk-) and its last four. */
+export function secretHint(value: string): string {
+  const v = value.trim();
+  if (v.length < 12) return "•".repeat(Math.min(8, v.length));
+  const head = /^[A-Za-z]{2,8}[-_]/.exec(v)?.[0] ?? v.slice(0, 3);
+  return `${head.slice(0, 8)}…${v.slice(-4)}`;
+}
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const str = (v: unknown, max = 100_000): v is string => typeof v === "string" && v.length <= max;
@@ -597,6 +636,147 @@ export class Vault {
     return true;
   }
 
+  // ------------------------------------------------------------ API keys (Settings > Keys)
+
+  private secretMeta(L: Buffer, s: SharedSecret): SecretMeta | null {
+    try {
+      return JSON.parse(openAes(L, s.meta).toString("utf8")) as SecretMeta;
+    } catch {
+      return null;
+    }
+  }
+
+  private sealSecret(f: Local, L: Buffer, id: string, meta: SecretMeta, value: string): SharedSecret {
+    const sealedMeta = sealAes(L, Buffer.from(JSON.stringify(meta)));
+    let sealed: string;
+    if (meta.chats) sealed = "L:" + sealAes(L, Buffer.from(value, "utf8"));
+    else {
+      const messageKey = randomBytes(32);
+      const wrapped = publicEncrypt({ key: Buffer.from(f.keys.pub, "base64"), format: "der", type: "spki", padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, messageKey);
+      sealed = "P:" + Buffer.concat([wrapped, Buffer.from(sealAes(messageKey, Buffer.from(value, "utf8")), "base64")]).toString("base64");
+    }
+    const updated = new Date().toISOString();
+    return { id, meta: sealedMeta, value: sealed, updated, mac: this.sign(L, "secret", id, sealedMeta, sealed, updated) };
+  }
+
+  /** A key's value: with L for one chats get; with the private key (after Hello) for one only you use. */
+  private openValue(L: Buffer, priv: Buffer | null, value: string): string {
+    if (value.startsWith("L:")) return openAes(L, value.slice(2)).toString("utf8");
+    if (value.startsWith("P:") && priv) return this.openSecret(priv, value.slice(2));
+    throw new VaultLocked("This key opens only after Windows Hello.");
+  }
+
+  secretList(): SecretInfo[] {
+    const f = this.vault();
+    if (!f) return [];
+    const L = this.listKey(f);
+    const out: SecretInfo[] = [];
+    for (const s of Object.values(f.secrets ?? {})) {
+      const m = this.secretMeta(L, s);
+      if (m) out.push({ id: s.id, name: m.name, chats: m.chats, hint: m.hint, created: m.created });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** Saves a key (one with the same name is replaced). The first ever sets up the lock (Windows Hello may ask once). */
+  async saveSecret(name: string, value: string, chats: boolean, preferHello: boolean): Promise<SecretInfo> {
+    if (!SECRET_NAME.test(name)) throw new Error("A name is letters, digits and _, not starting with a digit (like OPENAI_API_KEY).");
+    if (!value || value.length > 16_000) throw new Error(value ? "That key is too long." : "There's no key to save.");
+    let f = this.vault();
+    if (!f) {
+      const waiting = this.read();
+      const made = await this.create(preferHello);
+      if (waiting) {
+        made.pcId = waiting.pcId;
+        made.asking = waiting.asking ?? null;
+      }
+      f = this.vault() ?? made;
+    }
+    const L = this.listKey(f);
+    f.secrets ??= {};
+    let id = "";
+    let created = new Date().toISOString();
+    for (const s of Object.values(f.secrets)) {
+      const m = this.secretMeta(L, s);
+      if (m?.name === name) {
+        id = s.id;
+        created = m.created;
+      }
+    }
+    if (!id) {
+      if (Object.keys(f.secrets).length >= 500) throw new Error("There are too many keys.");
+      id = newId();
+    }
+    const meta: SecretMeta = { name, chats, hint: secretHint(value), created };
+    f.secrets[id] = this.sealSecret(f, L, id, meta, value);
+    delete f.removed[id];
+    this.write(f);
+    return { id, name, chats, hint: meta.hint, created };
+  }
+
+  /** Who may use a key: chats, or only you. Making one only you use chats' needs Windows Hello (it opens it). */
+  async setSecretChats(id: string, chats: boolean): Promise<void> {
+    const f = this.vault();
+    const s = f?.secrets?.[id];
+    if (!f || !s) throw new VaultUnavailable("That key is gone.");
+    const L = this.listKey(f);
+    const m = this.secretMeta(L, s);
+    if (!m || m.chats === chats) return;
+    const priv = s.value.startsWith("P:") ? (await this.unlock(f, `Give ${m.name} to chats in this workspace`)).priv : null;
+    const value = this.openValue(L, priv, s.value);
+    const now = this.vault();
+    if (!now?.secrets?.[id] || now.secrets[id].mac !== s.mac) throw new Error("The key changed meanwhile. Try again.");
+    now.secrets[id] = this.sealSecret(now, L, id, { ...m, chats }, value);
+    this.write(now);
+  }
+
+  removeSecret(id: string): boolean {
+    const f = this.vault();
+    if (!f?.secrets?.[id]) return false;
+    const L = this.listKey(f);
+    delete f.secrets[id];
+    const at = new Date().toISOString();
+    f.removed[id] = { id, at, mac: this.sign(L, "removed", id, at) };
+    this.write(f);
+    return true;
+  }
+
+  /** A key's value, to copy (Settings > Keys): Windows Hello asks first when `confirm` (always for one only you use). */
+  async revealSecret(id: string, confirm: boolean): Promise<string> {
+    const f = this.vault();
+    const s = f?.secrets?.[id];
+    if (!f || !s) throw new VaultUnavailable("That key is gone.");
+    const L = this.listKey(f);
+    const m = this.secretMeta(L, s);
+    if (s.value.startsWith("P:")) return this.openValue(L, (await this.unlock(f, `Copy ${m?.name ?? "a key"}`)).priv, s.value);
+    if (confirm) {
+      if (f.lock === "hello") await this.unlock(f, `Copy ${m?.name ?? "a key"}`);
+      else {
+        const sig = await this.hello(randomBytes(32), `Copy ${m?.name ?? "a key"}`);
+        if (sig === "refused") throw new VaultLocked("The user didn't confirm with Windows Hello.");
+        if (sig === "unavailable") throw new VaultLocked("Copying a key needs Windows Hello set up on this PC (or turn Ask for Windows Hello to copy off).");
+      }
+    }
+    return this.openValue(L, null, s.value);
+  }
+
+  /** The keys chats get, by name (no prompt: the operating system's key opens them). */
+  chatSecrets(): Record<string, string> {
+    const f = this.vault();
+    if (!f?.secrets) return {};
+    const L = this.listKey(f);
+    const out: Record<string, string> = {};
+    for (const s of Object.values(f.secrets)) {
+      if (!s.value.startsWith("L:")) continue;
+      const m = this.secretMeta(L, s);
+      if (!m?.chats) continue;
+      try {
+        out[m.name] = this.openValue(L, null, s.value);
+      } catch {}
+    }
+    return out;
+  }
+
   private neverId(L: Buffer, origin: string) {
     return createHmac("sha256", L).update(origin).digest("hex").slice(0, 32);
   }
@@ -664,10 +844,31 @@ export class Vault {
     for (const [p, v] of Object.entries(files)) {
       const m = /^removed\/(.+)\.json$/.exec(p);
       if (!m || !isObj(v) || !idOk(m[1]) || v.id !== m[1] || !str(v.at, 40) || !this.signed(L, v.mac, "removed", m[1], v.at as string)) continue;
-      const mine = f.logins[m[1]];
+      const mine = f.logins[m[1]] ?? f.secrets?.[m[1]];
       if (mine && mine.updated > (v.at as string)) continue;
       delete f.logins[m[1]];
+      if (f.secrets) delete f.secrets[m[1]];
       if (!f.removed[m[1]]) f.removed[m[1]] = { id: m[1], at: v.at as string, mac: v.mac as string };
+    }
+    // API keys, as sign-ins are: signed, newer wins, a removal newer than a key removes it.
+    f.secrets ??= {};
+    for (const [p, v] of Object.entries(files)) {
+      const m = /^secrets\/(.+)\.json$/.exec(p);
+      if (!m || !isObj(v) || !idOk(v.id) || v.id !== m[1] || !str(v.meta, 4000) || !str(v.value, 40_000) || !str(v.updated, 40)) continue;
+      if (!this.signed(L, v.mac, "secret", v.id, v.meta as string, v.value as string, v.updated as string)) continue;
+      const removed = f.removed[v.id];
+      if (removed && removed.at >= (v.updated as string)) {
+        changes.push({ path: p, value: null });
+        continue;
+      }
+      if (removed) delete f.removed[v.id];
+      const mine = f.secrets[v.id];
+      if (!mine || v.updated > mine.updated || (v.updated === mine.updated && (v.mac as string) > mine.mac))
+        f.secrets[v.id] = { id: v.id, meta: v.meta as string, value: v.value as string, updated: v.updated as string, mac: v.mac as string };
+    }
+    for (const [id, s] of Object.entries(f.secrets)) {
+      const up = files[`secrets/${id}.json`];
+      if (!isObj(up) || up.mac !== s.mac) changes.push({ path: `secrets/${id}.json`, value: s });
     }
     for (const [p, v] of Object.entries(files)) {
       const m = /^logins\/(.+)\.json$/.exec(p);
@@ -691,6 +892,7 @@ export class Vault {
     for (const [id, r] of Object.entries(f.removed)) {
       if (!isObj(files[`removed/${id}.json`])) changes.push({ path: `removed/${id}.json`, value: r });
       if (files[`logins/${id}.json`] && !f.logins[id]) changes.push({ path: `logins/${id}.json`, value: null });
+      if (files[`secrets/${id}.json`] && !f.secrets?.[id]) changes.push({ path: `secrets/${id}.json`, value: null });
     }
     for (const [p, v] of Object.entries(files)) {
       const m = /^never\/(.+)\.json$/.exec(p);
@@ -933,16 +1135,23 @@ export class Vault {
     // Read again after Windows Hello: a password saved meanwhile comes along too.
     const cur = this.read() ?? f;
     if ((cur.w || "") !== (f.w || "") || cur.pcId !== f.pcId) throw new Error("The saved passwords changed meanwhile. Try again.");
+    const ownKeys: { meta: SecretMeta; value: string; id: string }[] = [];
     if (opened && cur.keys.id !== keys.id) {
       const oldL = this.listKey(cur);
       for (const l of Object.values(cur.logins)) {
         const m = this.meta(oldL, l);
         if (m) own.push({ meta: m, password: this.openSecret(opened.priv, l.secret), id: l.id });
       }
+      for (const s of Object.values(cur.secrets ?? {})) {
+        const m = this.secretMeta(oldL, s);
+        if (m) ownKeys.push({ meta: m, value: this.openValue(oldL, opened.priv, s.value), id: s.id });
+      }
     }
     f = cur;
     const next: Local = { ...f, listKey: this.protector.encrypt(L.toString("base64")).toString("base64"), ...lockFields, w: sealAes(lockKey, W), keys, shared: true, logins: {}, removed: {}, never: {}, asking: null, answering: {}, tries: null };
     for (const o of own) next.logins[o.id] = this.sealLogin(next, L, o.id, o.meta, o.password);
+    next.secrets = {};
+    for (const o of ownKeys) next.secrets[o.id] = this.sealSecret(next, L, o.id, o.meta, o.value);
     this.write(next, { backup: false });
     return ["grants", "requests", "answers", "reveals"].map((d) => ({ path: `${d}/${f.pcId}.json`, value: null }));
   }

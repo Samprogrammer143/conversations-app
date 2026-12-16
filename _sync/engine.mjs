@@ -2030,7 +2030,7 @@ export function writeDevicesFiles(changes, message) {
 // only ever moves sealed files, and never sees a password or a key. One small file per saved
 // sign-in (and per removal), so two PCs saving different ones never touch the same file.
 const BROWSER_DIR = path.join(REPO_DIR, "_browser");
-const BROWSER_FILE = /^(keys|recovery)\.json$|^(logins|removed|never|pcs|requests|answers|reveals|grants)\/[A-Za-z0-9_-]{6,80}\.json$/;
+const BROWSER_FILE = /^(keys|recovery)\.json$|^(logins|secrets|removed|never|pcs|requests|answers|reveals|grants)\/[A-Za-z0-9_-]{6,80}\.json$/;
 const BROWSER_MAX = 64 * 1024;
 const BROWSER_MAX_FILES = 20_000;
 const BROWSER_MAX_TOTAL = 64 * 1024 * 1024;

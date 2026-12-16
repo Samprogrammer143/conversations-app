@@ -158,6 +158,17 @@ export interface ConversationsApi {
     /** Brings them over (only the projects in `folders`; all when null), then uploads them. */
     importChats(id: string, opts: { claude: boolean; codex: boolean; folders: string[] | null }): Promise<{ ok: boolean; err?: string; claude?: number; codex?: number; uploaded?: boolean }>;
   };
+  /** API keys (Settings > Keys, Figma K1, K2): never their values, which only go to chats or the clipboard. */
+  keys: {
+    list(workspaceId: string): Promise<{ available: boolean; keys: (KeyInfo & { reserved: boolean })[]; error?: string }>;
+    save(workspaceId: string, input: { name: string; value: string; chats: boolean }): Promise<KeyInfo>;
+    setChats(workspaceId: string, keyId: string, chats: boolean): Promise<void>;
+    remove(workspaceId: string, keyId: string): Promise<boolean>;
+    /** Puts the key on the clipboard for a minute (Windows Hello first, as set). */
+    copy(workspaceId: string, keyId: string): Promise<boolean>;
+    /** Each NAME=value line of a .env file you choose becomes a key (null: you cancelled). */
+    importEnv(workspaceId: string): Promise<{ saved: number; onlyYou: number; fileName: string } | null>;
+  };
   /** Codex (OpenAI's models): its install, the ChatGPT sign-in for this workspace, and its usage. */
   codex: {
     account(): Promise<CodexAccount>;
@@ -351,6 +362,12 @@ export const CHANNELS = [
   "workspace:codexSignInCancel",
   "workspace:importPlan",
   "workspace:importChats",
+  "keys:list",
+  "keys:save",
+  "keys:setChats",
+  "keys:remove",
+  "keys:copy",
+  "keys:importEnv",
   "codex:account",
   "codex:signIn",
   "codex:signOut",
@@ -428,6 +445,10 @@ export interface BrowserPreferences {
   signInForModels: boolean;
   /** Windows Hello before the app signs in for a model. */
   helloFirst: boolean;
+  /** API keys marked for chats go to this workspace's chats as environment variables (Settings > Keys). */
+  keysToChats: boolean;
+  /** Copying a key's value in Settings > Keys asks for Windows Hello first. */
+  helloToCopyKeys: boolean;
   sites: { origin: string; access: "allow" | "block" }[];
 }
 
@@ -463,6 +484,15 @@ export interface PasswordImportPreview {
   unreadable: number;
 }
 
+/** An API key as the window may see it: never its value. */
+export interface KeyInfo {
+  id: string;
+  name: string;
+  chats: boolean;
+  hint: string;
+  created: string;
+}
+
 /** Earlier chats on this PC, from one program (Claude Code or Codex). */
 export interface ChatSource {
   chats: number;
@@ -480,7 +510,7 @@ export interface SavedLoginInfo {
 }
 
 export type BrowserPreferenceChange =
-  | { setting: "enabled" | "showForModels" | "chromeForClaude" | "savePasswords" | "signInForModels" | "helloFirst"; value: boolean }
+  | { setting: "enabled" | "showForModels" | "chromeForClaude" | "savePasswords" | "signInForModels" | "helloFirst" | "keysToChats" | "helloToCopyKeys"; value: boolean }
   | { site: string; access: "allow" | "block" | null };
 
 export interface BrowserState {

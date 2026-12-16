@@ -64,6 +64,7 @@ import { helloSign } from "./browser/hello";
 import { PasswordSync } from "./browser/vault-sync";
 import { confirmedLogins, previewExport, unchangedExport } from "./browser/import";
 import { GOOGLE_ADD_URL, googleAccounts, googleSignOut } from "./browser/google";
+import { keyNameAllowed, parseEnvFile, setChatKeys } from "./chat-keys";
 import { McpHub } from "./mcp-hub/hub";
 import { currentHub, hubbedFor, setHub } from "./mcp-hub";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
@@ -625,6 +626,80 @@ function registerBrowser() {
     fs.writeFileSync(picked.filePath, out.csv);
     out.csv = "";
     return { count: out.count, damaged: out.damaged, fileName: path.basename(picked.filePath) };
+  });
+  // API keys (Settings > Keys, Figma K1, K2): kept in the workspace's saved-password store, so
+  // they're encrypted the same way and go to its other PCs the same way. Values never reach the
+  // window: copying one puts it on the clipboard from here.
+  setChatKeys(() => (readBrowserPreferences(currentWorkspace().dataDir).keysToChats ? vaultFor(currentWorkspace().dataDir).chatSecrets() : {}));
+  const keysChanged = (workspaceId: string) => {
+    if (workspaceId !== currentWorkspace().id) return;
+    passwordSync?.schedule();
+    // Codex's server took the keys when it started: started again for the next chat (never under a working one).
+    if (codexHub.openThreads === 0) codexHub.stop();
+  };
+  ipcMain.handle("keys:list", (event, id: unknown) => {
+    const vault = vaultFor(settingsWorkspace(event, id).dataDir);
+    if (!vault.available) return { available: false, keys: [] };
+    try {
+      return { available: true, keys: vault.secretList().map((k) => ({ ...k, reserved: !keyNameAllowed(k.name) })) };
+    } catch (e) {
+      return { available: true, keys: [], error: (e as Error).message };
+    }
+  });
+  ipcMain.handle("keys:save", async (event, id: unknown, input: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    const i = (input ?? {}) as { name?: unknown; value?: unknown; chats?: unknown };
+    if (typeof i.name !== "string" || typeof i.value !== "string" || typeof i.chats !== "boolean") throw new Error("A key needs a name and a value.");
+    const name = i.name.trim();
+    if (i.chats && !keyNameAllowed(name)) throw new Error(`${name} is one the app, Claude Code or Codex needs as it is, so chats can't get it. Keep it as Only you, or use another name.`);
+    const saved = await vaultFor(workspace.dataDir).saveSecret(name, i.value.trim(), i.chats, readBrowserPreferences(workspace.dataDir).helloFirst);
+    keysChanged(workspace.id);
+    return saved;
+  });
+  ipcMain.handle("keys:setChats", async (event, id: unknown, keyId: unknown, chats: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    if (typeof keyId !== "string" || typeof chats !== "boolean") return;
+    const vault = vaultFor(workspace.dataDir);
+    const k = vault.secretList().find((x) => x.id === keyId);
+    if (chats && k && !keyNameAllowed(k.name)) throw new Error(`${k.name} is one the app, Claude Code or Codex needs as it is, so chats can't get it.`);
+    await vault.setSecretChats(keyId, chats);
+    keysChanged(workspace.id);
+  });
+  ipcMain.handle("keys:remove", (event, id: unknown, keyId: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    const removed = typeof keyId === "string" && vaultFor(workspace.dataDir).removeSecret(keyId);
+    if (removed) keysChanged(workspace.id);
+    return removed;
+  });
+  ipcMain.handle("keys:copy", async (event, id: unknown, keyId: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    if (typeof keyId !== "string") throw new Error("That key is gone.");
+    const value = await vaultFor(workspace.dataDir).revealSecret(keyId, readBrowserPreferences(workspace.dataDir).helloToCopyKeys);
+    await clipboard.writeText(value);
+    // Off the clipboard again in a minute, if it's still there.
+    setTimeout(() => void clipboard.readText().then((t) => t === value && clipboard.clear(), () => {}), 60_000).unref();
+    return true;
+  });
+  ipcMain.handle("keys:importEnv", async (event, id: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    const picked = await dialog.showOpenDialog(settingsWin!, { title: "Choose a .env file", properties: ["openFile", "showHiddenFiles"], filters: [{ name: "Environment files", extensions: ["env", "txt", "*"] }] });
+    const file = picked.filePaths[0];
+    if (picked.canceled || !file) return null;
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size > 1024 * 1024) throw new Error("That file is too large to be a .env file.");
+    const pairs = parseEnvFile(fs.readFileSync(file, "utf8"));
+    const vault = vaultFor(workspace.dataDir);
+    const preferHello = readBrowserPreferences(workspace.dataDir).helloFirst;
+    let saved = 0;
+    let onlyYou = 0;
+    for (const [name, value] of pairs) {
+      const chats = keyNameAllowed(name);
+      if (!chats) onlyYou++;
+      await vault.saveSecret(name, value, chats, preferHello);
+      saved++;
+    }
+    if (saved) keysChanged(workspace.id);
+    return { saved, onlyYou, fileName: path.basename(file) };
   });
   // Google accounts (B5b): signed in to by you, on Google's own page, in this workspace's browser.
   ipcMain.handle("browser:googleAccounts", async (event, id: unknown) => {

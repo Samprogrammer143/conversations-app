@@ -11,6 +11,7 @@ import { AppServer } from "./rpc";
 import { codexInstall } from "./locate";
 import { appDataDir } from "../paths";
 import { log } from "../log";
+import { chatKeys } from "../chat-keys";
 
 /** What the app remembers of each chat's Codex thread: where Codex is up to in the transcript. */
 export interface ThreadLink {
@@ -66,7 +67,8 @@ class CodexHub extends EventEmitter {
     if (this.starting) return this.starting;
     const exe = this.command?.exe ?? codexInstall().path;
     if (!exe) return Promise.reject(new Error("Codex isn't installed on this PC"));
-    const env = { ...this.env };
+    // The workspace's API keys for chats (Settings > Keys) come with it.
+    const env = { ...this.env, ...chatKeys() };
     delete env.ELECTRON_RUN_AS_NODE;
     const s = new AppServer(exe, env, os.homedir(), this.command?.args);
     s.on("notification", (method: string, params: Record<string, unknown>) => this.onNote(method, params ?? {}));
