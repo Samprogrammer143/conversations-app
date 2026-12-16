@@ -404,12 +404,17 @@ function RequestCard({ workspace, request, onDone }: { workspace: WorkspaceInfo;
         statusLine.current?.focus();
       });
   };
-  // Seen here: this PC answers it (only the PC you're at does, so the code you compare is this one's).
-  // Asked again (a new request from the same PC): answered again.
+  // Seen here: this PC answers it once on its own (only the PC you're at does, so the code you
+  // compare is this one's). A request that changes after that is answered again only when you say:
+  // each answer is a chance at the code for whoever made the request.
   const needsAnswer = !request.answered && !request.answeredElsewhere;
+  const answeredOnce = useRef(false);
   useEffect(() => {
-    if (needsAnswer) act(() => api.browser.passwordAnswer(workspace.id, request.pcId));
+    if (!needsAnswer || answeredOnce.current) return;
+    answeredOnce.current = true;
+    act(() => api.browser.passwordAnswer(workspace.id, request.pcId));
   }, [request.pcId, needsAnswer]);
+  const changed = needsAnswer && answeredOnce.current && !busy;
   const statusLine = useRef<HTMLDivElement>(null);
   return (
     <Group title={`${request.name} wants this workspace's passwords`}>
@@ -425,12 +430,17 @@ function RequestCard({ workspace, request, onDone }: { workspace: WorkspaceInfo;
           )}
           {!request.answeredElsewhere && (
             <div className="s-detail" role="status" ref={statusLine} tabIndex={-1}>
-              {request.code ? `The code is ${request.code}.` : `Waiting for ${request.name} to show its code…`}
+              {request.code
+                ? `The code is ${request.code}.`
+                : changed
+                  ? `${request.name} asked again with a new request. Answer it only if that PC is yours and in front of you.`
+                  : `Waiting for ${request.name} to show its code…`}
             </div>
           )}
           {error && <div className="s-detail" role="alert">{error}</div>}
           <div className="s-actions-row">
             <Button disabled={busy} onClick={() => act(() => api.browser.passwordDecline(workspace.id, request.pcId))}>Not me</Button>
+            {changed && <Button disabled={busy} onClick={() => act(() => api.browser.passwordAnswer(workspace.id, request.pcId))}>Answer again</Button>}
             {!request.answeredElsewhere && (
               <Button kind="primary" disabled={busy || !request.code} onClick={() => request.code && act(() => api.browser.passwordApprove(workspace.id, request.pcId, request.code!))}>{`Approve ${request.name}`}</Button>
             )}
@@ -559,6 +569,7 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
   const [lockError, setLockError] = useState<string | null>(null);
   const [sync, setSync] = useState<PasswordSyncStatus | null>(null);
   const [republishing, setRepublishing] = useState(false);
+  const [republishError, setRepublishError] = useState<string | null>(null);
   const [view, setView] = useState<"main" | "recovery-new" | "recovery-use">("main");
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -606,11 +617,16 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
           <Row label="Someone changed this workspace's password keys on GitHub" detail="Your PCs never made that change, so this PC ignores it and keeps its own passwords. Put this PC's keys back to carry on syncing. Only if you reset passwords on another PC yourself, reset them here instead and let this PC in again from that one.">
             <Button disabled={republishing} onClick={() => {
                 setRepublishing(true);
-                void api.browser.passwordRepublish(workspace.id).then(setSync, () => {}).finally(() => setRepublishing(false));
+                setRepublishError(null);
+                void api.browser
+                  .passwordRepublish(workspace.id)
+                  .then(setSync, (e) => setRepublishError(errorText(e)))
+                  .finally(() => setRepublishing(false));
               }}>
               Put this PC's keys back
             </Button>
           </Row>
+          {republishError && <div className="s-detail" role="alert">{republishError}</div>}
         </Group>
       )}
       {sync && !sync.elsewhere && !sync.joined && (

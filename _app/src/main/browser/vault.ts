@@ -130,6 +130,8 @@ interface Local {
   never: Record<string, NeverEntry>;
   asking?: Asking | null;
   answering?: Record<string, Answering>;
+  /** How often this PC answered each asking PC lately: a request that keeps changing gets no more than a few. */
+  answered?: Record<string, { count: number; since: string }>;
   tries?: { count: number; since: string } | null;
 }
 
@@ -160,6 +162,7 @@ const RSA_BYTES = 384;
 const JOIN_VALID_MS = 10 * 60_000;
 const SKEW_MS = 2 * 60_000;
 const MAX_TRIES = 5;
+const MAX_ANSWERS = 3;
 
 export class VaultUnavailable extends Error {}
 export class VaultLocked extends Error {}
@@ -682,7 +685,7 @@ export class Vault {
     // This PC's number goes up (again, if the last upload didn't make it).
     const nonce = this.protector.decrypt(Buffer.from(a.nonce, "base64"));
     const rev = files[`reveals/${f.pcId}.json`];
-    if (a.answer && (!isObj(rev) || rev.nonce !== nonce || rev.for !== a.pub))
+    if (a.answer && fresh(a.created) && !files[`grants/${f.pcId}.json`] && (!isObj(rev) || rev.nonce !== nonce || rev.for !== a.pub))
       changes.push({ path: `reveals/${f.pcId}.json`, value: { nonce, for: a.pub, at: new Date().toISOString() } });
     const grant = files[`grants/${f.pcId}.json`];
     if (a.answer && a.confirmed && isObj(grant) && str(grant.box)) {
@@ -734,6 +737,11 @@ export class Vault {
     // Already answered (for this request): by this PC, or another of yours.
     const existing = files[`answers/${pcId}.json`];
     if (isObj(existing) && existing.for === req.pub) return [];
+    // Each answer is one chance at the code for whoever made the request: a few, then no more for a while.
+    const seen = (f.answered ?? {})[pcId];
+    const recent = seen && fresh(seen.since, 60 * 60_000) ? seen : { count: 0, since: new Date().toISOString() };
+    if (recent.count >= MAX_ANSWERS) throw new Error("That request keeps changing, so it may not be yours. Send it away with Not me.");
+    f.answered = { ...Object.fromEntries(Object.entries(f.answered ?? {}).filter(([, v]) => fresh(v.since, 60 * 60_000))), [pcId]: { count: recent.count + 1, since: recent.since } };
     const { publicKey, privateKey } = generateKeyPairSync("x25519");
     const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
     const nonce = randomBytes(16).toString("base64");

@@ -463,6 +463,26 @@ describe("saved passwords between PCs", () => {
     expect(home.recoveryOk({ ...shared.files, "recovery.json": { ...r, salt: randomBytes(16).toString("base64") } })).toBe(false);
   }, 60_000);
 
+  it("a request that keeps changing gets three answers, then none (each would be another chance at the code)", async () => {
+    const shared = folder();
+    const home = pc("sam");
+    await home.save("https://a.example", "me", "pw", true);
+    sync(home, shared, "Home PC");
+    const id = "keepschanging1";
+    const ask = () => {
+      const pub = x25519();
+      shared.files[`requests/${id}.json`] = { name: "Laptop", pub, commit: createHash("sha256").update(`conversations pairing commit|${pub}|n`).digest("hex"), at: new Date().toISOString() };
+    };
+    for (let i = 0; i < 3; i++) {
+      ask();
+      const answered = home.answer(id, shared.files, "Home PC");
+      expect(answered).toHaveLength(1);
+      shared.apply(answered);
+    }
+    ask();
+    expect(() => home.answer(id, shared.files, "Home PC")).toThrow(/keeps changing/);
+  });
+
   it("after its keys were replaced, a PC can put its own back and carry on", async () => {
     const shared = folder();
     const home = pc("sam");
