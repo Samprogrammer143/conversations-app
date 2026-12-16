@@ -49,7 +49,7 @@ import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
 import { codexHub } from "./codex/server";
 import { codexHomeFor } from "./codex/locate";
-import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
+import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, closeWorkspaceCodexes, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
 import { forgetCodexModels } from "./codex/models";
 import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
@@ -1658,10 +1658,10 @@ function registerIpc() {
   // Earlier chats into a workspace (Figma W2): this PC's Claude Code and Codex ones, from the
   // folders the first workspace (and a terminal) uses. Then the workspace's sync uploads them.
   const importSources = () => ({ claudeProjects: claudeProjects(workspaceFolders("main").claudeDir), codexSessions: codexSessions(baseEnv().CODEX_HOME || undefined) });
-  handle("workspace:importPlan", (id: unknown) => {
+  handle("workspace:importPlan", async (id: unknown) => {
     const w = codexWorkspace(id);
     if (!w) return { claude: null, codex: null };
-    const plan = importPlan(importSources());
+    const plan = await importPlan(importSources());
     // The first workspace already lists this PC's Claude Code chats.
     return w.id === "main" ? { ...plan, claude: null } : plan;
   });
@@ -1674,13 +1674,17 @@ function registerIpc() {
     const chosen = Array.isArray(o.folders) && o.folders.every((f) => typeof f === "string" && f.length < 1000) ? (o.folders as string[]) : null;
     importing.add(w.id);
     try {
-      const done = importChats({ toClaudeDir: workspaceFolders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true, folders: chosen, version: `conversations ${APP_VERSION}`, from: importSources() });
+      const done = await importChats({ toClaudeDir: workspaceFolders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true, folders: chosen, version: `conversations ${APP_VERSION}`, from: importSources() });
       log("app", `imported ${done.claude} Claude Code and ${done.codex} Codex chats into workspace ${w.id}`);
-      // Up to the workspace's repository, so its other PCs get them (the workspace's own sync folder).
-      const up = done.claude + done.codex ? await runEngine<{ ok?: boolean; err?: string }>(["upload-existing", "--json"], { env: workspaceEnv(w), timeoutMs: 30 * 60_000 }) : null;
-      if (up && !up.json?.ok) log("app", `upload of imported chats in ${w.id}: ${up.json?.err ?? up.stderr.slice(0, 200)}`);
+      // Up to the workspace's repository, so its other PCs get them (its own sync folder), in the
+      // background: a large upload never holds the sheet. Its own sync carries on if this one stops.
+      if (done.claude + done.codex)
+        void runEngine<{ ok?: boolean; err?: string }>(["upload-existing", "--json"], { env: workspaceEnv(w), timeoutMs: 30 * 60_000 }).then(
+          (up) => !up.json?.ok && log("app", `upload of imported chats in ${w.id}: ${up.json?.err ?? up.stderr.slice(0, 200)}`),
+          (e) => log("app", `upload of imported chats in ${w.id}: ${(e as Error).message}`),
+        );
       if (w.id === currentWorkspace().id) broadcast("index-changed", null);
-      return { ok: true, ...done, uploaded: !up || !!up.json?.ok };
+      return { ok: true, ...done };
     } catch (e) {
       return { ok: false, err: (e as Error).message.slice(0, 300) };
     } finally {
@@ -2421,6 +2425,7 @@ app.on("before-quit", () => {
   quitting = true;
   cancelAllLogins();
   void cancelChatGptSignIn();
+  closeWorkspaceCodexes();
   codexHub.stop();
   composer.closing = true;
   composer.flush();

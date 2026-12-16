@@ -219,6 +219,17 @@ export class EntryWriter {
     return [use, res];
   }
 
+  /** A step on its own (an imported session: its outcome comes later, maybe after other steps). */
+  toolUse(name: string, input: Record<string, unknown>): { entry: Entry; id: string } {
+    const id = `toolu_codex_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
+    return { id, entry: { ...this.base("assistant"), message: this.message([{ type: "tool_use", id, name, input }], "tool_use") } };
+  }
+
+  /** A step's outcome, for one written with toolUse. */
+  toolResult(id: string, result: string, isError: boolean): Entry {
+    return { ...this.base("user"), message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: cut(result, 20_000), ...(isError ? { is_error: true } : {}) }] } };
+  }
+
   private message(content: unknown[], stop: string) {
     return { model: this.ctx.model, id: `msg_codex_${randomUUID().replace(/-/g, "")}`, type: "message", role: "assistant", content, stop_reason: stop, stop_sequence: null };
   }

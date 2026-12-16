@@ -4,11 +4,15 @@
 // - Codex's: each session Codex kept (~/.codex/sessions) written out as a Claude Code transcript,
 //   the way the app writes the Codex chats it runs itself, so it shows as a chat, keeps its model,
 //   and can be carried on with Claude or Codex.
-// Then the workspace's sync uploads them. The originals are never changed.
+// Then the workspace's sync uploads them. The originals are never changed, and nothing already
+// in the workspace is overwritten. All of it is asynchronous file work, a file at a time, so the
+// app stays responsive however many sessions there are.
 
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline";
 import { EntryWriter, type Entry } from "./codex/history";
 import { encodeCwd } from "./resume-folder";
 
@@ -26,7 +30,21 @@ export interface ImportPlan {
   codex: ChatSource | null;
 }
 
-const MAX_FILE = 200 * 1024 * 1024;
+/** Larger sessions are left out (a Codex one is read whole to be written out). */
+const MAX_CLAUDE_FILE = 200 * 1024 * 1024;
+const MAX_CODEX_FILE = 50 * 1024 * 1024;
+
+/** The first lines of a file, read as a stream (never the whole of a large one). */
+async function* headLines(file: string, maxBytes = 4 * 1024 * 1024): AsyncGenerator<string> {
+  const stream = fs.createReadStream(file, { encoding: "utf8", end: maxBytes - 1 });
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) yield line;
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+}
 
 // ------------------------------------------------------------ Claude Code
 
@@ -34,18 +52,11 @@ const MAX_FILE = 200 * 1024 * 1024;
 export const claudeProjects = (claudeDir = path.join(os.homedir(), ".claude")) => path.join(claudeDir, "projects");
 
 /** The folder a transcript was had in: its first entry that says so. */
-function cwdOf(file: string): string | null {
+async function cwdOf(file: string): Promise<string | null> {
   try {
-    const fd = fs.openSync(file, "r");
-    try {
-      const buf = Buffer.alloc(64 * 1024);
-      const n = fs.readSync(fd, buf, 0, buf.length, 0);
-      for (const line of buf.toString("utf8", 0, n).split("\n")) {
-        const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(line);
-        if (m) return JSON.parse(`"${m[1]}"`);
-      }
-    } finally {
-      fs.closeSync(fd);
+    for await (const line of headLines(file, 256 * 1024)) {
+      const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(line);
+      if (m) return JSON.parse(`"${m[1]}"`);
     }
   } catch {}
   return null;
@@ -58,11 +69,11 @@ interface ClaudeChat {
   at: number;
 }
 
-function claudeChats(projects: string): ClaudeChat[] {
+async function claudeChats(projects: string): Promise<ClaudeChat[]> {
   const out: ClaudeChat[] = [];
   let dirs: fs.Dirent[] = [];
   try {
-    dirs = fs.readdirSync(projects, { withFileTypes: true });
+    dirs = await fsp.readdir(projects, { withFileTypes: true });
   } catch {
     return out;
   }
@@ -70,13 +81,17 @@ function claudeChats(projects: string): ClaudeChat[] {
     if (!d.isDirectory()) continue;
     const dir = path.join(projects, d.name);
     let folder: string | null = null;
-    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!f.isFile() || !/^[0-9a-f-]{36}\.jsonl$/i.test(f.name)) continue;
-      const file = path.join(dir, f.name);
-      const st = fs.statSync(file);
-      if (!st.size || st.size > MAX_FILE) continue;
-      folder ??= cwdOf(file) ?? d.name;
-      out.push({ file, project: d.name, folder, at: st.birthtimeMs || st.mtimeMs });
+    try {
+      for (const f of await fsp.readdir(dir, { withFileTypes: true })) {
+        if (!f.isFile() || !/^[0-9a-f-]{36}\.jsonl$/i.test(f.name)) continue;
+        const file = path.join(dir, f.name);
+        const st = await fsp.stat(file).catch(() => null);
+        if (!st || !st.size || st.size > MAX_CLAUDE_FILE) continue;
+        folder ??= (await cwdOf(file)) ?? d.name;
+        out.push({ file, project: d.name, folder, at: st.birthtimeMs || st.mtimeMs });
+      }
+    } catch {
+      // A folder that can't be read (gone meanwhile, no access): the others still count.
     }
   }
   return out;
@@ -94,77 +109,79 @@ interface CodexChat {
   at: string;
 }
 
-function rollouts(root: string): string[] {
+async function rollouts(root: string): Promise<string[]> {
   const out: string[] = [];
-  const walk = (d: string, depth: number) => {
+  const walk = async (d: string, depth: number) => {
     if (depth > 4) return;
     let entries: fs.Dirent[] = [];
     try {
-      entries = fs.readdirSync(d, { withFileTypes: true });
+      entries = await fsp.readdir(d, { withFileTypes: true });
     } catch {
       return;
     }
     for (const e of entries) {
       const p = path.join(d, e.name);
-      if (e.isDirectory()) walk(p, depth + 1);
+      if (e.isDirectory()) await walk(p, depth + 1);
       else if (e.isFile() && /^rollout-.*\.jsonl$/.test(e.name)) out.push(p);
     }
   };
-  walk(root, 0);
+  await walk(root, 0);
   return out.sort();
 }
 
-const firstLine = (file: string) => {
-  const fd = fs.openSync(file, "r");
-  try {
-    const buf = Buffer.alloc(256 * 1024);
-    const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    return buf.toString("utf8", 0, n).split("\n")[0];
-  } finally {
-    fs.closeSync(fd);
-  }
-};
-
-/** A user message Codex adds itself (its environment, AGENTS.md, task notes), not one you typed. */
-const injected = (text: string) => /^\s*(<[a-z_-]+[\s>]|# AGENTS\.md)/i.test(text);
-
 /**
- * Codex sessions you had: not the app's own (it already has those as chats), not Codex's own
- * helpers (subagents, reviews), and with at least one message you typed.
+ * A user message Codex adds itself (its environment, the project's instructions, notes about
+ * its helpers), not one you typed. Only the ones Codex writes: a message of yours that happens
+ * to start with a tag (pasted HTML, say) stays.
  */
-function codexChats(root: string): CodexChat[] {
-  const out: CodexChat[] = [];
-  for (const file of rollouts(root)) {
-    try {
-      if (fs.statSync(file).size > MAX_FILE) continue;
-      const meta = JSON.parse(firstLine(file)) as { type?: string; payload?: Record<string, unknown> };
-      const p = meta.payload ?? {};
-      if (meta.type !== "session_meta" || typeof p.id !== "string" || !/^[0-9a-f-]{36}$/i.test(p.id)) continue;
-      if (p.originator === "conversations") continue;
-      if (p.thread_source === "subagent" || p.thread_source === "guardian_review") continue;
-      const text = fs.readFileSync(file, "utf8");
-      if (!/"role":"user"/.test(text) || !hasTyped(text)) continue;
-      out.push({ file, id: p.id.toLowerCase(), folder: typeof p.cwd === "string" ? p.cwd : os.homedir(), at: typeof p.timestamp === "string" ? p.timestamp : new Date(0).toISOString() });
-    } catch {}
-  }
-  return out;
-}
-
-function hasTyped(text: string): boolean {
-  for (const line of text.split("\n")) {
-    if (!line.includes('"role":"user"')) continue;
-    try {
-      const j = JSON.parse(line);
-      if (j.type === "response_item" && j.payload?.type === "message" && j.payload.role === "user" && userText(j.payload.content)) return true;
-    } catch {}
-  }
-  return false;
-}
+const INJECTED = /^\s*(<(environment_context|user_instructions|developer_instructions|task-notification|subagent_notification|turn_aborted|permissions[a-z_ ]*|collaboration_mode|user_shell_command)[\s>]|# AGENTS\.md instructions)/i;
 
 function userText(content: unknown): string {
   if (!Array.isArray(content)) return "";
-  const text = content.filter((c) => c && (c.type === "input_text" || c.type === "text") && typeof c.text === "string").map((c) => c.text as string).join("\n").trim();
-  return text && !injected(text) ? text : "";
+  // Images come as items of their own (and as an <image> marker in text): only what was typed counts.
+  const parts = content.filter((c) => c && (c.type === "input_text" || c.type === "text") && typeof c.text === "string" && !/^\s*<\/?image\b/i.test(c.text)).map((c) => c.text as string);
+  const text = parts.join("\n").trim();
+  return text && !INJECTED.test(text) ? text : "";
+}
+
+/**
+ * Codex sessions you had: not the app's own (it already has those as chats: it starts Codex as
+ * "conversations"), not Codex's own helpers (subagents, reviews), and with a message you typed.
+ * Only the start of each file is read.
+ */
+async function codexChats(root: string): Promise<CodexChat[]> {
+  const out: CodexChat[] = [];
+  for (const file of await rollouts(root)) {
+    try {
+      const st = await fsp.stat(file);
+      if (!st.size || st.size > MAX_CODEX_FILE) continue;
+      let meta: Record<string, unknown> | null = null;
+      let typed = false;
+      for await (const line of headLines(file)) {
+        if (!line.trim()) continue;
+        let j: { type?: string; payload?: Record<string, unknown> };
+        try {
+          j = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (!meta) {
+          if (j.type !== "session_meta") break;
+          meta = j.payload ?? {};
+          continue;
+        }
+        if (j.type === "response_item" && j.payload?.type === "message" && j.payload.role === "user" && userText(j.payload.content)) {
+          typed = true;
+          break;
+        }
+      }
+      if (!meta || !typed || typeof meta.id !== "string" || !/^[0-9a-f-]{36}$/i.test(meta.id)) continue;
+      if (meta.originator === "conversations") continue;
+      if (meta.thread_source === "subagent" || meta.thread_source === "guardian_review") continue;
+      out.push({ file, id: meta.id.toLowerCase(), folder: typeof meta.cwd === "string" ? meta.cwd : os.homedir(), at: typeof meta.timestamp === "string" ? meta.timestamp : new Date(0).toISOString() });
+    } catch {}
+  }
+  return out;
 }
 
 const outputText = (content: unknown) => (Array.isArray(content) ? content.filter((c) => c && typeof c.text === "string").map((c) => c.text as string).join("\n").trim() : "");
@@ -180,12 +197,27 @@ function parseArgs(raw: unknown): Record<string, unknown> {
 }
 
 const SHELL_TOOLS = new Set(["shell", "exec_command", "shell_command", "local_shell", "container.exec"]);
+const commandOf = (input: Record<string, unknown>) => (Array.isArray(input.command) ? (input.command as unknown[]).map(String).join(" ") : String(input.command ?? input.cmd ?? input.input ?? ""));
 
-/** One Codex session as Claude Code transcript entries: your messages, its replies, and each step it took. */
-export function convertCodexSession(file: string, sessionId: string, version: string): Entry[] {
+/** A tool's output, and whether it failed (a non-zero exit code, where Codex says). */
+function resultOf(output: unknown): { text: string; isError: boolean } {
+  const raw = typeof output === "string" ? output : outputText(output);
+  try {
+    const j = JSON.parse(raw) as { output?: unknown; metadata?: { exit_code?: unknown } };
+    if (j && typeof j === "object" && "output" in j) return { text: String(j.output ?? ""), isError: typeof j.metadata?.exit_code === "number" && j.metadata.exit_code !== 0 };
+  } catch {}
+  return { text: raw, isError: false };
+}
+
+/**
+ * One Codex session as Claude Code transcript entries: your messages, its replies, and each
+ * step it took (the step where it was taken, its outcome where it came back), at their own times.
+ */
+export async function convertCodexSession(file: string, sessionId: string, version: string): Promise<Entry[]> {
+  const text = await fsp.readFile(file, "utf8");
+  const lines = text.split("\n");
   let cwd = os.homedir();
   let model = "codex";
-  const lines = fs.readFileSync(file, "utf8").split("\n");
   for (const line of lines.slice(0, 50)) {
     try {
       const j = JSON.parse(line);
@@ -198,18 +230,7 @@ export function convertCodexSession(file: string, sessionId: string, version: st
   }
   const w = new EntryWriter({ sessionId, cwd, threadId: sessionId, model, version }, null);
   const out: Entry[] = [];
-  const calls = new Map<string, { name: string; input: Record<string, unknown>; at: string }>();
-  const flushCall = (id: string, result: string, at: string) => {
-    const c = calls.get(id);
-    if (!c) return;
-    calls.delete(id);
-    w.at(c.at);
-    if (SHELL_TOOLS.has(c.name)) {
-      const command = Array.isArray(c.input.command) ? (c.input.command as unknown[]).map(String).join(" ") : String(c.input.command ?? c.input.cmd ?? c.input.input ?? "");
-      out.push(...w.step("Bash", { command }, result, false));
-    } else out.push(...w.step(c.name, c.input, result, false));
-    w.at(at);
-  };
+  const open = new Map<string, string>();
   for (const line of lines) {
     if (!line.trim()) continue;
     let j: { type?: string; timestamp?: string; payload?: Record<string, unknown> };
@@ -219,27 +240,34 @@ export function convertCodexSession(file: string, sessionId: string, version: st
       continue;
     }
     const p = j.payload ?? {};
-    const at = typeof j.timestamp === "string" ? j.timestamp : null;
-    w.at(at);
+    w.at(typeof j.timestamp === "string" ? j.timestamp : null);
     if (j.type === "turn_context" && typeof p.model === "string" && p.model !== model) {
       model = p.model;
       w.setModel(model);
     }
     if (j.type !== "response_item") continue;
     if (p.type === "message" && p.role === "user") {
-      const text = userText(p.content);
-      if (text) out.push(w.user(text));
+      const t = userText(p.content);
+      if (t) out.push(w.user(t));
     } else if (p.type === "message" && p.role === "assistant") {
-      const text = outputText(p.content);
-      if (text) out.push(w.assistantText(text));
-    } else if ((p.type === "function_call" || p.type === "custom_tool_call") && typeof p.call_id === "string") {
-      calls.set(p.call_id, { name: typeof p.name === "string" ? p.name : "tool", input: p.type === "function_call" ? parseArgs(p.arguments) : { input: String(p.input ?? "") }, at: at ?? new Date().toISOString() });
-    } else if ((p.type === "function_call_output" || p.type === "custom_tool_call_output") && typeof p.call_id === "string") {
-      const result = typeof p.output === "string" ? p.output : outputText(p.output);
-      flushCall(p.call_id, result, at ?? new Date().toISOString());
+      const t = outputText(p.content);
+      if (t) out.push(w.assistantText(t));
+    } else if ((p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") && typeof p.call_id === "string") {
+      const name = p.type === "local_shell_call" ? "shell" : typeof p.name === "string" ? p.name : "tool";
+      const input = p.type === "function_call" ? parseArgs(p.arguments) : p.type === "local_shell_call" ? ((p.action as Record<string, unknown>) ?? {}) : { input: String(p.input ?? "") };
+      const use = SHELL_TOOLS.has(name) ? w.toolUse("Bash", { command: commandOf(input) }) : w.toolUse(name, input);
+      out.push(use.entry);
+      open.set(p.call_id, use.id);
+    } else if ((p.type === "function_call_output" || p.type === "custom_tool_call_output" || p.type === "local_shell_call_output") && typeof p.call_id === "string") {
+      const id = open.get(p.call_id);
+      if (!id) continue;
+      open.delete(p.call_id);
+      const r = resultOf(p.output);
+      out.push(w.toolResult(id, r.text, r.isError));
     }
   }
-  for (const id of [...calls.keys()]) flushCall(id, "", new Date().toISOString());
+  // A step with no outcome (the session ended mid-way): said so, so the transcript stays whole.
+  for (const id of open.values()) out.push(w.toolResult(id, "(no output: the session ended)", true));
   return out;
 }
 
@@ -254,8 +282,9 @@ const summary = (items: { folder: string; at: string | number }[]): ChatSource |
 };
 
 /** What this PC has to bring over (null for a source with nothing). */
-export function importPlan(from: { claudeProjects?: string; codexSessions?: string } = {}): ImportPlan {
-  return { claude: summary(claudeChats(from.claudeProjects ?? claudeProjects())), codex: summary(codexChats(from.codexSessions ?? codexSessions())) };
+export async function importPlan(from: { claudeProjects?: string; codexSessions?: string } = {}): Promise<ImportPlan> {
+  const [claude, codex] = await Promise.all([claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
+  return { claude: summary(claude), codex: summary(codex) };
 }
 
 const projectDir = (projects: string, folder: string) => {
@@ -263,37 +292,62 @@ const projectDir = (projects: string, folder: string) => {
   return path.join(projects, enc.length > 200 ? enc.slice(0, 200) : enc);
 };
 
+const exists = (e: unknown) => (e as NodeJS.ErrnoException).code === "EEXIST";
+
+/** A chat's own folder (its subagents' transcripts, saved tool outputs): files only, links never followed. */
+async function copyFolder(from: string, to: string) {
+  const entries = await fsp.readdir(from, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
+  await fsp.mkdir(to, { recursive: true });
+  for (const e of entries) {
+    const a = path.join(from, e.name);
+    const b = path.join(to, e.name);
+    if (e.isDirectory()) await copyFolder(a, b);
+    else if (e.isFile()) await fsp.copyFile(a, b, fs.constants.COPYFILE_EXCL).catch((err) => {
+      if (!exists(err)) throw err;
+    });
+  }
+}
+
 /**
  * Brings the chosen chats into a workspace's Claude Code folder (`toClaudeDir`). Only the
  * projects in `folders` (all when null). Chats already there are left as they are.
  */
-export function importChats(opts: { toClaudeDir: string; claude: boolean; codex: boolean; folders: string[] | null; version: string; from?: { claudeProjects?: string; codexSessions?: string } }): { claude: number; codex: number } {
+export async function importChats(opts: { toClaudeDir: string; claude: boolean; codex: boolean; folders: string[] | null; version: string; from?: { claudeProjects?: string; codexSessions?: string } }): Promise<{ claude: number; codex: number }> {
   const target = path.join(opts.toClaudeDir, "projects");
   const want = (folder: string) => !opts.folders || opts.folders.some((f) => path.resolve(f).toLowerCase() === path.resolve(folder).toLowerCase());
   const done = { claude: 0, codex: 0 };
   const source = opts.from?.claudeProjects ?? claudeProjects();
   if (opts.claude && path.resolve(source).toLowerCase() !== path.resolve(target).toLowerCase()) {
-    for (const c of claudeChats(source)) {
+    for (const c of await claudeChats(source)) {
       if (!want(c.folder)) continue;
       const dest = path.join(target, c.project, path.basename(c.file));
-      if (fs.existsSync(dest)) continue;
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.copyFileSync(c.file, dest);
-      // Its subagents' transcripts and saved tool outputs, when it has them.
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      try {
+        await fsp.copyFile(c.file, dest, fs.constants.COPYFILE_EXCL);
+      } catch (e) {
+        if (exists(e)) continue;
+        throw e;
+      }
       const extra = c.file.replace(/\.jsonl$/, "");
-      if (fs.existsSync(extra) && fs.statSync(extra).isDirectory()) fs.cpSync(extra, dest.replace(/\.jsonl$/, ""), { recursive: true, force: false, errorOnExist: false });
+      const st = await fsp.lstat(extra).catch(() => null);
+      if (st?.isDirectory()) await copyFolder(extra, dest.replace(/\.jsonl$/, ""));
       done.claude++;
     }
   }
   if (opts.codex) {
-    for (const c of codexChats(opts.from?.codexSessions ?? codexSessions())) {
+    for (const c of await codexChats(opts.from?.codexSessions ?? codexSessions())) {
       if (!want(c.folder)) continue;
       const dest = path.join(projectDir(target, c.folder), `${c.id}.jsonl`);
       if (fs.existsSync(dest)) continue;
-      const entries = convertCodexSession(c.file, c.id, opts.version);
+      const entries = await convertCodexSession(c.file, c.id, opts.version);
       if (!entries.some((e) => e.type === "user")) continue;
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      try {
+        await fsp.writeFile(dest, entries.map((e) => JSON.stringify(e)).join("\n") + "\n", { flag: "wx" });
+      } catch (e) {
+        if (exists(e)) continue;
+        throw e;
+      }
       done.codex++;
     }
   }

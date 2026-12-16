@@ -156,7 +156,7 @@ export interface ConversationsApi {
     /** What this PC has to bring into a workspace (Figma W2): Claude Code's chats and Codex's, by project. */
     importPlan(id: string): Promise<{ claude: ChatSource | null; codex: ChatSource | null }>;
     /** Brings them over (only the projects in `folders`; all when null), then uploads them. */
-    importChats(id: string, opts: { claude: boolean; codex: boolean; folders: string[] | null }): Promise<{ ok: boolean; err?: string; claude?: number; codex?: number; uploaded?: boolean }>;
+    importChats(id: string, opts: { claude: boolean; codex: boolean; folders: string[] | null }): Promise<{ ok: boolean; err?: string; claude?: number; codex?: number }>;
   };
   /** API keys (Settings > Keys, Figma K1, K2): never their values, which only go to chats or the clipboard. */
   keys: {

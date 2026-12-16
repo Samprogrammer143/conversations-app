@@ -17,7 +17,8 @@ const OVERLAYS = ".scrim, .menu, .sheet, .palette, .popover, .toast, .usage-card
 const covered = (r: { x: number; y: number; width: number; height: number }) =>
   [...document.querySelectorAll<HTMLElement>(OVERLAYS)].some((el) => {
     const o = el.getBoundingClientRect();
-    return o.width > 0 && o.height > 0 && o.left < r.x + r.width && r.x < o.right && o.top < r.y + r.height && r.y < o.bottom;
+    // A pixel's overlap at an edge (rounding) doesn't count: a panel beside the page leaves it shown.
+    return o.width > 0 && o.height > 0 && o.left < r.x + r.width - 1 && r.x + 1 < o.right && o.top < r.y + r.height - 1 && r.y + 1 < o.bottom;
   });
 
 /** Did these DOM changes add or take away an overlay? (Streaming text doesn't.) */

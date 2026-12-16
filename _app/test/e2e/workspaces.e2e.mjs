@@ -177,8 +177,10 @@ try {
   const chatsStep = await waitFor(win, () => (document.querySelector("#ws-title")?.textContent?.startsWith("Bring your chats") ? document.querySelector(".ws-sheet .checklist")?.textContent ?? "" : null), null, 30_000);
   check("then it offers to bring chats over from Claude Code and Codex", !!chatsStep && chatsStep.includes("From Claude Code") && chatsStep.includes("From Codex") && chatsStep.includes("Both: one list"), chatsStep ?? "");
   await win.screenshot({ path: path.join(out, "ws-chats-step.png") });
+  check("…with nothing chosen until you say so", (await win.locator('.ws-sheet button:has-text("Choose what to bring")').count()) === 1 && (await win.locator(".ws-projects li").count()) === 0);
   // Only Codex's here (so the first workspace's chat stays out of this one, as checked after the switch).
-  await win.locator('.ws-sheet [role="switch"][aria-label="From Claude Code"]').click();
+  await win.locator('.ws-sheet [role="switch"][aria-label="From Codex"]').click();
+  check("…and a source turned on shows its projects", (await win.locator(".ws-projects li").count()) === 1);
   await win.click('.ws-sheet button:has-text("Import 1 chat")');
   const ready = await waitFor(win, () => (document.querySelector("#ws-title")?.textContent?.endsWith("is ready") ? document.querySelector(".ws-sheet .lede")?.textContent ?? "" : null), null, 60_000);
   check("importing brings the Codex chat over, and the sheet says the workspace is ready", !!ready && ready.includes("1 chat brought over"), ready ?? "");

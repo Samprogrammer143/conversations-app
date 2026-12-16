@@ -418,7 +418,6 @@ function SetupSteps({ name, claude, codex, chats }: { name: string; claude: "don
 
 export function AddWorkspaceSheet() {
   const sheet = useStore((s) => s.addWorkspace);
-  const close = () => useStore.setState({ addWorkspace: null });
   const prefill = sheet?.prefill ?? null;
   const [name, setName] = useState("");
   const [remote, setRemote] = useState("");
@@ -435,6 +434,10 @@ export function AddWorkspaceSheet() {
   const [picking, setPicking] = useState(false);
   const [left, setLeft] = useState<Set<string>>(new Set());
   const [brought, setBrought] = useState<string | null>(null);
+  const [codexStarting, setCodexStarting] = useState(false);
+  // Each opening of the sheet: an answer that comes after it closed (or opened again) is dropped.
+  const opening = useRef(0);
+  const title = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     if (!sheet) return;
@@ -453,7 +456,13 @@ export function AddWorkspaceSheet() {
     setPicking(false);
     setLeft(new Set());
     setBrought(null);
+    setCodexStarting(false);
+    opening.current++;
   }, [sheet, prefill]);
+  // A new step: the keyboard (and a screen reader) on its heading.
+  useEffect(() => {
+    if (step !== "working" && step !== "importing") title.current?.focus();
+  }, [step]);
 
   // While the sheet waits on its sign-in, look every 2 s for the account to appear (not once it is closed).
   useEffect(() => {
@@ -478,7 +487,14 @@ export function AddWorkspaceSheet() {
         void toChats();
       }
     };
-    const off = api.on("workspace-codex", (r) => r.id === id && void check());
+    const off = api.on("workspace-codex", (r) => {
+      if (r.id !== id) return;
+      if (r.ok) void check();
+      else {
+        setWaitingCodex(false);
+        setError("The ChatGPT sign-in didn't finish. Try again, or skip it.");
+      }
+    });
     const t = window.setInterval(() => void check(), 3000);
     return () => {
       off();
@@ -487,6 +503,11 @@ export function AddWorkspaceSheet() {
   }, [sheet, step, id, waitingCodex]);
 
   if (!sheet) return null;
+  // Closing calls off a ChatGPT sign-in still waiting (its Codex stops listening for the browser).
+  const close = () => {
+    if (id && step === "codex") void api.workspace.codexSignInCancel(id);
+    useStore.setState({ addWorkspace: null });
+  };
   const submit = async () => {
     setError(null);
     setStep("working");
@@ -510,8 +531,10 @@ export function AddWorkspaceSheet() {
   // ChatGPT next (Figma W1): only with Codex on this PC, and not already signed in.
   async function toCodex() {
     if (!id) return;
+    const at = opening.current;
     setError(null);
     const s = await api.workspace.codexStatus(id);
+    if (at !== opening.current) return;
     if (!s.installed) return void toChats();
     if (s.signedIn) {
       setCodexState("done");
@@ -520,9 +543,10 @@ export function AddWorkspaceSheet() {
     setStep("codex");
   }
   const codexSignIn = async () => {
-    if (!id) return;
+    if (!id || codexStarting) return;
     setError(null);
-    const r = await api.workspace.codexSignIn(id);
+    setCodexStarting(true);
+    const r = await api.workspace.codexSignIn(id).finally(() => setCodexStarting(false));
     if (!r.ok) setError(r.err ?? "The ChatGPT sign-in didn't start");
     else setWaitingCodex(true);
   };
@@ -535,12 +559,16 @@ export function AddWorkspaceSheet() {
   // Then the chats (Figma W2): only what this PC has.
   async function toChats() {
     if (!id) return;
+    const at = opening.current;
     setError(null);
     const p = await api.workspace.importPlan(id).catch(() => null);
+    if (at !== opening.current) return;
     if (!p || (!p.claude && !p.codex)) return void setStep("ready");
     setPlan(p);
-    setUseClaude(!!p.claude);
-    setUseCodex(!!p.codex);
+    // Nothing comes over until you say so, and you see which projects (another account's repository).
+    setUseClaude(false);
+    setUseCodex(false);
+    setPicking(true);
     setStep("chats");
   }
   const projects = (() => {
@@ -561,7 +589,7 @@ export function AddWorkspaceSheet() {
       return;
     }
     const n = (r.claude ?? 0) + (r.codex ?? 0);
-    setBrought(n ? `${n} chat${n === 1 ? "" : "s"} brought over${r.uploaded === false ? `. They upload once ${name}'s sync runs.` : "."}` : "Nothing new to bring over.");
+    setBrought(n ? `${n} chat${n === 1 ? "" : "s"} brought over. They go up to ${name}'s repository in the background.` : "Nothing new to bring over.");
     setStep("ready");
   };
   const switchNow = async (ownWindow = false) => {
@@ -583,7 +611,7 @@ export function AddWorkspaceSheet() {
         </div>
         {step === "form" || step === "working" ? (
           <>
-            <h1 id="ws-title">{prefill ? `Set up ${prefill.name} on this ${pcWord()}` : "Add a workspace"}</h1>
+            <h1 id="ws-title" ref={title} tabIndex={-1}>{prefill ? `Set up ${prefill.name} on this ${pcWord()}` : "Add a workspace"}</h1>
             <p className="lede">{prefill ? "Its conversations come down from its repository, and you sign in to its Claude account." : "A workspace is one Claude account with its own conversations, synced through its own private GitHub repository."}</p>
             <div className="ws-form">
               <label>
@@ -611,7 +639,7 @@ export function AddWorkspaceSheet() {
           </>
         ) : step === "signin" ? (
           <>
-            <h1 id="ws-title">{`Sign in to ${name}'s Claude account`}</h1>
+            <h1 id="ws-title" ref={title} tabIndex={-1}>{`Sign in to ${name}'s Claude account`}</h1>
             <p className="lede">Claude's sign-in opens in your browser. Sign in with the account for this workspace, then paste the code it shows.</p>
             {error && <p className="ws-error" role="alert">{error}</p>}
             <div className="row-actions">
@@ -623,26 +651,26 @@ export function AddWorkspaceSheet() {
               </Button>
             </div>
             {waitingSignIn && (
-              <p className="foot">
+              <p className="foot" role="status">
                 <Spinner size={12} /> Waiting for the sign-in…
               </p>
             )}
           </>
         ) : step === "codex" ? (
           <>
-            <h1 id="ws-title">Sign in to ChatGPT for Codex</h1>
+            <h1 id="ws-title" ref={title} tabIndex={-1}>Sign in to ChatGPT for Codex</h1>
             <p className="lede">{`Codex in ${name} uses its own ChatGPT account, apart from your other workspaces. Skip it to use Claude only; you can sign in later in Settings > Accounts.`}</p>
             {steps("codex")}
             {error && <p className="ws-error" role="alert">{error}</p>}
             <div className="row-actions">
-              <Button kind="primary" onClick={() => void codexSignIn()}>
+              <Button kind="primary" disabled={codexStarting} onClick={() => void codexSignIn()}>
                 {waitingCodex ? "Open the sign-in again" : "Sign in to ChatGPT"}
               </Button>
               <Button kind="plain" onClick={skipCodex}>
                 Skip: Claude only
               </Button>
             </div>
-            <p className="foot">
+            <p className="foot" role="status">
               {waitingCodex ? (
                 <>
                   <Spinner size={12} /> Waiting for the sign-in…
@@ -654,8 +682,9 @@ export function AddWorkspaceSheet() {
           </>
         ) : step === "chats" || step === "importing" ? (
           <>
-            <h1 id="ws-title">{`Bring your chats into ${name}?`}</h1>
+            <h1 id="ws-title" ref={title} tabIndex={-1}>{`Bring your chats into ${name}?`}</h1>
             <p className="lede">{`Chats you've had on this ${pcWord()}, copied into ${name}'s list. The originals stay where they are.`}</p>
+            <p className="ws-hint">{`Everything in them comes too: what you pasted, and what the tools printed. Leave out projects that aren't for ${name}.`}</p>
             <div className="checklist">
               {plan?.claude && (
                 <div className="check-row">
@@ -727,9 +756,11 @@ export function AddWorkspaceSheet() {
             <div className="row-actions">
               <Button kind="primary" disabled={busy || chosenCount === 0 || (!useClaude && !useCodex)} onClick={() => void runImport()}>
                 {step === "importing" ? (
-                  <>
+                  <span role="status">
                     <Spinner size={14} /> Bringing them over…
-                  </>
+                  </span>
+                ) : !useClaude && !useCodex ? (
+                  "Choose what to bring"
                 ) : (
                   `Import ${chosenCount} chat${chosenCount === 1 ? "" : "s"}`
                 )}
@@ -742,7 +773,7 @@ export function AddWorkspaceSheet() {
           </>
         ) : (
           <>
-            <h1 id="ws-title">{`${name} is ready`}</h1>
+            <h1 id="ws-title" ref={title} tabIndex={-1}>{`${name} is ready`}</h1>
             <p className="lede">
               {brought ? `${brought} ` : ""}
               {signedIn ? `Switch this window to ${name}, or open it in a window of its own beside this one.` : `Sign in to its Claude account any time in Settings > Accounts.`}
