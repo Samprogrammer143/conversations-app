@@ -2,6 +2,9 @@
 // kept open in streaming-input mode so follow-ups, Stop, model and permission
 // changes all apply to the same live session.
 
+import { BROWSER_SERVER, browserForModels, registerChat } from "../browser/owners";
+import { hubServers } from "../mcp-hub";
+import type { BrowserApproval } from "../browser/pane";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -255,6 +258,10 @@ export class ChatSession extends EventEmitter {
    * no extra usage to fall back on): the turn's error is then the plan's limit, not a passing 429.
    */
   private planLimit: { resetsAt: number | null } | null = null;
+  /** This chat's key with the built-in browser (its tab, its tool server address). */
+  private browserLink: ReturnType<typeof registerChat> | null = null;
+  /** Browser actions were stopped by switching to Plan (and come back when you leave it). */
+  private browserPlanPaused = false;
 
   private set(patch: Partial<ChatStatus>) {
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
@@ -290,6 +297,18 @@ export class ChatSession extends EventEmitter {
     } catch {
       // Only chat links need it.
     }
+    // The app's built-in browser, as this chat's own (its tab, its glowing logo).
+    // One key for the chat's life (its tab survives resumes and model switches); made again only
+    // if the browser's tools weren't running yet last time.
+    if (!this.browserLink?.url) {
+      this.browserLink?.release();
+      this.browserLink = registerChat(() => this.busy && !this.ended && !this.stopping ? {
+        model: this.status.model ?? this.opts.model ?? "",
+        conversationId: this.id,
+        confirm: (request, signal) => this.confirmBrowser(request, signal),
+      } : null);
+    }
+    const browserTools = this.browserLink.url;
     this.q = query({
       prompt: this.input,
       options: {
@@ -306,9 +325,15 @@ export class ChatSession extends EventEmitter {
         systemPrompt: systemPrompt(!!this.opts.resume),
         // Where the app saves the chats a message links to: read without asking.
         additionalDirectories: [refsDir()],
-        // The same Claude in Chrome integration a terminal session has (`claude --chrome`).
-        // When the extension isn't running, the browser tools are simply absent.
-        extraArgs: { chrome: null },
+        // The built-in browser (Settings > Browser), and the same Claude in Chrome integration a
+        // terminal session has (`claude --chrome`) unless you turned that off.
+        // Web servers shared with Codex go through the app's hub (one sign-in for both, Figma C9):
+        // under their own names, so they replace the same servers from Claude's settings.
+        mcpServers: {
+          ...Object.fromEntries(Object.entries(hubServers(this.cwd)).map(([name, url]) => [name, { type: "http" as const, url }])),
+          ...(browserTools ? { [BROWSER_SERVER]: { type: "http" as const, url: browserTools } } : {}),
+        },
+        ...(browserForModels().chromeForClaude ? { extraArgs: { chrome: null } } : {}),
         env,
         canUseTool: (toolName, input, o) => this.askPermission(toolName, input, o),
         stderr: (data: string) => log("claude", data.trim().slice(0, 400)),
@@ -423,6 +448,7 @@ export class ChatSession extends EventEmitter {
       ahead.read = true;
       // The turn it was sent into had ended before Claude got to it: it starts one of its own.
       if (!this.busy) {
+        this.browserLink?.resume();
         this.turnDone = 0;
         this.msgTokens = 0;
         this.mergeable = this.quietResults;
@@ -447,6 +473,7 @@ export class ChatSession extends EventEmitter {
 
   /** Gives one message to Claude Code to start a turn with. */
   private handOver(item: ReturnedMessage) {
+    this.browserLink?.resume();
     this.used = true;
     const uuid = randomUUID();
     const msg = this.userMessage(item, uuid);
@@ -487,6 +514,7 @@ export class ChatSession extends EventEmitter {
   private finish(err: Error | null) {
     if (this.ended) return;
     this.ended = true;
+    this.browserLink?.release();
     this.clearStream();
     const lostRecords = this.followUps.filter((f) => "shell" in f).length;
     if (lostRecords) log("chat", `session ${this.id} ended with ${lostRecords} command record(s) not yet written`);
@@ -597,6 +625,7 @@ export class ChatSession extends EventEmitter {
         }
         // A turn ended: records handed over before its message and still unreported were
         // merged into it. Records handed over after it (say, after a Stop) still report.
+        this.browserLink?.cancel();
         this.quietResults = Math.max(0, this.quietResults - this.mergeable);
         this.mergeable = 0;
         this.clearStream();
@@ -642,6 +671,9 @@ export class ChatSession extends EventEmitter {
   // ------------------------------------------------------------ permissions
 
   private askPermission(toolName: string, input: Record<string, unknown>, o: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
+    // The app's browser service reviews the real call after it receives the exact arguments.
+    if (this.browserLink?.url && toolName.startsWith(`mcp__${BROWSER_SERVER}__browser_`))
+      return Promise.resolve({ behavior: "allow", updatedInput: input });
     const requestId = o.toolUseID || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     // Claude asks you something: a question card, answered with your choices (not Allow/Deny).
     const questions = toolName === "AskUserQuestion" ? readQuestions(input) : null;
@@ -733,6 +765,38 @@ export class ChatSession extends EventEmitter {
     });
   }
 
+  private confirmBrowser(approval: BrowserApproval, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted || this.ended || this.status.permissionMode === "plan") return Promise.resolve(false);
+    const requestId = randomUUID();
+    const request: PermissionRequest = {
+      ...approval,
+      requestId,
+      conversationId: this.id ?? "",
+      toolName: "Browser",
+      title: "Allow Claude to " + approval.title[0].toLowerCase() + approval.title.slice(1),
+      context: ["Browser", `in ${path.basename(this.cwd)}`, this.opts.machine].join("  ·  "),
+      consequence: "Claude acts in this workspace's browser.",
+      destructive: false,
+      allowAlways: false,
+      createdAt: new Date().toISOString(),
+    };
+    return new Promise((resolve) => {
+      const cancel = () => this.respond(requestId, "deny", true);
+      this.pending.set(requestId, {
+        request,
+        input: {},
+        suggestions: [],
+        resolve: (result) => {
+          signal.removeEventListener("abort", cancel);
+          resolve(result.behavior === "allow" && !signal.aborted);
+        },
+      });
+      this.permissionQueue.push(requestId);
+      signal.addEventListener("abort", cancel, { once: true });
+      this.showNextPermission();
+    });
+  }
+
   private showNextPermission() {
     const next = this.permissionQueue.find((id) => this.pending.has(id));
     const p = next ? this.pending.get(next)! : null;
@@ -804,6 +868,8 @@ export class ChatSession extends EventEmitter {
   // ------------------------------------------------------------ controls
 
   async interrupt() {
+    this.browserLink?.cancel();
+    this.browserPlanPaused = false;
     // Stop also calls off the messages Claude hasn't read: they go back to your message box,
     // never quietly away. (Ones it has read are in the conversation already.) A command's
     // record is not a request: the command has run, so it stays queued and is written once
@@ -901,6 +967,14 @@ export class ChatSession extends EventEmitter {
   }
 
   async setPermissionMode(mode: PermissionMode) {
+    // Plan stops browser actions at once (before Claude Code answers); leaving it lets them run again.
+    if (mode === "plan") {
+      this.browserLink?.cancel();
+      this.browserPlanPaused = true;
+    } else if (this.browserPlanPaused) {
+      this.browserPlanPaused = false;
+      this.browserLink?.resume();
+    }
     try {
       await this.q?.setPermissionMode(mode);
       this.set({ permissionMode: mode });

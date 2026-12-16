@@ -106,6 +106,21 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       run: (id) => invoke("auto:run", id),
       reviewed: (runId) => invoke("auto:reviewed", runId)
     },
+    browser: {
+      state: () => invoke("browser:state"),
+      open: (url) => invoke("browser:open", url),
+      navigate: (typed) => invoke("browser:navigate", typed),
+      back: () => invoke("browser:back"),
+      forward: () => invoke("browser:forward"),
+      reload: () => invoke("browser:reload"),
+      select: (id) => invoke("browser:select", id),
+      close: (id) => invoke("browser:close", id),
+      setShown: (shown) => invoke("browser:setShown", shown),
+      takeOver: (id) => invoke("browser:takeOver", id),
+      handBack: (id) => invoke("browser:handBack", id),
+      stopAgent: (id) => invoke("browser:stopAgent", id),
+      setBounds: (b) => send("browser:bounds", b)
+    },
     copy: {
       can: (projectId, folder) => invoke("copy:can", projectId, folder),
       get: (id) => invoke("copy:get", id),

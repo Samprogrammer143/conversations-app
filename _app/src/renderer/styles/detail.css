@@ -1712,6 +1712,12 @@
   font: 400 13px/18px var(--font-ui);
   color: var(--label-secondary);
 }
+/* Shared through the app's hub, then the chat's own (Figma C9). */
+.mcp-group {
+  padding: 10px 16px 4px;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
 .mcp-foot {
   padding: 8px 16px 10px;
   font: 400 12px/16px var(--font-ui);
@@ -2056,4 +2062,328 @@
 }
 .auto-rows:focus-within .row[aria-current="true"] :is(.row-time, .row-preview, .row-meta, .row-where .dot, .row-where .icon, .live) {
   color: var(--label-on-accent);
+}
+
+/* The built-in browser beside the chat (Figma "Browser (for review)" B1): from the top of the
+   window down, so its tabs line up with the window's controls; the chat keeps the rest. */
+.detail.browser-beside {
+  --browser-pane: max(420px, 56%);
+}
+.detail.browser-beside .transcript {
+  margin-right: var(--browser-pane);
+}
+.detail.browser-beside .composer-wrap,
+.detail.browser-beside .scroll-fade,
+.detail.browser-beside .detail-toolbar {
+  right: var(--browser-pane);
+}
+.detail.browser-beside .detail-toolbar {
+  padding-right: 16px;
+}
+.browser-pane {
+  position: absolute;
+  z-index: 11;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  width: var(--browser-pane);
+  border-left: 1px solid var(--separator-opaque);
+  background: var(--bg-window);
+}
+.browser-tabs {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 2px;
+  height: var(--toolbar);
+  padding: 0 calc(var(--caption-buttons) + 8px) 0 8px;
+}
+.browser-tabs .spacer {
+  flex: 1;
+}
+.browser-tabs > .icon-btn {
+  margin-bottom: 4px;
+}
+.browser-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 200px;
+  min-width: 80px;
+  flex: 0 1 200px;
+  height: 34px;
+  padding: 0 6px 0 12px;
+  border-radius: 8px 8px 0 0;
+  font: 500 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+  cursor: default;
+}
+.browser-tab.active {
+  background: var(--bg-content);
+  color: var(--label-primary);
+}
+.browser-tab > .ellipsis {
+  flex: 1;
+  min-width: 0;
+}
+.browser-tab .icon {
+  flex: none;
+  color: var(--icon-secondary);
+}
+.browser-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  background: var(--bg-content);
+  border-bottom: 1px solid var(--separator-default);
+}
+.browser-address {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 15px;
+  background: var(--fill-quaternary);
+  color: var(--label-tertiary);
+}
+.browser-address input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.browser-address:focus-within {
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+.browser-address:focus-within input {
+  color: var(--label-primary);
+}
+.browser-sizes {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--fill-quaternary);
+}
+.browser-sizes button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--icon-secondary);
+}
+.browser-sizes button.on {
+  background: var(--bg-content);
+  color: var(--label-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.browser-page {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  justify-content: center;
+  background: #ffffff;
+}
+.browser-page.sized {
+  padding: 16px 0;
+  background: var(--fill-quaternary);
+}
+.browser-spot {
+  flex: 1;
+  min-width: 0;
+}
+.browser-page.sized .browser-spot {
+  flex: none;
+  max-width: 100%;
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  background: #ffffff;
+}
+/* Collapsed: the chip in the chat's top bar. */
+.browser-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 220px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 18px;
+  font: 500 12px/16px var(--font-ui);
+  color: var(--label-primary);
+}
+.browser-chip .icon {
+  flex: none;
+  color: var(--icon-secondary);
+}
+.browser-tablist {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.browser-tab:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.browser-insecure {
+  flex: none;
+  font: 500 11px/14px var(--font-ui);
+  color: var(--label-tertiary);
+}
+/* The model using the tab (Figma Agent Indicator): its logo, glowing by state. */
+.agent-ind-wrap {
+  position: relative;
+  flex: none;
+}
+.agent-ind {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 15px;
+  background: var(--bg-content);
+  box-shadow: inset 0 0 0 1px var(--separator-opaque);
+}
+.agent-ind.small {
+  width: 24px;
+  height: 24px;
+  border-radius: 12px;
+}
+.agent-ind.working.claude {
+  box-shadow: inset 0 0 0 1.5px var(--brand-assistant), 0 0 10px 1px rgba(217, 119, 87, 0.55);
+}
+.agent-ind.working.openai {
+  box-shadow: inset 0 0 0 1.5px #10a37f, 0 0 10px 1px rgba(16, 163, 127, 0.55);
+}
+.agent-ind.waiting {
+  box-shadow: inset 0 0 0 1.5px var(--status-warning-dot), 0 0 10px 1px rgba(255, 149, 0, 0.55);
+}
+.agent-ind.paused {
+  box-shadow: inset 0 0 0 1.5px var(--label-tertiary);
+}
+.agent-ind.paused .logo,
+.agent-ind.idle .logo {
+  opacity: 0.55;
+}
+.agent-ind .logo-claude {
+  color: var(--brand-assistant);
+}
+.agent-ind .logo-openai {
+  color: var(--label-primary);
+}
+.agent-ind .badge {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 5px;
+  border: 1.5px solid var(--bg-content);
+  background: var(--label-tertiary);
+}
+.agent-ind.waiting .badge {
+  background: var(--status-warning-dot);
+}
+.menu.agent-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 260px;
+}
+.agent-menu-head {
+  padding: 4px 10px 8px;
+}
+.agent-menu-head .title {
+  font: 600 12px/16px var(--font-ui);
+  color: var(--label-primary);
+}
+.agent-menu-head .sub {
+  font: 400 11px/14px var(--font-ui);
+  color: var(--label-secondary);
+}
+/* You have the controls (Figma B4): the model can't act here until you hand it back. */
+.browser-control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  background: var(--bg-accent-tint);
+  font: 500 12px/16px var(--font-ui);
+  color: var(--accent-glyph);
+}
+.browser-control .spacer {
+  flex: 1;
+}
+.agent-ind.tiny {
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  flex: none;
+}
+/* What the app did in a tab (Figma B7): signed in for a model with a saved password. */
+.browser-notice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  background: var(--bg-success-tint, rgba(52, 199, 89, 0.12));
+  font: 500 12px/16px var(--font-ui);
+  color: var(--status-success, #248a3d);
+}
+/* The offer to save a password (Figma B6), under the address bar (the pane is its positioned parent). */
+.menu.save-offer {
+  position: absolute;
+  top: 92px;
+  right: 12px;
+  width: 300px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.save-offer-title {
+  font: 600 13px/18px var(--font-ui);
+  color: var(--label-primary);
+}
+.save-offer-field {
+  display: flex;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  background: var(--fill-quaternary);
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.save-offer-field .value {
+  color: var(--label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.save-offer-note {
+  font: 400 11px/14px var(--font-ui);
+  color: var(--label-secondary);
+}
+.save-offer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.save-offer-actions .spacer {
+  flex: 1;
 }

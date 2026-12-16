@@ -431,6 +431,11 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     }
   }
 
+  /** A server signed in to (or out of) through the app's hub: every open chat connects to it again. */
+  async reconnectEverywhere(name: string): Promise<void> {
+    for (const s of this.sessions.values()) if (s.alive && s.mcpReconnect) await s.mcpReconnect(name).catch(() => {});
+  }
+
   /** Stop for a command running in a new chat, which has no conversation id to stop by. */
   stopDraftShell(draftKey: string) {
     this.shells.get(draftShellKey(draftKey))?.run.stop();

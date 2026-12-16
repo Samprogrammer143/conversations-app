@@ -49,8 +49,8 @@ function appRepoDir() {
 }
 function engineScriptPath() {
   if (process.env.CONVERSATIONS_ENGINE) return process.env.CONVERSATIONS_ENGINE;
-  const app5 = path2.join(appRepoDir(), "_sync", "sync.mjs");
-  if (fs.existsSync(app5)) return app5;
+  const app6 = path2.join(appRepoDir(), "_sync", "sync.mjs");
+  if (fs.existsSync(app6)) return app6;
   return path2.join(repoDir(), "_sync", "sync.mjs");
 }
 function appDataDir() {
@@ -91,8 +91,8 @@ var engineOverridden = () => !!BASE.CONVERSATIONS_ENGINE;
 var baseRepoDir = () => path3.join(baseSyncHome(), "repo");
 var baseEngine = () => {
   if (BASE.CONVERSATIONS_ENGINE) return BASE.CONVERSATIONS_ENGINE;
-  const app5 = path3.join(appRepoDir(), "_sync", "sync.mjs");
-  return fs2.existsSync(app5) ? app5 : path3.join(baseRepoDir(), "_sync", "sync.mjs");
+  const app6 = path3.join(appRepoDir(), "_sync", "sync.mjs");
+  return fs2.existsSync(app6) ? app6 : path3.join(baseRepoDir(), "_sync", "sync.mjs");
 };
 function baseEnv() {
   const env = { ...process.env };
@@ -720,7 +720,7 @@ var AlertWatcher = class {
 };
 
 // src/main/main.ts
-import { app as app4, BrowserWindow as BrowserWindow2, clipboard, dialog as dialog3, ipcMain, Menu as Menu2, nativeImage, nativeTheme as nativeTheme2, Notification as Notification2, powerMonitor, powerSaveBlocker, session as electronSession, shell as shell2, Tray } from "electron";
+import { app as app5, BrowserWindow as BrowserWindow3, clipboard, dialog as dialog3, ipcMain, Menu as Menu2, nativeImage, nativeTheme as nativeTheme2, Notification as Notification2, powerMonitor, powerSaveBlocker, session as electronSession2, shell as shell2, Tray } from "electron";
 
 // src/main/index/service.ts
 import fs8 from "node:fs";
@@ -3162,10 +3162,37 @@ function refresh(claudePath) {
   return refreshing2;
 }
 
+// src/main/browser/owners.ts
+import { randomUUID } from "node:crypto";
+var owners = /* @__PURE__ */ new Map();
+var urlFor = null;
+var browserForModels = { enabled: true, chromeForClaude: true };
+var BROWSER_SERVER = "conversations_browser";
+var browserHooks = { waiting: () => {
+}, released: () => {
+}, describe: async () => ({ host: null, target: null }) };
+function setToolServer(fn) {
+  urlFor = fn;
+}
+function registerChat(who) {
+  const key = randomUUID();
+  owners.set(key, who);
+  return {
+    key,
+    url: browserForModels.enabled && urlFor ? urlFor(key) : null,
+    release: () => {
+      if (owners.delete(key)) browserHooks.released(key);
+    }
+  };
+}
+function ownerOf(key) {
+  return owners.get(key)?.() ?? null;
+}
+
 // src/main/chat/session.ts
 import fs22 from "node:fs";
 import path23 from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID as randomUUID2 } from "node:crypto";
 import { EventEmitter as EventEmitter4 } from "node:events";
 
 // src/main/chat/agents.ts
@@ -4517,6 +4544,8 @@ var ChatSession = class extends EventEmitter4 {
    * no extra usage to fall back on): the turn's error is then the plan's limit, not a passing 429.
    */
   planLimit = null;
+  /** This chat's key with the built-in browser (its tab, its tool server address). */
+  browserLink = null;
   set(patch) {
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
     this.touch();
@@ -4544,6 +4573,11 @@ var ChatSession = class extends EventEmitter4 {
       fs22.mkdirSync(refsDir(), { recursive: true });
     } catch {
     }
+    if (!this.browserLink?.url) {
+      this.browserLink?.release();
+      this.browserLink = registerChat(() => ({ model: this.status.model ?? this.opts.model ?? "", conversationId: this.id }));
+    }
+    const browserTools = this.browserLink.url;
     this.q = query({
       prompt: this.input,
       options: {
@@ -4560,9 +4594,10 @@ var ChatSession = class extends EventEmitter4 {
         systemPrompt: systemPrompt(!!this.opts.resume),
         // Where the app saves the chats a message links to: read without asking.
         additionalDirectories: [refsDir()],
-        // The same Claude in Chrome integration a terminal session has (`claude --chrome`).
-        // When the extension isn't running, the browser tools are simply absent.
-        extraArgs: { chrome: null },
+        // The built-in browser (Settings > Browser), and the same Claude in Chrome integration a
+        // terminal session has (`claude --chrome`) unless you turned that off.
+        ...browserTools ? { mcpServers: { [BROWSER_SERVER]: { type: "http", url: browserTools } } } : {},
+        ...!browserTools || browserForModels.chromeForClaude ? { extraArgs: { chrome: null } } : {},
         env,
         canUseTool: (toolName, input, o) => this.askPermission(toolName, input, o),
         stderr: (data) => log("claude", data.trim().slice(0, 400))
@@ -4644,7 +4679,7 @@ var ChatSession = class extends EventEmitter4 {
   }
   /** A message for Claude while it works: Claude Code holds it, and Claude reads it at its next step. */
   sendAhead(item) {
-    const uuid = randomUUID();
+    const uuid = randomUUID2();
     this.used = true;
     this.sentAhead.set(uuid, { ...item, read: false });
     this.input.push(this.userMessage(item, uuid));
@@ -4684,7 +4719,7 @@ var ChatSession = class extends EventEmitter4 {
   /** Gives one message to Claude Code to start a turn with. */
   handOver(item) {
     this.used = true;
-    const uuid = randomUUID();
+    const uuid = randomUUID2();
     const msg = this.userMessage(item, uuid);
     if (this.live) this.sentAhead.set(uuid, { ...item, read: false });
     this.turnDone = 0;
@@ -4854,6 +4889,7 @@ var ChatSession = class extends EventEmitter4 {
   }
   // ------------------------------------------------------------ permissions
   askPermission(toolName, input, o) {
+    if (toolName.startsWith(`mcp__${BROWSER_SERVER}__`)) return this.askBrowser(toolName, input, o);
     const requestId = o.toolUseID || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const questions = toolName === "AskUserQuestion" ? readQuestions(input) : null;
     if (toolName === "AskUserQuestion" && !questions) {
@@ -4934,6 +4970,42 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
     };
     return new Promise((resolve) => {
       this.pending.set(requestId, { request, input, suggestions: o.suggestions ?? [], resolve });
+      this.permissionQueue.push(requestId);
+      o.signal.addEventListener("abort", () => this.respond(requestId, "deny", true));
+      this.showNextPermission();
+    });
+  }
+  /**
+   * The built-in browser: looking (read, scroll, screenshot, back) needs no card; opening a page,
+   * clicking, typing and pressing keys ask, in words (the site, the button's name), when the
+   * permission mode asks. The tab's logo turns amber while the card waits.
+   */
+  async askBrowser(toolName, input, o) {
+    const tool = toolName.split("__")[2] ?? "";
+    if (["browser_read", "browser_scroll", "browser_screenshot", "browser_back"].includes(tool)) return { behavior: "allow", updatedInput: input };
+    const key = this.browserLink?.key ?? "";
+    const { host, target } = await browserHooks.describe(key, tool, input).catch(() => ({ host: null, target: null }));
+    const where = host ? ` on ${host}` : " in the browser";
+    const named = target ? ` "${target}"` : "";
+    const title = tool === "browser_open" ? `Allow Claude to open ${host || "a web page"}?` : tool === "browser_click" ? `Allow Claude to click${named}${where}?` : tool === "browser_type" ? `Allow Claude to type into${named || " a field"}${where}?` : tool === "browser_press" ? `Allow Claude to press ${String(input.key ?? "a key")}${where}?` : `Allow Claude to use the browser${where}?`;
+    const body = tool === "browser_open" ? String(input.url ?? "") : tool === "browser_type" ? String(input.text ?? "").slice(0, 1e3) : null;
+    const requestId = o.toolUseID || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const request = {
+      requestId,
+      conversationId: this.id ?? "",
+      toolName,
+      title,
+      context: ["Browser", `in ${path23.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
+      body: body || null,
+      consequence: "It acts as you, signed in on your accounts.",
+      destructive: false,
+      allowAlways: !o.suppressAlwaysAllowRule && !!o.suggestions?.length,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    browserHooks.waiting(key, true);
+    return new Promise((resolve) => {
+      const done = (r) => (browserHooks.waiting(key, false), resolve(r));
+      this.pending.set(requestId, { request, input, suggestions: o.suggestions ?? [], resolve: done });
       this.permissionQueue.push(requestId);
       o.signal.addEventListener("abort", () => this.respond(requestId, "deny", true));
       this.showNextPermission();
@@ -5146,6 +5218,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
   }
   close() {
     if (this.ended) return;
+    this.browserLink?.release();
     this.input.close();
     try {
       this.q?.close();
@@ -5389,11 +5462,11 @@ import fs28 from "node:fs";
 import os18 from "node:os";
 import path28 from "node:path";
 import { EventEmitter as EventEmitter7 } from "node:events";
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 
 // src/main/codex/history.ts
 import fs24 from "node:fs";
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 function readEntries(file4) {
   let text;
   try {
@@ -5500,7 +5573,7 @@ var EntryWriter = class {
     this.ctx = { ...this.ctx, model };
   }
   base(type) {
-    const uuid = randomUUID2();
+    const uuid = randomUUID3();
     const e = {
       parentUuid: this.parent,
       isSidechain: false,
@@ -5528,7 +5601,7 @@ var EntryWriter = class {
   }
   /** A step and its outcome: a tool_use, then the tool_result that answers it. */
   step(name, input, result, isError, toolUseResult) {
-    const id = `toolu_codex_${randomUUID2().replace(/-/g, "").slice(0, 20)}`;
+    const id = `toolu_codex_${randomUUID3().replace(/-/g, "").slice(0, 20)}`;
     const use = { ...this.base("assistant"), message: this.message([{ type: "tool_use", id, name, input }], "tool_use") };
     const res = {
       ...this.base("user"),
@@ -5538,7 +5611,7 @@ var EntryWriter = class {
     return [use, res];
   }
   message(content, stop) {
-    return { model: this.ctx.model, id: `msg_codex_${randomUUID2().replace(/-/g, "")}`, type: "message", role: "assistant", content, stop_reason: stop, stop_sequence: null };
+    return { model: this.ctx.model, id: `msg_codex_${randomUUID3().replace(/-/g, "")}`, type: "message", role: "assistant", content, stop_reason: stop, stop_sequence: null };
   }
 };
 function appendEntries(file4, entries) {
@@ -6217,7 +6290,7 @@ var CodexChatSession = class extends EventEmitter7 {
     this.set({ state: "starting", activity: this.threadId ? null : "Starting Codex", error: null, streamingText: "", turnTokens: null });
     try {
       if (!this.id) {
-        this.id = randomUUID3();
+        this.id = randomUUID4();
         this.file = path28.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
         fs28.mkdirSync(path28.dirname(this.file), { recursive: true });
       } else if (!this.file) this.file = path28.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
@@ -6291,7 +6364,7 @@ ${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "ima
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
       developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
-      config: threadConfig(this.effort, codexSharing.tools ? withoutOwn(sharedServers(this.cwd).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path28.join(os18.homedir(), ".codex"))) : {})
+      config: threadConfig(this.effort, { ...codexSharing.tools ? withoutOwn(sharedServers(this.cwd).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path28.join(os18.homedir(), ".codex"))) : {}, ...this.browserServer() })
     };
     if (link) {
       try {
@@ -6579,8 +6652,18 @@ ${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "ima
     const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
     await s.request("config/mcpServer/reload", {}, 3e4);
   }
+  /** The app's built-in browser, as this chat's own (its tab, its glowing logo). */
+  browserLink = null;
+  browserServer() {
+    if (!this.browserLink?.url) {
+      this.browserLink?.release();
+      this.browserLink = registerChat(() => ({ model: this.model, conversationId: this.id ?? null }));
+    }
+    return this.browserLink.url ? { [BROWSER_SERVER]: { url: this.browserLink.url } } : {};
+  }
   close() {
     if (this.ended) return;
+    this.browserLink?.release();
     this.ended = true;
     if (this.starting) this.starting.cancelled = true;
     this.answerPending("deny");
@@ -7823,7 +7906,7 @@ function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "npm", ti
 
 // src/main/chat/own-copy.ts
 import { execFile as execFile3 } from "node:child_process";
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 import fs33 from "node:fs";
 import os20 from "node:os";
 import path34 from "node:path";
@@ -7952,7 +8035,7 @@ function snapshot2(copy, fresh = false) {
   return entry.tip;
 }
 async function takeSnapshot(copy) {
-  const index2 = path34.join(os20.tmpdir(), `conversations-copy-${randomUUID4()}.index`);
+  const index2 = path34.join(os20.tmpdir(), `conversations-copy-${randomUUID5()}.index`);
   const env = { ...process.env, GIT_INDEX_FILE: index2 };
   try {
     await git(copy.path, ["read-tree", "HEAD"], { env });
@@ -8193,6 +8276,675 @@ var LimitSwitcher = class {
   }
 };
 
+// src/main/browser/pane.ts
+import { WebContentsView, session as electronSession } from "electron";
+import { EventEmitter as EventEmitter9 } from "node:events";
+
+// src/main/browser/address.ts
+var isWebUrl = (u) => {
+  try {
+    return ["http:", "https:"].includes(new URL(u).protocol);
+  } catch {
+    return false;
+  }
+};
+var isPageUrl = (u) => isWebUrl(u) || u === "about:blank" || u.startsWith("blob:http");
+var isFrameUrl = (u) => isPageUrl(u) || u === "about:srcdoc" || u.startsWith("data:");
+function addressFor(typed) {
+  const t = typed.trim();
+  if (!t) return null;
+  if (isWebUrl(t)) return t;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(t) && !/^localhost:\d/i.test(t) && !/^[\w.-]+:\d+(\/|$)/.test(t)) return null;
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/.*)?$/i.test(t)) return `http://${t}`;
+  if (/^(\d{1,3}\.){3}\d{1,3}(:\d+)?(\/\S*)?$/.test(t)) return `http://${t}`;
+  if (/^[^\s/]+\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(t)) return `https://${t}`;
+  return `https://www.google.com/search?q=${encodeURIComponent(t)}`;
+}
+
+// src/main/browser/page-script.ts
+var READ_PAGE = String.raw`(() => {
+  const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
+  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [role=option], [contenteditable=""], [contenteditable=true], summary';
+  const els = [...document.querySelectorAll(sel)].filter(vis).slice(0, 400);
+  window.__cvRefs = els;
+  const name = (el) => (el.getAttribute("aria-label") || el.innerText || el.value && el.type !== "password" && el.value || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("alt") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  const items = els.map((el, i) => {
+    const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute("role") || (tag === "a" ? "link" : tag === "input" ? (el.type || "text") : tag);
+    const out = { ref: i + 1, role, name: name(el) };
+    if (tag === "a") out.href = el.href;
+    if ((tag === "input" || tag === "textarea") && el.type !== "password" && el.value) out.value = String(el.value).slice(0, 200);
+    if (el.type === "password") out.password = true;
+    if (el.disabled) out.disabled = true;
+    if (el.checked) out.checked = true;
+    return out;
+  });
+  const text = (document.body ? document.body.innerText : "").replace(/\n{3,}/g, "\n\n").slice(0, 20000);
+  return { title: document.title, url: location.href, text, items };
+})()`;
+var LOCATE = (ref) => String.raw`(() => {
+  const el = (window.__cvRefs || [])[${ref} - 1];
+  if (!el || !el.isConnected) return null;
+  el.scrollIntoView({ block: "center", inline: "center" });
+  const r = el.getBoundingClientRect();
+  const name = (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || el.getAttribute("title") || "").replace(/\s+/g, " ").trim().slice(0, 60);
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, top: r.top, width: r.width, height: r.height, name, password: el.type === "password", editable: el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) };
+})()`;
+var SHOW_ACTION = (box, label, color) => String.raw`(() => {
+  const old = document.getElementById("__cv-agent"); if (old) old.remove();
+  const host = document.createElement("div"); host.id = "__cv-agent";
+  host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647";
+  const root = host.attachShadow({ mode: "closed" });
+  const c = ${JSON.stringify(color)};
+  root.innerHTML = '<div style="position:fixed;left:${box.left - 4}px;top:${box.top - 4}px;width:${box.width + 8}px;height:${box.height + 8}px;border:2px solid ' + c + ';border-radius:9px;box-sizing:border-box"></div>'
+    + '<svg style="position:fixed;left:${box.x}px;top:${box.y}px" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="' + c + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4.1 12 6"/><path d="m5.1 8-2.9-.8"/><path d="m6 12-1.9 2"/><path d="M7.2 2.2 8 5.1"/><path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"/></svg>'
+    + '<div style="position:fixed;left:${box.x + 22}px;top:${box.y + 18}px;padding:4px 8px;border-radius:6px;background:' + c + ';color:#fff;font:500 11px/14px system-ui,sans-serif;white-space:nowrap"></div>';
+  root.lastChild.textContent = ${JSON.stringify(label)};
+  document.documentElement.appendChild(host);
+  setTimeout(() => host.remove(), 1800);
+  return true;
+})()`;
+var TYPE_FOCUSED = (text) => String.raw`(() => {
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!a || a === document.body) return "other";
+  if (a.tagName === "INPUT" && a.type === "password") return "password";
+  if (a.tagName === "IFRAME" || a.tagName === "FRAME") return "frame";
+  if (a.tagName === "INPUT" || a.tagName === "TEXTAREA") a.select();
+  else if (a.isContentEditable) document.execCommand("selectAll");
+  else return "other";
+  return document.execCommand("insertText", false, ${JSON.stringify(text)}) ? "ok" : "other";
+})()`;
+var NAME_OF = (ref) => String.raw`(() => {
+  const el = (window.__cvRefs || [])[${ref} - 1];
+  if (!el || !el.isConnected) return null;
+  return (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 80);
+})()`;
+var KEY_FOCUSED = (key) => String.raw`(() => {
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!a || a === document.body) return "none";
+  if (a.tagName === "INPUT" && a.type === "password") return "password";
+  if (a.tagName === "IFRAME" || a.tagName === "FRAME") return "frame";
+  const editable = a.isContentEditable || a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image"].includes(a.type));
+  if (!editable) return "none";
+  ${key === "Space" ? 'document.execCommand("insertText", false, " ")' : key === "Backspace" ? 'document.execCommand("delete")' : 'document.execCommand("forwardDelete")'};
+  return "ok";
+})()`;
+
+// src/main/browser/pane.ts
+var AgentRefused = class extends Error {
+};
+var OPENAI = /^(gpt-|o\d|codex)/i;
+var MAX_TABS = 12;
+var MAX_POPUPS = 3;
+var APP_KEYS = /* @__PURE__ */ new Set(["b", "k", "n", "f", "m", "1", "2", "3", ",", "w"]);
+var IDLE_AFTER_MS = 4e3;
+var ISOLATED_WORLD = 1001;
+var PASSWORD_REFUSAL = "That's a password field: the app fills passwords in itself (Settings > Browser > Passwords). Ask the user to sign in, or to save the password, instead.";
+var BrowserPane = class extends EventEmitter9 {
+  constructor(win, workspaceId) {
+    super();
+    this.win = win;
+    this.session = electronSession.fromPartition(`persist:browser-${workspaceId}`);
+    this.session.setPermissionRequestHandler((_wc, _p, done) => done(false));
+    this.session.setPermissionCheckHandler(() => false);
+    this.session.setDevicePermissionHandler(() => false);
+    this.session.on("select-hid-device", (e, _d, done) => (e.preventDefault(), done()));
+    this.session.on("select-serial-port", (e, _l, _wc, done) => (e.preventDefault(), done("")));
+    this.session.on("select-usb-device", (e, _d, done) => (e.preventDefault(), done()));
+    this.session.on("will-download", (e) => e.preventDefault());
+    this.session.setUserAgent(this.session.getUserAgent().replace(/\s(Electron|conversations)\/\S+/gi, ""));
+  }
+  win;
+  tabs = /* @__PURE__ */ new Map();
+  order = [];
+  activeId = null;
+  bounds = null;
+  shown = false;
+  session;
+  popups = 0;
+  lastPageTab = 0;
+  lastPopup = 0;
+  lastBounds = null;
+  watched = /* @__PURE__ */ new WeakSet();
+  get partition() {
+    return this.session;
+  }
+  state() {
+    const active = this.activeId != null ? this.tabs.get(this.activeId) : void 0;
+    const h = active?.view.webContents.navigationHistory;
+    return {
+      open: this.tabs.size > 0,
+      shown: this.shown && this.tabs.size > 0,
+      tabs: this.order.map((id) => ({ ...this.tabs.get(id).tab })),
+      activeId: this.activeId,
+      canGoBack: !!h?.canGoBack(),
+      canGoForward: !!h?.canGoForward()
+    };
+  }
+  changed() {
+    this.emit("state", this.state());
+  }
+  /** A new tab with this address, made the active one (unless background), and the pane shown (unless show is false). */
+  open(url, opts = {}) {
+    if (!isWebUrl(url) || this.tabs.size >= MAX_TABS) return null;
+    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
+    view.setBorderRadius?.(0);
+    view.setBounds(this.offstage());
+    const wc = view.webContents;
+    const id = wc.id;
+    const tab = { id, url, title: url, loading: true, agent: null };
+    this.tabs.set(id, { view, tab });
+    this.order.push(id);
+    this.guard(wc);
+    wc.on("page-title-updated", (_e, title) => (tab.title = title, this.changed()));
+    wc.on("did-start-loading", () => (tab.loading = true, this.changed()));
+    wc.on("did-stop-loading", () => (tab.loading = false, this.changed()));
+    wc.on("did-navigate", (_e, u) => (tab.url = u, this.changed()));
+    wc.on("did-navigate-in-page", (_e, u) => (tab.url = u, this.changed()));
+    wc.on("did-fail-load", (_e, code, desc, u, main) => {
+      if (!main || code === -3) return;
+      tab.loading = false;
+      tab.title = `Couldn't open ${hostOf(u)} (${desc})`;
+      this.changed();
+    });
+    wc.on("render-process-gone", () => {
+      tab.loading = false;
+      tab.title = "This page stopped working. Reload it.";
+      this.changed();
+    });
+    wc.on("before-input-event", (e, input) => {
+      if (input.type !== "keyDown" || !(input.control || input.meta)) return;
+      if (!APP_KEYS.has(input.key.toLowerCase())) return;
+      e.preventDefault();
+      this.emit("shortcut", { key: input.key, control: input.control, meta: input.meta, shift: input.shift, alt: input.alt });
+    });
+    void wc.loadURL(url).catch(() => {
+    });
+    if (!opts.background || this.activeId == null) this.select(id);
+    else this.changed();
+    if (opts.show !== false) this.setShown(true);
+    return id;
+  }
+  /** What a page may not do: open windows of its own (they open as tabs here), or leave the web. */
+  guard(wc) {
+    wc.setWindowOpenHandler(({ url, disposition }) => {
+      if (!isPageUrl(url)) return { action: "deny" };
+      const now = Date.now();
+      if (disposition === "new-window" && this.popups < MAX_POPUPS && now - this.lastPopup > 1e3) {
+        this.popups++;
+        this.lastPopup = now;
+        return { action: "allow", overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, parent: this.win() ?? void 0, webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } } };
+      }
+      if (isWebUrl(url) && now - this.lastPageTab > 1e3) {
+        this.lastPageTab = now;
+        setImmediate(() => this.open(url, { show: false, background: true }));
+      }
+      return { action: "deny" };
+    });
+    wc.on("did-create-window", (child) => {
+      const titled = () => {
+        if (child.isDestroyed()) return;
+        const u = child.webContents.getURL();
+        const own = isWebUrl(u) ? hostOf(u) : u.startsWith("blob:") ? hostOf(u.slice(5)) : "";
+        child.setTitle(own || `${hostOf(wc.getURL())} (a window it opened)`);
+      };
+      child.webContents.on("page-title-updated", (e) => (e.preventDefault(), titled()));
+      child.webContents.on("did-navigate", titled);
+      titled();
+      child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      this.guardNavigation(child.webContents);
+      child.once("closed", () => this.popups = Math.max(0, this.popups - 1));
+    });
+    this.guardNavigation(wc);
+  }
+  /** Pages stay on the web: no file://, no app protocols, no other apps. */
+  guardNavigation(wc) {
+    wc.on("will-navigate", (e, url) => {
+      if (!isPageUrl(url)) e.preventDefault();
+    });
+    wc.on("will-redirect", (e, url) => {
+      if (!isPageUrl(url)) e.preventDefault();
+    });
+    wc.on("will-frame-navigate", (e) => {
+      if (!(e.isMainFrame ? isPageUrl(e.url) : isFrameUrl(e.url))) e.preventDefault();
+    });
+    wc.on("select-bluetooth-device", (e, _l, done) => (e.preventDefault(), done("")));
+    wc.on("will-attach-webview", (e) => e.preventDefault());
+  }
+  select(id) {
+    if (!this.tabs.has(id)) return;
+    this.activeId = id;
+    this.place();
+    this.changed();
+  }
+  close(id) {
+    const t = this.tabs.get(id);
+    if (!t) return;
+    this.win()?.contentView.removeChildView(t.view);
+    t.view.webContents.close();
+    this.tabs.delete(id);
+    const o = this.owners.get(id);
+    if (o?.idle) clearTimeout(o.idle);
+    this.owners.delete(id);
+    this.order = this.order.filter((x) => x !== id);
+    if (this.activeId === id) this.activeId = this.order[this.order.length - 1] ?? null;
+    if (!this.tabs.size) this.shown = false;
+    this.place();
+    this.changed();
+  }
+  navigate(typed) {
+    const url = addressFor(typed);
+    if (!url) return false;
+    const t = this.activeId != null ? this.tabs.get(this.activeId) : void 0;
+    if (!t) return this.open(url) != null;
+    void t.view.webContents.loadURL(url).catch(() => {
+    });
+    return true;
+  }
+  back() {
+    this.active()?.navigationHistory.goBack();
+  }
+  forward() {
+    this.active()?.navigationHistory.goForward();
+  }
+  reload() {
+    this.active()?.reload();
+  }
+  active() {
+    return this.activeId != null ? this.tabs.get(this.activeId)?.view.webContents ?? null : null;
+  }
+  /** Beside the chat, or collapsed to the chip. */
+  setShown(shown2) {
+    this.shown = shown2 && this.tabs.size > 0;
+    this.place();
+    this.changed();
+  }
+  /** Where the window's placeholder is (CSS px); null: nowhere to show it right now. */
+  setBounds(b) {
+    this.bounds = b && b.width > 0 && b.height > 0 ? b : null;
+    if (this.bounds) this.lastBounds = this.bounds;
+    this.place();
+  }
+  /** A tab's size while it's out of the window: the spot's last size, or a laptop's. */
+  offstage() {
+    const zoom = this.win()?.webContents.getZoomFactor() ?? 1;
+    const b = this.bounds ?? this.lastBounds;
+    return { x: 0, y: 0, width: Math.round((b?.width ?? 1280) * zoom), height: Math.round((b?.height ?? 800) * zoom) };
+  }
+  /** The active tab where the placeholder is; every other tab out of the window. */
+  place() {
+    const win = this.win();
+    if (!win || win.isDestroyed()) return;
+    const zoom = win.webContents.getZoomFactor();
+    if (!this.watched.has(win)) {
+      this.watched.add(win);
+      for (const ev of ["hide", "show", "minimize", "restore"]) win.on(ev, () => this.place());
+    }
+    const away = !win.isVisible() || win.isMinimized();
+    for (const { view } of this.tabs.values()) view.webContents.audioMuted = away;
+    for (const [id, { view }] of this.tabs) {
+      const on = id === this.activeId && this.shown && !!this.bounds;
+      if (on) {
+        if (!win.contentView.children.includes(view)) win.contentView.addChildView(view);
+        const b = this.bounds;
+        view.setBounds({ x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.round(b.width * zoom), height: Math.round(b.height * zoom) });
+        view.setVisible(true);
+      } else if (win.contentView.children.includes(view)) {
+        view.setVisible(false);
+        win.contentView.removeChildView(view);
+        view.setBounds(this.offstage());
+      }
+    }
+  }
+  // ------------------------------------------------------------ a model using the browser
+  /** Which tab is whose (a chat's key), and whether you've taken it over. */
+  owners = /* @__PURE__ */ new Map();
+  /** Open a model's tabs beside the chat, or keep them to the chip (Settings > Browser). */
+  showForModels = false;
+  ownTab(key) {
+    let found = null;
+    for (const [id, o] of this.owners) if (o.key === key && this.tabs.has(id)) found = id;
+    return found;
+  }
+  agentState(id, state, action = null) {
+    const t = this.tabs.get(id), o = this.owners.get(id);
+    if (!t || !o) return;
+    t.tab.agent = { company: OPENAI.test(o.owner.model) ? "OpenAI" : "Anthropic", model: o.owner.model, conversationId: o.owner.conversationId, state: o.takenOver ? "paused" : state, action: o.takenOver ? null : action };
+    if (o.idle) clearTimeout(o.idle);
+    o.idle = state === "working" ? setTimeout(() => this.agentState(id, "idle"), IDLE_AFTER_MS) : null;
+    this.changed();
+  }
+  /** The chat's tab, ready for it: none yet, taken over, or gone are reasons it can't act. */
+  usable(key, owner) {
+    const id = this.ownTab(key);
+    if (id == null) throw new AgentRefused("No page is open in the browser for this chat yet: open one with browser_open first.");
+    const o = this.owners.get(id);
+    o.owner = owner;
+    if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back, or ask them what they need.");
+    return { id, wc: this.tabs.get(id).view.webContents };
+  }
+  /** Checked again right before input goes to the page: you may have taken over meanwhile. */
+  stillUsable(id) {
+    const o = this.owners.get(id);
+    if (!o || !this.tabs.has(id)) throw new AgentRefused("This browser tab was closed.");
+    if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back, or ask them what they need.");
+  }
+  settled(wc, ms = 15e3) {
+    if (!wc.isLoading()) return Promise.resolve();
+    return new Promise((ok) => {
+      const t = setTimeout(done, ms);
+      function done() {
+        clearTimeout(t);
+        wc.off("did-stop-loading", done);
+        ok();
+      }
+      wc.on("did-stop-loading", done);
+    });
+  }
+  /** Opens a page for a chat: in its own tab (made for it the first time). */
+  async agentOpen(key, owner, url) {
+    if (!isWebUrl(url)) throw new AgentRefused("Only http and https addresses can be opened.");
+    let id = this.ownTab(key);
+    if (id == null) {
+      const made = this.open(url, { show: this.showForModels || this.shown, background: this.shown });
+      if (made == null) throw new AgentRefused(`The browser has ${MAX_TABS} tabs open, its most. Ask the user to close some.`);
+      id = made;
+      this.owners.set(id, { key, owner, takenOver: false, idle: null });
+    } else {
+      this.usable(key, owner);
+      void this.tabs.get(id).view.webContents.loadURL(url).catch(() => {
+      });
+    }
+    this.agentState(id, "working", `opening ${hostOf(url)}`);
+    const wc = this.tabs.get(id).view.webContents;
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+  async agentRead(key, owner) {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", "reading the page");
+    await this.settled(wc);
+    return wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: READ_PAGE }]);
+  }
+  async locate(wc, ref) {
+    const at = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: LOCATE(Math.floor(ref)) }]);
+    if (!at) throw new AgentRefused(`Element ${ref} isn't on the page any more: read the page again (browser_read) for fresh numbers.`);
+    return at;
+  }
+  async show(id, wc, at, verb, name) {
+    const o = this.owners.get(id);
+    const who = OPENAI.test(o.owner.model) ? "Codex" : "Claude";
+    const color = OPENAI.test(o.owner.model) ? "#10a37f" : "#d97757";
+    const action = `${verb}${name ? ` ${name}` : ""}`;
+    this.agentState(id, "working", action);
+    await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SHOW_ACTION(at, `${who} \xB7 ${action}`, color) }]).catch(() => {
+    });
+  }
+  async clickAt(wc, x, y) {
+    const p = { x: Math.round(x), y: Math.round(y) };
+    wc.sendInputEvent({ type: "mouseMove", ...p });
+    wc.sendInputEvent({ type: "mouseDown", ...p, button: "left", clickCount: 1 });
+    wc.sendInputEvent({ type: "mouseUp", ...p, button: "left", clickCount: 1 });
+  }
+  async agentClick(key, owner, ref) {
+    const { id, wc } = this.usable(key, owner);
+    const at = await this.locate(wc, ref);
+    await this.show(id, wc, at, "clicking", at.name);
+    this.stillUsable(id);
+    await this.clickAt(wc, at.x, at.y);
+    await new Promise((r) => setTimeout(r, 400));
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+  async agentType(key, owner, ref, text, submit) {
+    const { id, wc } = this.usable(key, owner);
+    const at = await this.locate(wc, ref);
+    if (at.password) throw new AgentRefused(PASSWORD_REFUSAL);
+    if (!at.editable) throw new AgentRefused(`Element ${ref} isn't a field you can type in.`);
+    await this.show(id, wc, at, "typing in", at.name);
+    this.stillUsable(id);
+    await this.clickAt(wc, at.x, at.y);
+    await new Promise((r) => setTimeout(r, 150));
+    this.stillUsable(id);
+    const typed = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: TYPE_FOCUSED(text) }]).catch(() => "other");
+    if (typed === "password") throw new AgentRefused(PASSWORD_REFUSAL);
+    if (typed === "frame") throw new AgentRefused("That field is inside a frame from another page, which the browser doesn't type into for you. Ask the user to fill it in.");
+    if (typed !== "ok") throw new AgentRefused(`Element ${ref} didn't take the typing. Read the page again, or ask the user to fill it in.`);
+    if (submit) await this.agentKey(key, owner, "Enter");
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+  async agentKey(key, owner, keyName) {
+    const { id, wc } = this.usable(key, owner);
+    const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
+    if (!allowed.includes(keyName)) throw new AgentRefused(`Only these keys: ${allowed.join(", ")}.`);
+    this.agentState(id, "working", `pressing ${keyName}`);
+    this.stillUsable(id);
+    if (keyName === "Backspace" || keyName === "Delete" || keyName === "Space") {
+      const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: KEY_FOCUSED(keyName) }]).catch(() => "frame");
+      if (r === "password") throw new AgentRefused(PASSWORD_REFUSAL);
+      if (r === "frame") throw new AgentRefused("The keyboard is in a frame from another page, which the browser doesn't type into for you.");
+      if (r === "ok") {
+        await new Promise((r2) => setTimeout(r2, 100));
+        return;
+      }
+      this.stillUsable(id);
+    }
+    const code = keyName === "Space" ? " " : keyName;
+    wc.sendInputEvent({ type: "keyDown", keyCode: code });
+    if (keyName === "Enter" || keyName === "Space") wc.sendInputEvent({ type: "char", keyCode: keyName === "Enter" ? "\r" : " " });
+    wc.sendInputEvent({ type: "keyUp", keyCode: code });
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+  }
+  async agentScroll(key, owner, direction) {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", `scrolling ${direction}`);
+    await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: `window.scrollBy({ top: ${direction === "down" ? 1 : -1} * Math.round(innerHeight * 0.8) })` }]);
+  }
+  async agentBack(key, owner) {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", "going back");
+    wc.navigationHistory.goBack();
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+  async agentScreenshot(key, owner) {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", "looking at the page");
+    const view = this.tabs.get(id).view;
+    const win = this.win();
+    const inWindow = !!win?.contentView.children.includes(view);
+    const timeout = (p) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error("the page didn't draw in time")), 1e4))]);
+    let img;
+    if (inWindow || !win) img = await timeout(wc.capturePage());
+    else {
+      const size = this.offstage();
+      win.contentView.addChildView(view, 0);
+      view.setBounds({ x: -size.width - 50, y: 0, width: size.width, height: size.height });
+      view.setVisible(true);
+      try {
+        await new Promise((r) => setTimeout(r, 150));
+        img = await timeout(wc.capturePage());
+      } finally {
+        if (!(id === this.activeId && this.shown && this.bounds)) {
+          view.setVisible(false);
+          win.contentView.removeChildView(view);
+          view.setBounds(size);
+        } else this.place();
+      }
+    }
+    if (img.getSize().width > 1280) img = img.resize({ width: 1280 });
+    return img.toPNG().toString("base64");
+  }
+  /** A chat's question for you about this tab is waiting (its card), or answered. */
+  agentWaiting(key, waiting) {
+    const id = this.ownTab(key);
+    if (id != null) this.agentState(id, waiting ? "waiting" : "idle");
+  }
+  /** The chat closed: its tab stays, as an ordinary tab. */
+  releaseKey(key) {
+    for (const [id, o] of [...this.owners]) {
+      if (o.key !== key) continue;
+      if (o.idle) clearTimeout(o.idle);
+      this.owners.delete(id);
+      const t = this.tabs.get(id);
+      if (t) t.tab.agent = null;
+    }
+    this.changed();
+  }
+  /** What a tool call would do, in words for its approval card: the site, and the element's name. */
+  async describe(key, tool, args) {
+    const id = this.ownTab(key);
+    const wc = id != null ? this.tabs.get(id).view.webContents : null;
+    const host = tool === "browser_open" ? hostOf(String(args.url ?? "")) : wc ? hostOf(wc.getURL()) : null;
+    let target = null;
+    if (wc && typeof args.ref === "number" && Number.isFinite(args.ref)) target = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: NAME_OF(Math.floor(args.ref)) }]).catch(() => null);
+    return { host, target };
+  }
+  /** You take the tab over: the model can't act in it until you hand it back. */
+  takeOver(tabId) {
+    const o = this.owners.get(tabId);
+    if (!o) return;
+    o.takenOver = true;
+    this.agentState(tabId, "paused");
+    this.select(tabId);
+    this.setShown(true);
+  }
+  handBack(tabId) {
+    const o = this.owners.get(tabId);
+    if (!o) return;
+    o.takenOver = false;
+    this.agentState(tabId, "idle");
+  }
+  /** The window closed: every tab goes. */
+  dispose() {
+    for (const id of [...this.order]) this.close(id);
+  }
+};
+var hostOf = (u) => {
+  try {
+    return new URL(u).host;
+  } catch {
+    return u;
+  }
+};
+
+// src/main/browser/tools.ts
+import http from "node:http";
+import { randomBytes } from "node:crypto";
+var TOOLS = [
+  { name: "browser_open", description: "Open a web page in the user's built-in browser (beside the chat), in this chat's own tab. Signed in as the user on sites they use. Returns the page's title and address.", inputSchema: { type: "object", properties: { url: { type: "string", description: "An http or https address." } }, required: ["url"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_read", description: "Read the page in this chat's tab: its text, and the links, buttons and fields on it, each with a number (ref) to use with browser_click and browser_type. Read again after the page changes.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } },
+  { name: "browser_click", description: "Click an element by its number from browser_read. The user sees a ring and a cursor on it.", inputSchema: { type: "object", properties: { ref: { type: "number" } }, required: ["ref"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_type", description: "Type text into a field by its number from browser_read, replacing what was there; submit presses Enter after. Password fields are refused: the app fills those in itself.", inputSchema: { type: "object", properties: { ref: { type: "number" }, text: { type: "string" }, submit: { type: "boolean" } }, required: ["ref", "text"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_press", description: "Press a key in the page: Enter, Tab, Escape, Backspace, Delete, arrows, PageUp, PageDown, Home, End or Space.", inputSchema: { type: "object", properties: { key: { type: "string" } }, required: ["key"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_scroll", description: "Scroll the page up or down by most of a screen.", inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["up", "down"] } }, required: ["direction"] }, annotations: { readOnlyHint: true, openWorldHint: true } },
+  { name: "browser_back", description: "Go back to the previous page in this chat's tab.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } },
+  { name: "browser_screenshot", description: "See the page in this chat's tab as an image (when its text isn't enough).", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } }
+];
+var queues = /* @__PURE__ */ new Map();
+function runTool(pane, key, owner, name, args) {
+  const run3 = (queues.get(key) ?? Promise.resolve()).then(() => runToolNow(pane, key, owner, name, args));
+  const tail = run3.catch(() => {
+  });
+  queues.set(key, tail);
+  void tail.then(() => queues.get(key) === tail && queues.delete(key));
+  return run3;
+}
+async function runToolNow(pane, key, owner, name, args) {
+  const text = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
+  const num = (v) => typeof v === "number" && Number.isFinite(v) ? v : NaN;
+  try {
+    switch (name) {
+      case "browser_open":
+        return text(await pane.agentOpen(key, owner, String(args.url ?? "")));
+      case "browser_read": {
+        const r = await pane.agentRead(key, owner);
+        return text(`${r.title}
+${r.url}
+
+${r.text}
+
+Elements (ref, role, name):
+${JSON.stringify(r.items)}`);
+      }
+      case "browser_click":
+        return text(await pane.agentClick(key, owner, num(args.ref)));
+      case "browser_type":
+        return text(await pane.agentType(key, owner, num(args.ref), String(args.text ?? "").slice(0, 1e4), args.submit === true));
+      case "browser_press":
+        await pane.agentKey(key, owner, String(args.key ?? ""));
+        return text("done");
+      case "browser_scroll":
+        await pane.agentScroll(key, owner, args.direction === "up" ? "up" : "down");
+        return text("done");
+      case "browser_back":
+        return text(await pane.agentBack(key, owner));
+      case "browser_screenshot":
+        return { content: [{ type: "image", data: await pane.agentScreenshot(key, owner), mimeType: "image/png" }] };
+      default:
+        return { content: [{ type: "text", text: `No tool called ${name}` }], isError: true };
+    }
+  } catch (e) {
+    const msg = e instanceof AgentRefused ? e.message : `The browser couldn't do that: ${e.message}`;
+    return { content: [{ type: "text", text: msg }], isError: true };
+  }
+}
+async function startToolServer(pane, owners2, version) {
+  const secret = randomBytes(24).toString("base64url");
+  const server = http.createServer((req, res) => {
+    const reply = (status, body) => {
+      res.writeHead(status, body === void 0 ? {} : { "content-type": "application/json" });
+      res.end(body === void 0 ? void 0 : JSON.stringify(body));
+    };
+    const m = /^\/mcp\/([\w-]+)\/([\w-]{8,80})$/.exec(req.url ?? "");
+    if (!m || m[1] !== secret || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) return reply(404);
+    if (req.method !== "POST") return reply(405);
+    const key = m[2];
+    let raw = "";
+    req.on("data", (c) => {
+      raw += c;
+      if (raw.length > 1e6) req.destroy();
+    });
+    req.on("end", async () => {
+      let msg;
+      try {
+        msg = JSON.parse(raw);
+      } catch {
+        return reply(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      }
+      const ok = (result) => reply(200, { jsonrpc: "2.0", id: msg.id, result });
+      if (msg.id === void 0) return reply(202);
+      switch (msg.method) {
+        case "initialize":
+          return ok({ protocolVersion: msg.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: "The user's built-in browser in the Conversations app, beside the chat. Prefer it to fetching pages: it is signed in as the user." });
+        case "ping":
+          return ok({});
+        case "tools/list":
+          return ok({ tools: TOOLS });
+        case "tools/call": {
+          const owner = owners2(key);
+          if (!owner) return ok({ content: [{ type: "text", text: "This chat isn't open in the app any more." }], isError: true });
+          return ok(await runTool(pane(), key, owner, msg.params?.name ?? "", msg.params?.arguments ?? {}));
+        }
+        default:
+          return reply(200, { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } });
+      }
+    });
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const port = server.address().port;
+  return {
+    urlFor: (key) => `http://127.0.0.1:${port}/mcp/${secret}/${key}`,
+    close: () => server.close()
+  };
+}
+
 // src/main/chat/finish-signin.ts
 function expectedCallback(authorizationUrl) {
   try {
@@ -8226,7 +8978,7 @@ async function openCallback(url, fetcher = fetch, timeoutMs = 15e3) {
 // src/main/automations/runner.ts
 import fs34 from "node:fs";
 import path35 from "node:path";
-import { randomUUID as randomUUID5 } from "node:crypto";
+import { randomUUID as randomUUID6 } from "node:crypto";
 
 // src/shared/schedule.ts
 var HOUR_STEPS = [1, 2, 3, 4, 6, 8, 12];
@@ -8339,7 +9091,7 @@ var AutomationRunner = class {
     return this.data.automations.find((a) => a.id === id) ?? null;
   }
   create(a) {
-    const made = { ...a, id: randomUUID5(), machine: a.machine ?? this.d.machine(), createdAt: this.now().toISOString(), lastAt: null };
+    const made = { ...a, id: randomUUID6(), machine: a.machine ?? this.d.machine(), createdAt: this.now().toISOString(), lastAt: null };
     this.data.automations.push(made);
     this.save();
     return made;
@@ -8391,13 +9143,13 @@ var AutomationRunner = class {
       if (!due) continue;
       a.lastAt = due.toISOString();
       if (now.getTime() - due.getTime() > LATE_OK_MS) {
-        this.data.runs.push({ id: randomUUID5(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
+        this.data.runs.push({ id: randomUUID6(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
         this.d.log(`${a.name}: the ${due.toISOString()} run was missed (the app was closed)`);
         this.save();
       } else
         void this.run(a, due).then((r) => {
           if ("err" in r) {
-            this.data.runs.push({ id: randomUUID5(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: "Skipped: the last run was still going", files: null, durationMs: null, switchedTo: null, reviewed: true });
+            this.data.runs.push({ id: randomUUID6(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: "Skipped: the last run was still going", files: null, durationMs: null, switchedTo: null, reviewed: true });
             this.save();
           }
         });
@@ -8406,7 +9158,7 @@ var AutomationRunner = class {
   /** Starts a run now (Run now, Test run, or its time came). */
   async run(a, at = this.now()) {
     if (this.data.runs.some((r2) => r2.automationId === a.id && (r2.state === "running" || r2.state === "waiting"))) return { err: "It is running already." };
-    const run3 = { id: randomUUID5(), automationId: a.id, at: at.toISOString(), endedAt: null, conversationId: null, state: "running", summary: null, files: null, durationMs: null, switchedTo: null, reviewed: false };
+    const run3 = { id: randomUUID6(), automationId: a.id, at: at.toISOString(), endedAt: null, conversationId: null, state: "running", summary: null, files: null, durationMs: null, switchedTo: null, reviewed: false };
     this.data.runs.push(run3);
     this.save();
     const r = await this.d.start(a).catch((e) => ({ ok: false, err: e.message, conversationId: void 0 }));
@@ -9575,7 +10327,7 @@ var files = {
   preload: path38.join(DIST, "preload", "preload.cjs"),
   page: process.env.CONVERSATIONS_DEV_URL || path38.join(DIST, "renderer", "index.html")
 };
-var RESOURCES = app4.isPackaged ? process.resourcesPath : path38.resolve(DIST, "..", "resources");
+var RESOURCES = app5.isPackaged ? process.resourcesPath : path38.resolve(DIST, "..", "resources");
 var iconFile = (name) => {
   const own = path38.join(DIST, "icons", name);
   return !DIST.includes("app.asar") && fs38.existsSync(own) ? own : path38.join(RESOURCES, name);
@@ -9583,18 +10335,18 @@ var iconFile = (name) => {
 files.icon = iconFile("icon.ico");
 var APP_VERSION = (() => {
   try {
-    return JSON.parse(fs38.readFileSync(path38.join(DIST, "app.json"), "utf8")).version || app4.getVersion();
+    return JSON.parse(fs38.readFileSync(path38.join(DIST, "app.json"), "utf8")).version || app5.getVersion();
   } catch {
-    return app4.getVersion();
+    return app5.getVersion();
   }
 })();
-if (process.env.CONVERSATIONS_DATA_DIR || isMac2) app4.setPath("userData", path38.join(appDataDir(), "electron"));
-if (!app4.requestSingleInstanceLock()) {
-  app4.quit();
+if (process.env.CONVERSATIONS_DATA_DIR || isMac2) app5.setPath("userData", path38.join(appDataDir(), "electron"));
+if (!app5.requestSingleInstanceLock()) {
+  app5.quit();
   process.exit(0);
 }
 if (process.argv.includes("--restart-for-update")) {
-  app4.quit();
+  app5.quit();
   process.exit(0);
 }
 var markingOpen = true;
@@ -9614,7 +10366,7 @@ function closeMark() {
   markingOpen = false;
   unmarkOpen(currentWorkspace().id);
 }
-if (process.platform === "win32") app4.setAppUserModelId("com.samcan.conversations");
+if (process.platform === "win32") app5.setAppUserModelId("com.samcan.conversations");
 var mainWin = null;
 var settingsWin = null;
 var flyout = null;
@@ -9748,7 +10500,7 @@ function liveConversationIds() {
   return [...ids];
 }
 function broadcast(event, payload) {
-  for (const w of BrowserWindow2.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(`event:${event}`, payload);
+  for (const w of BrowserWindow3.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(`event:${event}`, payload);
   phoneLink?.broadcast(event, payload);
 }
 var limits = new LimitSwitcher({
@@ -9892,6 +10644,65 @@ function registerOwnCopy() {
     broadcast("index-changed", [id]);
     return { ok: true };
   };
+}
+var browserPane = null;
+function browser() {
+  if (!browserPane) {
+    browserPane = new BrowserPane(() => mainWin && !mainWin.isDestroyed() ? mainWin : null, currentWorkspace().id);
+    browserPane.on("state", (s) => {
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-state", s);
+    });
+    browserPane.on("shortcut", (k) => {
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-shortcut", k);
+    });
+  }
+  return browserPane;
+}
+function registerBrowser() {
+  handle("browser:state", () => browser().state());
+  handle("browser:open", (url) => typeof url === "string" && url.length <= 8e3 && isWebUrl(url) && browser().open(url) != null);
+  handle("browser:navigate", (typed) => typeof typed === "string" && typed.length <= 8e3 && browser().navigate(typed));
+  handle("browser:back", () => browser().back());
+  handle("browser:forward", () => browser().forward());
+  handle("browser:reload", () => browser().reload());
+  handle("browser:select", (id) => typeof id === "number" ? browser().select(id) : void 0);
+  handle("browser:close", (id) => typeof id === "number" ? browser().close(id) : void 0);
+  handle("browser:setShown", (shown2) => browser().setShown(shown2 === true));
+  handle("browser:takeOver", (id) => typeof id === "number" ? browser().takeOver(id) : void 0);
+  handle("browser:handBack", (id) => typeof id === "number" ? browser().handBack(id) : void 0);
+  handle("browser:stopAgent", async (id) => {
+    const tab = typeof id === "number" ? browser().state().tabs.find((t) => t.id === id) : void 0;
+    const chatId = tab?.agent?.conversationId;
+    if (chatId) await chat.stop(chatId);
+  });
+  browserHooks.waiting = (key, waiting) => browserPane?.agentWaiting(key, waiting);
+  browserHooks.released = (key) => browserPane?.releaseKey(key);
+  browserHooks.describe = (key, tool, args) => browser().describe(key, tool, args);
+  void startToolServer(() => browser(), ownerOf, APP_VERSION).then(
+    (server) => {
+      setToolServer((key) => server.urlFor(key));
+      if (!app5.isPackaged && process.env.CONVERSATIONS_TEST_BROWSER_TOOLS === "1") {
+        const links = /* @__PURE__ */ new Map();
+        Object.assign(globalThis, {
+          testBrowserChat: (model, conversationId) => {
+            const link = registerChat(() => ({ model, conversationId }));
+            links.set(conversationId, link);
+            return link.url;
+          },
+          testBrowserRelease: (conversationId) => links.get(conversationId)?.release(),
+          testBrowserWaiting: (conversationId, on) => browserHooks.waiting(links.get(conversationId)?.key ?? "", on),
+          testBrowserDescribe: (conversationId, tool, args) => browserHooks.describe(links.get(conversationId)?.key ?? "", tool, args)
+        });
+      }
+    },
+    (e) => log("browser", `the browser's tools didn't start: ${e.message}`)
+  );
+  ipcMain.on("browser:bounds", (e, b) => {
+    if (!mainWin || e.sender !== mainWin.webContents) return;
+    const ok = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 2e4;
+    const r = b;
+    browser().setBounds(r && ok(r.x) && ok(r.y) && ok(r.width) && ok(r.height) ? { x: r.x, y: r.y, width: r.width, height: r.height } : null);
+  });
 }
 async function startAutomation(a) {
   let cwd = a.folder && isUsableFolder(a.folder) ? a.folder : a.projectId ? folders2()[a.projectId] ?? null : null;
@@ -10174,7 +10985,7 @@ var sdkTriedAt = 0;
 async function retrySdk() {
   if (sdkLoadedFrom() || Date.now() - sdkTriedAt < 3e4) return;
   sdkTriedAt = Date.now();
-  const r = await loadSdk(app4.getAppPath(), app4.isPackaged ? process.resourcesPath : null);
+  const r = await loadSdk(app5.getAppPath(), app5.isPackaged ? process.resourcesPath : null);
   if (r.ok) log("app", `Agent SDK from ${r.from}`);
 }
 function checkForUpdate() {
@@ -10216,7 +11027,7 @@ function restart({ into, others }) {
   markRelaunch();
   const inSight = mainWin && !mainWin.isDestroyed() && mainWin.isVisible() || needsWelcome();
   const extra = [...inSight ? [] : ["--hidden"], ...others ? ["--restart-others"] : []];
-  if (!process.env.CONVERSATIONS_TEST_NO_RELAUNCH) app4.relaunch({ args: startArgs(process.argv, into ?? self, extra) });
+  if (!process.env.CONVERSATIONS_TEST_NO_RELAUNCH) app5.relaunch({ args: startArgs(process.argv, into ?? self, extra) });
   quit();
 }
 function restartOthers() {
@@ -10235,7 +11046,7 @@ function quit() {
   codexHub.stop();
   scheduler?.stop();
   index.stop();
-  app4.quit();
+  app5.quit();
 }
 var loginChoiceFile = () => sharedDataFile("start-at-login.json");
 function sharedStartAtLogin() {
@@ -10266,7 +11077,7 @@ function applySettings(s, patch) {
   if ("theme" in patch) nativeTheme2.themeSource = s.theme;
   if ("startAtLogin" in patch) {
     saveStartAtLogin(s.startAtLogin);
-    if (app4.isPackaged) setStartAtLogin(s.startAtLogin && !needsWelcome());
+    if (app5.isPackaged) setStartAtLogin(s.startAtLogin && !needsWelcome());
   }
   if ("theme" in patch) {
     for (const w of [mainWin, settingsWin]) if (w && !w.isDestroyed()) setTitleBarColors(w);
@@ -10488,7 +11299,7 @@ function registerIpc() {
     if (!w) return { ok: false, err: "There's no such workspace" };
     const claudePath = claudeInstall().path;
     if (!claudePath) return { ok: false, err: `Claude Code isn't installed on this ${PC}` };
-    const fake = app4.isPackaged ? void 0 : process.env.CONVERSATIONS_TEST_LOGIN?.split("|");
+    const fake = app5.isPackaged ? void 0 : process.env.CONVERSATIONS_TEST_LOGIN?.split("|");
     const r = fake?.length === 2 ? await startLogin(w, fake[0], [fake[1]]) : await startLogin(w, claudePath);
     log("app", r.ok ? `sign-in started for workspace ${w.id}` : `sign-in for workspace ${w.id} didn't start: ${r.err}`);
     if (r.ok)
@@ -10608,7 +11419,7 @@ function registerIpc() {
     if (w && w.remote) void shareWorkspace({ id: w.id, name: w.name, remote: w.remote });
   });
   handle("app:pickFolder", async () => {
-    const win = BrowserWindow2.getFocusedWindow() ?? mainWin;
+    const win = BrowserWindow3.getFocusedWindow() ?? mainWin;
     const opts = { title: "New chat in which folder?", buttonLabel: "Chat here", properties: ["openDirectory"] };
     await showPointer();
     const r = win ? await dialog3.showOpenDialog(win, opts) : await dialog3.showOpenDialog(opts);
@@ -10616,7 +11427,7 @@ function registerIpc() {
     return p && isUsableFolder(p) ? p : null;
   });
   handle("app:pickFiles", async () => {
-    const win = BrowserWindow2.getFocusedWindow() ?? mainWin;
+    const win = BrowserWindow3.getFocusedWindow() ?? mainWin;
     const opts = { title: "Attach", properties: ["openFile", "multiSelections"] };
     const r = win ? await dialog3.showOpenDialog(win, opts) : await dialog3.showOpenDialog(opts);
     const images = [];
@@ -10649,7 +11460,7 @@ function registerIpc() {
   handle("app:finishWelcome", (acceptedTerms) => {
     if (acceptedTerms !== true) return;
     settings.set({ welcomed: true, termsAcceptedAt: (/* @__PURE__ */ new Date()).toISOString() });
-    if (app4.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin);
+    if (app5.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin);
     if (welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.close();
   });
   handle("list:sidebar", () => index.ready ? { ...sidebarData(index.db, ctx(), readDevices(repoDir()), folders2()), pcCount: devices().length } : null);
@@ -10729,7 +11540,7 @@ function registerIpc() {
       folder = await chooseFolder(mainWin, pid.split("/").pop() ?? "the project", false);
       if (folder && !isGenericFolder(folder)) settings.set({ folders: { ...settings.get().folders, [pid]: folder } });
     }
-    return newChatInCli(folder ?? app4.getPath("home"));
+    return newChatInCli(folder ?? app5.getPath("home"));
   });
   handle("chat:send", async (rawId, text, opts) => {
     if (rawId !== null && !isUuid(rawId)) return { ok: false, err: BAD_ID };
@@ -10766,7 +11577,7 @@ function registerIpc() {
         cwd = await chooseFolder(mainWin, pid.split("/").pop() ?? "the project", false);
         if (cwd && !isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [pid]: cwd } });
       }
-      cwd ??= app4.getPath("home");
+      cwd ??= app5.getPath("home");
     }
     const askedMode = opts?.permissionMode;
     const askedModel = opts?.model;
@@ -10814,6 +11625,7 @@ function registerIpc() {
   });
   registerOwnCopy();
   registerAutomations();
+  registerBrowser();
   handle("chat:stop", (id) => isUuid(id) ? chat.stop(id) : void 0);
   handle("chat:stopShell", (key) => isComposerKey(key) ? chat.stopDraftShell(key) : void 0);
   handle("chat:answer", (requestId, answers) => {
@@ -10841,7 +11653,7 @@ function registerIpc() {
       const d = conversationDetail(index.db, id, ctx(), folders2());
       cwd = d?.folder ?? d?.row.cwd ?? null;
     } else if (isProjectId(projectId)) cwd = folders2()[projectId] ?? null;
-    if (!cwd || !fs38.existsSync(cwd)) cwd = app4.getPath("home");
+    if (!cwd || !fs38.existsSync(cwd)) cwd = app5.getPath("home");
     return { id, cwd };
   };
   handle("chat:commands", (rawId, projectId, folder) => {
@@ -10924,17 +11736,17 @@ function registerIpc() {
     if (rejected.length) log("settings", `refused from the window: ${rejected.join(", ")}`);
     return Object.keys(clean).length ? settings.set(clean) : settings.get();
   });
-  ipcMain.on("window:minimize", (e) => BrowserWindow2.fromWebContents(e.sender)?.minimize());
+  ipcMain.on("window:minimize", (e) => BrowserWindow3.fromWebContents(e.sender)?.minimize());
   ipcMain.on("window:toggleMaximize", (e) => {
-    const w = BrowserWindow2.fromWebContents(e.sender);
+    const w = BrowserWindow3.fromWebContents(e.sender);
     if (w) w.isMaximized() ? w.unmaximize() : w.maximize();
   });
-  ipcMain.on("window:close", (e) => BrowserWindow2.fromWebContents(e.sender)?.close());
+  ipcMain.on("window:close", (e) => BrowserWindow3.fromWebContents(e.sender)?.close());
   ipcMain.on("window:flyoutHeight", (_e, height) => {
     if (flyout && tray && Number.isFinite(height)) placeFlyout(flyout, tray.getBounds(), Math.max(160, Math.min(640, Math.round(height))));
   });
   ipcMain.on("window:titleBarColors", (e, colors) => {
-    const w = BrowserWindow2.fromWebContents(e.sender);
+    const w = BrowserWindow3.fromWebContents(e.sender);
     if (w) setTitleBarColors(w, colors);
   });
 }
@@ -10945,7 +11757,7 @@ function takeKeyboardWhenIdle(w, minimized) {
   const t0 = Date.now();
   if (minimized) w.flashFrame(true);
   keyboardWait = setInterval(() => {
-    const gone = w.isDestroyed() || !w.isVisible() || w.isMinimized() && !minimized || !!BrowserWindow2.getFocusedWindow() && !w.isFocused();
+    const gone = w.isDestroyed() || !w.isVisible() || w.isMinimized() && !minimized || !!BrowserWindow3.getFocusedWindow() && !w.isFocused();
     const over = gone || w.isFocused() || Date.now() - t0 > 15e3;
     if (!over && powerMonitor.getSystemIdleTime() < 2) return;
     clearInterval(keyboardWait);
@@ -10957,7 +11769,7 @@ function takeKeyboardWhenIdle(w, minimized) {
     } else {
       if (w.isMinimized()) w.restore();
       w.flashFrame(false);
-      if (isMac2) app4.focus({ steal: true });
+      if (isMac2) app5.focus({ steal: true });
       w.focus();
       setTimeout(() => {
         if (w.isDestroyed() || w.isFocused()) return;
@@ -11038,7 +11850,7 @@ function alertChat(id, why, again = false) {
         w.setAlwaysOnTop(false);
       }
       w.webContents.send("event:alert", { id, raised: true, text, why });
-      if (!BrowserWindow2.getFocusedWindow()) takeKeyboardWhenIdle(w, minimized);
+      if (!BrowserWindow3.getFocusedWindow()) takeKeyboardWhenIdle(w, minimized);
     },
     minimized ? 0 : DRAW_FIRST_MS
   );
@@ -11058,7 +11870,7 @@ function updateTrayBadge(onlyIfChanged = false) {
   pruneApprovals(new Set(waiting.map((p) => p.requestId)));
   if (!tray) return;
   tray.setImage(appIcon(trayIconFile(waiting.length > 0)));
-  if (isMac2) app4.dock?.setBadge(waiting.length ? String(waiting.length) : "");
+  if (isMac2) app5.dock?.setBadge(waiting.length ? String(waiting.length) : "");
   tray.setToolTip(waiting.length ? `${appLabel()} \xB7 ${waiting.every((p) => p.questions) ? "Claude has a question" : "Claude needs your approval"}` : appLabel());
   broadcast("chat-pending", waiting);
 }
@@ -11088,19 +11900,19 @@ function handleSecondInstance(argv) {
   }
   showMain();
 }
-app4.on("second-instance", (_e, argv) => secondInstances.push(argv));
+app5.on("second-instance", (_e, argv) => secondInstances.push(argv));
 var startedAt = Date.now();
-app4.on("activate", () => {
+app5.on("activate", () => {
   if (process.argv.includes("--hidden") && Date.now() - startedAt < 5e3) return;
   secondInstances.push([]);
 });
-app4.on("open-url", (e, url) => {
+app5.on("open-url", (e, url) => {
   e.preventDefault();
   secondInstances.push([url]);
 });
-app4.on("window-all-closed", () => {
+app5.on("window-all-closed", () => {
 });
-app4.on("before-quit", () => {
+app5.on("before-quit", () => {
   if (isMac2 && !quitting) {
     chat.closeAll();
     scheduler?.stop();
@@ -11115,8 +11927,8 @@ app4.on("before-quit", () => {
 });
 var forwarderStage = process.env.CONVERSATIONS_FORWARDER_STAGE || null;
 delete process.env.CONVERSATIONS_FORWARDER_STAGE;
-void app4.whenReady().then(async () => {
-  const sdk = await loadSdk(app4.getAppPath(), app4.isPackaged ? process.resourcesPath : null);
+void app5.whenReady().then(async () => {
+  const sdk = await loadSdk(app5.getAppPath(), app5.isPackaged ? process.resourcesPath : null);
   if (sdk.ok) log("app", `Agent SDK from ${sdk.from}`);
   else log("app", `Agent SDK not found: ${sdk.err}`);
   const s = settings.load();
@@ -11130,20 +11942,20 @@ void app4.whenReady().then(async () => {
   void tidyCopies();
   automations.runner.start();
   settings.on("change", applySettings);
-  if (app4.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin && !needsWelcome());
+  if (app5.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin && !needsWelcome());
   if (isMac2) {
     Menu2.setApplicationMenu(macAppMenu({ settings: () => openSettings(), reportProblem: () => void shell2.openExternal(reportProblemUrl(APP_VERSION, "Mac")), quit: () => userQuit(), quitLabel: workspaceLabel() ? `Quit ${workspaceLabel()}` : "Quit Conversations" }));
     const dockIcon = appIcon("icon-mac.png");
     if (!dockIcon.isEmpty()) {
       try {
-        app4.dock?.setIcon(dockIcon);
+        app5.dock?.setIcon(dockIcon);
       } catch (e) {
         log("app", `could not set the Dock icon: ${e.message}`);
       }
     }
   }
-  electronSession.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
-  electronSession.defaultSession.setPermissionCheckHandler(() => false);
+  electronSession2.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
+  electronSession2.defaultSession.setPermissionCheckHandler(() => false);
   void refreshClaude();
   registerIpc();
   log("app", `starting ${APP_VERSION} on ${thisMachine()}; data in ${appDataDir()}`);
@@ -11262,7 +12074,7 @@ void app4.whenReady().then(async () => {
         chat.respond(p.requestId, "deny");
         updateTrayBadge();
       };
-      notifyApproval(p, title, () => openConversation(p.conversationId), currentWorkspace().id, deny, () => isMac2 && app4.dock?.bounce("informational"));
+      notifyApproval(p, title, () => openConversation(p.conversationId), currentWorkspace().id, deny, () => isMac2 && app5.dock?.bounce("informational"));
     }
   });
   buildTray();

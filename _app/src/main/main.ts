@@ -11,11 +11,12 @@ import fs from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import type { EditField, EditValue } from "../shared/api";
-import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, OwnCopyState, Settings } from "../shared/types";
+import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, Settings } from "../shared/types";
 import { IndexService } from "./index/service";
 import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sidebarData, type PendingEdits, type QueryContext } from "./index/queries";
 import { readDevices } from "./sync/repo-read";
@@ -52,6 +53,17 @@ import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
 import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy, discardCopy, mergeCopy, openCopy, readCopies, removeCopy, saveCopy, tidyCopies, type OwnCopy } from "./chat/own-copy";
 import { LimitSwitcher } from "./chat/limit-switch";
+import { BrowserPane, isWebUrl } from "./browser/pane";
+import { startToolServer } from "./browser/tools";
+import { browserHooks, ownerOf, registerChat, setBrowserPreferences, setToolServer } from "./browser/owners";
+import { readBrowserPreferences, updateBrowserPreferences } from "./browser/preferences";
+import { Vault, type Protector } from "./browser/vault";
+import { helloSign } from "./browser/hello";
+import { PasswordSync } from "./browser/vault-sync";
+import { readExport, type ImportedLogin } from "./browser/import";
+import { GOOGLE_ADD_URL, googleAccounts, googleSignOut } from "./browser/google";
+import { McpHub } from "./mcp-hub/hub";
+import { currentHub, hubbedFor, setHub } from "./mcp-hub";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -475,6 +487,311 @@ function registerOwnCopy() {
     broadcast("index-changed", [id]);
     return { ok: true };
   };
+}
+
+// ------------------------------------------------------------------ the built-in browser
+
+/** The main window's browser: this workspace's own profile (persist:browser-<workspace>). */
+let browserPane: BrowserPane | null = null;
+function browser(): BrowserPane {
+  if (!browserPane) {
+    const workspace = currentWorkspace();
+    browserPane = new BrowserPane(() => (mainWin && !mainWin.isDestroyed() ? mainWin : null), workspace.id, () => readBrowserPreferences(workspace.dataDir), () => vaultFor(workspace.dataDir));
+    browserPane.on("state", (s) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-state", s); });
+    // A shortcut pressed while a page had the keyboard: the window handles it as its own.
+    browserPane.on("shortcut", (k) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-shortcut", k); });
+  }
+  return browserPane;
+}
+
+/** The operating system's encryption for this user (Windows: DPAPI), which seals each workspace's password key. */
+const protector: Protector = {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (plain) => safeStorage.encryptString(plain),
+  decrypt: (sealed) => safeStorage.decryptString(sealed),
+};
+const vaultFor = (dataDir: string) => new Vault(dataDir, protector, helloSign);
+/** This window's workspace's saved passwords, kept in step with its other PCs. */
+let passwordSync: PasswordSync | null = null;
+
+function registerBrowser() {
+  setBrowserPreferences(() => readBrowserPreferences(currentWorkspace().dataDir));
+  passwordSync = new PasswordSync(() => vaultFor(currentWorkspace().dataDir), () => readBrowserPreferences(currentWorkspace().dataDir).helloFirst, () => thisMachine(), () => currentWorkspace().dataDir);
+  // Another PC asks for this workspace's passwords: said here; approved in Settings once its code matches.
+  passwordSync.on("request", (q: { name: string }) => broadcast("toast", { text: `${q.name} wants this workspace's saved passwords. Check its code in Settings > Browser > Passwords.` }));
+  passwordSync.start();
+  const settingsWorkspace = (event: IpcMainInvokeEvent, id: unknown) => {
+    if (event.sender !== settingsWin?.webContents || event.senderFrame !== settingsWin.webContents.mainFrame)
+      throw new Error("Open Settings to change browser preferences.");
+    if (!isWorkspaceId(id)) throw new Error("Invalid workspace.");
+    const workspace = listWorkspaces().workspaces.find((entry) => entry.id === id && !entry.disconnected);
+    if (!workspace) throw new Error("Workspace is unavailable.");
+    return workspace;
+  };
+  ipcMain.handle("browser:preferences", (event, id: unknown) => readBrowserPreferences(settingsWorkspace(event, id).dataDir));
+  ipcMain.handle("browser:configure", async (event, id: unknown, change: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    // "Ask for Windows Hello first" also changes what locks the saved passwords (Hello may ask once).
+    const c = change as { setting?: unknown; value?: unknown } | null;
+    if (c?.setting !== "helloFirst" || typeof c.value !== "boolean") return updateBrowserPreferences(workspace.dataDir, change);
+    const saved = updateBrowserPreferences(workspace.dataDir, change);
+    try {
+      await vaultFor(workspace.dataDir).setLock(c.value ? "hello" : "os");
+    } catch (e) {
+      updateBrowserPreferences(workspace.dataDir, { setting: "helloFirst", value: !c.value });
+      throw e;
+    }
+    return saved;
+  });
+  ipcMain.handle("browser:passwords", (event, id: unknown) => {
+    const vault = vaultFor(settingsWorkspace(event, id).dataDir);
+    if (!vault.available) return { available: false, logins: [] };
+    try {
+      return { available: true, logins: vault.list().logins, lock: vault.lock() };
+    } catch (e) {
+      return { available: true, logins: [], error: (e as Error).message };
+    }
+  });
+  // Import (B9a, B9b): the file is read here and kept here; the window is told counts only.
+  // Kept for a few minutes at most, and dropped when Settings closes.
+  const pendingImports = new Map<string, { workspaceId: string; file: string; logins: ImportedLogin[]; running?: boolean; timer: NodeJS.Timeout }>();
+  const dropImports = () => {
+    for (const job of pendingImports.values()) {
+      clearTimeout(job.timer);
+      if (!job.running) job.logins.length = 0;
+    }
+    pendingImports.clear();
+  };
+  ipcMain.handle("browser:importPick", async (event, id: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    const vault = vaultFor(workspace.dataDir);
+    if (!vault.available) throw new Error("This PC can't keep passwords encrypted right now, so none can be imported.");
+    const picked = await dialog.showOpenDialog(settingsWin!, { title: "Choose the exported passwords file", properties: ["openFile"], filters: [{ name: "Exported passwords", extensions: ["csv"] }, { name: "All files", extensions: ["*"] }] });
+    const file = picked.filePaths[0];
+    if (picked.canceled || !file) return null;
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size > 20 * 1024 * 1024) throw new Error("That file is too large to be an exported password file.");
+    const parsed = readExport(fs.readFileSync(file, "utf8"));
+    if (!parsed.logins.length) throw new Error("No sign-ins with a website and a password were found in that file.");
+    const token = randomUUID();
+    dropImports();
+    pendingImports.set(token, { workspaceId: workspace.id, file, logins: parsed.logins, timer: setTimeout(() => pendingImports.delete(token), 10 * 60_000) });
+    if (settingsWin && !settingsWin.listeners("closed").includes(dropImports)) settingsWin.once("closed", dropImports);
+    const preview = vault.importPreview(parsed.logins);
+    return { token, fileName: path.basename(file), folder: path.basename(path.dirname(file)), source: parsed.source, total: preview.total, already: preview.already, unreadable: parsed.unreadable };
+  });
+  ipcMain.handle("browser:importRun", async (event, id: unknown, token: unknown, options: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    const job = typeof token === "string" ? pendingImports.get(token) : undefined;
+    if (!job || job.workspaceId !== workspace.id) throw new Error("Choose the file again.");
+    if (job.running) throw new Error("Already importing them.");
+    const o = (options ?? {}) as { signIn?: unknown; deleteFile?: unknown };
+    job.running = true;
+    let result: { added: number; skipped: number };
+    try {
+      result = await vaultFor(workspace.dataDir).importMany(job.logins, readBrowserPreferences(workspace.dataDir).helloFirst);
+    } finally {
+      job.running = false;
+    }
+    clearTimeout(job.timer);
+    pendingImports.delete(token as string);
+    job.logins.length = 0;
+    // A setting for the whole workspace, as the dialog says: on or off.
+    if (typeof o.signIn === "boolean") updateBrowserPreferences(workspace.dataDir, { setting: "signInForModels", value: o.signIn });
+    let deleted = false;
+    if (o.deleteFile === true) {
+      try {
+        await shell.trashItem(job.file);
+        deleted = true;
+      } catch {}
+    }
+    if (workspace.id === currentWorkspace().id) passwordSync?.schedule();
+    return { ...result, deleted };
+  });
+  ipcMain.handle("browser:importCancel", (event, id: unknown) => {
+    settingsWorkspace(event, id);
+    dropImports();
+  });
+  // Export (B8): every saved password to a CSV you choose, after Windows Hello. Written only where you say.
+  ipcMain.handle("browser:exportPasswords", async (event, id: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    // Where first (nothing is opened for a cancel), then Windows Hello, then the file.
+    const safeName = workspace.name.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 60) || "Workspace";
+    const picked = await dialog.showSaveDialog(settingsWin!, { title: "Export saved passwords", defaultPath: path.join(app.getPath("downloads"), `${safeName} passwords.csv`), filters: [{ name: "CSV", extensions: ["csv"] }] });
+    if (picked.canceled || !picked.filePath) return null;
+    const out = await vaultFor(workspace.dataDir).exportCsv();
+    fs.writeFileSync(picked.filePath, out.csv);
+    out.csv = "";
+    return { count: out.count, damaged: out.damaged, fileName: path.basename(picked.filePath) };
+  });
+  // Google accounts (B5b): signed in to by you, on Google's own page, in this workspace's browser.
+  ipcMain.handle("browser:googleAccounts", async (event, id: unknown) => {
+    const accounts = await googleAccounts(settingsWorkspace(event, id).id);
+    return accounts ? { accounts } : { accounts: [], error: "Google couldn't be reached to list the accounts." };
+  });
+  ipcMain.handle("browser:googleAdd", (event, id: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    if (workspace.id !== currentWorkspace().id || !mainWin || mainWin.isDestroyed()) throw new Error("Open this workspace's window to add a Google account to its browser.");
+    browser().open(GOOGLE_ADD_URL);
+    if (mainWin.isMinimized()) mainWin.restore();
+    mainWin.show();
+    mainWin.focus();
+    return true;
+  });
+  ipcMain.handle("browser:googleSignOut", async (event, id: unknown) => {
+    await googleSignOut(settingsWorkspace(event, id).id);
+    return true;
+  });
+  ipcMain.handle("browser:resetPasswords", (event, id: unknown) => {
+    vaultFor(settingsWorkspace(event, id).dataDir).reset();
+    return true;
+  });
+  ipcMain.handle("browser:forgetPassword", (event, id: unknown, loginId: unknown) => {
+    const removed = typeof loginId === "string" && loginId.length <= 64 && vaultFor(settingsWorkspace(event, id).dataDir).remove(loginId);
+    if (removed) passwordSync?.schedule();
+    return removed;
+  });
+  // Between the workspace's PCs: only this window's own workspace (its sync engine) can do it.
+  const syncFor = (event: IpcMainInvokeEvent, id: unknown) => {
+    const w = settingsWorkspace(event, id);
+    return w.id === currentWorkspace().id ? passwordSync : null;
+  };
+  const elsewhere = { elsewhere: true, joined: false, othersHave: false, pcs: [], requests: [], recovery: null, waiting: 0, offline: false, at: null, join: null };
+  const pcIdOk = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{6,80}$/.test(v);
+  ipcMain.handle("browser:passwordSync", async (event, id: unknown) => (await syncFor(event, id)?.sync()) ?? elsewhere);
+  ipcMain.handle("browser:passwordJoin", async (event, id: unknown) => {
+    const s = syncFor(event, id);
+    if (!s) throw new Error("Open this workspace's window to bring its passwords here.");
+    return s.join();
+  });
+  const codeOk = (v: unknown): v is string => typeof v === "string" && /^\d{3} \d{3}$/.test(v);
+  ipcMain.handle("browser:passwordJoinConfirm", async (event, id: unknown, code: unknown) => {
+    const s = syncFor(event, id);
+    if (!s || !codeOk(code)) throw new Error("Open this workspace's window to bring its passwords here.");
+    return s.confirmJoin(code);
+  });
+  ipcMain.handle("browser:passwordRepublish", async (event, id: unknown) => {
+    const s = syncFor(event, id);
+    if (!s) throw new Error("Open this workspace's window to put its keys back.");
+    return s.republish();
+  });
+  ipcMain.handle("browser:passwordAnswer", async (event, id: unknown, pcId: unknown) => {
+    const s = syncFor(event, id);
+    if (!s || !pcIdOk(pcId)) throw new Error("Open this workspace's window to answer another PC.");
+    return s.answer(pcId);
+  });
+  ipcMain.handle("browser:passwordApprove", async (event, id: unknown, pcId: unknown, code: unknown) => {
+    const s = syncFor(event, id);
+    if (!s || !pcIdOk(pcId) || !codeOk(code)) throw new Error("Open this workspace's window to approve another PC.");
+    return s.approve(pcId, code);
+  });
+  ipcMain.handle("browser:passwordDecline", async (event, id: unknown, pcId: unknown) => {
+    const s = syncFor(event, id);
+    if (!s || !pcIdOk(pcId)) throw new Error("Open this workspace's window to answer another PC.");
+    return s.decline(pcId);
+  });
+  ipcMain.handle("browser:passwordRecoveryNew", async (event, id: unknown) => {
+    const s = syncFor(event, id);
+    if (!s) throw new Error("Open this workspace's window to make its recovery phrase.");
+    return s.newRecovery();
+  });
+  ipcMain.handle("browser:passwordRecoveryConfirm", async (event, id: unknown) => {
+    const s = syncFor(event, id);
+    if (!s) throw new Error("Open this workspace's window to keep its recovery phrase.");
+    return s.confirmRecovery();
+  });
+  ipcMain.handle("browser:passwordRecoveryCancel", (event, id: unknown) => syncFor(event, id)?.cancelRecovery());
+  ipcMain.handle("browser:passwordRecoveryUse", async (event, id: unknown, words: unknown) => {
+    const s = syncFor(event, id);
+    if (!s || typeof words !== "string" || words.length > 1000) throw new Error("Open this workspace's window to use its recovery phrase.");
+    return s.useRecovery(words);
+  });
+
+  const browserHandle = (channel: string, fn: (...args: unknown[]) => unknown) => {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (event.sender !== mainWin?.webContents || event.senderFrame !== mainWin.webContents.mainFrame)
+        throw new Error("Only the main Conversations window can control the browser.");
+      return fn(...args);
+    });
+  };
+  browserHandle("browser:state", () => browser().state());
+  browserHandle("browser:open", (url: unknown) => typeof url === "string" && url.length <= 8000 && isWebUrl(url) && browser().open(url) != null);
+  browserHandle("browser:navigate", (typed: unknown) => typeof typed === "string" && typed.length <= 8000 && browser().navigate(typed));
+  browserHandle("browser:back", () => browser().back());
+  browserHandle("browser:forward", () => browser().forward());
+  browserHandle("browser:reload", () => browser().reload());
+  browserHandle("browser:select", (id: unknown) => (typeof id === "number" ? browser().select(id) : undefined));
+  browserHandle("browser:close", (id: unknown) => (typeof id === "number" ? browser().close(id) : undefined));
+  browserHandle("browser:answerSave", async (id: unknown, answer: unknown) => {
+    if (typeof id !== "number" || (answer !== "save" && answer !== "never" && answer !== "dismiss")) return { ok: false, err: "Invalid answer." };
+    const r = await browser().answerSave(id, answer);
+    // A save (or a never) goes to the workspace's other PCs soon.
+    if (r.ok && answer !== "dismiss") passwordSync?.schedule();
+    return r;
+  });
+  browserHandle("browser:setShown", (shown: unknown) => browser().setShown(shown === true));
+  // The glowing logo's menu: take the tab over, hand it back, or stop the chat using it.
+  browserHandle("browser:takeOver", (id: unknown) => (typeof id === "number" ? browser().takeOver(id) : undefined));
+  browserHandle("browser:handBack", (id: unknown) => (typeof id === "number" ? browser().handBack(id) : undefined));
+  browserHandle("browser:stopAgent", async (id: unknown) => {
+    const tab = typeof id === "number" ? browser().state().tabs.find((t) => t.id === id) : undefined;
+    const chatId = tab?.agent?.conversationId;
+    if (chatId) await chat.stop(chatId);
+  });
+  browserHooks.released = (key) => browserPane?.releaseKey(key);
+  // The models' tools: a server on this PC only; each chat connects with its own key.
+  void startToolServer(() => browser(), ownerOf, APP_VERSION).then(
+    (server) => {
+      setToolServer((key) => server.urlFor(key));
+      // Tests only (never a packaged app): a pretend chat's tool address, to drive the tools as a model would.
+      if (!app.isPackaged && process.env.CONVERSATIONS_TEST_BROWSER_TOOLS === "1") {
+        const links = new Map<string, ReturnType<typeof registerChat>>();
+        const holdNext = new Set<string>();
+        const pending = new Map<string, { title: string; body: string; answer: (allow: boolean) => void }>();
+        Object.assign(globalThis, {
+          testBrowserChat: (model: string, conversationId: string) => {
+            links.get(conversationId)?.release();
+            const link = registerChat(() => ({
+              model,
+              conversationId,
+              confirm: async ({ title, body }, signal) => {
+                if (!holdNext.delete(conversationId)) return !signal.aborted;
+                return new Promise<boolean>((resolve) => {
+                  const cancel = () => answer(false);
+                  const answer = (allow: boolean) => {
+                    signal.removeEventListener("abort", cancel);
+                    pending.delete(conversationId);
+                    resolve(allow && !signal.aborted);
+                  };
+                  pending.set(conversationId, { title, body, answer });
+                  signal.addEventListener("abort", cancel, { once: true });
+                  if (signal.aborted) cancel();
+                });
+              },
+            }));
+            links.set(conversationId, link);
+            return link.url;
+          },
+          testBrowserRelease: (conversationId: string) => links.get(conversationId)?.release(),
+          testBrowserResetPasswords: () => vaultFor(currentWorkspace().dataDir).reset(),
+          testBrowserHoldNext: (id: string) => { holdNext.add(id); },
+          testBrowserPending: (id: string) => {
+            const card = pending.get(id);
+            return card && { title: card.title, body: card.body };
+          },
+          testBrowserAnswer: (id: string, allow: boolean) => pending.get(id)?.answer(allow),
+        });
+      }
+    },
+    (e) => log("browser", `the browser's tools didn't start: ${(e as Error).message}`),
+  );
+  // Only the main window places the page (never another window's renderer).
+  ipcMain.on("browser:bounds", (e, b: unknown) => {
+    if (!mainWin || e.sender !== mainWin.webContents) return;
+    const ok = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 20000;
+    const r = b as { x?: unknown; y?: unknown; width?: unknown; height?: unknown } | null;
+    browser().setBounds(r && ok(r.x) && ok(r.y) && ok(r.width) && ok(r.height) ? { x: r.x, y: r.y, width: r.width, height: r.height } : null);
+  });
 }
 
 // ------------------------------------------------------------------ automations
@@ -1560,6 +1877,7 @@ function registerIpc() {
   });
   registerOwnCopy();
   registerAutomations();
+  registerBrowser();
   handle("chat:stop", (id: unknown) => (isUuid(id) ? chat.stop(id) : undefined));
   // A "!" command in a new chat has no conversation id yet: it is stopped by the composer's key.
   handle("chat:stopShell", (key: unknown) => (isComposerKey(key) ? chat.stopDraftShell(key) : undefined));
@@ -1599,6 +1917,28 @@ function registerIpc() {
     const { id, cwd } = chatFolder(rawId, projectId, folder);
     return chat.commands(id, cwd);
   });
+  // The MCP hub (Figma C9): one sign-in per shared web server, kept on this PC, for Claude and
+  // Codex both. A sign-in finished (or a server asking for one) reconnects it in every open chat.
+  {
+    const hub = new McpHub(() => currentWorkspace().dataDir, protector);
+    hub.on("changed", (name: string) => void chat.reconnectEverywhere(name));
+    void hub.start().then(() => setHub(hub), (e) => log("mcp", `hub didn't start: ${(e as Error).message}`));
+  }
+  /** The panel's rows with the hub's say for the servers shared through it (those of the chat's own folder). */
+  const withHub = <T extends { servers?: McpServerInfo[] }>(r: T, cwd: string): T => {
+    const hub = currentHub();
+    if (!hub || !r.servers) return r;
+    const hubbed = hubbedFor(cwd);
+    return {
+      ...r,
+      servers: r.servers.map((row) => {
+        const h = hubbed[row.name];
+        if (!h) return row;
+        const state = hub.state(h.id);
+        return { ...row, scope: "hub", ...(state === "needs-sign-in" ? { status: "needs-auth" as const, error: null } : {}) };
+      }),
+    };
+  };
   // /mcp: the chat's MCP servers, and reconnect / enable / disable in its running session.
   handle("chat:mcp", async (rawId: unknown, projectId: unknown, folder: unknown, opts?: { model?: unknown; effort?: unknown; permissionMode?: unknown; noStart?: unknown }) => {
     const { id, cwd } = chatFolder(rawId, projectId, folder);
@@ -1607,7 +1947,7 @@ function registerIpc() {
     const effort = isEffort(opts?.effort) ? opts.effort : null;
     const permissionMode = isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode;
     try {
-      return { ok: true, ...(await chat.mcp(id, cwd, { model, effort, permissionMode }, { noStart: opts?.noStart === true })) };
+      return withHub({ ok: true, ...(await chat.mcp(id, cwd, { model, effort, permissionMode }, { noStart: opts?.noStart === true })) }, cwd);
     } catch (e) {
       return { ok: false, live: false, servers: [], err: (e as Error).message.slice(0, 300) };
     }
@@ -1647,8 +1987,31 @@ function registerIpc() {
       effort: isEffort(opts?.effort) ? opts.effort : null,
       permissionMode: isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode,
     };
-    const r = await chat.mcpAction(rawId, name, action as McpAction, chatFolder(rawId, null, null).cwd, startWith, url);
     const key = `${rawId}:${name}`;
+    // A server shared through the hub: its sign-in is the hub's, for Claude and Codex both.
+    const hub = currentHub();
+    const cwd = chatFolder(rawId, null, null).cwd;
+    const shared = hub ? hubbedFor(cwd)[name] : undefined;
+    if (hub && shared && (action === "signin" || action === "signout" || action === "callback")) {
+      try {
+        if (action === "signin") {
+          const started = await hub.signIn(shared.id);
+          callbacks.set(key, expectedCallback(started.url));
+          return { ok: true, url: started.url, callbackExpected: true };
+        }
+        if (action === "signout") {
+          // Every open chat reconnects it (the hub says it changed); this one's list comes back.
+          hub.signOut(shared.id);
+          return withHub({ ok: true, servers: (await chat.mcp(rawId, cwd, startWith, { noStart: true })).servers }, cwd);
+        }
+        if (!isExpectedCallback(callbacks.get(key), url!)) return { ok: false, err: "That isn't the address this sign-in comes back to. Paste the address the browser ended on, or try Sign in again." };
+        callbacks.delete(key);
+        return openCallback(url!);
+      } catch (e) {
+        return { ok: false, err: (e as Error).message.slice(0, 300) };
+      }
+    }
+    const r = withHub(await chat.mcpAction(rawId, name, action as McpAction, cwd, startWith, url), cwd);
     // Where this sign-in will come back to: the only address the PC will open for it later.
     const authUrl = (r as { url?: string | null }).url;
     if (action === "signin" && r.ok && authUrl) callbacks.set(key, expectedCallback(authUrl));

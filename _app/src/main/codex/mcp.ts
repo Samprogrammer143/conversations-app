@@ -16,6 +16,10 @@ interface ClaudeServer {
   env?: unknown;
   url?: string;
   headers?: unknown;
+  /** A command that makes its headers (a key it fetches): the server signs in its own way. */
+  headersHelper?: unknown;
+  /** An app registered with the server by hand (client id, callback port). */
+  oauth?: unknown;
 }
 
 /** Codex's shape for one server (config.toml's [mcp_servers.<name>]). */
@@ -115,6 +119,8 @@ export interface SharedServers {
   servers: Record<string, CodexServer>;
   /** Servers only Claude can use, by name, with why. */
   claudeOnly: { name: string; why: string }[];
+  /** Web servers with their own way of signing in (a headers helper, an app registered by hand): never through the app's hub. */
+  hubSkip?: string[];
 }
 
 /** Path keys in ~/.claude.json's "projects" use forward slashes; compare them case-blind on Windows. */
@@ -160,6 +166,7 @@ export function sharedServers(cwd: string, configFile = claudeConfigFile(), env:
   const out: SharedServers = { servers: {}, claudeOnly: [] };
   for (const [name, c] of Object.entries(all)) {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(name) || off.has(name)) continue;
+    if (c && (c.headersHelper !== undefined || c.oauth !== undefined)) (out.hubSkip ??= []).push(name);
     try {
       const s = toCodexServer(c ?? {}, env);
       if (s) out.servers[name] = s;

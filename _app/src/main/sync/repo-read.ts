@@ -26,7 +26,7 @@ export interface RemoteSession {
   machines?: Record<string, { cwd?: string; lastPushAt?: string }>;
 }
 
-const NOT_PROJECTS = new Set(["_sync", "_app", "_devices", "_state", "_tools"]);
+const NOT_PROJECTS = new Set(["_sync", "_app", "_devices", "_state", "_tools", "_shared", "_browser"]);
 export const isProjectFolder = (name: string) => !name.startsWith(".") && !name.startsWith("C--") && !name.startsWith("-") && !NOT_PROJECTS.has(name);
 
 // Session ids from files are only trusted when they are UUIDs (the engine's rule too).

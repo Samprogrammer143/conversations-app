@@ -1,0 +1,1039 @@
+// The built-in browser (Figma: "Browser (for review)" B1-B12): web pages beside the chat, in a
+// WebContentsView over the main window. One browser per workspace: its own profile
+// (persist:browser-<workspace>), so sign-ins never mix between workspaces. The pages get nothing
+// of the app: no preload, sandboxed, no device permissions, only http(s) pages.
+//
+// The window draws the browser's toolbar and a placeholder; it tells this module where the
+// placeholder is (setBounds), and the page goes exactly there. null hides it (collapsed, another
+// view, or a menu or sheet over that spot: a native view always draws above the window's DOM).
+
+import { app, BrowserWindow, WebContentsView, session as electronSession, type Session, type WebContents } from "electron";
+import { EventEmitter } from "node:events";
+import type { BrowserPreferences } from "../../shared/api";
+import { browserOrigin, browserSiteAccess } from "./preferences";
+import { VaultLocked, type Vault } from "./vault";
+import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
+import { CAN_CAPTURE, FILL_LOGIN, HAS_LOGIN_FORM, SENSITIVE_FRAME_HOST, TAKE_LOGIN, WATCH_LOGIN, CLICK_TARGET, KEY_FOCUSED, LOCATE, PREPARE_TARGET, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
+
+export { addressFor, isWebUrl };
+
+/** A model using a tab: whose, and what it is doing (the glowing logo in the address bar). */
+export interface TabAgent {
+  company: "Anthropic" | "OpenAI";
+  model: string;
+  conversationId: string | null;
+  /** working: acting now; waiting: needs your OK; paused: you took over; idle: open, not acting. */
+  state: "working" | "waiting" | "paused" | "idle";
+  /** What it is doing ("clicking Request indexing"), while working. */
+  action: string | null;
+}
+
+export interface BrowserTab {
+  id: number;
+  url: string;
+  title: string;
+  loading: boolean;
+  agent: TabAgent | null;
+  /** You just signed in here: the offer to save (or update) the password (B6). Never the password itself. */
+  saveOffer?: { host: string; username: string; update: boolean } | null;
+  /** A line above the page: what the app did (B7, "Signed in for Claude with your saved password"). */
+  notice?: string | null;
+}
+
+/** Who a model's tool call comes from (each chat has its own key), looked up when it acts. */
+export interface BrowserApproval {
+  title: string;
+  body: string;
+}
+
+export interface AgentOwner {
+  model: string;
+  conversationId: string | null;
+  signal: AbortSignal;
+  confirm: (request: BrowserApproval, signal: AbortSignal) => Promise<boolean>;
+}
+
+/** Thrown to a model's tool call: the reason goes back to it as the tool's error. */
+export class AgentRefused extends Error {}
+
+const OPENAI = /^(gpt-|o\d|codex)/i;
+/** Tabs at most (each is a renderer process). */
+const MAX_TABS = 12;
+/** Sign-in popups open at once, at most. */
+const MAX_POPUPS = 3;
+/** Ctrl/Cmd + these reach the app even while a page has the keyboard. */
+const APP_KEYS = new Set(["b", "k", "n", "f", "m", "1", "2", "3", ",", "w"]);
+const IDLE_AFTER_MS = 4000;
+const ISOLATED_WORLD = 1001;
+
+export interface BrowserState {
+  /** The browser has tabs (the chip or the pane shows). */
+  open: boolean;
+  /** Shown beside the chat (otherwise collapsed to the chip). */
+  shown: boolean;
+  tabs: BrowserTab[];
+  activeId: number | null;
+  canGoBack: boolean;
+  canGoForward: boolean;
+}
+
+export interface Bounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const PASSWORD_REFUSAL = "That's a password field: models never type or read passwords. Use browser_sign_in to have the app sign in with the user's saved password, or ask the user to sign in.";
+
+export class BrowserPane extends EventEmitter {
+  private tabs = new Map<number, { view: WebContentsView; tab: BrowserTab }>();
+  private order: number[] = [];
+  private activeId: number | null = null;
+  private bounds: Bounds | null = null;
+  private shown = false;
+  private session: Session;
+  private popups = 0;
+  private lastPageTab = 0;
+  private lastPopup = 0;
+  private lastBounds: Bounds | null = null;
+  /** Each conversation's tab after its chat closed (it gets it back when it opens again). */
+  private lastTab = new Map<string, number>();
+  private permittedOrigins = new Map<number, Set<string>>();
+  /** A sign-in you just made, waiting for your answer to the offer to save it (the password stays here). */
+  private pendingSave = new Map<number, { origin: string; username: string; password: string }>();
+  /** A sign-in you just sent, kept until the next page shows it worked (no sign-in form left). */
+  private candidate = new Map<number, { origin: string; username: string; password: string; at: number; seq: number; url: string }>();
+  private noticeTimers = new Map<number, NodeJS.Timeout>();
+  /** For a little while after a fill: the password's forms in an address, and the site it may be posted to. */
+  private fillGuards = new Map<number, { password: string; origin: string; until: number }>();
+  /** A page load stopped because the model wasn't allowed there (said in its next result). */
+  private blockedNav = new Map<number, string>();
+  /** Tabs drawn just out of sight for screenshots: place() leaves them be. */
+  private capturing = new Set<number>();
+  private watched = new WeakSet<BrowserWindow>();
+
+  constructor(
+    private win: () => BrowserWindow | null,
+    workspaceId: string,
+    private preferences: () => BrowserPreferences,
+    private vault: () => Vault | null = () => null,
+  ) {
+    super();
+    this.session = electronSession.fromPartition(`persist:browser-${workspaceId}`);
+    this.session.webRequest.onBeforeRequest((request, done) => {
+      const id = request.webContentsId;
+      const owner = id != null ? this.owners.get(id) : undefined;
+      const controlled = request.resourceType === "mainFrame" && !!owner && !owner.takenOver;
+      const cancel = controlled && !this.allowedForModel(id!, request.url);
+      if (cancel) this.blockedNav.set(id!, request.url);
+      // Just after the app filled a saved password in: nothing may carry it in an address, nor post to another site.
+      done({ cancel: cancel || (id != null && this.carriesPassword(id, request.url, request.method)) });
+    });
+    // No camera, microphone, location, notifications or the like for web pages here.
+    this.session.setPermissionRequestHandler((_wc, _p, done) => done(false));
+    this.session.setPermissionCheckHandler(() => false);
+    // No USB, HID, serial or Bluetooth devices: asked for, never given.
+    this.session.setDevicePermissionHandler(() => false);
+    this.session.on("select-hid-device", (e, _d, done) => (e.preventDefault(), done()));
+    this.session.on("select-serial-port", (e, _l, _wc, done) => (e.preventDefault(), done("")));
+    this.session.on("select-usb-device", (e, _d, done) => (e.preventDefault(), done()));
+    // Downloads aren't part of this browser yet: refused, not saved anywhere.
+    this.session.on("will-download", (e) => e.preventDefault());
+  }
+
+  get partition(): Session {
+    return this.session;
+  }
+
+  state(): BrowserState {
+    const active = this.activeId != null ? this.tabs.get(this.activeId) : undefined;
+    const h = active?.view.webContents.navigationHistory;
+    return {
+      open: this.tabs.size > 0,
+      shown: this.shown && this.tabs.size > 0,
+      tabs: this.order.map((id) => ({ ...this.tabs.get(id)!.tab })),
+      activeId: this.activeId,
+      canGoBack: !!h?.canGoBack(),
+      canGoForward: !!h?.canGoForward(),
+    };
+  }
+
+  private changed() {
+    this.emit("state", this.state());
+  }
+
+  /** A new tab with this address, made the active one (unless background), and the pane shown (unless show is false). */
+  open(url: string, opts: { show?: boolean; background?: boolean; agent?: { key: string; owner: AgentOwner } } = {}): number | null {
+    if (!isWebUrl(url) || this.tabs.size >= MAX_TABS) return null;
+    // A model's tab: its site checked before anything is made, so a refusal leaves nothing behind.
+    if (opts.agent) this.requireSite(url);
+    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
+    view.setBorderRadius?.(0);
+    // A size from the start: a page out of the window (collapsed to the chip, a model working in
+    // it) still lays out, so it can be read and clicked.
+    view.setBounds(this.offstage());
+    const wc = view.webContents;
+    const id = wc.id;
+    const tab: BrowserTab = { id, url, title: url, loading: true, agent: null };
+    this.tabs.set(id, { view, tab });
+    this.order.push(id);
+    this.guard(wc);
+    if (opts.agent) {
+      this.owners.set(id, { ...opts.agent, takenOver: false, idle: null, control: new AbortController() });
+      this.addOrigin(id, url);
+    }
+    wc.on("page-title-updated", (_e, title) => ((tab.title = title), this.changed()));
+    wc.on("did-start-loading", () => ((tab.loading = true), this.changed()));
+    wc.on("did-stop-loading", () => ((tab.loading = false), this.changed()));
+    wc.on("did-navigate", (_e, u) => ((tab.url = u), this.changed()));
+    wc.on("did-navigate-in-page", (_e, u) => ((tab.url = u), this.changed()));
+    wc.on("did-fail-load", (_e, code, desc, u, main) => {
+      if (!main || code === -3) return; // -3: replaced by another navigation
+      tab.loading = false;
+      tab.title = `Couldn't open ${hostOf(u)} (${desc})`;
+      this.changed();
+    });
+    wc.on("render-process-gone", () => {
+      tab.loading = false;
+      tab.title = "This page stopped working. Reload it.";
+      this.changed();
+    });
+    // The app's own shortcuts work while the page has the keyboard (Ctrl+Shift+B, Ctrl+K, Ctrl+N…).
+    wc.on("before-input-event", (e, input) => {
+      if (input.type !== "keyDown") return;
+      if ((input.control || input.meta) && APP_KEYS.has(input.key.toLowerCase())) {
+        e.preventDefault();
+        this.emit("shortcut", { key: input.key, control: input.control, meta: input.meta, shift: input.shift, alt: input.alt });
+        return;
+      }
+      this.userActed(id);
+      if (input.key === "Enter") this.lookForLogin(id, 1500, true);
+    });
+    // You clicked or typed in a model's tab: it's yours now (the model never sends input events).
+    wc.on("before-mouse-event", (_e, mouse) => {
+      if (mouse.type !== "mouseDown") return;
+      this.userActed(id);
+      this.lookForLogin(id, 1500, true);
+    });
+    // Sign-ins you make here: noticed in the page, offered for saving once you've sent them.
+    wc.on("dom-ready", () => void wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: WATCH_LOGIN }]).catch(() => {}));
+    wc.on("did-start-navigation", (e) => {
+      if (e.isMainFrame && !e.isSameDocument) void this.gatherLogin(id);
+    });
+    wc.on("did-navigate-in-page", (_e, _u, main) => {
+      if (main) this.lookForLogin(id, 1200, true);
+    });
+    wc.on("did-stop-loading", () => {
+      if (this.candidate.has(id)) this.lookForLogin(id, 800, false);
+    });
+    void wc.loadURL(url).catch(() => {});
+    if (!opts.background || this.activeId == null) this.select(id);
+    else this.changed();
+    if (opts.show !== false) this.setShown(true);
+    return id;
+  }
+
+  /** What a page may not do: open windows of its own (they open as tabs here), or leave the web. */
+  private guard(wc: WebContents) {
+    wc.setWindowOpenHandler(({ url, disposition }) => {
+      const owner = this.owners.get(wc.id);
+      if (!isPageUrl(url) || (owner && !owner.takenOver)) return { action: "deny" };
+      // A real popup (a sign-in window that reports back to the page): a small window of its
+      // own, same profile, nothing of the app; a few at most.
+      const now = Date.now();
+      if (disposition === "new-window" && this.popups < MAX_POPUPS && now - this.lastPopup > 1000) {
+        this.popups++;
+        this.lastPopup = now;
+        return { action: "allow", overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, parent: this.win() ?? undefined, webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } } };
+      }
+      // Anything else: a tab here, opened behind (a page can't force the browser open); at most
+      // one a second from a page, and a cap on tabs.
+      if (isWebUrl(url) && now - this.lastPageTab > 1000) {
+        this.lastPageTab = now;
+        setImmediate(() => this.open(url, { show: false, background: true }));
+      }
+      return { action: "deny" };
+    });
+    wc.on("did-create-window", (child) => {
+      // A popup has no address bar: its title says which site it really is, whatever the page sets.
+      const titled = () => {
+        if (child.isDestroyed()) return;
+        const u = child.webContents.getURL();
+        const own = isWebUrl(u) ? hostOf(u) : u.startsWith("blob:") ? hostOf(u.slice(5)) : "";
+        child.setTitle(own || `${hostOf(wc.getURL())} (a window it opened)`);
+      };
+      child.webContents.on("page-title-updated", (e) => (e.preventDefault(), titled()));
+      child.webContents.on("did-navigate", titled);
+      titled();
+      child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      this.guardNavigation(child.webContents);
+      child.once("closed", () => (this.popups = Math.max(0, this.popups - 1)));
+    });
+    this.guardNavigation(wc);
+  }
+
+  /** Pages stay on the web: no file://, no app protocols, no other apps. */
+  private guardNavigation(wc: WebContents) {
+    wc.on("will-navigate", (e, url) => {
+      if (!isPageUrl(url)) e.preventDefault();
+    });
+    wc.on("will-redirect", (e, url) => {
+      if (!isPageUrl(url)) e.preventDefault();
+    });
+    // Frames inside a page may also be written by it (srcdoc, data:); a whole page may not.
+    wc.on("will-frame-navigate", (e) => {
+      if (!(e.isMainFrame ? isPageUrl(e.url) : isFrameUrl(e.url))) e.preventDefault();
+    });
+    wc.on("select-bluetooth-device", (e, _l, done) => (e.preventDefault(), done("")));
+    // No prompts from pages to install, share the screen, or open other apps.
+    wc.on("will-attach-webview", (e) => e.preventDefault());
+  }
+
+  select(id: number) {
+    if (!this.tabs.has(id)) return;
+    this.activeId = id;
+    this.place();
+    this.changed();
+  }
+
+  close(id: number) {
+    const t = this.tabs.get(id);
+    if (!t) return;
+    this.win()?.contentView.removeChildView(t.view);
+    t.view.webContents.close();
+    this.tabs.delete(id);
+    const o = this.owners.get(id);
+    o?.control.abort();
+    if (o?.idle) clearTimeout(o.idle);
+    this.owners.delete(id);
+    this.permittedOrigins.delete(id);
+    this.blockedNav.delete(id);
+    this.pendingSave.delete(id);
+    this.candidate.delete(id);
+    this.fillGuards.delete(id);
+    clearTimeout(this.noticeTimers.get(id));
+    this.noticeTimers.delete(id);
+    this.forgetTab(id);
+    this.order = this.order.filter((x) => x !== id);
+    if (this.activeId === id) this.activeId = this.order[this.order.length - 1] ?? null;
+    if (!this.tabs.size) this.shown = false;
+    this.place();
+    this.changed();
+  }
+
+  navigate(typed: string): boolean {
+    const url = addressFor(typed);
+    if (!url) return false;
+    const t = this.activeId != null ? this.tabs.get(this.activeId) : undefined;
+    if (!t) return this.open(url) != null;
+    this.manualControl();
+    void t.view.webContents.loadURL(url).catch(() => {});
+    return true;
+  }
+
+  back() {
+    this.manualControl();
+    this.active()?.navigationHistory.goBack();
+  }
+  forward() {
+    this.manualControl();
+    this.active()?.navigationHistory.goForward();
+  }
+  reload() {
+    this.manualControl();
+    this.active()?.reload();
+  }
+
+  private forgetTab(id: number) {
+    for (const [conversation, tab] of this.lastTab) {
+      if (tab === id) this.lastTab.delete(conversation);
+    }
+  }
+
+  private manualControl() {
+    if (this.activeId == null) return;
+    this.forgetTab(this.activeId);
+    this.permittedOrigins.delete(this.activeId);
+    this.takeOver(this.activeId);
+  }
+
+  private active(): WebContents | null {
+    return this.activeId != null ? (this.tabs.get(this.activeId)?.view.webContents ?? null) : null;
+  }
+
+  /** Beside the chat, or collapsed to the chip. */
+  setShown(shown: boolean) {
+    this.shown = shown && this.tabs.size > 0;
+    this.place();
+    this.changed();
+  }
+
+  /** Where the window's placeholder is (CSS px); null: nowhere to show it right now. */
+  setBounds(b: Bounds | null) {
+    this.bounds = b && b.width > 0 && b.height > 0 ? b : null;
+    if (this.bounds) this.lastBounds = this.bounds;
+    this.place();
+  }
+
+  /** A tab's size while it's out of the window: the spot's last size, or a laptop's. */
+  private offstage() {
+    const zoom = this.win()?.webContents.getZoomFactor() ?? 1;
+    const b = this.bounds ?? this.lastBounds;
+    return { x: 0, y: 0, width: Math.round((b?.width ?? 1280) * zoom), height: Math.round((b?.height ?? 800) * zoom) };
+  }
+
+  /** The active tab where the placeholder is; every other tab out of the window. */
+  private place() {
+    const win = this.win();
+    if (!win || win.isDestroyed()) return;
+    const zoom = win.webContents.getZoomFactor();
+    if (!this.watched.has(win)) {
+      this.watched.add(win);
+      for (const ev of ["hide", "show", "minimize", "restore"] as const) win.on(ev as "show", () => this.place());
+    }
+    // No sound from pages while the window is away (minimized or hidden to the tray).
+    const away = !win.isVisible() || win.isMinimized();
+    for (const { view } of this.tabs.values()) view.webContents.audioMuted = away;
+    for (const [id, { view }] of this.tabs) {
+      const on = id === this.activeId && this.shown && !!this.bounds;
+      if (on) {
+        if (!win.contentView.children.includes(view)) win.contentView.addChildView(view);
+        const b = this.bounds!;
+        view.setBounds({ x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.round(b.width * zoom), height: Math.round(b.height * zoom) });
+        view.setVisible(true);
+      } else if (!this.capturing.has(id) && win.contentView.children.includes(view)) {
+        view.setVisible(false);
+        win.contentView.removeChildView(view);
+        view.setBounds(this.offstage());
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ a model using the browser
+
+  /** Which tab is whose (a chat's key), and whether you've taken it over. */
+  private owners = new Map<number, { key: string; owner: AgentOwner; takenOver: boolean; idle: NodeJS.Timeout | null; control: AbortController }>();
+  private ownTab(key: string, owner?: AgentOwner): number | null {
+    let found: number | null = null;
+    for (const [id, o] of this.owners) if (o.key === key && this.tabs.has(id)) found = id;
+    // The same conversation in a new session (resumed, the app restarted): its old tab again,
+    // if no one else has it.
+    const before = owner?.conversationId ? this.lastTab.get(owner.conversationId) : undefined;
+    if (found == null && owner && before != null && this.tabs.has(before) && !this.owners.has(before)) {
+      this.forgetTab(before);
+      this.owners.set(before, { key, owner, takenOver: false, idle: null, control: new AbortController() });
+      found = before;
+    }
+    return found;
+  }
+
+  private agentState(id: number, state: TabAgent["state"], action: string | null = null) {
+    const t = this.tabs.get(id), o = this.owners.get(id);
+    if (!t || !o) return;
+    t.tab.agent = { company: OPENAI.test(o.owner.model) ? "OpenAI" : "Anthropic", model: o.owner.model, conversationId: o.owner.conversationId, state: o.takenOver ? "paused" : state, action: o.takenOver ? null : action };
+    if (o.idle) clearTimeout(o.idle);
+    o.idle = state === "working" ? setTimeout(() => this.agentState(id, "idle"), IDLE_AFTER_MS) : null;
+    this.changed();
+  }
+
+  /** The chat's tab and control signal for the current action. */
+  private usable(key: string, owner: AgentOwner) {
+    if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+    const id = this.ownTab(key, owner);
+    if (id == null) throw new AgentRefused("Open a page with browser_open first.");
+    const o = this.owners.get(id)!;
+    o.owner = owner;
+    const signal = AbortSignal.any([owner.signal, o.control.signal]);
+    this.stillUsable(key, id, signal);
+    return { id, wc: this.tabs.get(id)!.view.webContents, signal };
+  }
+
+  private requireSite(url: string) {
+    const preferences = this.preferences();
+    if (!preferences.enabled) throw new AgentRefused("Browser access is disabled for this workspace.");
+    if (browserSiteAccess(preferences, url) === "block") throw new AgentRefused("This address is blocked for models in this workspace. Ask the user to open it themselves.");
+  }
+
+  /** The model's tab may load this site from now on; the returned function takes that back. */
+  private addOrigin(id: number, url: string): () => void {
+    const origin = browserOrigin(url);
+    if (!origin) return () => {};
+    const granted = this.permittedOrigins.get(id) ?? new Set<string>();
+    this.permittedOrigins.set(id, granted);
+    if (granted.has(origin)) return () => {};
+    granted.add(origin);
+    return () => granted.delete(origin);
+  }
+
+  private grantSite(id: number, url: string): () => void {
+    if (!url) return () => {};
+    this.requireSite(url);
+    return this.addOrigin(id, url);
+  }
+
+  /** An approved action that may take the page to `destination`: the grant goes again if it fails. */
+  private async performTo(id: number, wc: WebContents, destination: string, code: string) {
+    const revoke = this.grantSite(id, destination);
+    try {
+      await this.perform(wc, code);
+    } catch (e) {
+      revoke();
+      throw e;
+    }
+  }
+
+  /** After a moment: gather a sign-in you just sent (if `gather`), then offer it if it worked. */
+  private lookForLogin(id: number, ms: number, gather: boolean) {
+    setTimeout(async () => {
+      if (gather) await this.gatherLogin(id);
+      await this.offerIfSignedIn(id);
+    }, ms);
+  }
+
+  /** Takes the sign-in the page noticed you send (if any) into the main process, until it's known to have worked. */
+  private async gatherLogin(id: number) {
+    const t = this.tabs.get(id);
+    if (!t || !this.preferences().savePasswords) return;
+    const got = (await t.view.webContents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: TAKE_LOGIN }]).catch(() => null)) as { origin?: unknown; username?: unknown; password?: unknown; seq?: unknown } | null;
+    if (!got || typeof got.password !== "string" || !got.password || got.password.length > 1000) return;
+    const origin = browserOrigin(got.origin);
+    if (!origin) return;
+    this.candidate.set(id, { origin, username: typeof got.username === "string" ? got.username.slice(0, 200) : "", password: got.password, at: Date.now(), seq: typeof got.seq === "number" ? got.seq : 0, url: t.view.webContents.getURL() });
+    // A sign-in that takes a while (a slow server) is looked at again before it's given up on.
+    this.lookForLogin(id, 3000, false);
+    this.lookForLogin(id, 8000, false);
+  }
+
+  /**
+   * A sign-in you sent, offered for saving once it worked: the page has moved on and shows no
+   * sign-in form any more (a wrong password leaves the form there, and is never offered). Not
+   * offered when it's for a site you said never for, or the same username is saved there and the
+   * app filled it in.
+   */
+  private async offerIfSignedIn(id: number) {
+    const t = this.tabs.get(id);
+    const c = this.candidate.get(id);
+    if (!t || !c) return;
+    if (Date.now() - c.at > 60_000) return void this.candidate.delete(id);
+    const wc = t.view.webContents;
+    if (wc.isLoading()) return;
+    if (browserOrigin(wc.getURL()) !== c.origin && !wc.getURL().startsWith("http")) return;
+    const now = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: HAS_LOGIN_FORM }]).catch(() => null)) as { form?: unknown; seq?: unknown } | null;
+    if (!now) return;
+    // You've sent another sign-in on this same page since: that one is gathered first, never this.
+    const samePage = wc.getURL().split("#")[0] === c.url.split("#")[0] || wc.getURL().startsWith(c.url.split("?")[0]);
+    if (samePage && typeof now.seq === "number" && now.seq > c.seq) return void (await this.gatherLogin(id));
+    // The sign-in form is still there: it didn't work (yet). Given up on after a while, never offered.
+    if (now.form) {
+      if (Date.now() - c.at > 7_000) this.candidate.delete(id);
+      return;
+    }
+    this.candidate.delete(id);
+    const vault = this.vault();
+    if (!vault?.available) return;
+    let update = false;
+    try {
+      if (vault.never(c.origin)) return;
+      update = vault.forOrigin(c.origin).some((l) => l.username === c.username);
+    } catch {
+      return;
+    }
+    this.pendingSave.set(id, { origin: c.origin, username: c.username, password: c.password });
+    t.tab.saveOffer = { host: hostOf(c.origin), username: c.username, update };
+    this.changed();
+  }
+
+  /** Your answer to the offer to save (B6). Saving the very first one may ask for Windows Hello once. */
+  async answerSave(id: number, answer: "save" | "never" | "dismiss"): Promise<{ ok: boolean; err?: string }> {
+    const t = this.tabs.get(id);
+    const pending = this.pendingSave.get(id);
+    this.pendingSave.delete(id);
+    if (t) t.tab.saveOffer = null;
+    this.changed();
+    if (!pending || answer === "dismiss") return { ok: true };
+    const vault = this.vault();
+    if (!vault) return { ok: false, err: "Passwords can't be saved in this workspace." };
+    try {
+      if (answer === "save") await vault.save(pending.origin, pending.username, pending.password, this.preferences().helloFirst);
+      else vault.setNever(pending.origin, true);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, err: (e as Error).message };
+    }
+  }
+
+  private notify(id: number, text: string | null) {
+    const t = this.tabs.get(id);
+    if (!t) return;
+    clearTimeout(this.noticeTimers.get(id));
+    t.tab.notice = text;
+    this.changed();
+    if (text) this.noticeTimers.set(id, setTimeout(() => this.notify(id, null), 10_000));
+  }
+
+  /**
+   * Signs in for a model with your saved password (B7): Windows Hello first (or, without it, the
+   * chat's approval card), then the app fills the form in and sends it. The model never sees the
+   * password, nor which one was used.
+   */
+  async agentSignIn(key: string, owner: AgentOwner) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    const prefs = this.preferences();
+    if (!prefs.signInForModels) throw new AgentRefused("Signing in for models is off in this workspace's browser settings. Ask the user to sign in (they can take over the tab).");
+    const origin = browserOrigin(wc.getURL());
+    const host = origin ? hostOf(origin) : "this site";
+    const vault = this.vault();
+    let login: ReturnType<Vault["forOrigin"]>[number] | undefined;
+    let lock: "hello" | "os" | null = null;
+    try {
+      login = origin && vault?.available ? vault.forOrigin(origin)[0] : undefined;
+      lock = vault?.lock() ?? null;
+    } catch {
+      throw new AgentRefused("The saved passwords couldn't be opened. Ask the user to sign in.");
+    }
+    if (!login || !origin) throw new AgentRefused(`There's no saved password for ${host}. Ask the user to sign in (they can take over the tab); the app then offers to save it for next time.`);
+    const who = OPENAI.test(owner.model) ? "Codex" : "Claude";
+    // Without Windows Hello locking them (or with "Ask for Windows Hello first" off), the chat's approval card asks.
+    // The app's own card always comes first and names the site and the model: Windows Hello's prompt
+    // can't say either, and one that comes without this card isn't the app's.
+    await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}\n\nWindows Hello asks next.` : wc.getURL() });
+    this.stillUsable(key, id, signal);
+    let password: string;
+    this.agentWaiting(key, true);
+    try {
+      password = await vault!.reveal(login.id, `Sign in to ${host} for ${who}`);
+    } catch (e) {
+      throw new AgentRefused(e instanceof VaultLocked ? `${e.message} The app didn't sign in.` : "The saved password couldn't be opened. Ask the user to sign in.");
+    } finally {
+      this.agentWaiting(key, false);
+    }
+    this.stillUsable(key, id, signal);
+    this.requireApprovedPage(id, wc);
+    if (browserOrigin(wc.getURL()) !== origin) throw new AgentRefused("The page moved to another site before the app signed in, so it didn't.");
+    this.blockedNav.delete(id);
+    this.guardFill(id, origin, password);
+    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, login.username, password) }]).catch(() => "error");
+    password = "";
+    if (r === "no-form") throw new AgentRefused("There's no sign-in form on this page. Open the site's sign-in page first.");
+    if (r === "moved") throw new AgentRefused("The page moved to another site before the app signed in, so it didn't.");
+    if (r === "unsafe") throw new AgentRefused("This sign-in form would send the password somewhere other than this site (or without https), so the app didn't fill it in. Ask the user to sign in.");
+    if (r !== "ok" && r !== "username") throw new AgentRefused("The app couldn't fill in this sign-in form. Ask the user to sign in.");
+    try {
+      vault!.markUsed(login.id);
+    } catch {}
+    this.notify(id, `Signed in for ${who} with your saved password for ${host}`);
+    await new Promise((res) => setTimeout(res, 600));
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return {
+      ...this.result(id, wc),
+      signedIn: r === "username" ? "The app entered the saved username. Press the site's Next (or Continue) button, then call browser_sign_in again on the password page." : "The app signed in with the user's saved password (you never see it). Read the page to check.",
+    };
+  }
+
+  /** For ten seconds after a fill, requests from this tab can't carry the password in their address, nor post it elsewhere. */
+  private guardFill(id: number, origin: string, password: string) {
+    const guard = { password: password.length >= 4 ? password : "", origin, until: Date.now() + 10_000 };
+    this.fillGuards.set(id, guard);
+    // Requests are guarded for the full ten seconds (whatever pages come and go meanwhile); an
+    // address that still shows a stopped request is blanked for a minute.
+    setTimeout(() => this.fillGuards.get(id) === guard && this.fillGuards.delete(id), 60_000);
+  }
+
+  /** Whether an address carries the password in any form a browser writes it (decoded first, never guessed encodings). */
+  private static carries(text: string, password: string): boolean {
+    if (!password) return false;
+    if (text.includes(password)) return true;
+    const decoded = (s: string) => {
+      try {
+        return decodeURIComponent(s.replace(/\+/g, " "));
+      } catch {
+        return s;
+      }
+    };
+    if (decoded(text).includes(password)) return true;
+    try {
+      const u = new URL(text);
+      for (const v of u.searchParams.values()) if (v.includes(password)) return true;
+      return decoded(u.pathname).includes(password) || decoded(u.hash).includes(password);
+    } catch {
+      return false;
+    }
+  }
+
+  private carriesPassword(id: number, url: string, method: string): boolean {
+    const g = this.fillGuards.get(id);
+    if (!g || g.until < Date.now()) return false;
+    if (BrowserPane.carries(url, g.password)) return true;
+    return method.toUpperCase() === "POST" && browserOrigin(url) !== g.origin;
+  }
+
+  /** You clicked or typed in a model's tab. */
+  private userActed(id: number) {
+    const o = this.owners.get(id);
+    if (o && !o.takenOver) this.takeOver(id);
+  }
+
+  /** What a model's action ended on, and a page load that was stopped because it wasn't allowed there. */
+  private result(id: number, wc: WebContents) {
+    const blocked = this.blockedNav.get(id);
+    this.blockedNav.delete(id);
+    return { url: this.redact(id, wc.getURL()), title: this.redact(id, wc.getTitle()), ...(blocked ? { stopped: `The page tried to go to ${this.redact(id, blocked)}, which this chat wasn't allowed to open. Open it with browser_open to ask the user.` } : {}) };
+  }
+
+  /** An address or title as a model may see it: a password just filled in never in it (a stopped request's address can still show). */
+  private redact(id: number, text: string): string {
+    const g = this.fillGuards.get(id);
+    if (!g || !BrowserPane.carries(text, g.password)) return text;
+    try {
+      const u = new URL(text);
+      return `${u.origin}${u.pathname} (the rest of this address is hidden: it held a password)`;
+    } catch {
+      return "(hidden: it held a password)";
+    }
+  }
+
+  private allowedForModel(id: number, url: string): boolean {
+    const preferences = this.preferences();
+    if (!preferences.enabled) return false;
+    const access = browserSiteAccess(preferences, url);
+    if (access === "block") return false;
+    const origin = browserOrigin(url);
+    return access === "allow" || (!!origin && this.permittedOrigins.get(id)?.has(origin) === true);
+  }
+
+  private requireApprovedPage(id: number, wc: WebContents) {
+    if (!this.allowedForModel(id, wc.getURL())) throw new AgentRefused("This site needs approval. Open its address with browser_open.");
+  }
+
+  private async approve(key: string, owner: AgentOwner, signal: AbortSignal, request: BrowserApproval) {
+    if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+    this.agentWaiting(key, true);
+    try {
+      const allowed = await owner.confirm(request, signal);
+      if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+      if (!allowed) throw new AgentRefused("The user did not allow this browser action.");
+    } finally {
+      this.agentWaiting(key, false);
+    }
+  }
+
+  private async prepareTarget(wc: WebContents, ref: number | null) {
+    const description = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: PREPARE_TARGET(ref) }]).catch(() => null)) as { name: string; destination: string; type: string; secret: boolean } | null;
+    if (!description) throw new AgentRefused("The browser target changed. Read the page again.");
+    return description;
+  }
+
+  private async perform(wc: WebContents, code: string) {
+    const result = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code }]).catch(() => "changed");
+    if (result === "ok") return;
+    if (result === "password" || result === "sensitive") throw new AgentRefused(PASSWORD_REFUSAL);
+    if (result === "frame") throw new AgentRefused("Ask the user to interact with that frame.");
+    if (result === "covered") throw new AgentRefused("Something on the page is covering the approved element.");
+    if (result === "unsupported") throw new AgentRefused("The approved field didn't accept typing.");
+    throw new AgentRefused("The browser target changed after approval. Read the page again.");
+  }
+
+  private stillUsable(key: string, id: number, signal: AbortSignal) {
+    const o = this.owners.get(id);
+    if (!o || o.key !== key || !this.tabs.has(id)) throw new AgentRefused("This browser tab is no longer owned by this chat.");
+    if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back.");
+    if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+  }
+
+  private settled(wc: WebContents, ms = 15_000): Promise<void> {
+    if (!wc.isLoading()) return Promise.resolve();
+    return new Promise((ok) => {
+      const t = setTimeout(done, ms);
+      function done() {
+        clearTimeout(t);
+        wc.off("did-stop-loading", done);
+        ok();
+      }
+      wc.on("did-stop-loading", done);
+    });
+  }
+
+  /** Opens a page for a chat: in its own tab (made for it the first time). */
+  async agentOpen(key: string, owner: AgentOwner, url: string): Promise<{ url: string; title: string }> {
+    if (!isWebUrl(url)) throw new AgentRefused("Only http and https addresses can be opened.");
+    this.requireSite(url);
+    const destination = new URL(url);
+    let id = this.ownTab(key, owner);
+    const existing = id == null ? null : this.usable(key, owner);
+    await this.approve(key, owner, existing?.signal ?? owner.signal, {
+      title: "Open " + destination.host + "?",
+      body: destination.href,
+    });
+    this.requireSite(url);
+    if (id == null) {
+      // Beside the chat only when you've chosen that (Settings > Browser); when the browser is
+      // already open, behind the tab you're using.
+      const made = this.open(url, { show: this.preferences().showForModels || this.shown, background: this.shown, agent: { key, owner } });
+      if (made == null) throw new AgentRefused(`The browser has ${MAX_TABS} tabs open, its most. Ask the user to close some.`);
+      id = made;
+    } else {
+      this.stillUsable(key, id, existing!.signal);
+      this.grantSite(id, url);
+      this.blockedNav.delete(id);
+      void this.tabs.get(id)!.view.webContents.loadURL(url).catch(() => {});
+    }
+    this.agentState(id, "working", `opening ${hostOf(url)}`);
+    const { wc, signal } = this.usable(key, owner);
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  async agentRead(key: string, owner: AgentOwner) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.agentState(id, "working", "reading the page");
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    this.requireApprovedPage(id, wc);
+    const result = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: READ_PAGE }])) as { title: string; url: string; text: string; items: unknown[] };
+    this.stillUsable(key, id, signal);
+    this.requireApprovedPage(id, wc);
+    if (!this.allowedForModel(id, result.url)) throw new AgentRefused("The page moved to an unapproved address.");
+    return result;
+  }
+
+  private async locate(wc: WebContents, ref: number) {
+    const at = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: LOCATE(Math.floor(ref)) }])) as { x: number; y: number; left: number; top: number; width: number; height: number; name: string; password: boolean; editable: boolean } | null;
+    if (!at) throw new AgentRefused(`Element ${ref} isn't on the page any more: read the page again (browser_read) for fresh numbers.`);
+    return at;
+  }
+
+  private async show(id: number, wc: WebContents, at: { left: number; top: number; width: number; height: number; x: number; y: number }, verb: string, name: string) {
+    const o = this.owners.get(id)!;
+    const who = OPENAI.test(o.owner.model) ? "Codex" : "Claude";
+    const color = OPENAI.test(o.owner.model) ? "#10a37f" : "#d97757";
+    const action = `${verb}${name ? ` ${name}` : ""}`;
+    this.agentState(id, "working", action);
+    await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SHOW_ACTION(at, `${who} · ${action}`, color) }]).catch(() => {});
+  }
+
+  async agentClick(key: string, owner: AgentOwner, ref: number) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    const target = await this.prepareTarget(wc, ref);
+    const at = await this.locate(wc, ref);
+    if (target.destination) this.requireSite(target.destination);
+    await this.approve(key, owner, signal, {
+      title: "Click " + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
+      body: target.destination ? wc.getURL() + "\n" + target.destination : wc.getURL(),
+    });
+    this.stillUsable(key, id, signal);
+    await this.show(id, wc, at, "clicking", at.name);
+    this.stillUsable(key, id, signal);
+    this.requireApprovedPage(id, wc);
+    this.blockedNav.delete(id);
+    await this.performTo(id, wc, target.destination, CLICK_TARGET(ref));
+    await new Promise((r) => setTimeout(r, 400));
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  async agentType(key: string, owner: AgentOwner, ref: number, text: string, submit: boolean) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    const target = await this.prepareTarget(wc, ref);
+    const at = await this.locate(wc, ref);
+    if (target.secret || at.password) throw new AgentRefused(PASSWORD_REFUSAL);
+    if (!at.editable) throw new AgentRefused("This element is not a field you can type in.");
+    if (submit && target.destination) this.requireSite(target.destination);
+    await this.approve(key, owner, signal, {
+      title: "Type into " + (target.name || "the field") + " on " + hostOf(wc.getURL()) + (submit ? " and press Enter?" : "?"),
+      body: [wc.getURL(), submit ? target.destination : "", text].filter(Boolean).join("\n\n"),
+    });
+    this.stillUsable(key, id, signal);
+    await this.show(id, wc, at, "typing in", at.name);
+    this.stillUsable(key, id, signal);
+    this.requireApprovedPage(id, wc);
+    this.blockedNav.delete(id);
+    await this.perform(wc, TYPE_FOCUSED(text, ref));
+    if (submit) {
+      this.stillUsable(key, id, signal);
+      this.requireApprovedPage(id, wc);
+      await this.performTo(id, wc, target.destination, KEY_FOCUSED("Enter", ref));
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  async agentKey(key: string, owner: AgentOwner, keyName: string) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
+    if (!allowed.includes(keyName)) throw new AgentRefused("Supported keys: " + allowed.join(", "));
+    const target = await this.prepareTarget(wc, null);
+    if (target.secret && ["Enter", "Backspace", "Delete", "Space"].includes(keyName)) throw new AgentRefused(PASSWORD_REFUSAL);
+    const mayActivate = keyName === "Enter" || keyName === "Space";
+    if (mayActivate && target.destination) this.requireSite(target.destination);
+    await this.approve(key, owner, signal, {
+      title: "Press " + keyName + " on " + hostOf(wc.getURL()) + (target.name ? " in " + target.name : "") + "?",
+      body: [wc.getURL(), target.destination].filter(Boolean).join("\n"),
+    });
+    this.agentState(id, "working", "pressing " + keyName);
+    this.stillUsable(key, id, signal);
+    this.requireApprovedPage(id, wc);
+    this.blockedNav.delete(id);
+    await this.performTo(id, wc, mayActivate ? target.destination : "", KEY_FOCUSED(keyName));
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  async agentScroll(key: string, owner: AgentOwner, direction: "up" | "down") {
+    const { id, wc } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    this.agentState(id, "working", `scrolling ${direction}`);
+    await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: `window.scrollBy({ top: ${direction === "down" ? 1 : -1} * Math.round(innerHeight * 0.8) })` }]);
+  }
+
+  async agentBack(key: string, owner: AgentOwner) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    const history = wc.navigationHistory;
+    const before = history.getActiveIndex();
+    const destination = history.getEntryAtIndex(before - 1);
+    if (!destination) return { url: wc.getURL(), title: wc.getTitle() };
+    this.requireSite(destination.url);
+    await this.approve(key, owner, signal, { title: "Go back to " + hostOf(destination.url) + "?", body: destination.url });
+    this.stillUsable(key, id, signal);
+    if (history.getActiveIndex() !== before || history.getEntryAtIndex(before - 1)?.url !== destination.url)
+      throw new AgentRefused("The browser history changed after approval.");
+    this.grantSite(id, destination.url);
+    this.blockedNav.delete(id);
+    this.agentState(id, "working", "going back");
+    history.goBack();
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+
+  async agentScreenshot(key: string, owner: AgentOwner): Promise<string> {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    this.agentState(id, "working", "looking at the page");
+    const refuse = () => new AgentRefused("This page shows a sign-in or payment field, so no screenshot is taken. Read the page instead (browser_read), or ask the user.");
+    const canCapture = async () => {
+      if (!(await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false))) throw refuse();
+      // Every frame where it is now (a frame can start on one site and go to another): a sign-in or
+      // payment site, a credential field inside it, or a frame that can't be checked stops the picture.
+      for (const frame of wc.mainFrame.framesInSubtree) {
+        if (frame === wc.mainFrame || frame.url.startsWith("about:")) continue;
+        // A frame not on any address yet can't be checked: no picture.
+        if (!frame.url) throw refuse();
+        // Hidden helper frames (Stripe's, Google sign-in's) show nothing: they don't stop the picture.
+        // (This and the check below run in the frame's own world: a frame could lie about itself,
+        // but only to show its own fields, so it is a courtesy check, not an isolated guarantee.)
+        const size = (await frame.executeJavaScript("[innerWidth, innerHeight]").catch(() => null)) as [number, number] | null;
+        if (!size) throw refuse();
+        if (size[0] < 8 || size[1] < 8) continue;
+        let host = "";
+        try {
+          host = new URL(frame.url).hostname;
+        } catch {}
+        if (!host || SENSITIVE_FRAME_HOST.test(host)) throw refuse();
+        if ((await frame.executeJavaScript(CAN_CAPTURE).catch(() => false)) !== true) throw refuse();
+      }
+      this.stillUsable(key, id, signal);
+      this.requireApprovedPage(id, wc);
+    };
+    await canCapture();
+    const view = this.tabs.get(id)!.view;
+    const win = this.win();
+    const inWindow = !!win?.contentView.children.includes(view);
+    // A tab out of the window paints nothing (capturePage would wait for ever): for the picture
+    // it joins the window just past its left edge, where you can't see it, then leaves again.
+    // Nothing may hang a model's call.
+    const timeout = <T,>(p: Promise<T>): Promise<T> => {
+      let t: NodeJS.Timeout | undefined;
+      return Promise.race([p, new Promise<never>((_, no) => (t = setTimeout(() => no(new Error("the page didn't draw in time")), 10_000)))]).finally(() => clearTimeout(t));
+    };
+    let img: Electron.NativeImage;
+    if (inWindow || !win) img = await timeout(wc.capturePage());
+    else {
+      const size = this.offstage();
+      this.capturing.add(id);
+      win.contentView.addChildView(view, 0);
+      view.setBounds({ x: -size.width - 50, y: 0, width: size.width, height: size.height });
+      view.setVisible(true);
+      try {
+        await new Promise((r) => setTimeout(r, 150));
+        img = await timeout(wc.capturePage());
+      } finally {
+        this.capturing.delete(id);
+        // Unless you opened it meanwhile, back out of the window.
+        if (this.tabs.has(id) && !win.isDestroyed() && !(id === this.activeId && this.shown && this.bounds)) {
+          view.setVisible(false);
+          win.contentView.removeChildView(view);
+          view.setBounds(size);
+        } else this.place();
+      }
+    }
+    await canCapture();
+    if (img.getSize().width > 1280) img = img.resize({ width: 1280 });
+    return img.toPNG().toString("base64");
+  }
+
+  /** A chat's question for you about this tab is waiting (its card), or answered. */
+  agentWaiting(key: string, waiting: boolean) {
+    const id = this.ownTab(key);
+    if (id != null) this.agentState(id, waiting ? "waiting" : "idle");
+  }
+
+  /** The chat closed: its tab stays, as an ordinary tab. */
+  releaseKey(key: string) {
+    for (const [id, o] of [...this.owners]) {
+      if (o.key !== key) continue;
+      o.control.abort();
+      if (o.idle) clearTimeout(o.idle);
+      this.owners.delete(id);
+      if (o.owner.conversationId && !o.takenOver) this.lastTab.set(o.owner.conversationId, id);
+      const t = this.tabs.get(id);
+      if (t) t.tab.agent = null;
+    }
+    this.changed();
+  }
+
+  /** You take the tab over: the model can't act in it until you hand it back. */
+  takeOver(tabId: number) {
+    const o = this.owners.get(tabId);
+    if (!o) return;
+    o.control.abort();
+    o.takenOver = true;
+    this.agentState(tabId, "paused");
+    this.select(tabId);
+    this.setShown(true);
+  }
+
+  handBack(tabId: number) {
+    const o = this.owners.get(tabId);
+    if (!o) return;
+    o.control = new AbortController();
+    o.takenOver = false;
+    this.agentState(tabId, "idle");
+  }
+
+  /** The window closed: every tab goes. */
+  dispose() {
+    for (const id of [...this.order]) this.close(id);
+  }
+}
+
+const hostOf = (u: string) => {
+  try {
+    return new URL(u).host;
+  } catch {
+    return u;
+  }
+};

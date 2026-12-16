@@ -161,6 +161,65 @@ export interface ConversationsApi {
     /** Your Claude Code MCP servers Codex can't use (Settings > Chats > Claude only), with why. */
     claudeOnly(): Promise<{ name: string; why: string }[]>;
   };
+  /** The built-in browser (Figma "Browser (for review)"): pages beside the chat, one profile per workspace. */
+  browser: {
+    state(): Promise<BrowserState>;
+    preferences(workspaceId: string): Promise<BrowserPreferences>;
+    configure(workspaceId: string, change: BrowserPreferenceChange): Promise<BrowserPreferences>;
+    /** Settings > Browser > Passwords: a workspace's saved sign-ins (no passwords), and removing one. */
+    passwords(workspaceId: string): Promise<{ available: boolean; logins: SavedLoginInfo[]; lock?: "hello" | "os" | null; error?: string }>;
+    /** Starts again with nothing saved (a file this PC can't open is kept aside). */
+    resetPasswords(workspaceId: string): Promise<boolean>;
+    /** Between the workspace's PCs (B13 to B16). Only the window's own workspace syncs; another says `elsewhere`. */
+    passwordSync(workspaceId: string): Promise<PasswordSyncStatus>;
+    /** This PC asks to be let in (B13); the code shows in `join` once a PC with the passwords answers. */
+    passwordJoin(workspaceId: string): Promise<PasswordSyncStatus>;
+    /** You've checked the other PC shows the same code. */
+    passwordJoinConfirm(workspaceId: string, code: string): Promise<PasswordSyncStatus>;
+    /** This PC answers a PC that asks (its card opened): both show a code soon after. */
+    passwordAnswer(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
+    /** Someone replaced the workspace's keys in the repository: this PC's go back. */
+    passwordRepublish(workspaceId: string): Promise<PasswordSyncStatus>;
+    /** Import (B9a): you choose the file another browser exported; it's read in the main process (null: you cancelled). */
+    importPick(workspaceId: string): Promise<PasswordImportPreview | null>;
+    /** Import (B9b): saves them (skipping those already saved) and, if asked, moves the file to the Recycle Bin. */
+    importRun(workspaceId: string, token: string, options: { signIn: boolean; deleteFile: boolean }): Promise<{ added: number; skipped: number; deleted: boolean }>;
+    importCancel(workspaceId: string): Promise<void>;
+    /** Export (B8): every saved password to a CSV you choose, after Windows Hello (null: you cancelled). */
+    exportPasswords(workspaceId: string): Promise<{ count: number; damaged: number; fileName: string } | null>;
+    /** The Google accounts signed in to in this workspace's built-in browser, first one first (B5b). */
+    googleAccounts(workspaceId: string): Promise<{ accounts: { email: string; name: string }[]; error?: string }>;
+    /** Opens Google's own sign-in in the main window's built-in browser: you sign in there yourself. */
+    googleAdd(workspaceId: string): Promise<boolean>;
+    /** Signs this workspace's browser out of Google (every account: Google keeps them together). */
+    googleSignOut(workspaceId: string): Promise<boolean>;
+    passwordApprove(workspaceId: string, pcId: string, code: string): Promise<PasswordSyncStatus>;
+    passwordDecline(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
+    passwordRecoveryNew(workspaceId: string): Promise<string[]>;
+    passwordRecoveryConfirm(workspaceId: string): Promise<PasswordSyncStatus>;
+    passwordRecoveryCancel(workspaceId: string): Promise<void>;
+    passwordRecoveryUse(workspaceId: string, words: string): Promise<PasswordSyncStatus>;
+    forgetPassword(workspaceId: string, id: string): Promise<boolean>;
+    /** The offer to save a password you just signed in with (B6): save it, never for this site, or not now. */
+    answerSave(tabId: number, answer: "save" | "never" | "dismiss"): Promise<{ ok: boolean; err?: string }>;
+    open(url: string): Promise<boolean>;
+    /** What was typed in the address bar: an address, or a search. */
+    navigate(typed: string): Promise<boolean>;
+    back(): Promise<void>;
+    forward(): Promise<void>;
+    reload(): Promise<void>;
+    select(tabId: number): Promise<void>;
+    close(tabId: number): Promise<void>;
+    /** Beside the chat (true), or collapsed to the chip. */
+    setShown(shown: boolean): Promise<void>;
+    /** The model's tab is yours: it can't act there until you hand it back. */
+    takeOver(tabId: number): Promise<void>;
+    handBack(tabId: number): Promise<void>;
+    /** Stops the chat that is using this tab. */
+    stopAgent(tabId: number): Promise<void>;
+    /** Where the page goes in the window (CSS px); null: nowhere right now. */
+    setBounds(bounds: { x: number; y: number; width: number; height: number } | null): void;
+  };
   /** "Its own copy": a chat's git worktree, its changes, merging and discarding. */
   copy: {
     /** Can a new chat in this project or folder have its own copy? */
@@ -196,6 +255,10 @@ export interface ConversationsApi {
   on(event: "codex-usage", cb: (u: PlanUsage | null) => void): () => void;
   /** A chat's own copy was made, merged or discarded. */
   on(event: "copy-changed", cb: (id: string) => void): () => void;
+  /** The browser's tabs or what they show changed. */
+  on(event: "browser-state", cb: (s: BrowserState) => void): () => void;
+  /** An app shortcut pressed while a page had the keyboard. */
+  on(event: "browser-shortcut", cb: (k: { key: string; control: boolean; meta: boolean; shift: boolean; alt: boolean }) => void): () => void;
   /** An automation or one of its runs changed. */
   on(event: "automations-changed", cb: () => void): () => void;
   /** The app moved a chat to another model (its plan's usage limit was reached). */
@@ -278,6 +341,42 @@ export const CHANNELS = [
   "codex:install",
   "codex:usage",
   "codex:claudeOnly",
+  "browser:state",
+  "browser:preferences",
+  "browser:configure",
+  "browser:passwords",
+  "browser:forgetPassword",
+  "browser:resetPasswords",
+  "browser:passwordSync",
+  "browser:passwordJoin",
+  "browser:passwordJoinConfirm",
+  "browser:passwordAnswer",
+  "browser:passwordRepublish",
+  "browser:importPick",
+  "browser:importRun",
+  "browser:importCancel",
+  "browser:exportPasswords",
+  "browser:googleAccounts",
+  "browser:googleAdd",
+  "browser:googleSignOut",
+  "browser:passwordApprove",
+  "browser:passwordDecline",
+  "browser:passwordRecoveryNew",
+  "browser:passwordRecoveryConfirm",
+  "browser:passwordRecoveryCancel",
+  "browser:passwordRecoveryUse",
+  "browser:answerSave",
+  "browser:open",
+  "browser:navigate",
+  "browser:back",
+  "browser:forward",
+  "browser:reload",
+  "browser:select",
+  "browser:close",
+  "browser:setShown",
+  "browser:takeOver",
+  "browser:handBack",
+  "browser:stopAgent",
   "copy:can",
   "copy:get",
   "copy:diff",
@@ -297,7 +396,75 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage", "model-switched", "copy-changed", "automations-changed"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;
+
+/** The browser's tabs, for its toolbar (main/browser/pane.ts). */
+export interface BrowserPreferences {
+  enabled: boolean;
+  showForModels: boolean;
+  chromeForClaude: boolean;
+  /** Offer to save a password after you sign in (B6). */
+  savePasswords: boolean;
+  /** The app signs in for models with a saved password (B7). */
+  signInForModels: boolean;
+  /** Windows Hello before the app signs in for a model. */
+  helloFirst: boolean;
+  sites: { origin: string; access: "allow" | "block" }[];
+}
+
+/** Where a workspace's saved passwords stand between its PCs (B13, B14). `elsewhere`: open that workspace's window to sync them. */
+export interface PasswordSyncStatus {
+  elsewhere?: boolean;
+  joined: boolean;
+  othersHave: boolean;
+  pcs: string[];
+  /** A PC asking: its code once both PCs' numbers are in (null: this PC hasn't answered yet, or still waiting). */
+  requests: { pcId: string; name: string; code: string | null; answered: boolean; answeredElsewhere: boolean }[];
+  recovery: string | null;
+  /** The recovery phrase in the repository was made by one of the workspace's PCs (false: someone else's; null: none, or this PC can't tell). */
+  recoveryOk?: boolean | null;
+  waiting: number;
+  /** The keys in the repository aren't the ones this PC has: someone changed them, and nothing syncs. */
+  tampered?: boolean;
+  /** This PC asking to be let in: the code once a PC answers, and whether you've said it matches. */
+  join?: { code: string | null; answeredBy: string | null; confirmed: boolean; expires: number } | null;
+  offline: boolean;
+  at: string | null;
+  error?: string;
+}
+
+/** A chosen password file, as the window may see it: counts and names, never a password. */
+export interface PasswordImportPreview {
+  token: string;
+  fileName: string;
+  folder: string;
+  source: string;
+  total: number;
+  already: number;
+  unreadable: number;
+}
+
+/** A saved sign-in as the window may see it: never its password. */
+export interface SavedLoginInfo {
+  id: string;
+  origin: string;
+  username: string;
+  created: string;
+  used: string | null;
+}
+
+export type BrowserPreferenceChange =
+  | { setting: "enabled" | "showForModels" | "chromeForClaude" | "savePasswords" | "signInForModels" | "helloFirst"; value: boolean }
+  | { site: string; access: "allow" | "block" | null };
+
+export interface BrowserState {
+  open: boolean;
+  shown: boolean;
+  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI"; model: string; conversationId: string | null; state: "working" | "waiting" | "paused" | "idle"; action: string | null } | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
+  activeId: number | null;
+  canGoBack: boolean;
+  canGoForward: boolean;
+}

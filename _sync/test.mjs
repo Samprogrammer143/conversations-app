@@ -1667,5 +1667,30 @@ console.log(JSON.stringify({ ...r, asked }));`;
   check("earlier chats: --no-upload-existing leaves them until each is carried on", io.status === 0 && !/earlier chats:/.test(io.stdout) && !remoteFile("notes", oid) && !configOf63(O).uploadExistingDue, io.stdout + io.stderr);
 }
 
+// ---- The built-in browser's saved passwords (_browser): sealed files only, shared between PCs.
+{
+  const changes = path.join(T, "browser-changes.json");
+  fs.writeFileSync(changes, JSON.stringify([{ path: "keys.json", value: { v: 1, pub: "PUBKEY" } }, { path: "logins/login-000001.json", value: { id: "login-000001", meta: "SEALED", secret: "SEALED" } }]));
+  const w = jsonOf(run(A, ["browser-write", "--file", changes, "--message", "a saved sign-in", "--json"]));
+  check("browser: a PC writes sealed password files", w?.ok === true, JSON.stringify(w));
+  const rb = jsonOf(run(B, ["browser-read", "--json"]));
+  check("browser: another PC reads them from GitHub", rb?.ok === true && rb.files?.["keys.json"]?.pub === "PUBKEY" && rb.files?.["logins/login-000001.json"]?.secret === "SEALED", JSON.stringify(rb));
+  fs.writeFileSync(changes, JSON.stringify([{ path: "logins/login-000001.json", value: null }, { path: "removed/login-000001.json", value: { id: "login-000001" } }]));
+  run(B, ["browser-write", "--file", changes, "--json"]);
+  const ra = jsonOf(run(A, ["browser-read", "--json"]));
+  check("browser: a removal reaches the other PC", !ra?.files?.["logins/login-000001.json"] && !!ra?.files?.["removed/login-000001.json"], JSON.stringify(ra));
+  fs.writeFileSync(changes, JSON.stringify([{ path: "../escape.json", value: {} }]));
+  const bad = jsonOf(run(A, ["browser-write", "--file", changes, "--json"]));
+  check("browser: nothing outside _browser can be written", bad?.ok === false && !fs.existsSync(path.join(A.sync, "repo", "escape.json")), JSON.stringify(bad));
+  const listed = jsonOf(run(A, ["list", "--json"]));
+  check("browser: _browser is never listed as a project", !JSON.stringify(listed ?? {}).includes("_browser"));
+  // The workspace's keys are made once: a second PC's (written only if absent) never replaces them.
+  fs.writeFileSync(changes, JSON.stringify([{ path: "keys.json", value: { v: 1, pub: "OTHER" }, onlyIfAbsent: true }, { path: "answers/pc-0000001.json", value: { pub: "P" } }, { path: "reveals/pc-0000001.json", value: { nonce: "N" } }]));
+  const once = jsonOf(run(B, ["browser-write", "--file", changes, "--json"]));
+  const rk = jsonOf(run(A, ["browser-read", "--json"]));
+  check("browser: keys made once are never replaced by a write marked only-if-absent", once?.ok === true && once.skipped?.includes("keys.json") && rk?.files?.["keys.json"]?.pub === "PUBKEY", JSON.stringify(once));
+  check("browser: pairing answers and reveals are carried", rk?.files?.["answers/pc-0000001.json"]?.pub === "P" && rk?.files?.["reveals/pc-0000001.json"]?.nonce === "N", JSON.stringify(rk));
+}
+
 for (const x of results) console.log(`${x.ok ? "PASS" : "FAIL"}  ${x.name}${x.ok || !x.detail ? "" : `\n      ${String(x.detail).trim().slice(0, 500).replace(/\n/g, "\n      ")}`}`);
 console.log(`\n${results.filter((x) => x.ok).length}/${results.length} passed`);

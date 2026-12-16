@@ -17,6 +17,7 @@ vi.mock("../src/main/log", () => ({ log: () => {} }));
 const { CodexChatSession } = await import("../src/main/codex/session");
 const { codexHub, linkFor } = await import("../src/main/codex/server");
 const { readEntries } = await import("../src/main/codex/history");
+const { BROWSER_SERVER, ownerOf, setToolServer } = await import("../src/main/browser/owners");
 
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), "helpers", "fake-codex.mjs");
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "codex-work-"));
@@ -221,6 +222,32 @@ describe("a Codex chat", () => {
     expect(answers.at(-1).result).toEqual({ decision: "decline" });
     expect(texts((s as unknown as { file: string }).file).some((t) => t.includes("The user declined this command."))).toBe(true);
     s.close();
+  });
+
+  it("routes a browser action through the session's approval card and cancels pending approval when switching to Plan", async () => {
+    setToolServer((key) => "http://127.0.0.1:12345/mcp/test/" + key);
+    const s = session({ permissionMode: "auto" });
+    try {
+      s.start("slow");
+      await until(s, () => sent("turn/start").length === 1);
+      const url = sent("thread/start")[0].params.config.mcp_servers[BROWSER_SERVER].url as string;
+      const owner = ownerOf(url.split("/").at(-1)!)!;
+      const approval = { title: "Click Save on example.test?", body: "https://example.test/preferences" };
+      const accepted = owner.confirm(approval, owner.signal);
+      expect(s.status.permission).toMatchObject({ title: "Allow Codex to click Save on example.test?", allowAlways: false });
+      expect(s.respond(s.status.permission!.requestId, "allow")).toBe(true);
+      await expect(accepted).resolves.toBe(true);
+
+      const pending = owner.confirm(approval, owner.signal);
+      const pendingId = s.status.permission!.requestId;
+      await s.setPermissionMode("plan");
+      await expect(pending).resolves.toBe(false);
+      expect(s.respond(pendingId, "allow")).toBe(false);
+      expect(owner.signal.aborted).toBe(true);
+    } finally {
+      s.close();
+      setToolServer(null);
+    }
   });
 
   it("drops approvals whose server has died, and never answers them on a new server", async () => {
