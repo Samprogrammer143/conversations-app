@@ -248,6 +248,8 @@ function lastLine(out: string): string {
 /** Signs a workspace's Claude Code out (`claude auth logout`), within `timeoutMs`. */
 export function logout(w: Workspace, claudePath: string, timeoutMs = 15_000): Promise<{ ok: boolean; err?: string }> {
   cancelLogin(w.id);
+  // A status check already under way would cache the old "signed in" for a minute.
+  inFlight.delete(w.id);
   return new Promise((resolve) => {
     let out = "";
     let done = false;

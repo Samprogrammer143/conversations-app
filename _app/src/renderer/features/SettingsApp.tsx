@@ -96,6 +96,12 @@ function Accounts({ info }: { info: AppInfo }) {
     return api.on("workspaces-changed", load);
   }, []);
   const signOut = async (w: WorkspaceInfo) => {
+    // The first workspace uses this PC's own Claude Code login, which the terminal shares.
+    const shared = w.remote === null;
+    const ask = shared
+      ? `Sign out of Claude in ${w.name}?\n\nThis also signs Claude Code out in the terminal on this ${pcWord()}, and chats running in ${w.name} stop until you sign in again.`
+      : `Sign out of Claude in ${w.name}?\n\nChats in ${w.name} can't use Claude until you sign in again.`;
+    if (!window.confirm(ask)) return;
     setBusy(w.id);
     setError(null);
     const r = await api.workspace.signOut(w.id);

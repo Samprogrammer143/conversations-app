@@ -212,7 +212,6 @@ body.solid .sidebar,
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   box-shadow: var(--elevation-popover), 0 0 0 0.5px var(--border-glass);
-  pointer-events: none;
   white-space: nowrap;
 }
 .usage-card-title {

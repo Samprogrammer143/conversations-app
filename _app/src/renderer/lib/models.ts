@@ -25,26 +25,38 @@ const FAMILY_TIER: Record<string, Tier> = {
 /** How many families of each company the short menu shows. */
 const SHORT_PER_COMPANY = 3;
 
+/** Claude Code's own "use the recommended one" entry: not a model of its own, shown first under All models. */
+export const DEFAULT_MODEL = "default";
+
 export interface RankedModel extends ModelChoice {
   company: Company;
   family: string;
   version: number[];
+  /** What follows the version ("(1M context)"): a variant of the same version, kept apart. */
+  variant: string;
   tier: Tier;
 }
 
-/** "Fable 5.2" → fable [5,2]; "GPT-6 Luna" → luna [6]; null for rows that aren't a model ("Default (recommended)"). */
+/**
+ * "Fable 5.2" → fable [5,2]; "GPT-6 Luna" → luna [6]; "Sonnet 5.5 (1M context)" → sonnet [5,5] with a
+ * variant. A label of any other shape is still a model: it goes under "Other" by its own name, so
+ * nothing Claude Code offers becomes unreachable. Null only for Default (recommended).
+ */
 export function parseModel(m: ModelChoice): RankedModel | null {
-  const openai = /^gpt[-\s]?([\d.]+)\s+(\w+)/i.exec(m.label);
-  if (openai) return finish(m, "OpenAI", openai[2], openai[1]);
+  if (m.value === DEFAULT_MODEL) return null;
+  const label = m.label.trim();
+  const company: Company = /^gpt/i.test(m.value) || /^gpt/i.test(label) ? "OpenAI" : "Anthropic";
+  const openai = /^gpt[-\s]?([\d.]+)\s+([a-z]+)(.*)$/i.exec(label);
+  if (openai) return finish(m, company, openai[2], openai[1], openai[3]);
   // "Opus" alone (the menu before Claude Code has answered) counts too, with no version.
-  const anthropic = /^([a-z]+)(?:\s+([\d.]+))?$/i.exec(m.label.trim());
-  if (anthropic) return finish(m, m.value.toLowerCase().startsWith("gpt") ? "OpenAI" : "Anthropic", anthropic[1], anthropic[2] ?? "");
-  return null;
+  const named = /^([a-z]+)(?:\s+(\d+(?:\.\d+)*))?(.*)$/i.exec(label);
+  if (named && (named[2] || !named[3].trim())) return finish(m, company, named[1], named[2] ?? "", named[3]);
+  return { ...m, company, family: label.toLowerCase(), version: [], variant: "", tier: "Other" };
 }
 
-function finish(m: ModelChoice, company: Company, family: string, version: string): RankedModel {
+function finish(m: ModelChoice, company: Company, family: string, version: string, rest: string): RankedModel {
   const f = family.toLowerCase();
-  return { ...m, company, family: f, version: version ? version.split(".").map(Number) : [], tier: FAMILY_TIER[f] ?? "Other" };
+  return { ...m, company, family: f, version: version ? version.split(".").map(Number) : [], variant: rest.trim(), tier: FAMILY_TIER[f] ?? "Other" };
 }
 
 /** Newer first: 5.2 before 5.1 before 5. */
@@ -56,21 +68,25 @@ export function compareVersion(a: number[], b: number[]): number {
   return 0;
 }
 
+/** The same model, whichever id names it (an alias and the full id of the same version). */
+export function sameModel(a: RankedModel | null, b: RankedModel | null): boolean {
+  return !!a && !!b && a.company === b.company && a.family === b.family && a.variant === b.variant && !compareVersion(a.version, b.version);
+}
+
 const tierIndex = (t: Tier) => TIERS.indexOf(t);
 // A short alias ("opus") and a full id for the same version: keep the alias, it follows updates.
 const aliasFirst = (a: RankedModel, b: RankedModel) => Number(a.value.startsWith("claude-")) - Number(b.value.startsWith("claude-"));
+// The plain version before its variants ("Sonnet 5.5" before "Sonnet 5.5 (1M context)").
+const plainFirst = (a: RankedModel, b: RankedModel) => Number(!!a.variant) - Number(!!b.variant) || a.variant.localeCompare(b.variant);
 
-/** Every model, newest first within each family. */
+/** Every model, newest first within each family; one row per model, however many ids name it. */
 function ranked(models: ModelChoice[]): RankedModel[] {
   const out: RankedModel[] = [];
-  const seen = new Set<string>();
   for (const m of models
     .map(parseModel)
     .filter((m): m is RankedModel => !!m)
-    .sort((a, b) => a.family.localeCompare(b.family) || compareVersion(a.version, b.version) || aliasFirst(a, b))) {
-    const key = `${m.company}/${m.family}/${m.version.join(".")}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    .sort((a, b) => a.family.localeCompare(b.family) || compareVersion(a.version, b.version) || plainFirst(a, b) || aliasFirst(a, b))) {
+    if (out.some((x) => sameModel(x, m))) continue;
     out.push(m);
   }
   return out;
@@ -83,7 +99,7 @@ export interface MenuGroup {
 
 /** The short menu: each company's newest version of its top families, grouped by tier, by name within a tier. */
 export function shortMenu(models: ModelChoice[]): MenuGroup[] {
-  const all = ranked(models);
+  const all = ranked(models).filter((m) => m.tier !== "Other");
   const picked: RankedModel[] = [];
   for (const company of ["Anthropic", "OpenAI"] as Company[]) {
     const newestPerFamily = new Map<string, RankedModel>();
@@ -98,23 +114,41 @@ const familyName = (m: RankedModel) => (m.company === "OpenAI" ? `GPT ${m.family
 
 /** Every model, grouped by tier; within a tier, family by family (by name), newest first. */
 export function allMenu(models: ModelChoice[]): MenuGroup[] {
-  return group(ranked(models), (a, b) => familyName(a).localeCompare(familyName(b), undefined, { sensitivity: "base" }) || compareVersion(a.version, b.version));
+  return group(ranked(models), (a, b) => familyName(a).localeCompare(familyName(b), undefined, { sensitivity: "base" }) || compareVersion(a.version, b.version) || plainFirst(a, b));
 }
 
 function group(list: RankedModel[], order: (a: RankedModel, b: RankedModel) => number): MenuGroup[] {
   return TIERS.map((tier) => ({ tier, models: list.filter((m) => m.tier === tier).sort(order) })).filter((g) => g.models.length);
 }
 
-/** The models Up and Down cycle through: the short menu, in its order. */
-export const cycleList = (models: ModelChoice[]): ModelChoice[] => shortMenu(models).flatMap((g) => g.models);
+/**
+ * The models Up and Down cycle through: the short menu, in its order. A list the short menu can't
+ * make two of (only Default and custom ids, as with an API key) cycles through everything instead.
+ */
+export function cycleList(models: ModelChoice[]): ModelChoice[] {
+  const short = shortMenu(models).flatMap((g) => g.models);
+  return short.length >= 2 ? short : models;
+}
+
+/** Is this row the model chosen now (`value`), whichever id the row or the choice uses? */
+export function isChosen(row: ModelChoice, value: string | null | undefined, models: ModelChoice[]): boolean {
+  if (!value) return false;
+  if (row.value === value) return true;
+  const chosen = models.find((m) => m.value === value);
+  return !!chosen && sameModel(parseModel(row), parseModel(chosen));
+}
 
 /**
- * Where a model sits in the cycle list: itself, or, for an older version the short menu leaves
- * out (Fable 5.1), its family's place there, so Up and Down move on from the right spot. -1 if neither.
+ * The next model for Up (-1) or Down (+1), from the one chosen now. An older version the short
+ * menu leaves out (Fable 5.1) goes, on Down, to its family's newest first, and on Up to the model
+ * above that; a model with no place at all starts from either end.
  */
-export function cycleIndex(list: ModelChoice[], value: string | null | undefined, label: string | null | undefined): number {
-  const i = list.findIndex((m) => m.value === value || m.label === label);
-  if (i >= 0 || !label) return i;
-  const own = parseModel({ value: value ?? "", label, hint: "", current: false });
-  return own ? list.findIndex((m) => parseModel(m)?.family === own.family && parseModel(m)?.company === own.company) : -1;
+export function nextInCycle(list: ModelChoice[], value: string | null | undefined, label: string | null | undefined, step: 1 | -1): ModelChoice | null {
+  if (list.length < 2) return null;
+  const at = list.findIndex((m) => m.value === value || m.label === label || isChosen(m, value, list));
+  if (at >= 0) return list[(at + step + list.length) % list.length];
+  const own = label ? parseModel({ value: value ?? "", label, hint: "", current: false }) : null;
+  const family = own ? list.findIndex((m) => { const p = parseModel(m); return !!p && p.family === own.family && p.company === own.company; }) : -1;
+  if (family >= 0) return step > 0 ? list[family] : list[(family - 1 + list.length) % list.length];
+  return list[step > 0 ? 0 : list.length - 1];
 }

@@ -890,15 +890,26 @@ function registerIpc() {
   handle("workspace:signInCancel", (id: unknown) => {
     if (typeof id === "string") cancelLogin(id);
   });
+  // One sign-out per workspace at a time (two windows may ask).
+  const signingOut = new Set<string>();
   handle("workspace:signOut", async (id: unknown) => {
+    if (!isWorkspaceId(id)) return { ok: false, err: "There's no such workspace" };
     const w = listWorkspaces().workspaces.find((x) => x.id === id);
-    if (!isWorkspaceId(id) || !w) return { ok: false, err: "There's no such workspace" };
+    if (!w || w.disconnected) return { ok: false, err: "There's no such workspace" };
+    if (signingOut.has(w.id)) return { ok: false, err: "Already signing out" };
     const claudePath = claudeInstall().path;
     if (!claudePath) return { ok: false, err: `Claude Code isn't installed on this ${PC}` };
-    const r = await logout(w, claudePath);
-    log("app", r.ok ? `workspace ${w.id} signed out` : `sign-out of workspace ${w.id} failed: ${r.err}`);
-    broadcast("workspaces-changed", null);
-    return r;
+    signingOut.add(w.id);
+    try {
+      const r = await logout(w, claudePath);
+      log("app", r.ok ? `workspace ${w.id} signed out` : `sign-out of workspace ${w.id} failed: ${r.err}`);
+      // What Claude Code says now, so the window doesn't show the old sign-in.
+      await authStatus(w, claudePath, true);
+      broadcast("workspaces-changed", null);
+      return r;
+    } finally {
+      signingOut.delete(w.id);
+    }
   });
   // Leaves a workspace out of Conversations on this PC (its Claude Code chats stay as they
   // are). The one the app is in can go only when another one is there to switch to.

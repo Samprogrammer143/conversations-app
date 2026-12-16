@@ -1,6 +1,7 @@
 // The model menu's order: by ability tier, newest version per family, the same rules for both companies.
 import { describe, expect, it } from "vitest";
-import { allMenu, compareVersion, cycleIndex, cycleList, parseModel, shortMenu } from "../src/renderer/lib/models";
+import { allMenu, compareVersion, cycleList, isChosen, nextInCycle, parseModel, shortMenu } from "../src/renderer/lib/models";
+import { resetDay } from "../src/renderer/lib/format";
 import type { ModelChoice } from "../src/shared/types";
 
 const m = (value: string, label: string, current = !value.startsWith("claude-")): ModelChoice => ({ value, label, hint: "", current });
@@ -69,10 +70,42 @@ describe("model menu order", () => {
     expect(allMenu([m("claude-nova-1", "Nova 1")]).map((g) => g.tier)).toEqual(["Other"]);
   });
 
-  it("finds an older version's place in the cycle by its family", () => {
+  it("moves on from an older version via its family's newest, and from an unknown model from either end", () => {
     const list = cycleList(CLAUDE);
-    expect(cycleIndex(list, "opus", "Opus 5.5")).toBe(1);
-    expect(cycleIndex(list, "fable", "Fable 5.1")).toBe(0);
-    expect(cycleIndex(list, "claude-haiku-4-5-20251001", "Haiku 4.5")).toBe(-1);
+    const v = (x: ReturnType<typeof nextInCycle>) => x?.value;
+    expect(v(nextInCycle(list, "opus", "Opus 5.5", 1))).toBe("sonnet");
+    expect(v(nextInCycle(list, "opus", "Opus 5.5", -1))).toBe("claude-fable-5-2");
+    expect(v(nextInCycle(list, "fable", "Fable 5.1", 1))).toBe("claude-fable-5-2");
+    expect(v(nextInCycle(list, "fable", "Fable 5.1", -1))).toBe("sonnet");
+    expect(v(nextInCycle(list, "claude-opus-5-5", "Opus 5.5", 1))).toBe("sonnet");
+    expect(v(nextInCycle(list, "x", "Mystery", 1))).toBe("claude-fable-5-2");
+    expect(nextInCycle([m("default", "Default (recommended)")], "default", "Default", 1)).toBeNull();
+  });
+
+  it("keeps every model reachable: variants and labels of any other shape go under their own rows", () => {
+    const odd = [...CLAUDE, m("sonnet[1m]", "Sonnet 5.5 (1M context)"), m("arn:aws:bedrock:x", "arn:aws:bedrock:x"), m("opusplan", "Opus Plan Mode")];
+    const all = allMenu(odd);
+    expect(all.flatMap((g) => g.models.map((x) => x.label))).toEqual(expect.arrayContaining(["Sonnet 5.5 (1M context)", "arn:aws:bedrock:x", "Opus Plan Mode"]));
+    expect(all.find((g) => g.tier === "Balanced")!.models.map((x) => x.label).slice(0, 2)).toEqual(["Sonnet 5.5", "Sonnet 5.5 (1M context)"]);
+    expect(labels(shortMenu(odd))).toEqual(labels(shortMenu(CLAUDE)));
+    // Only Default and custom ids (an API key): Up and Down still go round all of them.
+    const custom = [m("default", "Default (recommended)"), m("my-model-a", "my-model-a"), m("my-model-b", "my-model-b")];
+    expect(cycleList(custom).map((x) => x.value)).toEqual(["default", "my-model-a", "my-model-b"]);
+  });
+
+  it("ticks the chosen model whichever id names it", () => {
+    const rows = [...CLAUDE, m("claude-opus-5-5", "Opus 5.5")];
+    expect(isChosen(m("opus", "Opus 5.5"), "claude-opus-5-5", rows)).toBe(true);
+    expect(isChosen(m("claude-fable-5-2", "Fable 5.2"), "fable", rows)).toBe(false);
+    expect(isChosen(m("opus", "Opus 5.5"), null, rows)).toBe(false);
+  });
+
+  it("says the reset day in words", () => {
+    const now = new Date(2026, 11, 16, 9, 0).getTime();
+    expect(resetDay(new Date(2026, 11, 16, 18, 0).toISOString(), now)).toBe("resets today at 18:00");
+    expect(resetDay(new Date(2026, 11, 17, 9, 30).toISOString(), now)).toBe("resets tomorrow at 09:30");
+    expect(resetDay(new Date(2026, 11, 19, 18, 59).toISOString(), now)).toMatch(/^resets \w+,? \d+ \w+|^resets \w+ \d+ \w+/);
+    expect(resetDay(new Date(2026, 11, 16, 8, 0).toISOString(), now)).toBe("resets any moment");
+    expect(resetDay(null, now)).toBe("");
   });
 });

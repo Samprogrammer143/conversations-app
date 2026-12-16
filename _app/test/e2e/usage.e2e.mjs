@@ -56,8 +56,16 @@ for (const scheme of ["light", "dark"]) {
       check("one line, the nearest to its limit, is bold", (await win.locator(".usage-card-line.strong").count()) === 1);
       await win.screenshot({ path: path.join(out, `usage-hover-${scheme}.png`) });
       await win.mouse.move(700, 300);
-      await win.waitForTimeout(200);
+      await win.waitForTimeout(400);
       check("the card goes when the pointer leaves", (await win.locator(".usage-card").count()) === 0);
+      await win.locator(".usage-pill").focus();
+      await win.waitForTimeout(150);
+      check("focusing the pill shows the card too, linked for screen readers", (await win.locator(".usage-card").count()) === 1 && (await win.locator(".usage-pill").getAttribute("aria-describedby")) === "usage-card");
+      await win.keyboard.press("Escape");
+      await win.waitForTimeout(150);
+      check("Esc hides it", (await win.locator(".usage-card").count()) === 0);
+      const kept = await win.evaluate(() => window.conversations.chat.usage());
+      check("the reading is kept for the next start", !!kept?.meters?.length);
     }
     // The sidebar is see-through (Mica), which a screenshot cannot capture; the
     // solid fallback shows the colours as they sit on the real backdrop.

@@ -14,7 +14,7 @@ import { Transcript } from "./Transcript";
 import { McpPanel } from "./McpPanel";
 import { signInWorkspace } from "./Workspaces";
 import { slots } from "../lib/slots";
-import { allMenu, cycleIndex, cycleList, shortMenu, type Company } from "../lib/models";
+import { allMenu, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, shortMenu, type Company } from "../lib/models";
 
 const MODES: { value: string; label: string; icon: string; hint: string }[] = [
   { value: "default", label: "Ask first", icon: "shield-check", hint: "Asks before each tool runs" },
@@ -447,61 +447,72 @@ const LOGO: Record<Company, string> = { Anthropic: "logo-claude", OpenAI: "logo-
 function ModelMenu({ models, value, onPick, onClose, anchor }: { models: ModelChoice[]; value: string | null; onPick: (v: string) => void; onClose: () => void; anchor: DOMRect }) {
   const ref = useRef<HTMLDivElement>(null);
   const [all, setAll] = useState(false);
+  // Moving between the two lists puts focus on the new list's first row (the old row is gone).
+  const switched = useRef(false);
+  useEffect(() => {
+    if (!switched.current) return;
+    switched.current = false;
+    ref.current?.querySelector<HTMLElement>(".menu-item")?.focus();
+  }, [all]);
+  const show = (v: boolean) => {
+    switched.current = true;
+    setAll(v);
+  };
   useEffect(() => {
     const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose();
+    // Caught before the message box sees it: in All models, Esc goes back to the short list
+    // first, wherever focus is; a second Esc closes the menu.
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      // Esc in All models goes back to the short list first.
-      if (all) {
-        e.preventDefault();
-        setAll(false);
-      } else onClose();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (all) show(false);
+      else onClose();
     };
     window.addEventListener("mousedown", close);
-    window.addEventListener("keydown", esc);
+    window.addEventListener("keydown", esc, true);
     return () => {
       window.removeEventListener("mousedown", close);
-      window.removeEventListener("keydown", esc);
+      window.removeEventListener("keydown", esc, true);
     };
   }, [onClose, all]);
   const pick = (v: string) => {
     onPick(v);
     onClose();
   };
+  const chosen = (m: ModelChoice) => isChosen(m, value, models);
   const groups = all ? allMenu(models) : shortMenu(models);
-  const fallback = models.find((m) => m.value === "default");
+  const fallback = models.find((m) => m.value === DEFAULT_MODEL);
   const maxH = Math.max(160, anchor.top - 16);
+  const plainRow = (m: ModelChoice) => (
+    <button key={m.value} type="button" role="menuitemradio" aria-checked={chosen(m)} className="menu-item plain" onClick={() => pick(m.value)}>
+      <span className="text">{m.label}</span>
+      {chosen(m) && <Icon name="check" className="trail" />}
+    </button>
+  );
   return (
     <div className="menu choice model-menu scroll" role="menu" aria-label={all ? "All models" : "Model"} ref={ref} style={{ left: anchor.left, bottom: window.innerHeight - anchor.top + 8, maxHeight: maxH }}>
       {all && (
         <>
-          <button type="button" role="menuitem" className="menu-item" onClick={() => setAll(false)}>
+          <button type="button" role="menuitem" className="menu-item" onClick={() => show(false)}>
             <Icon name="corner-down-left" />
             <span>Back</span>
           </button>
           <div className="menu-sep" />
-          {fallback && (
-            <button type="button" role="menuitemradio" aria-checked={value === fallback.value} className="menu-item plain" onClick={() => pick(fallback.value)}>
-              <span className="text">{fallback.label}</span>
-              {value === fallback.value && <Icon name="check" className="trail" />}
-            </button>
-          )}
+          {fallback && plainRow(fallback)}
         </>
       )}
       {groups.map((g, gi) => [
-        gi > 0 && <div key={`s-${g.tier}`} className="menu-sep" />,
+        (gi > 0 || (all && fallback)) && <div key={`s-${g.tier}`} className="menu-sep" />,
         <div key={`h-${g.tier}`} className="menu-heading">
           {g.tier}
         </div>,
         ...g.models.map((m) =>
           all ? (
-            <button key={m.value} type="button" role="menuitemradio" aria-checked={m.value === value} className="menu-item plain" onClick={() => pick(m.value)}>
-              <span className="text">{m.label}</span>
-              {m.value === value && <Icon name="check" className="trail" />}
-            </button>
+            plainRow(m)
           ) : (
-            <button key={m.value} type="button" role="menuitemradio" aria-checked={m.value === value} className="menu-item two-line" onClick={() => pick(m.value)}>
-              <Icon name={m.value === value ? "check" : LOGO[m.company]} className={m.value === value ? "" : `logo ${LOGO[m.company]}`} />
+            <button key={m.value} type="button" role="menuitemradio" aria-checked={chosen(m)} className="menu-item two-line" onClick={() => pick(m.value)}>
+              <Icon name={chosen(m) ? "check" : LOGO[m.company]} className={chosen(m) ? "" : `logo ${LOGO[m.company]}`} />
               <span className="text">
                 <span>{m.label}</span>
                 <span className="hint">{m.company}</span>
@@ -512,8 +523,8 @@ function ModelMenu({ models, value, onPick, onClose, anchor }: { models: ModelCh
       ])}
       {!all && (
         <>
-          <div className="menu-sep" />
-          <button type="button" role="menuitem" className="menu-item" onClick={() => setAll(true)}>
+          {groups.length > 0 && <div className="menu-sep" />}
+          <button type="button" role="menuitem" className="menu-item" onClick={() => show(true)}>
             <Icon name="layers" />
             <span>All models</span>
             <Icon name="chevron-right" className="trail" />
@@ -872,12 +883,9 @@ function Composer({
           if (lines > 1.5) return;
         } else if (a?.closest("input, select, textarea, [contenteditable], .rows, .sb-content, .agent-panel, [role=listbox], [role=menu]")) return;
       }
-      const list = cycleList(models);
-      if (list.length < 2) return;
+      const next = nextInCycle(cycleList(models), chosen, shownModel, e.key === "ArrowUp" ? -1 : 1);
+      if (!next) return;
       e.preventDefault();
-      const step = e.key === "ArrowUp" ? -1 : 1;
-      const i = cycleIndex(list, chosen, shownModel);
-      const next = list[i < 0 ? (step > 0 ? 0 : list.length - 1) : (i + step + list.length) % list.length];
       setPrefs(key, { model: next.value });
       // A live session switches now; otherwise the choice goes with the next message.
       if (id) void api.chat.setModel(id, next.value);

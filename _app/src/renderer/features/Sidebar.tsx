@@ -33,42 +33,87 @@ interface PlanPill {
  */
 export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
   const [now, setNow] = useState(() => Date.now());
-  const [card, setCard] = useState<{ i: number; left: number; bottom: number } | null>(null);
+  // The card shows while a pill is pointed at or focused; Esc hides it until the next time.
+  const [hover, setHover] = useState<number | null>(null);
+  const [focus, setFocus] = useState<number | null>(null);
+  const [hidden, setHidden] = useState(false);
+  const [place, setPlace] = useState<{ left: number; bottom: number } | null>(null);
+  const leaving = useRef<number | null>(null);
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(t);
   }, []);
+  useEffect(() => () => void (leaving.current && window.clearTimeout(leaving.current)), []);
   const pills: PlanPill[] = usage?.meters.length ? [{ name: "Claude", logo: "logo-claude", usage }] : [];
   if (!pills.length) return null;
   const tone = (p: number) => (p >= 90 ? " hot" : p >= 70 ? " warm" : "");
-  const show = (i: number, el: HTMLElement) => {
-    const r = el.getBoundingClientRect();
-    setCard({ i, left: Math.max(8, r.left), bottom: window.innerHeight - r.top + 8 });
+  // A window whose reset has passed since the reading starts again from nothing.
+  const reading = (m: PlanUsage["meters"][number]) => {
+    const over = !!m.resetsAt && Date.parse(m.resetsAt) <= now;
+    return { ...m, percent: over ? 0 : m.percent, over };
   };
-  const open = card ? pills[card.i] : null;
+  const placeAt = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    setPlace({ left: Math.max(8, r.left), bottom: window.innerHeight - r.top + 8 });
+  };
+  const enter = (i: number, el: HTMLElement) => {
+    if (leaving.current) window.clearTimeout(leaving.current);
+    leaving.current = null;
+    placeAt(el);
+    setHover(i);
+  };
+  // A short wait, so the pointer can move onto the card and read it.
+  const leave = () => {
+    leaving.current = window.setTimeout(() => setHover(null), 150);
+  };
+  const shown = hidden ? null : (hover ?? focus);
+  const open = shown != null ? pills[shown] : null;
+  const cardId = "usage-card";
   return (
     <div className="sb-usage" role="group" aria-label="Plan usage">
-      <div className="usage-legend">Usage · Session · Weekly</div>
+      <div className="usage-legend" aria-hidden>
+        Usage · Session · Weekly
+      </div>
       <div className="usage-pills">
         {pills.map((p, i) => {
-          const session = p.usage.meters.find((m) => m.key === "session") ?? null;
-          const weeks = p.usage.meters.filter((m) => m.key !== "session");
-          const week = weeks.reduce<(typeof weeks)[number] | null>((a, m) => (!a || m.percent > a.percent ? m : a), null);
-          const stale = now - p.usage.at > STALE_MS;
-          const said = p.usage.meters.map((m) => `${meterName(m.key, m.label)} ${m.percent}%`).join(", ");
+          const meters = p.usage.meters.map(reading);
+          const session = meters.find((m) => m.key === "session") ?? null;
+          const week = meters.filter((m) => m.key !== "session").reduce<(typeof meters)[number] | null>((a, m) => (!a || m.percent > a.percent ? m : a), null);
+          const stale = now - p.usage.at > STALE_MS || meters.some((m) => m.over);
+          const said = meters.map((m) => `${meterName(m.key, m.label)} ${m.percent}%`).join(", ");
           return (
             <div
               key={p.name}
-              className={`usage-pill${stale ? " stale" : ""}${card?.i === i ? " open" : ""}`}
+              role="button"
               tabIndex={0}
+              className={`usage-pill${stale ? " stale" : ""}${shown === i ? " open" : ""}`}
               aria-label={`${p.name} usage: ${said}`}
-              onMouseEnter={(e) => show(i, e.currentTarget)}
-              onMouseLeave={() => setCard(null)}
-              onFocus={(e) => show(i, e.currentTarget)}
-              onBlur={() => setCard(null)}
+              aria-describedby={shown === i ? cardId : undefined}
+              aria-expanded={shown === i}
+              onMouseEnter={(e) => enter(i, e.currentTarget)}
+              onMouseLeave={leave}
+              onFocus={(e) => {
+                placeAt(e.currentTarget);
+                setFocus(i);
+              }}
+              onBlur={() => {
+                setFocus(null);
+                setHidden(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && shown === i) {
+                  e.stopPropagation();
+                  setHidden(true);
+                } else if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  placeAt(e.currentTarget);
+                  setHidden(false);
+                  setFocus(i);
+                }
+              }}
             >
               <Icon name={p.logo} size={16} className={`usage-logo ${p.logo}`} />
-              <div className="usage-bars">
+              <div className="usage-bars" aria-hidden>
                 {[session, week].map((m, j) => (
                   <div key={j} className="usage-track">
                     {m && <div className={`usage-fill${tone(m.percent)}`} style={{ width: `${m.percent}%` }} />}
@@ -79,14 +124,15 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
           );
         })}
       </div>
-      {open && card && (
-        <div className="usage-card" role="tooltip" style={{ left: card.left, bottom: card.bottom }}>
+      {open && place && (
+        <div id={cardId} className="usage-card" role="tooltip" style={{ left: place.left, bottom: place.bottom }} onMouseEnter={() => leaving.current && window.clearTimeout(leaving.current)} onMouseLeave={leave}>
           <div className="usage-card-title">{open.name}</div>
           {(() => {
-            const top = open.usage.meters.reduce((a, m) => (m.percent > a.percent ? m : a), open.usage.meters[0]);
-            return open.usage.meters.map((m) => (
+            const meters = open.usage.meters.map(reading);
+            const top = meters.reduce((a, m) => (m.percent > a.percent ? m : a), meters[0]);
+            return meters.map((m) => (
               <div key={m.key} className={`usage-card-line${m === top && m.percent > 0 ? " strong" : ""}`}>
-                {meterName(m.key, m.label)} {m.percent}%{m.resetsAt ? ` · ${resetDay(m.resetsAt, now)}` : ""}
+                {meterName(m.key, m.label)} {m.over ? `· reset at ${time24(m.resetsAt)}, new reading soon` : `${m.percent}%${m.resetsAt ? ` · ${resetDay(m.resetsAt, now)}` : ""}`}
               </div>
             ));
           })()}

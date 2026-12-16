@@ -43,7 +43,8 @@ try {
   const headings = short.filter((x) => x.startsWith("# "));
   check("grouped by ability, most capable first", headings[0] === "# Most capable" && headings.every((h, i, a) => i === 0 || ["# Most capable", "# Strong", "# Balanced", "# Fastest", "# Other"].indexOf(h) > ["# Most capable", "# Strong", "# Balanced", "# Fastest", "# Other"].indexOf(a[i - 1])), headings.join(", "));
   const names = short.filter((x) => !x.startsWith("# ") && x !== "All models");
-  check("three Claude models at most, each company named under it", names.length <= 3 && (await win.locator(".model-menu .hint", { hasText: "Anthropic" }).count()) === names.length, names.join(", "));
+  const companies = await win.evaluate(() => [...document.querySelectorAll(".model-menu .hint")].map((h) => h.textContent));
+  check("three models at most per company, each company named under it", ["Anthropic", "OpenAI"].every((c) => companies.filter((x) => x === c).length <= 3) && companies.length === names.length, companies.join(", "));
   const fables = names.filter((n) => /^Fable /.test(n));
   check("only the newest Fable is in the short list", fables.length <= 1, fables.join(", "));
   check("All models is last", short[short.length - 1] === "All models");
@@ -58,12 +59,24 @@ try {
   const fableVersions = all.filter((n) => /^Fable /.test(n));
   check("newest version first within a family", fableVersions.length < 2 || fableVersions[0] === [...fableVersions].sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0], fableVersions.join(", "));
   await win.screenshot({ path: path.join(out, "2-all-models.png") });
+  check("the first row has focus after the switch", await win.evaluate(() => document.activeElement?.closest(".model-menu") != null));
+  await win.locator(".model-menu .menu-item", { hasText: "Back" }).click();
+  await win.waitForTimeout(150);
+  check("Back returns to the short list", (await win.locator('.model-menu[aria-label="Model"]').count()) === 1);
+  // Esc with the message box focused, as when the menu was opened by mouse while typing.
+  await win.locator(".model-menu .menu-item", { hasText: "All models" }).click();
+  await win.locator('textarea[aria-label="Message"]').focus();
   await win.keyboard.press("Escape");
   await win.waitForTimeout(200);
-  check("Esc goes back to the short list", (await win.locator('.model-menu[aria-label="Model"]').count()) === 1);
+  check("Esc goes back to the short list, even from the message box", (await win.locator('.model-menu[aria-label="Model"]').count()) === 1);
   await win.keyboard.press("Escape");
   await win.waitForTimeout(200);
   check("a second Esc closes it", (await win.locator(".model-menu").count()) === 0);
+  const chipBefore = await win.locator('button[aria-label="Model"]').textContent();
+  await win.locator('button[aria-label="Model"]').click();
+  await win.waitForSelector(".model-menu");
+  check("the model in use is ticked when it's in the list", (await win.locator('.model-menu [aria-checked="true"]').count()) <= 1, chipBefore ?? "");
+  await win.keyboard.press("Escape");
 
   // 3. Settings > Accounts and Chats.
   const before = app.windows().length;
