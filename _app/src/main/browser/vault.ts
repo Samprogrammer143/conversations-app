@@ -130,8 +130,8 @@ interface Local {
   never: Record<string, NeverEntry>;
   asking?: Asking | null;
   answering?: Record<string, Answering>;
-  /** How often this PC answered each asking PC lately: a request that keeps changing gets no more than a few. */
-  answered?: Record<string, { count: number; since: string }>;
+  /** How often this PC answered asking PCs lately (all of them together): each answer is a chance at a code. */
+  answered?: { count: number; since: string } | null;
   tries?: { count: number; since: string } | null;
 }
 
@@ -737,11 +737,12 @@ export class Vault {
     // Already answered (for this request): by this PC, or another of yours.
     const existing = files[`answers/${pcId}.json`];
     if (isObj(existing) && existing.for === req.pub) return [];
-    // Each answer is one chance at the code for whoever made the request: a few, then no more for a while.
-    const seen = (f.answered ?? {})[pcId];
+    // Each answer is one chance at the code for whoever made the request: a few an hour in all
+    // (whatever the asking PC calls itself), then no more for a while.
+    const seen = f.answered;
     const recent = seen && fresh(seen.since, 60 * 60_000) ? seen : { count: 0, since: new Date().toISOString() };
-    if (recent.count >= MAX_ANSWERS) throw new Error("That request keeps changing, so it may not be yours. Send it away with Not me.");
-    f.answered = { ...Object.fromEntries(Object.entries(f.answered ?? {}).filter(([, v]) => fresh(v.since, 60 * 60_000))), [pcId]: { count: recent.count + 1, since: recent.since } };
+    if (recent.count >= MAX_ANSWERS) throw new Error("This PC has answered three requests this hour, so it waits before answering more. If you didn't ask from another PC, send these away with Not me.");
+    f.answered = { count: recent.count + 1, since: recent.since };
     const { publicKey, privateKey } = generateKeyPairSync("x25519");
     const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
     const nonce = randomBytes(16).toString("base64");

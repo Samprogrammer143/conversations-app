@@ -404,17 +404,14 @@ function RequestCard({ workspace, request, onDone }: { workspace: WorkspaceInfo;
         statusLine.current?.focus();
       });
   };
-  // Seen here: this PC answers it once on its own (only the PC you're at does, so the code you
-  // compare is this one's). A request that changes after that is answered again only when you say:
-  // each answer is a chance at the code for whoever made the request.
+  // This PC answers only when you say (then both PCs show a code): each answer is a chance at the
+  // code for whoever made the request, so none is given away without you.
   const needsAnswer = !request.answered && !request.answeredElsewhere;
-  const answeredOnce = useRef(false);
-  useEffect(() => {
-    if (!needsAnswer || answeredOnce.current) return;
-    answeredOnce.current = true;
+  const [asked, setAsked] = useState(false);
+  const answer = () => {
+    setAsked(true);
     act(() => api.browser.passwordAnswer(workspace.id, request.pcId));
-  }, [request.pcId, needsAnswer]);
-  const changed = needsAnswer && answeredOnce.current && !busy;
+  };
   const statusLine = useRef<HTMLDivElement>(null);
   return (
     <Group title={`${request.name} wants this workspace's passwords`}>
@@ -432,16 +429,22 @@ function RequestCard({ workspace, request, onDone }: { workspace: WorkspaceInfo;
             <div className="s-detail" role="status" ref={statusLine} tabIndex={-1}>
               {request.code
                 ? `The code is ${request.code}.`
-                : changed
-                  ? `${request.name} asked again with a new request. Answer it only if that PC is yours and in front of you.`
+                : needsAnswer && !busy
+                  ? asked
+                    ? `${request.name} asked again with a new request. Show a code only if that PC is yours and in front of you.`
+                    : `Show a code only if ${request.name} is yours and in front of you.`
                   : `Waiting for ${request.name} to show its code…`}
             </div>
           )}
           {error && <div className="s-detail" role="alert">{error}</div>}
           <div className="s-actions-row">
             <Button disabled={busy} onClick={() => act(() => api.browser.passwordDecline(workspace.id, request.pcId))}>Not me</Button>
-            {changed && <Button disabled={busy} onClick={() => act(() => api.browser.passwordAnswer(workspace.id, request.pcId))}>Answer again</Button>}
-            {!request.answeredElsewhere && (
+            {needsAnswer && (
+              <Button kind="primary" disabled={busy} onClick={answer}>
+                Show the code
+              </Button>
+            )}
+            {!request.answeredElsewhere && !needsAnswer && (
               <Button kind="primary" disabled={busy || !request.code} onClick={() => request.code && act(() => api.browser.passwordApprove(workspace.id, request.pcId, request.code!))}>{`Approve ${request.name}`}</Button>
             )}
           </div>
@@ -644,6 +647,9 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
             </Group>
           )}
         </>
+      )}
+      {sync?.joined && !sync.tampered && sync.requests.length > 1 && (
+        <div className="s-detail" role="alert">Several PCs are asking for these passwords. Answer only the one in front of you, and send the others away.</div>
       )}
       {sync?.joined && !sync.tampered && sync.requests.map((q) => <RequestCard key={q.pcId} workspace={workspace} request={q} onDone={(s) => setSync(s)} />)}
       <Group title={sync && !sync.elsewhere && !sync.joined ? "Until then" : undefined}>

@@ -471,7 +471,12 @@ try {
     await st.getByRole("button", { name: /^Passwords/ }).click();
     const card = st.locator(".s-group", { hasText: "Laptop wants this workspace's passwords" });
     await card.waitFor({ timeout: 60_000 });
-    check("a PC asking to be let in can't be approved before both show a code", await card.getByRole("button", { name: "Approve Laptop" }).isDisabled());
+    await win.waitForTimeout(6000);
+    check(
+      "a PC asking to be let in isn't answered (no chance at a code) until you click Show the code",
+      (await card.getByRole("button", { name: "Approve Laptop" }).count()) === 0 && !engine(["browser-read"]).files?.[`answers/${nosy.id}.json`],
+    );
+    await card.getByRole("button", { name: "Show the code" }).click();
     const nosyCode = await nosy.reveal();
     const shownCode = await until(async () => {
       const t = await card.locator(".s-code").textContent();
@@ -488,6 +493,7 @@ try {
     await st.getByRole("button", { name: /^Passwords/ }).click();
     const card2 = st.locator(".s-group", { hasText: "Uni PC wants this workspace's passwords" });
     await card2.waitFor({ timeout: 60_000 });
+    await card2.getByRole("button", { name: "Show the code" }).click();
     await friend.reveal();
     await card2.getByRole("button", { name: "Approve Uni PC" }).and(st.locator(":enabled")).waitFor({ timeout: 60_000 });
     await card2.getByRole("button", { name: "Approve Uni PC" }).click();
