@@ -1084,7 +1084,7 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
 const KEY_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
 /** Add a key (Figma K2): a name, the value (never shown again), and whether chats get it. */
-function AddKeySheet({ workspace, close }: { workspace: WorkspaceInfo; close: (saved?: string) => void }) {
+function AddKeySheet({ workspace, saved, close }: { workspace: WorkspaceInfo; saved: string[]; close: (saved?: string) => void }) {
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [chats, setChats] = useState(true);
@@ -1115,6 +1115,7 @@ function AddKeySheet({ workspace, close }: { workspace: WorkspaceInfo; close: (s
   }, [busy]);
   const trimmed = name.trim();
   const nameOk = KEY_NAME.test(trimmed);
+  const replaces = saved.find((n) => n.toLowerCase() === trimmed.toLowerCase());
   const save = () => {
     if (!nameOk || !value.trim() || busy) return;
     setBusy(true);
@@ -1133,7 +1134,11 @@ function AddKeySheet({ workspace, close }: { workspace: WorkspaceInfo; close: (s
           <span className="s-label">Name</span>
           <input ref={field} value={name} spellCheck={false} autoComplete="off" placeholder="OPENAI_API_KEY" aria-describedby="key-name-how" aria-invalid={!!trimmed && !nameOk} onChange={(e) => setName(e.target.value)} />
           <span className="s-detail" id="key-name-how">
-            {trimmed && !nameOk ? "Letters, digits and _ only, not starting with a digit." : "The name chats see it by: letters, digits and _ (like OPENAI_API_KEY)."}
+            {trimmed && !nameOk
+              ? "Letters, digits and _ only, not starting with a digit."
+              : replaces
+                ? `${replaces} is saved already: this replaces its value.`
+                : "The name chats see it by: letters, digits and _ (like OPENAI_API_KEY)."}
           </span>
         </label>
         <label className="s-field">
@@ -1216,7 +1221,7 @@ function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () =
               </Row>
             )}
           </Group>
-          <div className="s-detail">A model can read a key that chats get, by running a command. Keep keys it shouldn't use as Only you.</div>
+          <div className="s-detail">A model can read a key that chats get, by running a command, and what it prints goes into the chat and its repository. Keep keys it shouldn't use as Only you.</div>
         </>
       )}
       {error && <div className="s-detail" role="alert">{error}</div>}
@@ -1236,19 +1241,27 @@ function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () =
             </div>
             {removing === k.id ? (
               <>
-                <Button kind="plain" onClick={() => setRemoving(null)}>Keep it</Button>
-                <Button kind="danger" aria-label={`Remove ${k.name} for good`} onClick={() => (setRemoving(null), act(() => api.keys.remove(workspace.id, k.id), `${k.name} removed.`))}>
+                <Button kind="plain" autoFocus onClick={() => setRemoving(null)}>Keep it</Button>
+                <Button kind="danger" aria-label={`Remove ${k.name} for good`} onClick={() => (setRemoving(null), addRow.current?.focus(), act(() => api.keys.remove(workspace.id, k.id), `${k.name} removed.`))}>
                   Remove for good
                 </Button>
               </>
             ) : (
               <>
-                <Button aria-label={`Copy ${k.name}`} onClick={() => act(() => api.keys.copy(workspace.id, k.id), `${k.name} copied. It leaves the clipboard in a minute.`)}>Copy</Button>
+                <Button aria-label={`Copy ${k.name}`} onClick={() => act(() => api.keys.copy(workspace.id, k.id), `${k.name} copied. It leaves the clipboard in a minute (Windows clipboard history, if on, keeps its own copy).`)}>Copy</Button>
                 <Segmented
                   label={`Who gets ${k.name}`}
                   value={k.chats ? "chats" : "you"}
                   options={[{ value: "you", label: "Only you" }, ...(k.reserved ? [] : [{ value: "chats", label: "Chats" }])]}
-                  onChange={(v) => (v === "chats") !== k.chats && act(() => api.keys.setChats(workspace.id, k.id, v === "chats"))}
+                  onChange={(v) =>
+                    (v === "chats") !== k.chats &&
+                    act(
+                      () => api.keys.setChats(workspace.id, k.id, v === "chats"),
+                      v === "chats"
+                        ? `${k.name} goes to chats started from now on.`
+                        : `${k.name} is Only you from now on. Chats already open still have it, and models could read it while chats had it: replace it where you got it if that matters.`,
+                    )
+                  }
                 />
                 <Button kind="danger" aria-label={`Remove ${k.name}`} onClick={() => setRemoving(k.id)}>Remove</Button>
               </>
@@ -1272,7 +1285,7 @@ function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () =
             onClick={() =>
               act(async () => {
                 const r = await api.keys.importEnv(workspace.id);
-                if (r) setSaid(`${plural(r.saved, "key")} from ${r.fileName}.${r.onlyYou ? ` ${r.onlyYou} ${r.onlyYou === 1 ? "has a name" : "have names"} the app needs as it is, so ${r.onlyYou === 1 ? "it's" : "they're"} Only you.` : ""}`);
+                if (r) setSaid(`${plural(r.saved, "key")} from ${r.fileName}.${r.added ? ` ${r.added === 1 ? "The new one is" : `The ${r.added} new ones are`} Only you: choose Chats for any chats need.` : ""}`);
               })
             }
           >
@@ -1303,6 +1316,7 @@ function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () =
       {adding && (
         <AddKeySheet
           workspace={workspace}
+          saved={keys.map((k) => k.name)}
           close={(done) => {
             setAdding(false);
             requestAnimationFrame(() => addRow.current?.focus());

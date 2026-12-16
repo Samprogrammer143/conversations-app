@@ -216,9 +216,10 @@ const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** What a key shows in the list: its first few characters (a kind, like sk-) and its last four. */
 export function secretHint(value: string): string {
   const v = value.trim();
-  if (v.length < 12) return "•".repeat(Math.min(8, v.length));
-  const head = /^[A-Za-z]{2,8}[-_]/.exec(v)?.[0] ?? v.slice(0, 3);
-  return `${head.slice(0, 8)}…${v.slice(-4)}`;
+  // Never more than a quarter of it: a short key shows none.
+  if (v.length < 20) return "••••";
+  const head = /^[A-Za-z]{2,8}[-_]/.exec(v)?.[0] ?? "";
+  return `${head.length + 4 <= v.length / 4 ? head : ""}…${v.slice(-4)}`;
 }
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -682,6 +683,7 @@ export class Vault {
   async saveSecret(name: string, value: string, chats: boolean, preferHello: boolean): Promise<SecretInfo> {
     if (!SECRET_NAME.test(name)) throw new Error("A name is letters, digits and _, not starting with a digit (like OPENAI_API_KEY).");
     if (!value || value.length > 16_000) throw new Error(value ? "That key is too long." : "There's no key to save.");
+    if (value.includes("\0")) throw new Error("That key has a character a program can't be given.");
     let f = this.vault();
     if (!f) {
       const waiting = this.read();
@@ -698,7 +700,12 @@ export class Vault {
     let created = new Date().toISOString();
     for (const s of Object.values(f.secrets)) {
       const m = this.secretMeta(L, s);
-      if (m?.name === name) {
+      // One name, one key (Windows doesn't tell OPENAI_KEY from openai_key).
+      if (m && m.name.toLowerCase() === name.toLowerCase()) {
+        if (id) {
+          delete f.secrets[s.id];
+          continue;
+        }
         id = s.id;
         created = m.created;
       }
@@ -765,16 +772,20 @@ export class Vault {
     const f = this.vault();
     if (!f?.secrets) return {};
     const L = this.listKey(f);
-    const out: Record<string, string> = {};
+    // Two PCs saving one name apart: the newer wins, whatever its case.
+    const by = new Map<string, { name: string; value: string; updated: string }>();
     for (const s of Object.values(f.secrets)) {
       if (!s.value.startsWith("L:")) continue;
       const m = this.secretMeta(L, s);
       if (!m?.chats) continue;
+      const had = by.get(m.name.toLowerCase());
+      if (had && had.updated >= s.updated) continue;
       try {
-        out[m.name] = this.openValue(L, null, s.value);
+        const value = this.openValue(L, null, s.value);
+        if (!value.includes("\0")) by.set(m.name.toLowerCase(), { name: m.name, value, updated: s.updated });
       } catch {}
     }
-    return out;
+    return Object.fromEntries([...by.values()].map((k) => [k.name, k.value]));
   }
 
   private neverId(L: Buffer, origin: string) {

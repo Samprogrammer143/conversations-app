@@ -8,10 +8,31 @@ export function setChatKeys(fn: () => Record<string, string>) {
   source = fn;
 }
 
-const RESERVED = /^(PATH|PATHEXT|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|SYSTEMROOT|WINDIR|COMSPEC|SHELL|NODE_OPTIONS|NODE_PATH|ELECTRON_.*|CLAUDE_.*|CODEX_.*|CONVERSATIONS_.*|ANTHROPIC_.*|GIT_.*|SSH_.*)$/i;
+// The app's, Claude Code's and Codex's own; the system's folders and shells; what changes where
+// traffic goes or which certificates are trusted (proxies, CA files); what loads code into Node,
+// Python, npm or a shell; and where OpenAI's traffic goes.
+const RESERVED = new RegExp(
+  "^(" +
+    [
+      "PATH", "PATHEXT", "HOME", "HOMEDRIVE", "HOMEPATH", "USERPROFILE", "USERNAME", "USERDOMAIN", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR",
+      "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PROGRAMFILES.*", "PROGRAMW6432", "PROGRAMDATA", "COMMONPROGRAMFILES.*", "PSMODULEPATH",
+      "SHELL", "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "IFS", "DYLD_.*", "LD_.*",
+      ".*_PROXY", "SSL_.*", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_.*", "SSH_.*", "GNUPGHOME",
+      "NODE_.*", "NPM_CONFIG_.*", "YARN_.*", "PNPM_.*", "PYTHON.*", "PIP_.*", "PERL5.*", "RUBY.*", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
+      "ELECTRON_.*", "CLAUDE_.*", "CODEX_.*", "CONVERSATIONS_.*", "ANTHROPIC_.*", "OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_ORG.*", "OPENAI_PROJECT.*", "DEBUG",
+    ].join("|") +
+    ")$",
+  "i",
+);
 
-/** Whether a key's name may be given to chats (not one the app or the system needs as it is). */
-export const keyNameAllowed = (name: string) => !RESERVED.test(name);
+/**
+ * Whether a key's name may be given to chats: not one the app or the system needs as it is, and
+ * not one already set for the app on this PC (a key never quietly replaces a setting you made).
+ */
+export const keyNameAllowed = (name: string) => !RESERVED.test(name) && !Object.keys(process.env).some((k) => k.toLowerCase() === name.toLowerCase());
+
+/** Never in Codex's own server (it could take one as its sign-in); its commands still get them. */
+export const codexServerKey = (name: string) => !/^OPENAI_/i.test(name);
 
 /** The keys chats get now, by name (none when the workspace's setting is off, or nothing opens). */
 export function chatKeys(): Record<string, string> {
@@ -38,8 +59,9 @@ export function parseEnvFile(text: string): [string, string][] {
     if ((q === '"' || q === "'") && v.lastIndexOf(q) > 0) {
       v = v.slice(1, v.lastIndexOf(q));
       if (q === '"') v = v.replace(/\\n/g, "\n").replace(/\\"/g, '"');
-    } else v = v.replace(/\s+#.*$/, "").trim();
-    if (v) out.set(m[1], v);
+    } else if (q === '"' || q === "'") continue; // A value over several lines (a PEM file): not a key to bring over.
+    else v = v.replace(/\s+#.*$/, "").trim();
+    if (v && !v.includes("\0")) out.set(m[1], v);
   }
   return [...out];
 }

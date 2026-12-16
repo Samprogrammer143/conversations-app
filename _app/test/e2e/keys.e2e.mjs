@@ -28,6 +28,12 @@ try {
   const st = await opened;
   st.on("pageerror", (e) => console.log(`[page:error] ${e.message}`));
   await st.locator(".s-browser-workspace").first().waitFor();
+  // The sandbox keeps its keys between runs: each run starts with none.
+  await st.evaluate(async () => {
+    const api = window.conversations;
+    const { current } = await api.workspace.list();
+    for (const k of (await api.keys.list(current)).keys) await api.keys.remove(current, k.id);
+  });
   check("Keys opens on the workspace list", (await st.locator(".sb-item[aria-current='true']", { hasText: "Keys" }).count()) === 1);
   await st.locator(".s-browser-workspace").first().click();
   await st.getByRole("heading", { name: /Keys$/ }).waitFor();
@@ -66,7 +72,7 @@ try {
   await dialog.locator('input[type="password"]').fill("C:\\nothing");
   await dialog.getByRole("button", { name: "Save key" }).click();
   await dialog.getByRole("alert").waitFor();
-  check("PATH can't be given to chats, and the dialog says why", /needs as it is/.test(await dialog.getByRole("alert").innerText()));
+  check("PATH can't be given to chats, and the dialog says why", /needs or sets as it is/.test(await dialog.getByRole("alert").innerText()));
   await dialog.getByRole("button", { name: "Cancel" }).click();
 
   // A .env file: the native file picker answered by the test.
@@ -76,7 +82,7 @@ try {
   }, envFile);
   await st.getByRole("button", { name: /^Import a \.env file/ }).click();
   await st.getByText(/2 keys from keys-e2e/).waitFor();
-  check("a .env file's lines become keys, a reserved name as Only you", (await st.getByText(/1 has a name the app needs as it is/).count()) === 1 && (await st.locator(".s-row", { hasText: "STRIPE_TEST_KEY" }).count()) > 0);
+  check("a .env file's lines become keys, new ones as Only you", (await st.getByText(/The 2 new ones are Only you/).count()) === 1 && (await st.locator(".s-row", { hasText: "STRIPE_TEST_KEY" }).first().innerText()).includes("Only you"));
 
   // Remove, with a confirm.
   await st.locator(".s-row", { hasText: "STRIPE_TEST_KEY" }).first().click();

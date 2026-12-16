@@ -640,7 +640,7 @@ function registerBrowser() {
     if (workspaceId !== currentWorkspace().id) return;
     passwordSync?.schedule();
     // Codex's server took the keys when it started: started again for the next chat (never under a working one).
-    if (codexHub.openThreads === 0) codexHub.stop();
+    codexHub.keysChanged();
   };
   ipcMain.handle("keys:list", (event, id: unknown) => {
     const vault = vaultFor(settingsWorkspace(event, id).dataDir);
@@ -656,7 +656,7 @@ function registerBrowser() {
     const i = (input ?? {}) as { name?: unknown; value?: unknown; chats?: unknown };
     if (typeof i.name !== "string" || typeof i.value !== "string" || typeof i.chats !== "boolean") throw new Error("A key needs a name and a value.");
     const name = i.name.trim();
-    if (i.chats && !keyNameAllowed(name)) throw new Error(`${name} is one the app, Claude Code or Codex needs as it is, so chats can't get it. Keep it as Only you, or use another name.`);
+    if (i.chats && !keyNameAllowed(name)) throw new Error(`${name} is one the app, Claude Code, Codex or this PC needs or sets as it is, so chats can't get it. Keep it as Only you, or use another name.`);
     const saved = await vaultFor(workspace.dataDir).saveSecret(name, i.value.trim(), i.chats, readBrowserPreferences(workspace.dataDir).helloFirst);
     keysChanged(workspace.id);
     return saved;
@@ -666,7 +666,7 @@ function registerBrowser() {
     if (typeof keyId !== "string" || typeof chats !== "boolean") return;
     const vault = vaultFor(workspace.dataDir);
     const k = vault.secretList().find((x) => x.id === keyId);
-    if (chats && k && !keyNameAllowed(k.name)) throw new Error(`${k.name} is one the app, Claude Code or Codex needs as it is, so chats can't get it.`);
+    if (chats && k && !keyNameAllowed(k.name)) throw new Error(`${k.name} is one the app, Claude Code, Codex or this PC needs or sets as it is, so chats can't get it.`);
     await vault.setSecretChats(keyId, chats);
     keysChanged(workspace.id);
   });
@@ -679,7 +679,8 @@ function registerBrowser() {
   ipcMain.handle("keys:copy", async (event, id: unknown, keyId: unknown) => {
     const workspace = settingsWorkspace(event, id);
     if (typeof keyId !== "string") throw new Error("That key is gone.");
-    const value = await vaultFor(workspace.dataDir).revealSecret(keyId, readBrowserPreferences(workspace.dataDir).helloToCopyKeys);
+    // Windows Hello asks first where there is one (a Mac copies without).
+    const value = await vaultFor(workspace.dataDir).revealSecret(keyId, process.platform === "win32" && readBrowserPreferences(workspace.dataDir).helloToCopyKeys);
     await clipboard.writeText(value);
     // Off the clipboard again in a minute, if it's still there.
     setTimeout(() => void clipboard.readText().then((t) => t === value && clipboard.clear(), () => {}), 60_000).unref();
@@ -695,16 +696,18 @@ function registerBrowser() {
     const pairs = parseEnvFile(fs.readFileSync(file, "utf8"));
     const vault = vaultFor(workspace.dataDir);
     const preferHello = readBrowserPreferences(workspace.dataDir).helloFirst;
+    // New ones are Only you until you choose (a .env holds more than keys); one already saved keeps who gets it.
+    const had = new Map(vault.secretList().map((k) => [k.name.toLowerCase(), k.chats]));
     let saved = 0;
-    let onlyYou = 0;
+    let added = 0;
     for (const [name, value] of pairs) {
-      const chats = keyNameAllowed(name);
-      if (!chats) onlyYou++;
-      await vault.saveSecret(name, value, chats, preferHello);
+      const was = had.get(name.toLowerCase());
+      if (was === undefined) added++;
+      await vault.saveSecret(name, value, !!was && keyNameAllowed(name), preferHello);
       saved++;
     }
     if (saved) keysChanged(workspace.id);
-    return { saved, onlyYou, fileName: path.basename(file) };
+    return { saved, added, fileName: path.basename(file) };
   });
   // Google accounts (B5b): signed in to by you, on Google's own page, in this workspace's browser.
   ipcMain.handle("browser:googleAccounts", async (event, id: unknown) => {

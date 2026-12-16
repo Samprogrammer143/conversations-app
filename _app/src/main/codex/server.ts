@@ -11,7 +11,7 @@ import { AppServer } from "./rpc";
 import { codexInstall } from "./locate";
 import { appDataDir } from "../paths";
 import { log } from "../log";
-import { chatKeys } from "../chat-keys";
+import { chatKeys, codexServerKey } from "../chat-keys";
 
 /** What the app remembers of each chat's Codex thread: where Codex is up to in the transcript. */
 export interface ThreadLink {
@@ -59,16 +59,23 @@ class CodexHub extends EventEmitter {
   command: { exe: string; args: string[] } | null = null;
   /** While Codex is being installed nothing may start it (Windows would lock its program). */
   installing = false;
+  /** The chat keys the running server started with: a change restarts it once no chat is working. */
+  private keysAt = "";
+  private keysStale = false;
 
   /** The running server, started when needed. Rejects when Codex isn't installed or won't start. */
   get(): Promise<AppServer> {
     if (this.installing) return Promise.reject(new Error("Codex is being installed"));
+    // No chat working and the keys aren't the ones it started with (changed here, or synced in): started again.
+    if (this.server?.alive && this.threads.size === 0 && JSON.stringify(chatKeys()) !== this.keysAt) this.stop();
     if (this.server?.alive) return Promise.resolve(this.server);
     if (this.starting) return this.starting;
     const exe = this.command?.exe ?? codexInstall().path;
     if (!exe) return Promise.reject(new Error("Codex isn't installed on this PC"));
     // The workspace's API keys for chats (Settings > Keys) come with it.
-    const env = { ...this.env, ...chatKeys() };
+    const keys = chatKeys();
+    const env = { ...this.env, ...Object.fromEntries(Object.entries(keys).filter(([k]) => codexServerKey(k))) };
+    this.keysAt = JSON.stringify(keys);
     delete env.ELECTRON_RUN_AS_NODE;
     const s = new AppServer(exe, env, os.homedir(), this.command?.args);
     s.on("notification", (method: string, params: Record<string, unknown>) => this.onNote(method, params ?? {}));
@@ -118,6 +125,16 @@ class CodexHub extends EventEmitter {
 
   detach(threadId: string) {
     this.threads.delete(threadId);
+    if (this.keysStale && this.threads.size === 0) {
+      this.keysStale = false;
+      this.stop();
+    }
+  }
+
+  /** The keys changed: the server starts again with them before the next chat, never under a working one. */
+  keysChanged() {
+    if (this.threads.size === 0) this.stop();
+    else this.keysStale = true;
   }
 
   /** Ends the server (the app is quitting, or the workspace changed). */

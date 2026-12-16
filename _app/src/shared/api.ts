@@ -167,7 +167,7 @@ export interface ConversationsApi {
     /** Puts the key on the clipboard for a minute (Windows Hello first, as set). */
     copy(workspaceId: string, keyId: string): Promise<boolean>;
     /** Each NAME=value line of a .env file you choose becomes a key (null: you cancelled). */
-    importEnv(workspaceId: string): Promise<{ saved: number; onlyYou: number; fileName: string } | null>;
+    importEnv(workspaceId: string): Promise<{ saved: number; added: number; fileName: string } | null>;
   };
   /** Codex (OpenAI's models): its install, the ChatGPT sign-in for this workspace, and its usage. */
   codex: {

@@ -161,7 +161,21 @@ describe("keys for chats", () => {
 
   it("hints show a kind and the last four, never the middle", () => {
     expect(secretHint("sk-proj-abcdefghijklmnop1234567890")).toBe("sk-…7890");
-    expect(secretHint("abcdefghijklmnopqrstuvwxyz")).toBe("abc…wxyz");
-    expect(secretHint("short")).toBe("•••••");
+    expect(secretHint("abcdefghijklmnopqrstuvwxyz")).toBe("…wxyz");
+    // Never more than a quarter: a short key shows nothing of itself.
+    expect(secretHint("short")).toBe("••••");
+    expect(secretHint("abcdefgh_xyz12345")).toBe("••••");
+    expect(secretHint("sk-abcdefghijklmnopq")).toBe("…nopq");
+  });
+
+  it("keeps proxies, loaders and names this PC already sets away from chats", () => {
+    for (const n of ["HTTPS_PROXY", "https_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "PYTHONPATH", "npm_config_registry", "BASH_ENV", "OPENAI_BASE_URL", "Path"]) expect(keyNameAllowed(n)).toBe(false);
+    process.env.KEYS_TEST_ALREADY_SET = "1";
+    expect(keyNameAllowed("keys_test_already_set")).toBe(false);
+    delete process.env.KEYS_TEST_ALREADY_SET;
+  });
+
+  it("leaves out a value over several lines, and one with a NUL", () => {
+    expect(parseEnvFile('PEM="-----BEGIN KEY-----\nabc\n-----END KEY-----"\nOK=1\nBAD=a\0b\n')).toEqual([["OK", "1"]]);
   });
 });
