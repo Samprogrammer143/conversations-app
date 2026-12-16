@@ -42,17 +42,17 @@ export const CODEX_NOTE = [
 ].join("\n");
 
 /**
- * How Ask first, Accept edits, Auto and Plan map onto Codex. Every mode but Auto asks you
- * before a command runs ("untrusted": only Codex's known read-only commands go ahead); Accept
- * edits also lets file changes in the project through without asking; Auto hands the asking
- * to Codex's own reviewer (as Claude's auto mode does to its classifier); Plan is read-only.
+ * How Ask first, Accept edits, Auto and Plan map onto Codex. Auto matches the Codex SDK:
+ * commands run inside the workspace sandbox and permission escalations use Codex's reviewer.
+ * The other modes request approval for untrusted commands. Accept edits also allows project
+ * edits, and Plan uses a read-only sandbox.
  */
 export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; sandbox: string; approvalsReviewer: string; autoAcceptEdits: boolean } {
   switch (mode) {
     case "acceptEdits":
       return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user", autoAcceptEdits: true };
     case "auto":
-      return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "auto_review", autoAcceptEdits: false };
+      return { approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "auto_review", autoAcceptEdits: false };
     case "plan":
       return { approvalPolicy: "untrusted", sandbox: "read-only", approvalsReviewer: "user", autoAcceptEdits: false };
     default:

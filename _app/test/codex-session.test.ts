@@ -71,6 +71,35 @@ describe("a Codex chat", () => {
     s.close();
   });
 
+  it("sends Auto review and workspace sandbox settings to Codex, including after a mode change", async () => {
+    const s = session({ permissionMode: "auto" });
+    try {
+      s.start("first");
+      await until(s, () => sent("turn/start").length === 1);
+      await until(s, idle(s));
+      const auto = { approvalPolicy: "on-request", approvalsReviewer: "auto_review" };
+      expect(sent("thread/start")[0].params).toMatchObject({ ...auto, sandbox: "workspace-write" });
+      expect(sent("turn/start")[0].params).toMatchObject({
+        ...auto,
+        sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
+      });
+
+      await s.setPermissionMode("default");
+      s.send("second");
+      await until(s, () => sent("turn/start").length === 2);
+      await until(s, idle(s));
+      expect(sent("turn/start")[1].params).toMatchObject({ approvalPolicy: "untrusted", approvalsReviewer: "user" });
+
+      await s.setPermissionMode("auto");
+      s.send("third");
+      await until(s, () => sent("turn/start").length === 3);
+      await until(s, idle(s));
+      expect(sent("turn/start")[2].params).toMatchObject(auto);
+    } finally {
+      s.close();
+    }
+  });
+
   it("queues a message sent while it works, and runs it after", async () => {
     const s = session();
     s.start("first");

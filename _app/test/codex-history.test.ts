@@ -156,7 +156,7 @@ describe("Codex's settings, answers and names", () => {
     expect(codexPolicy("default")).toEqual({ approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user", autoAcceptEdits: false });
     // Accept edits still asks before commands (as Claude Code does), only file changes go ahead.
     expect(codexPolicy("acceptEdits")).toMatchObject({ approvalPolicy: "untrusted", autoAcceptEdits: true });
-    expect(codexPolicy("auto")).toMatchObject({ approvalPolicy: "untrusted", approvalsReviewer: "auto_review" });
+    expect(codexPolicy("auto")).toEqual({ approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "auto_review", autoAcceptEdits: false });
     expect(codexPolicy("plan").sandbox).toBe("read-only");
     // No mode lets commands run without anyone looking.
     for (const m of ["default", "acceptEdits", "auto", "plan"] as const) expect(codexPolicy(m).approvalPolicy).not.toBe("never");
