@@ -75,7 +75,8 @@ try {
   const chipBefore = await win.locator('button[aria-label="Model"]').textContent();
   await win.locator('button[aria-label="Model"]').click();
   await win.waitForSelector(".model-menu");
-  check("the model in use is ticked when it's in the list", (await win.locator('.model-menu [aria-checked="true"]').count()) <= 1, chipBefore ?? "");
+  const inShort = short.includes((chipBefore ?? "").trim());
+  check("the model in use is ticked exactly when it's in the short list", (await win.locator('.model-menu [aria-checked="true"]').count()) === (inShort ? 1 : 0), chipBefore ?? "");
   await win.keyboard.press("Escape");
 
   // 3. Settings > Accounts and Chats.
@@ -94,6 +95,18 @@ try {
   await settings.screenshot({ path: path.join(out, "3-accounts.png") });
   await settings.locator(".s-nav .sb-item", { hasText: "Chats" }).click();
   await settings.waitForTimeout(300);
+  // Sign out asks first, in the row (the first step signs nothing out); Cancel leaves it be.
+  await settings.locator(".s-nav .sb-item", { hasText: "Accounts" }).click();
+  await settings.locator(".s-row .btn", { hasText: "Sign out" }).first().click();
+  await settings.waitForSelector(".s-detail.s-warn");
+  const warn = await settings.locator(".s-detail.s-warn").textContent();
+  check("Sign out asks first, saying what it stops", /can't use Claude until you sign in again/.test(warn ?? ""), warn ?? "");
+  check("for the first workspace, that the terminal is signed out too", /terminal/.test(warn ?? ""));
+  await settings.screenshot({ path: path.join(out, "3b-sign-out-confirm.png") });
+  await settings.locator(".s-row .btn", { hasText: "Cancel" }).click();
+  check("Cancel leaves it signed in", (await settings.locator(".s-row .btn", { hasText: "Sign out" }).count()) >= 1 && (await settings.locator(".s-detail.s-warn").count()) === 0);
+  await settings.locator(".s-nav .sb-item", { hasText: "Chats" }).click();
+  await settings.waitForTimeout(200);
   check("Chats keeps the permission mode", (await settings.locator(".s-label", { hasText: "Ask before tools run" }).count()) === 1);
   check("and no longer lists Claude Code's version or sign-in", (await settings.locator(".s-label", { hasText: "Signed in" }).count()) === 0);
   await settings.screenshot({ path: path.join(out, "4-chats.png") });

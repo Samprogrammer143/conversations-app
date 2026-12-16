@@ -464,6 +464,9 @@ function ModelMenu({ models, value, onPick, onClose, anchor }: { models: ModelCh
     // first, wherever focus is; a second Esc closes the menu.
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // Only while focus is in the menu or the message box (or nowhere): anything else open keeps its Esc.
+      const a = document.activeElement;
+      if (a && a !== document.body && !ref.current?.contains(a) && !a.closest(".composer")) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       if (all) show(false);

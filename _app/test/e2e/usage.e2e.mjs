@@ -64,6 +64,12 @@ for (const scheme of ["light", "dark"]) {
       await win.keyboard.press("Escape");
       await win.waitForTimeout(150);
       check("Esc hides it", (await win.locator(".usage-card").count()) === 0);
+      await win.locator(".row").first().click();
+      await win.hover(".usage-pill");
+      await win.waitForSelector(".usage-card");
+      await win.keyboard.press("Escape");
+      await win.waitForTimeout(150);
+      check("Esc hides it when it was opened by pointing, too", (await win.locator(".usage-card").count()) === 0);
       const kept = await win.evaluate(() => window.conversations.chat.usage());
       check("the reading is kept for the next start", !!kept?.meters?.length);
     }

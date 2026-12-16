@@ -95,44 +95,64 @@ function Accounts({ info }: { info: AppInfo }) {
     load();
     return api.on("workspaces-changed", load);
   }, []);
-  const signOut = async (w: WorkspaceInfo) => {
-    // The first workspace uses this PC's own Claude Code login, which the terminal shares.
-    const shared = w.remote === null;
-    const ask = shared
-      ? `Sign out of Claude in ${w.name}?\n\nThis also signs Claude Code out in the terminal on this ${pcWord()}, and chats running in ${w.name} stop until you sign in again.`
-      : `Sign out of Claude in ${w.name}?\n\nChats in ${w.name} can't use Claude until you sign in again.`;
-    if (!window.confirm(ask)) return;
-    setBusy(w.id);
+  // Sign out asks first, in the row itself: what it stops, then Cancel or Sign out.
+  const [confirming, setConfirming] = useState<{ id: string; running: number } | null>(null);
+  const askSignOut = async (w: WorkspaceInfo) => {
     setError(null);
     const r = await api.workspace.signOut(w.id);
+    if (r.err) return setError({ id: w.id, text: r.err });
+    setConfirming({ id: w.id, running: r.running ?? 0 });
+  };
+  const signOut = async (w: WorkspaceInfo) => {
+    setConfirming(null);
+    setBusy(w.id);
+    const r = await api.workspace.signOut(w.id, true);
     setBusy(null);
     if (!r.ok) setError({ id: w.id, text: r.err ?? "Couldn't sign out" });
+  };
+  const warning = (w: WorkspaceInfo, running: number) => {
+    const stop = running ? ` ${plural(running, "chat")} running here stop now.` : "";
+    // The first workspace uses this PC's own Claude Code login, which the terminal shares.
+    const shared = w.id === "main" ? ` This also signs Claude Code out in the terminal on this ${pcWord()}.` : "";
+    return `Chats in ${w.name} can't use Claude until you sign in again.${stop}${shared}`;
   };
   return (
     <>
       <p className="s-intro">Each workspace signs in to its own accounts. Chats run on your subscription, so nothing is billed per message.</p>
-      {(list ?? []).map((w) => (
-        <Group key={w.id} title={list && list.length > 1 ? `${w.name} workspace` : undefined}>
-          <div className="s-row">
-            <Icon name="logo-claude" size={20} className="s-logo logo-claude" />
-            <div className="s-text">
-              <div className="s-label">Claude</div>
-              <div className="s-detail">
-                {error?.id === w.id ? error.text : w.signedIn ? (w.account ?? "Signed in") : "Not signed in. Chats in this workspace can't use Claude until you sign in."}
+      {(list ?? []).map((w) => {
+        const asking = confirming?.id === w.id ? confirming : null;
+        return (
+          <Group key={w.id} title={list && list.length > 1 ? `${w.name} workspace` : undefined}>
+            <div className="s-row">
+              <Icon name="logo-claude" size={20} className="s-logo logo-claude" />
+              <div className="s-text">
+                <div className="s-label">{asking ? "Sign out of Claude?" : "Claude"}</div>
+                <div className={`s-detail${asking ? " s-warn" : ""}`} role={asking ? "alert" : undefined}>
+                  {asking ? warning(w, asking.running) : error?.id === w.id ? error.text : w.signedIn ? (w.account ?? "Signed in") : "Not signed in. Chats in this workspace can't use Claude until you sign in."}
+                </div>
               </div>
+              {asking ? (
+                <>
+                  <Button kind="plain" onClick={() => setConfirming(null)}>
+                    Cancel
+                  </Button>
+                  <Button kind="danger" autoFocus onClick={() => void signOut(w)}>
+                    Sign out
+                  </Button>
+                </>
+              ) : w.signedIn ? (
+                <Button kind="plain" disabled={busy === w.id} onClick={() => void askSignOut(w)}>
+                  {busy === w.id ? "Signing out…" : "Sign out"}
+                </Button>
+              ) : (
+                <Button kind="primary" onClick={() => signInWorkspace({ id: w.id, name: w.name })}>
+                  Sign in…
+                </Button>
+              )}
             </div>
-            {w.signedIn ? (
-              <Button kind="plain" disabled={busy === w.id} onClick={() => void signOut(w)}>
-                {busy === w.id ? "Signing out…" : "Sign out"}
-              </Button>
-            ) : (
-              <Button kind="primary" onClick={() => signInWorkspace({ id: w.id, name: w.name })}>
-                Sign in…
-              </Button>
-            )}
-          </div>
-        </Group>
-      ))}
+          </Group>
+        );
+      })}
       <Group title={`Installed on this ${pcWord()}`}>
         <Row label="Claude Code" detail={info.claude.path ?? "Install it with npm install -g @anthropic-ai/claude-code"}>
           <Value chevron={null} keep>

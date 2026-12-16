@@ -892,10 +892,13 @@ function registerIpc() {
   });
   // One sign-out per workspace at a time (two windows may ask).
   const signingOut = new Set<string>();
-  handle("workspace:signOut", async (id: unknown) => {
+  handle("workspace:signOut", async (id: unknown, confirmed: unknown) => {
     if (!isWorkspaceId(id)) return { ok: false, err: "There's no such workspace" };
     const w = listWorkspaces().workspaces.find((x) => x.id === id);
     if (!w || w.disconnected) return { ok: false, err: "There's no such workspace" };
+    // First, only what it would stop: chats running in this copy of the app.
+    const running = w.id === currentWorkspace().id ? chat.runningIds().size : 0;
+    if (confirmed !== true) return { ok: false, running };
     if (signingOut.has(w.id)) return { ok: false, err: "Already signing out" };
     const claudePath = claudeInstall().path;
     if (!claudePath) return { ok: false, err: `Claude Code isn't installed on this ${PC}` };

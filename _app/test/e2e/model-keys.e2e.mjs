@@ -32,7 +32,9 @@ try {
   await win.waitForTimeout(200);
   // An older version the short menu leaves out (Fable 5.1) comes back as its family's newest.
   const back = await chip();
-  check("Up goes back", back === first || back.split(" ")[0] === first.split(" ")[0], `${first} -> ${back}`);
+  // Exactly back, unless the first was an older version outside the short list.
+  const firstInList = await win.evaluate(async (f) => (await window.conversations.chat.models()).some((m) => m.label === f), first);
+  check("Up goes back", back === first || (!firstInList || back.split(" ")[0] === first.split(" ")[0]) && back !== second, `${first} -> ${second} -> ${back}`);
   const seen = new Set([first]);
   for (let i = 0; i < 12; i++) {
     await win.keyboard.press("ArrowDown");

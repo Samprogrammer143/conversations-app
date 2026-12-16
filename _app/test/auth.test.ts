@@ -120,3 +120,26 @@ describe("signing in from the app", () => {
     expect(r.ok).toBe(false);
   });
 });
+
+describe("signing a workspace out", async () => {
+  const { logout } = await import("../src/main/auth");
+  const dir = fs.mkdtempSync(path.join(process.env.CONVERSATIONS_DATA_DIR!, "logout-"));
+  const script = (name: string, body: string) => {
+    const f = path.join(dir, name);
+    fs.writeFileSync(f, body);
+    return f;
+  };
+  it("reports what Claude Code says: done, or why not", async () => {
+    const [main] = ws.listWorkspaces().workspaces;
+    expect(await logout(main, process.execPath, 5000, [script("ok.js", "process.exit(0)")])).toEqual({ ok: true });
+    const bad = await logout(main, process.execPath, 5000, [script("bad.js", "console.error('Not logged in'); process.exit(1)")]);
+    expect(bad.ok).toBe(false);
+    expect(bad.err).toMatch(/Not logged in/);
+    expect((await logout(main, path.join(dir, "no-such.exe"), 5000, [])).ok).toBe(false);
+  });
+  it("gives up when Claude Code doesn't answer", async () => {
+    const [main] = ws.listWorkspaces().workspaces;
+    const r = await logout(main, process.execPath, 300, [script("slow.js", "setTimeout(() => {}, 10000)")]);
+    expect(r).toEqual({ ok: false, err: "Claude Code didn't answer: try again" });
+  });
+});

@@ -485,6 +485,8 @@ export interface ModelChoice {
   label: string;
   hint: string;
   current: boolean;
+  /** Whose model it is, from the list it came in (Claude Code's or Codex's), not from its name. */
+  company?: "Anthropic" | "OpenAI";
   /** Effort levels the model takes; empty when it has none. */
   efforts?: Effort[];
 }

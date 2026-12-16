@@ -25,6 +25,7 @@ export function toChoices(list: { value: string; displayName: string; descriptio
       label: m.displayName,
       hint: m.description ?? "",
       current: !m.value.startsWith("claude-"),
+      company: "Anthropic" as const,
       efforts: m.supportsEffort ? ((m.supportedEffortLevels ?? []) as Effort[]) : [],
     }));
 }

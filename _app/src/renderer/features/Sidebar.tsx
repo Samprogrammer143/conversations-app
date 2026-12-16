@@ -44,6 +44,14 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
     return () => window.clearInterval(t);
   }, []);
   useEffect(() => () => void (leaving.current && window.clearTimeout(leaving.current)), []);
+  // Esc hides the card however it was opened (pointed at or focused).
+  const cardOpen = !hidden && (hover ?? focus) != null;
+  useEffect(() => {
+    if (!cardOpen) return;
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setHidden(true);
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [cardOpen]);
   const pills: PlanPill[] = usage?.meters.length ? [{ name: "Claude", logo: "logo-claude", usage }] : [];
   if (!pills.length) return null;
   const tone = (p: number) => (p >= 90 ? " hot" : p >= 70 ? " warm" : "");
@@ -60,6 +68,7 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
     if (leaving.current) window.clearTimeout(leaving.current);
     leaving.current = null;
     placeAt(el);
+    setHidden(false);
     setHover(i);
   };
   // A short wait, so the pointer can move onto the card and read it.
@@ -80,7 +89,7 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
           const session = meters.find((m) => m.key === "session") ?? null;
           const week = meters.filter((m) => m.key !== "session").reduce<(typeof meters)[number] | null>((a, m) => (!a || m.percent > a.percent ? m : a), null);
           const stale = now - p.usage.at > STALE_MS || meters.some((m) => m.over);
-          const said = meters.map((m) => `${meterName(m.key, m.label)} ${m.percent}%`).join(", ");
+          const said = meters.map((m) => `${meterName(m.key, m.label)} ${m.over ? "reset, new reading soon" : `${m.percent}%`}`).join(", ");
           return (
             <div
               key={p.name}
@@ -89,7 +98,6 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
               className={`usage-pill${stale ? " stale" : ""}${shown === i ? " open" : ""}`}
               aria-label={`${p.name} usage: ${said}`}
               aria-describedby={shown === i ? cardId : undefined}
-              aria-expanded={shown === i}
               onMouseEnter={(e) => enter(i, e.currentTarget)}
               onMouseLeave={leave}
               onFocus={(e) => {
@@ -101,10 +109,7 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
                 setHidden(false);
               }}
               onKeyDown={(e) => {
-                if (e.key === "Escape" && shown === i) {
-                  e.stopPropagation();
-                  setHidden(true);
-                } else if (e.key === "Enter" || e.key === " ") {
+                if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   placeAt(e.currentTarget);
                   setHidden(false);

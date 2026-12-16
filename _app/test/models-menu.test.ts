@@ -108,4 +108,10 @@ describe("model menu order", () => {
     expect(resetDay(new Date(2026, 11, 16, 8, 0).toISOString(), now)).toBe("resets any moment");
     expect(resetDay(null, now)).toBe("");
   });
+
+  it("takes the company from the list a model came in, not from its name", () => {
+    expect(parseModel({ value: "o3", label: "o3", hint: "", current: true, company: "OpenAI" })?.company).toBe("OpenAI");
+    expect(parseModel({ value: "codex-mini", label: "Codex Mini", hint: "", current: true, company: "OpenAI" })?.company).toBe("OpenAI");
+    expect(parseModel({ value: "opus", label: "Opus 5.5", hint: "", current: true, company: "Anthropic" })?.company).toBe("Anthropic");
+  });
 });

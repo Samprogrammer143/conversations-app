@@ -313,3 +313,6 @@ body[data-window="flyout"] {
 .s-row:has(.s-value.keep) .s-detail {
   overflow-wrap: anywhere;
 }
+.s-detail.s-warn {
+  color: var(--label-primary);
+}

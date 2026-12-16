@@ -17,7 +17,13 @@ export interface AuthState {
 }
 
 const cache = new Map<string, { at: number; state: AuthState | null }>();
-const inFlight = new Map<string, Promise<AuthState | null>>();
+const inFlight = new Map<string, { gen: number; p: Promise<AuthState | null> }>();
+/**
+ * Bumped by each sign-out: a status check begun before it may have seen the old login, so
+ * its answer is neither cached nor shared with a later ask.
+ */
+const generation = new Map<string, number>();
+const genOf = (id: string) => generation.get(id) ?? 0;
 const TTL = 60_000;
 // When Claude Code couldn't tell (an old version, a broken install): don't ask again at once.
 const TTL_UNKNOWN = 30_000;
@@ -49,16 +55,19 @@ export function authStatus(w: Workspace, claudePath: string | null, fresh = fals
   const hit = cache.get(w.id);
   if (!fresh && hit && Date.now() - hit.at < (hit.state ? TTL : TTL_UNKNOWN)) return Promise.resolve(hit.state);
   if (!claudePath) return Promise.resolve(null);
+  const gen = genOf(w.id);
   const running = inFlight.get(w.id);
-  if (running) return running;
+  if (running && running.gen === gen) return running.p;
   const p = new Promise<AuthState | null>((resolve) => {
     let out = "";
     let done = false;
     const finish = (state: AuthState | null) => {
       if (done) return;
       done = true;
-      cache.set(w.id, { at: Date.now(), state });
-      inFlight.delete(w.id);
+      if (genOf(w.id) === gen) {
+        cache.set(w.id, { at: Date.now(), state });
+        if (inFlight.get(w.id)?.gen === gen) inFlight.delete(w.id);
+      }
       resolve(state);
     };
     try {
@@ -80,7 +89,7 @@ export function authStatus(w: Workspace, claudePath: string | null, fresh = fals
       finish(null);
     }
   });
-  inFlight.set(w.id, p);
+  inFlight.set(w.id, { gen, p });
   return p;
 }
 
@@ -246,9 +255,11 @@ function lastLine(out: string): string {
 // ------------------------------------------------------------ signing out
 
 /** Signs a workspace's Claude Code out (`claude auth logout`), within `timeoutMs`. */
-export function logout(w: Workspace, claudePath: string, timeoutMs = 15_000): Promise<{ ok: boolean; err?: string }> {
+/** (`argv`: tests run a stand-in script in place of Claude Code.) */
+export function logout(w: Workspace, claudePath: string, timeoutMs = 15_000, argv = ["auth", "logout"]): Promise<{ ok: boolean; err?: string }> {
   cancelLogin(w.id);
-  // A status check already under way would cache the old "signed in" for a minute.
+  // A status check already under way may have seen the old login: its answer no longer counts.
+  generation.set(w.id, genOf(w.id) + 1);
   inFlight.delete(w.id);
   return new Promise((resolve) => {
     let out = "";
@@ -257,10 +268,12 @@ export function logout(w: Workspace, claudePath: string, timeoutMs = 15_000): Pr
       if (done) return;
       done = true;
       cache.delete(w.id);
+      // Checks begun while it ran saw the login it removed.
+      generation.set(w.id, genOf(w.id) + 1);
       resolve(r);
     };
     try {
-      const child = spawn(claudePath, ["auth", "logout"], { env: authEnv(w) as NodeJS.ProcessEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(claudePath, argv, { env: authEnv(w) as NodeJS.ProcessEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       const timer = setTimeout(() => {
         child.kill();
         finish({ ok: false, err: "Claude Code didn't answer: try again" });

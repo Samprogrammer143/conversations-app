@@ -45,7 +45,7 @@ export interface RankedModel extends ModelChoice {
 export function parseModel(m: ModelChoice): RankedModel | null {
   if (m.value === DEFAULT_MODEL) return null;
   const label = m.label.trim();
-  const company: Company = /^gpt/i.test(m.value) || /^gpt/i.test(label) ? "OpenAI" : "Anthropic";
+  const company: Company = m.company ?? (/^gpt/i.test(m.value) || /^gpt/i.test(label) ? "OpenAI" : "Anthropic");
   const openai = /^gpt[-\s]?([\d.]+)\s+([a-z]+)(.*)$/i.exec(label);
   if (openai) return finish(m, company, openai[2], openai[1], openai[3]);
   // "Opus" alone (the menu before Claude Code has answered) counts too, with no version.
