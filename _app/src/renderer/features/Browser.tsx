@@ -43,6 +43,65 @@ const SIZES = [
   { key: "desktop", icon: "monitor", label: "Full width", width: 0 },
 ] as const;
 
+type Agent = NonNullable<BrowserState["tabs"][number]["agent"]>;
+const WHO = { Anthropic: "Claude", OpenAI: "Codex" } as const;
+const LOGO = { Anthropic: "logo-claude", OpenAI: "logo-openai" } as const;
+const SAYS: Record<Agent["state"], string> = { working: "is using this tab", waiting: "is waiting for your OK", paused: "is paused: you're in control", idle: "opened this tab" };
+
+/**
+ * The model using the tab, in the address bar (Figma: the Agent Indicator): its company's logo,
+ * glowing in its colour while it works, amber while it waits for you, grey while you're in
+ * control. Clicking it: take over, stop it, or hand back.
+ */
+function AgentIndicator({ tabId, agent }: { tabId: number; agent: Agent }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("mousedown", away);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("mousedown", away);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  const who = WHO[agent.company];
+  const paused = agent.state === "paused";
+  return (
+    <div className="agent-ind-wrap" ref={ref}>
+      <button type="button" className={`agent-ind ${agent.state} ${agent.company === "OpenAI" ? "openai" : "claude"}`} aria-label={`${who} ${SAYS[agent.state]}`} title={`${who} ${SAYS[agent.state]}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name={LOGO[agent.company]} size={16} className={`logo ${LOGO[agent.company]}`} />
+        {(agent.state === "waiting" || paused) && <span className="badge" aria-hidden />}
+      </button>
+      {open && (
+        <div className="menu agent-menu" role="menu">
+          <div className="agent-menu-head">
+            <div className="title">{`${who} ${SAYS[agent.state]}`}</div>
+            {agent.action && <div className="sub">{agent.action}</div>}
+          </div>
+          {paused ? (
+            <button type="button" role="menuitem" className="menu-item" onClick={() => (setOpen(false), void api.browser.handBack(tabId))}>
+              <Icon name="arrow-left-right" />
+              <span className="text">{`Hand back to ${who}`}</span>
+            </button>
+          ) : (
+            <button type="button" role="menuitem" className="menu-item" onClick={() => (setOpen(false), void api.browser.takeOver(tabId))}>
+              <Icon name="mouse-pointer-click" />
+              <span className="text">Take over</span>
+            </button>
+          )}
+          <button type="button" role="menuitem" className="menu-item" onClick={() => (setOpen(false), void api.browser.stopAgent(tabId))}>
+            <Icon name="x-stop-fill" />
+            <span className="text">{`Stop ${who}`}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const isLocal = (u: string) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(u);
 
 export function BrowserPane({ state }: { state: BrowserState }) {
@@ -76,13 +135,18 @@ export function BrowserPane({ state }: { state: BrowserState }) {
     report();
     const ro = new ResizeObserver(report);
     if (spot.current) ro.observe(spot.current);
-    const mo = new MutationObserver((records) => touchesOverlay(records) && report());
-    mo.observe(document.body, { childList: true, subtree: true });
+    const mo = new MutationObserver((records) => (touchesOverlay(records) || records.some((m) => m.type === "attributes" && m.target instanceof Element && m.target.matches(OVERLAYS))) && report());
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
+    // Menus that animate in from nothing: looked at again once they have their size.
+    document.addEventListener("animationend", report, true);
+    document.addEventListener("transitionend", report, true);
     window.addEventListener("resize", report);
     return () => {
       cancelAnimationFrame(frame);
       ro.disconnect();
       mo.disconnect();
+      document.removeEventListener("animationend", report, true);
+      document.removeEventListener("transitionend", report, true);
       window.removeEventListener("resize", report);
       api.browser.setBounds(null);
     };
@@ -166,6 +230,7 @@ export function BrowserPane({ state }: { state: BrowserState }) {
             }}
           />
         </form>
+        {active?.agent && <AgentIndicator tabId={active.id} agent={active.agent} />}
         {local && (
           <div className="browser-sizes" role="radiogroup" aria-label="Preview size">
             {SIZES.map((s) => (
@@ -176,6 +241,16 @@ export function BrowserPane({ state }: { state: BrowserState }) {
           </div>
         )}
       </div>
+      {active?.agent?.state === "paused" && (
+        <div className="browser-control" role="status">
+          <Icon name="lock" size={14} />
+          <span>{`${WHO[active.agent.company]} can't see or click this tab until you hand it back.`}</span>
+          <span className="spacer" />
+          <button type="button" className="btn btn-primary" onClick={() => void api.browser.handBack(active.id)}>
+            {`Hand back to ${WHO[active.agent.company]}`}
+          </button>
+        </div>
+      )}
       <div className={`browser-page${width ? " sized" : ""}`}>
         <div ref={spot} className="browser-spot" style={width ? { width } : undefined} />
       </div>
@@ -192,8 +267,15 @@ export function BrowserChip({ state }: { state: BrowserState }) {
     host = new URL(active.url).host;
   } catch {}
   return (
-    <button type="button" className="glass browser-chip no-drag" title="Show the browser (Ctrl+Shift+B)" aria-label={`Show the browser: ${host}`} onClick={() => void api.browser.setShown(true)}>
-      <Icon name="globe" size={14} />
+    <button type="button" className="glass browser-chip no-drag" title="Show the browser (Ctrl+Shift+B)" aria-label={`Show the browser: ${host}${active.agent ? `, ${WHO[active.agent.company]} ${SAYS[active.agent.state]}` : ""}`} onClick={() => void api.browser.setShown(true)}>
+      {active.agent ? (
+        <span className={`agent-ind small ${active.agent.state} ${active.agent.company === "OpenAI" ? "openai" : "claude"}`} aria-hidden>
+          <Icon name={LOGO[active.agent.company]} size={14} className={`logo ${LOGO[active.agent.company]}`} />
+          {(active.agent.state === "waiting" || active.agent.state === "paused") && <span className="badge" />}
+        </span>
+      ) : (
+        <Icon name="globe" size={14} />
+      )}
       <span className="ellipsis">{host}</span>
       <Icon name="panel-right" size={14} />
     </button>

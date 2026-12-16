@@ -53,6 +53,8 @@ import { sharedServers } from "./codex/mcp";
 import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy, discardCopy, mergeCopy, openCopy, readCopies, removeCopy, saveCopy, tidyCopies, type OwnCopy } from "./chat/own-copy";
 import { LimitSwitcher } from "./chat/limit-switch";
 import { BrowserPane, isWebUrl } from "./browser/pane";
+import { startToolServer } from "./browser/tools";
+import { ownerOf, registerChat, setToolServer } from "./browser/owners";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -502,6 +504,24 @@ function registerBrowser() {
   handle("browser:select", (id: unknown) => (typeof id === "number" ? browser().select(id) : undefined));
   handle("browser:close", (id: unknown) => (typeof id === "number" ? browser().close(id) : undefined));
   handle("browser:setShown", (shown: unknown) => browser().setShown(shown === true));
+  // The glowing logo's menu: take the tab over, hand it back, or stop the chat using it.
+  handle("browser:takeOver", (id: unknown) => (typeof id === "number" ? browser().takeOver(id) : undefined));
+  handle("browser:handBack", (id: unknown) => (typeof id === "number" ? browser().handBack(id) : undefined));
+  handle("browser:stopAgent", async (id: unknown) => {
+    const tab = typeof id === "number" ? browser().state().tabs.find((t) => t.id === id) : undefined;
+    const chatId = tab?.agent?.conversationId;
+    if (chatId) await chat.stop(chatId);
+  });
+  // The models' tools: a server on this PC only; each chat connects with its own key.
+  void startToolServer(() => browser(), ownerOf, APP_VERSION).then(
+    (server) => {
+      setToolServer((key) => server.urlFor(key));
+      // Tests only (never a packaged app): a pretend chat's tool address, to drive the tools as a model would.
+      if (!app.isPackaged && process.env.CONVERSATIONS_TEST_BROWSER_TOOLS === "1")
+        (globalThis as { testBrowserChat?: unknown }).testBrowserChat = (model: string, conversationId: string) => registerChat(() => ({ model, conversationId })).url;
+    },
+    (e) => log("browser", `the browser's tools didn't start: ${(e as Error).message}`),
+  );
   // Only the main window places the page (never another window's renderer).
   ipcMain.on("browser:bounds", (e, b: unknown) => {
     if (!mainWin || e.sender !== mainWin.webContents) return;

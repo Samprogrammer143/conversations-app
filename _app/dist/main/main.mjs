@@ -3162,10 +3162,27 @@ function refresh(claudePath) {
   return refreshing2;
 }
 
+// src/main/browser/owners.ts
+import { randomUUID } from "node:crypto";
+var owners = /* @__PURE__ */ new Map();
+var urlFor = null;
+var browserForModels = { enabled: true, chromeForClaude: false };
+function setToolServer(fn) {
+  urlFor = fn;
+}
+function registerChat(who) {
+  const key = randomUUID();
+  owners.set(key, who);
+  return { key, url: browserForModels.enabled && urlFor ? urlFor(key) : null, release: () => owners.delete(key) };
+}
+function ownerOf(key) {
+  return owners.get(key)?.() ?? null;
+}
+
 // src/main/chat/session.ts
 import fs22 from "node:fs";
 import path23 from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID as randomUUID2 } from "node:crypto";
 import { EventEmitter as EventEmitter4 } from "node:events";
 
 // src/main/chat/agents.ts
@@ -4517,6 +4534,8 @@ var ChatSession = class extends EventEmitter4 {
    * no extra usage to fall back on): the turn's error is then the plan's limit, not a passing 429.
    */
   planLimit = null;
+  /** This chat's key with the built-in browser (its tab, its tool server address). */
+  browserLink = null;
   set(patch) {
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
     this.touch();
@@ -4544,6 +4563,9 @@ var ChatSession = class extends EventEmitter4 {
       fs22.mkdirSync(refsDir(), { recursive: true });
     } catch {
     }
+    this.browserLink?.release();
+    this.browserLink = registerChat(() => ({ model: this.status.model ?? this.opts.model ?? "", conversationId: this.id }));
+    const browserTools = this.browserLink.url;
     this.q = query({
       prompt: this.input,
       options: {
@@ -4560,9 +4582,10 @@ var ChatSession = class extends EventEmitter4 {
         systemPrompt: systemPrompt(!!this.opts.resume),
         // Where the app saves the chats a message links to: read without asking.
         additionalDirectories: [refsDir()],
-        // The same Claude in Chrome integration a terminal session has (`claude --chrome`).
-        // When the extension isn't running, the browser tools are simply absent.
-        extraArgs: { chrome: null },
+        // The built-in browser (Settings > Browser), or the same Claude in Chrome integration a
+        // terminal session has (`claude --chrome`) when you chose your Chrome: never both.
+        ...browserTools ? { mcpServers: { browser: { type: "http", url: browserTools } } } : {},
+        ...!browserTools || browserForModels.chromeForClaude ? { extraArgs: { chrome: null } } : {},
         env,
         canUseTool: (toolName, input, o) => this.askPermission(toolName, input, o),
         stderr: (data) => log("claude", data.trim().slice(0, 400))
@@ -4644,7 +4667,7 @@ var ChatSession = class extends EventEmitter4 {
   }
   /** A message for Claude while it works: Claude Code holds it, and Claude reads it at its next step. */
   sendAhead(item) {
-    const uuid = randomUUID();
+    const uuid = randomUUID2();
     this.used = true;
     this.sentAhead.set(uuid, { ...item, read: false });
     this.input.push(this.userMessage(item, uuid));
@@ -4684,7 +4707,7 @@ var ChatSession = class extends EventEmitter4 {
   /** Gives one message to Claude Code to start a turn with. */
   handOver(item) {
     this.used = true;
-    const uuid = randomUUID();
+    const uuid = randomUUID2();
     const msg = this.userMessage(item, uuid);
     if (this.live) this.sentAhead.set(uuid, { ...item, read: false });
     this.turnDone = 0;
@@ -4854,6 +4877,7 @@ var ChatSession = class extends EventEmitter4 {
   }
   // ------------------------------------------------------------ permissions
   askPermission(toolName, input, o) {
+    if (toolName.startsWith("mcp__browser__browser_")) return Promise.resolve({ behavior: "allow", updatedInput: input });
     const requestId = o.toolUseID || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const questions = toolName === "AskUserQuestion" ? readQuestions(input) : null;
     if (toolName === "AskUserQuestion" && !questions) {
@@ -5146,6 +5170,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
   }
   close() {
     if (this.ended) return;
+    this.browserLink?.release();
     this.input.close();
     try {
       this.q?.close();
@@ -5389,11 +5414,11 @@ import fs28 from "node:fs";
 import os18 from "node:os";
 import path28 from "node:path";
 import { EventEmitter as EventEmitter7 } from "node:events";
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 
 // src/main/codex/history.ts
 import fs24 from "node:fs";
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 function readEntries(file4) {
   let text;
   try {
@@ -5500,7 +5525,7 @@ var EntryWriter = class {
     this.ctx = { ...this.ctx, model };
   }
   base(type) {
-    const uuid = randomUUID2();
+    const uuid = randomUUID3();
     const e = {
       parentUuid: this.parent,
       isSidechain: false,
@@ -5528,7 +5553,7 @@ var EntryWriter = class {
   }
   /** A step and its outcome: a tool_use, then the tool_result that answers it. */
   step(name, input, result, isError, toolUseResult) {
-    const id = `toolu_codex_${randomUUID2().replace(/-/g, "").slice(0, 20)}`;
+    const id = `toolu_codex_${randomUUID3().replace(/-/g, "").slice(0, 20)}`;
     const use = { ...this.base("assistant"), message: this.message([{ type: "tool_use", id, name, input }], "tool_use") };
     const res = {
       ...this.base("user"),
@@ -5538,7 +5563,7 @@ var EntryWriter = class {
     return [use, res];
   }
   message(content, stop) {
-    return { model: this.ctx.model, id: `msg_codex_${randomUUID2().replace(/-/g, "")}`, type: "message", role: "assistant", content, stop_reason: stop, stop_sequence: null };
+    return { model: this.ctx.model, id: `msg_codex_${randomUUID3().replace(/-/g, "")}`, type: "message", role: "assistant", content, stop_reason: stop, stop_sequence: null };
   }
 };
 function appendEntries(file4, entries) {
@@ -6217,7 +6242,7 @@ var CodexChatSession = class extends EventEmitter7 {
     this.set({ state: "starting", activity: this.threadId ? null : "Starting Codex", error: null, streamingText: "", turnTokens: null });
     try {
       if (!this.id) {
-        this.id = randomUUID3();
+        this.id = randomUUID4();
         this.file = path28.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
         fs28.mkdirSync(path28.dirname(this.file), { recursive: true });
       } else if (!this.file) this.file = path28.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
@@ -6291,7 +6316,7 @@ ${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "ima
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
       developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
-      config: threadConfig(this.effort, codexSharing.tools ? withoutOwn(sharedServers(this.cwd).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path28.join(os18.homedir(), ".codex"))) : {})
+      config: threadConfig(this.effort, { ...codexSharing.tools ? withoutOwn(sharedServers(this.cwd).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path28.join(os18.homedir(), ".codex"))) : {}, ...this.browserServer() })
     };
     if (link) {
       try {
@@ -6579,8 +6604,15 @@ ${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "ima
     const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
     await s.request("config/mcpServer/reload", {}, 3e4);
   }
+  /** The app's built-in browser, as this chat's own (its tab, its glowing logo). */
+  browserLink = null;
+  browserServer() {
+    if (!this.browserLink) this.browserLink = registerChat(() => ({ model: this.model, conversationId: this.id ?? null }));
+    return this.browserLink.url ? { browser: { url: this.browserLink.url } } : {};
+  }
   close() {
     if (this.ended) return;
+    this.browserLink?.release();
     this.ended = true;
     if (this.starting) this.starting.cancelled = true;
     this.answerPending("deny");
@@ -7823,7 +7855,7 @@ function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "npm", ti
 
 // src/main/chat/own-copy.ts
 import { execFile as execFile3 } from "node:child_process";
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 import fs33 from "node:fs";
 import os20 from "node:os";
 import path34 from "node:path";
@@ -7952,7 +7984,7 @@ function snapshot2(copy, fresh = false) {
   return entry.tip;
 }
 async function takeSnapshot(copy) {
-  const index2 = path34.join(os20.tmpdir(), `conversations-copy-${randomUUID4()}.index`);
+  const index2 = path34.join(os20.tmpdir(), `conversations-copy-${randomUUID5()}.index`);
   const env = { ...process.env, GIT_INDEX_FILE: index2 };
   try {
     await git(copy.path, ["read-tree", "HEAD"], { env });
@@ -8206,6 +8238,7 @@ var isWebUrl = (u) => {
   }
 };
 var isPageUrl = (u) => isWebUrl(u) || u === "about:blank" || u.startsWith("blob:http");
+var isFrameUrl = (u) => isPageUrl(u) || u === "about:srcdoc" || u.startsWith("data:");
 function addressFor(typed) {
   const t = typed.trim();
   if (!t) return null;
@@ -8260,6 +8293,17 @@ var SHOW_ACTION = (box, label, color) => String.raw`(() => {
   setTimeout(() => host.remove(), 1800);
   return true;
 })()`;
+var TYPE_FOCUSED = (text) => String.raw`(() => {
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!a || a === document.body) return "other";
+  if (a.tagName === "INPUT" && a.type === "password") return "password";
+  if (a.tagName === "IFRAME" || a.tagName === "FRAME") return "frame";
+  if (a.tagName === "INPUT" || a.tagName === "TEXTAREA") a.select();
+  else if (a.isContentEditable) document.execCommand("selectAll");
+  else return "other";
+  return document.execCommand("insertText", false, ${JSON.stringify(text)}) ? "ok" : "other";
+})()`;
 
 // src/main/browser/pane.ts
 var AgentRefused = class extends Error {
@@ -8270,6 +8314,7 @@ var MAX_POPUPS = 3;
 var APP_KEYS = /* @__PURE__ */ new Set(["b", "k", "n", "f", "m", "1", "2", "3", ",", "w"]);
 var IDLE_AFTER_MS = 4e3;
 var ISOLATED_WORLD = 1001;
+var PASSWORD_REFUSAL = "That's a password field: the app fills passwords in itself (Settings > Browser > Passwords). Ask the user to sign in, or to save the password, instead.";
 var BrowserPane = class extends EventEmitter9 {
   constructor(win, workspaceId) {
     super();
@@ -8293,6 +8338,9 @@ var BrowserPane = class extends EventEmitter9 {
   session;
   popups = 0;
   lastPageTab = 0;
+  lastPopup = 0;
+  lastBounds = null;
+  watched = /* @__PURE__ */ new WeakSet();
   get partition() {
     return this.session;
   }
@@ -8316,6 +8364,7 @@ var BrowserPane = class extends EventEmitter9 {
     if (!isWebUrl(url) || this.tabs.size >= MAX_TABS) return null;
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
     view.setBorderRadius?.(0);
+    view.setBounds(this.offstage());
     const wc = view.webContents;
     const id = wc.id;
     const tab = { id, url, title: url, loading: true, agent: null };
@@ -8355,11 +8404,12 @@ var BrowserPane = class extends EventEmitter9 {
   guard(wc) {
     wc.setWindowOpenHandler(({ url, disposition }) => {
       if (!isPageUrl(url)) return { action: "deny" };
-      if (disposition === "new-window" && this.popups < MAX_POPUPS) {
+      const now = Date.now();
+      if (disposition === "new-window" && this.popups < MAX_POPUPS && now - this.lastPopup > 1e3) {
         this.popups++;
+        this.lastPopup = now;
         return { action: "allow", overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, parent: this.win() ?? void 0, webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } } };
       }
-      const now = Date.now();
       if (isWebUrl(url) && now - this.lastPageTab > 1e3) {
         this.lastPageTab = now;
         setImmediate(() => this.open(url, { show: false, background: true }));
@@ -8367,12 +8417,18 @@ var BrowserPane = class extends EventEmitter9 {
       return { action: "deny" };
     });
     wc.on("did-create-window", (child) => {
+      const titled = () => !child.isDestroyed() && child.setTitle(hostOf(child.webContents.getURL()) || "Sign in");
+      child.webContents.on("page-title-updated", (e) => (e.preventDefault(), titled()));
+      child.webContents.on("did-navigate", titled);
+      titled();
       child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      child.webContents.on("will-navigate", (e, u) => {
-        if (!isPageUrl(u)) e.preventDefault();
-      });
+      this.guardNavigation(child.webContents);
       child.once("closed", () => this.popups = Math.max(0, this.popups - 1));
     });
+    this.guardNavigation(wc);
+  }
+  /** Pages stay on the web: no file://, no app protocols, no other apps. */
+  guardNavigation(wc) {
     wc.on("will-navigate", (e, url) => {
       if (!isPageUrl(url)) e.preventDefault();
     });
@@ -8380,7 +8436,7 @@ var BrowserPane = class extends EventEmitter9 {
       if (!isPageUrl(url)) e.preventDefault();
     });
     wc.on("will-frame-navigate", (e) => {
-      if (!isPageUrl(e.url)) e.preventDefault();
+      if (!(e.isMainFrame ? isPageUrl(e.url) : isFrameUrl(e.url))) e.preventDefault();
     });
     wc.on("select-bluetooth-device", (e, _l, done) => (e.preventDefault(), done("")));
     wc.on("will-attach-webview", (e) => e.preventDefault());
@@ -8436,13 +8492,26 @@ var BrowserPane = class extends EventEmitter9 {
   /** Where the window's placeholder is (CSS px); null: nowhere to show it right now. */
   setBounds(b) {
     this.bounds = b && b.width > 0 && b.height > 0 ? b : null;
+    if (this.bounds) this.lastBounds = this.bounds;
     this.place();
+  }
+  /** A tab's size while it's out of the window: the spot's last size, or a laptop's. */
+  offstage() {
+    const zoom = this.win()?.webContents.getZoomFactor() ?? 1;
+    const b = this.bounds ?? this.lastBounds;
+    return { x: 0, y: 0, width: Math.round((b?.width ?? 1280) * zoom), height: Math.round((b?.height ?? 800) * zoom) };
   }
   /** The active tab where the placeholder is; every other tab out of the window. */
   place() {
     const win = this.win();
     if (!win || win.isDestroyed()) return;
     const zoom = win.webContents.getZoomFactor();
+    if (!this.watched.has(win)) {
+      this.watched.add(win);
+      for (const ev of ["hide", "show", "minimize", "restore"]) win.on(ev, () => this.place());
+    }
+    const away = !win.isVisible() || win.isMinimized();
+    for (const { view } of this.tabs.values()) view.webContents.audioMuted = away;
     for (const [id, { view }] of this.tabs) {
       const on = id === this.activeId && this.shown && !!this.bounds;
       if (on) {
@@ -8453,6 +8522,7 @@ var BrowserPane = class extends EventEmitter9 {
       } else if (win.contentView.children.includes(view)) {
         view.setVisible(false);
         win.contentView.removeChildView(view);
+        view.setBounds(this.offstage());
       }
     }
   }
@@ -8550,22 +8620,41 @@ var BrowserPane = class extends EventEmitter9 {
   async agentType(key, owner, ref, text, submit) {
     const { id, wc } = this.usable(key, owner);
     const at = await this.locate(wc, ref);
-    if (at.password) throw new AgentRefused("That's a password field: the app fills passwords in itself (Settings > Browser > Passwords). Ask the user to sign in, or to save the password, instead.");
+    if (at.password) throw new AgentRefused(PASSWORD_REFUSAL);
     if (!at.editable) throw new AgentRefused(`Element ${ref} isn't a field you can type in.`);
     await this.show(id, wc, at, "typing in", at.name);
     await this.clickAt(wc, at.x, at.y);
-    wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
-    wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
-    await wc.insertText(text);
+    await new Promise((r) => setTimeout(r, 150));
+    const typed = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: TYPE_FOCUSED(text) }]).catch(() => "other");
+    if (typed === "password") throw new AgentRefused(PASSWORD_REFUSAL);
+    if (typed !== "ok") {
+      if (await this.passwordFocused(wc)) throw new AgentRefused(PASSWORD_REFUSAL);
+      wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
+      wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
+      await new Promise((r) => setTimeout(r, 50));
+      if (await this.passwordFocused(wc)) throw new AgentRefused(PASSWORD_REFUSAL);
+      await wc.insertText(text);
+    }
     if (submit) await this.agentKey(key, owner, "Enter");
     await new Promise((r) => setTimeout(r, 300));
     await this.settled(wc);
     return { url: wc.getURL(), title: wc.getTitle() };
   }
+  /** Whether a password field has the keyboard, in the page or any frame in it. */
+  async passwordFocused(wc) {
+    const probe = `(() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return !!a && a.tagName === "INPUT" && a.type === "password"; })()`;
+    if (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: probe }]).catch(() => false) === true) return true;
+    for (const f of wc.mainFrame.framesInSubtree) {
+      if (f === wc.mainFrame) continue;
+      if (await f.executeJavaScript(probe).catch(() => false) === true) return true;
+    }
+    return false;
+  }
   async agentKey(key, owner, keyName) {
     const { id, wc } = this.usable(key, owner);
     const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
     if (!allowed.includes(keyName)) throw new AgentRefused(`Only these keys: ${allowed.join(", ")}.`);
+    if (!["Enter", "Tab", "Escape"].includes(keyName) && await this.passwordFocused(wc)) throw new AgentRefused(PASSWORD_REFUSAL);
     this.agentState(id, "working", `pressing ${keyName}`);
     const code = keyName === "Space" ? " " : keyName;
     wc.sendInputEvent({ type: "keyDown", keyCode: code });
@@ -8623,6 +8712,108 @@ var hostOf = (u) => {
   }
 };
 
+// src/main/browser/tools.ts
+import http from "node:http";
+import { randomBytes } from "node:crypto";
+var TOOLS = [
+  { name: "browser_open", description: "Open a web page in the user's built-in browser (beside the chat), in this chat's own tab. Signed in as the user on sites they use. Returns the page's title and address.", inputSchema: { type: "object", properties: { url: { type: "string", description: "An http or https address." } }, required: ["url"] } },
+  { name: "browser_read", description: "Read the page in this chat's tab: its text, and the links, buttons and fields on it, each with a number (ref) to use with browser_click and browser_type. Read again after the page changes.", inputSchema: { type: "object", properties: {} } },
+  { name: "browser_click", description: "Click an element by its number from browser_read. The user sees a ring and a cursor on it.", inputSchema: { type: "object", properties: { ref: { type: "number" } }, required: ["ref"] } },
+  { name: "browser_type", description: "Type text into a field by its number from browser_read, replacing what was there; submit presses Enter after. Password fields are refused: the app fills those in itself.", inputSchema: { type: "object", properties: { ref: { type: "number" }, text: { type: "string" }, submit: { type: "boolean" } }, required: ["ref", "text"] } },
+  { name: "browser_press", description: "Press a key in the page: Enter, Tab, Escape, Backspace, Delete, arrows, PageUp, PageDown, Home, End or Space.", inputSchema: { type: "object", properties: { key: { type: "string" } }, required: ["key"] } },
+  { name: "browser_scroll", description: "Scroll the page up or down by most of a screen.", inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["up", "down"] } }, required: ["direction"] } },
+  { name: "browser_back", description: "Go back to the previous page in this chat's tab.", inputSchema: { type: "object", properties: {} } },
+  { name: "browser_screenshot", description: "See the page in this chat's tab as an image (when its text isn't enough).", inputSchema: { type: "object", properties: {} } }
+];
+async function runTool(pane, key, owner, name, args) {
+  const text = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
+  const num = (v) => typeof v === "number" && Number.isFinite(v) ? v : NaN;
+  try {
+    switch (name) {
+      case "browser_open":
+        return text(await pane.agentOpen(key, owner, String(args.url ?? "")));
+      case "browser_read": {
+        const r = await pane.agentRead(key, owner);
+        return text(`${r.title}
+${r.url}
+
+${r.text}
+
+Elements (ref, role, name):
+${JSON.stringify(r.items)}`);
+      }
+      case "browser_click":
+        return text(await pane.agentClick(key, owner, num(args.ref)));
+      case "browser_type":
+        return text(await pane.agentType(key, owner, num(args.ref), String(args.text ?? "").slice(0, 1e4), args.submit === true));
+      case "browser_press":
+        await pane.agentKey(key, owner, String(args.key ?? ""));
+        return text("done");
+      case "browser_scroll":
+        await pane.agentScroll(key, owner, args.direction === "up" ? "up" : "down");
+        return text("done");
+      case "browser_back":
+        return text(await pane.agentBack(key, owner));
+      case "browser_screenshot":
+        return { content: [{ type: "image", data: await pane.agentScreenshot(key, owner), mimeType: "image/png" }] };
+      default:
+        return { content: [{ type: "text", text: `No tool called ${name}` }], isError: true };
+    }
+  } catch (e) {
+    const msg = e instanceof AgentRefused ? e.message : `The browser couldn't do that: ${e.message}`;
+    return { content: [{ type: "text", text: msg }], isError: true };
+  }
+}
+async function startToolServer(pane, owners2, version) {
+  const secret = randomBytes(24).toString("base64url");
+  const server = http.createServer((req, res) => {
+    const reply = (status, body) => {
+      res.writeHead(status, body === void 0 ? {} : { "content-type": "application/json" });
+      res.end(body === void 0 ? void 0 : JSON.stringify(body));
+    };
+    const m = /^\/mcp\/([\w-]+)\/([\w-]{8,80})$/.exec(req.url ?? "");
+    if (!m || m[1] !== secret || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) return reply(404);
+    if (req.method !== "POST") return reply(405);
+    const key = m[2];
+    let raw = "";
+    req.on("data", (c) => {
+      raw += c;
+      if (raw.length > 1e6) req.destroy();
+    });
+    req.on("end", async () => {
+      let msg;
+      try {
+        msg = JSON.parse(raw);
+      } catch {
+        return reply(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      }
+      const ok = (result) => reply(200, { jsonrpc: "2.0", id: msg.id, result });
+      if (msg.id === void 0) return reply(202);
+      switch (msg.method) {
+        case "initialize":
+          return ok({ protocolVersion: msg.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: "The user's built-in browser in the Conversations app, beside the chat. Prefer it to fetching pages: it is signed in as the user." });
+        case "ping":
+          return ok({});
+        case "tools/list":
+          return ok({ tools: TOOLS });
+        case "tools/call": {
+          const owner = owners2(key);
+          if (!owner) return ok({ content: [{ type: "text", text: "This chat isn't open in the app any more." }], isError: true });
+          return ok(await runTool(pane(), key, owner, msg.params?.name ?? "", msg.params?.arguments ?? {}));
+        }
+        default:
+          return reply(200, { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } });
+      }
+    });
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const port = server.address().port;
+  return {
+    urlFor: (key) => `http://127.0.0.1:${port}/mcp/${secret}/${key}`,
+    close: () => server.close()
+  };
+}
+
 // src/main/chat/finish-signin.ts
 function expectedCallback(authorizationUrl) {
   try {
@@ -8656,7 +8847,7 @@ async function openCallback(url, fetcher = fetch, timeoutMs = 15e3) {
 // src/main/automations/runner.ts
 import fs34 from "node:fs";
 import path35 from "node:path";
-import { randomUUID as randomUUID5 } from "node:crypto";
+import { randomUUID as randomUUID6 } from "node:crypto";
 
 // src/shared/schedule.ts
 var HOUR_STEPS = [1, 2, 3, 4, 6, 8, 12];
@@ -8769,7 +8960,7 @@ var AutomationRunner = class {
     return this.data.automations.find((a) => a.id === id) ?? null;
   }
   create(a) {
-    const made = { ...a, id: randomUUID5(), machine: a.machine ?? this.d.machine(), createdAt: this.now().toISOString(), lastAt: null };
+    const made = { ...a, id: randomUUID6(), machine: a.machine ?? this.d.machine(), createdAt: this.now().toISOString(), lastAt: null };
     this.data.automations.push(made);
     this.save();
     return made;
@@ -8821,13 +9012,13 @@ var AutomationRunner = class {
       if (!due) continue;
       a.lastAt = due.toISOString();
       if (now.getTime() - due.getTime() > LATE_OK_MS) {
-        this.data.runs.push({ id: randomUUID5(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
+        this.data.runs.push({ id: randomUUID6(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
         this.d.log(`${a.name}: the ${due.toISOString()} run was missed (the app was closed)`);
         this.save();
       } else
         void this.run(a, due).then((r) => {
           if ("err" in r) {
-            this.data.runs.push({ id: randomUUID5(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: "Skipped: the last run was still going", files: null, durationMs: null, switchedTo: null, reviewed: true });
+            this.data.runs.push({ id: randomUUID6(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: "Skipped: the last run was still going", files: null, durationMs: null, switchedTo: null, reviewed: true });
             this.save();
           }
         });
@@ -8836,7 +9027,7 @@ var AutomationRunner = class {
   /** Starts a run now (Run now, Test run, or its time came). */
   async run(a, at = this.now()) {
     if (this.data.runs.some((r2) => r2.automationId === a.id && (r2.state === "running" || r2.state === "waiting"))) return { err: "It is running already." };
-    const run3 = { id: randomUUID5(), automationId: a.id, at: at.toISOString(), endedAt: null, conversationId: null, state: "running", summary: null, files: null, durationMs: null, switchedTo: null, reviewed: false };
+    const run3 = { id: randomUUID6(), automationId: a.id, at: at.toISOString(), endedAt: null, conversationId: null, state: "running", summary: null, files: null, durationMs: null, switchedTo: null, reviewed: false };
     this.data.runs.push(run3);
     this.save();
     const r = await this.d.start(a).catch((e) => ({ ok: false, err: e.message, conversationId: void 0 }));
@@ -10346,6 +10537,21 @@ function registerBrowser() {
   handle("browser:select", (id) => typeof id === "number" ? browser().select(id) : void 0);
   handle("browser:close", (id) => typeof id === "number" ? browser().close(id) : void 0);
   handle("browser:setShown", (shown2) => browser().setShown(shown2 === true));
+  handle("browser:takeOver", (id) => typeof id === "number" ? browser().takeOver(id) : void 0);
+  handle("browser:handBack", (id) => typeof id === "number" ? browser().handBack(id) : void 0);
+  handle("browser:stopAgent", async (id) => {
+    const tab = typeof id === "number" ? browser().state().tabs.find((t) => t.id === id) : void 0;
+    const chatId = tab?.agent?.conversationId;
+    if (chatId) await chat.stop(chatId);
+  });
+  void startToolServer(() => browser(), ownerOf, APP_VERSION).then(
+    (server) => {
+      setToolServer((key) => server.urlFor(key));
+      if (!app5.isPackaged && process.env.CONVERSATIONS_TEST_BROWSER_TOOLS === "1")
+        globalThis.testBrowserChat = (model, conversationId) => registerChat(() => ({ model, conversationId })).url;
+    },
+    (e) => log("browser", `the browser's tools didn't start: ${e.message}`)
+  );
   ipcMain.on("browser:bounds", (e, b) => {
     if (!mainWin || e.sender !== mainWin.webContents) return;
     const ok = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 2e4;

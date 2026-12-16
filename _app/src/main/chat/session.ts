@@ -2,6 +2,7 @@
 // kept open in streaming-input mode so follow-ups, Stop, model and permission
 // changes all apply to the same live session.
 
+import { browserForModels, registerChat } from "../browser/owners";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -255,6 +256,8 @@ export class ChatSession extends EventEmitter {
    * no extra usage to fall back on): the turn's error is then the plan's limit, not a passing 429.
    */
   private planLimit: { resetsAt: number | null } | null = null;
+  /** This chat's key with the built-in browser (its tab, its tool server address). */
+  private browserLink: { key: string; url: string | null; release: () => void } | null = null;
 
   private set(patch: Partial<ChatStatus>) {
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
@@ -290,6 +293,10 @@ export class ChatSession extends EventEmitter {
     } catch {
       // Only chat links need it.
     }
+    // The app's built-in browser, as this chat's own (its tab, its glowing logo).
+    this.browserLink?.release();
+    this.browserLink = registerChat(() => ({ model: this.status.model ?? this.opts.model ?? "", conversationId: this.id }));
+    const browserTools = this.browserLink.url;
     this.q = query({
       prompt: this.input,
       options: {
@@ -306,9 +313,10 @@ export class ChatSession extends EventEmitter {
         systemPrompt: systemPrompt(!!this.opts.resume),
         // Where the app saves the chats a message links to: read without asking.
         additionalDirectories: [refsDir()],
-        // The same Claude in Chrome integration a terminal session has (`claude --chrome`).
-        // When the extension isn't running, the browser tools are simply absent.
-        extraArgs: { chrome: null },
+        // The built-in browser (Settings > Browser), or the same Claude in Chrome integration a
+        // terminal session has (`claude --chrome`) when you chose your Chrome: never both.
+        ...(browserTools ? { mcpServers: { browser: { type: "http" as const, url: browserTools } } } : {}),
+        ...(!browserTools || browserForModels.chromeForClaude ? { extraArgs: { chrome: null } } : {}),
         env,
         canUseTool: (toolName, input, o) => this.askPermission(toolName, input, o),
         stderr: (data: string) => log("claude", data.trim().slice(0, 400)),
@@ -642,6 +650,8 @@ export class ChatSession extends EventEmitter {
   // ------------------------------------------------------------ permissions
 
   private askPermission(toolName: string, input: Record<string, unknown>, o: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
+    // The built-in browser asks for itself (a new site, your OK): no card per click here.
+    if (toolName.startsWith("mcp__browser__browser_")) return Promise.resolve({ behavior: "allow", updatedInput: input });
     const requestId = o.toolUseID || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     // Claude asks you something: a question card, answered with your choices (not Allow/Deny).
     const questions = toolName === "AskUserQuestion" ? readQuestions(input) : null;
@@ -973,6 +983,7 @@ export class ChatSession extends EventEmitter {
 
   close() {
     if (this.ended) return;
+    this.browserLink?.release();
     this.input.close();
     try {
       this.q?.close();

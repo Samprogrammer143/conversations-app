@@ -9,8 +9,8 @@
 
 import { app, BrowserWindow, WebContentsView, session as electronSession, type Session, type WebContents } from "electron";
 import { EventEmitter } from "node:events";
-import { addressFor, isPageUrl, isWebUrl } from "./address";
-import { LOCATE, READ_PAGE, SHOW_ACTION } from "./page-script";
+import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
+import { LOCATE, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
 
 export { addressFor, isWebUrl };
 
@@ -70,6 +70,8 @@ export interface Bounds {
   height: number;
 }
 
+const PASSWORD_REFUSAL = "That's a password field: the app fills passwords in itself (Settings > Browser > Passwords). Ask the user to sign in, or to save the password, instead.";
+
 export class BrowserPane extends EventEmitter {
   private tabs = new Map<number, { view: WebContentsView; tab: BrowserTab }>();
   private order: number[] = [];
@@ -79,6 +81,9 @@ export class BrowserPane extends EventEmitter {
   private session: Session;
   private popups = 0;
   private lastPageTab = 0;
+  private lastPopup = 0;
+  private lastBounds: Bounds | null = null;
+  private watched = new WeakSet<BrowserWindow>();
 
   constructor(
     private win: () => BrowserWindow | null,
@@ -126,6 +131,9 @@ export class BrowserPane extends EventEmitter {
     if (!isWebUrl(url) || this.tabs.size >= MAX_TABS) return null;
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
     view.setBorderRadius?.(0);
+    // A size from the start: a page out of the window (collapsed to the chip, a model working in
+    // it) still lays out, so it can be read and clicked.
+    view.setBounds(this.offstage());
     const wc = view.webContents;
     const id = wc.id;
     const tab: BrowserTab = { id, url, title: url, loading: true, agent: null };
@@ -168,13 +176,14 @@ export class BrowserPane extends EventEmitter {
       if (!isPageUrl(url)) return { action: "deny" };
       // A real popup (a sign-in window that reports back to the page): a small window of its
       // own, same profile, nothing of the app; a few at most.
-      if (disposition === "new-window" && this.popups < MAX_POPUPS) {
+      const now = Date.now();
+      if (disposition === "new-window" && this.popups < MAX_POPUPS && now - this.lastPopup > 1000) {
         this.popups++;
+        this.lastPopup = now;
         return { action: "allow", overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, parent: this.win() ?? undefined, webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } } };
       }
       // Anything else: a tab here, opened behind (a page can't force the browser open); at most
       // one a second from a page, and a cap on tabs.
-      const now = Date.now();
       if (isWebUrl(url) && now - this.lastPageTab > 1000) {
         this.lastPageTab = now;
         setImmediate(() => this.open(url, { show: false, background: true }));
@@ -182,20 +191,29 @@ export class BrowserPane extends EventEmitter {
       return { action: "deny" };
     });
     wc.on("did-create-window", (child) => {
+      // A popup has no address bar: its title says which site it really is, whatever the page sets.
+      const titled = () => !child.isDestroyed() && child.setTitle(hostOf(child.webContents.getURL()) || "Sign in");
+      child.webContents.on("page-title-updated", (e) => (e.preventDefault(), titled()));
+      child.webContents.on("did-navigate", titled);
+      titled();
       child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      child.webContents.on("will-navigate", (e, u) => {
-        if (!isPageUrl(u)) e.preventDefault();
-      });
+      this.guardNavigation(child.webContents);
       child.once("closed", () => (this.popups = Math.max(0, this.popups - 1)));
     });
+    this.guardNavigation(wc);
+  }
+
+  /** Pages stay on the web: no file://, no app protocols, no other apps. */
+  private guardNavigation(wc: WebContents) {
     wc.on("will-navigate", (e, url) => {
       if (!isPageUrl(url)) e.preventDefault();
     });
     wc.on("will-redirect", (e, url) => {
       if (!isPageUrl(url)) e.preventDefault();
     });
+    // Frames inside a page may also be written by it (srcdoc, data:); a whole page may not.
     wc.on("will-frame-navigate", (e) => {
-      if (!isPageUrl(e.url)) e.preventDefault();
+      if (!(e.isMainFrame ? isPageUrl(e.url) : isFrameUrl(e.url))) e.preventDefault();
     });
     wc.on("select-bluetooth-device", (e, _l, done) => (e.preventDefault(), done("")));
     // No prompts from pages to install, share the screen, or open other apps.
@@ -258,7 +276,15 @@ export class BrowserPane extends EventEmitter {
   /** Where the window's placeholder is (CSS px); null: nowhere to show it right now. */
   setBounds(b: Bounds | null) {
     this.bounds = b && b.width > 0 && b.height > 0 ? b : null;
+    if (this.bounds) this.lastBounds = this.bounds;
     this.place();
+  }
+
+  /** A tab's size while it's out of the window: the spot's last size, or a laptop's. */
+  private offstage() {
+    const zoom = this.win()?.webContents.getZoomFactor() ?? 1;
+    const b = this.bounds ?? this.lastBounds;
+    return { x: 0, y: 0, width: Math.round((b?.width ?? 1280) * zoom), height: Math.round((b?.height ?? 800) * zoom) };
   }
 
   /** The active tab where the placeholder is; every other tab out of the window. */
@@ -266,6 +292,13 @@ export class BrowserPane extends EventEmitter {
     const win = this.win();
     if (!win || win.isDestroyed()) return;
     const zoom = win.webContents.getZoomFactor();
+    if (!this.watched.has(win)) {
+      this.watched.add(win);
+      for (const ev of ["hide", "show", "minimize", "restore"] as const) win.on(ev as "show", () => this.place());
+    }
+    // No sound from pages while the window is away (minimized or hidden to the tray).
+    const away = !win.isVisible() || win.isMinimized();
+    for (const { view } of this.tabs.values()) view.webContents.audioMuted = away;
     for (const [id, { view }] of this.tabs) {
       const on = id === this.activeId && this.shown && !!this.bounds;
       if (on) {
@@ -276,6 +309,7 @@ export class BrowserPane extends EventEmitter {
       } else if (win.contentView.children.includes(view)) {
         view.setVisible(false);
         win.contentView.removeChildView(view);
+        view.setBounds(this.offstage());
       }
     }
   }
@@ -385,24 +419,47 @@ export class BrowserPane extends EventEmitter {
     const { id, wc } = this.usable(key, owner);
     const at = await this.locate(wc, ref);
     // Passwords are filled by the app from your saved ones, never typed by a model.
-    if (at.password) throw new AgentRefused("That's a password field: the app fills passwords in itself (Settings > Browser > Passwords). Ask the user to sign in, or to save the password, instead.");
+    if (at.password) throw new AgentRefused(PASSWORD_REFUSAL);
     if (!at.editable) throw new AgentRefused(`Element ${ref} isn't a field you can type in.`);
     await this.show(id, wc, at, "typing in", at.name);
     await this.clickAt(wc, at.x, at.y);
-    // Replace what was there.
-    wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
-    wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
-    await wc.insertText(text);
+    await new Promise((r) => setTimeout(r, 150));
+    // Checked and typed in one step: the click may have put the keyboard somewhere else (a page
+    // that moves focus on purpose), and it can't move it again in between.
+    const typed = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: TYPE_FOCUSED(text) }]).catch(() => "other");
+    if (typed === "password") throw new AgentRefused(PASSWORD_REFUSAL);
+    if (typed !== "ok") {
+      // A field inside a frame: typed as keystrokes, once no password field anywhere has the keyboard.
+      if (await this.passwordFocused(wc)) throw new AgentRefused(PASSWORD_REFUSAL);
+      wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
+      wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
+      await new Promise((r) => setTimeout(r, 50));
+      if (await this.passwordFocused(wc)) throw new AgentRefused(PASSWORD_REFUSAL);
+      await wc.insertText(text);
+    }
     if (submit) await this.agentKey(key, owner, "Enter");
     await new Promise((r) => setTimeout(r, 300));
     await this.settled(wc);
     return { url: wc.getURL(), title: wc.getTitle() };
   }
 
+  /** Whether a password field has the keyboard, in the page or any frame in it. */
+  private async passwordFocused(wc: WebContents): Promise<boolean> {
+    const probe = `(() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return !!a && a.tagName === "INPUT" && a.type === "password"; })()`;
+    if ((await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: probe }]).catch(() => false)) === true) return true;
+    for (const f of wc.mainFrame.framesInSubtree) {
+      if (f === wc.mainFrame) continue;
+      if ((await f.executeJavaScript(probe).catch(() => false)) === true) return true;
+    }
+    return false;
+  }
+
   async agentKey(key: string, owner: AgentOwner, keyName: string) {
     const { id, wc } = this.usable(key, owner);
     const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
     if (!allowed.includes(keyName)) throw new AgentRefused(`Only these keys: ${allowed.join(", ")}.`);
+    // Moving on from a password field is fine; changing what's in it is not.
+    if (!["Enter", "Tab", "Escape"].includes(keyName) && (await this.passwordFocused(wc))) throw new AgentRefused(PASSWORD_REFUSAL);
     this.agentState(id, "working", `pressing ${keyName}`);
     const code = keyName === "Space" ? " " : keyName;
     wc.sendInputEvent({ type: "keyDown", keyCode: code });

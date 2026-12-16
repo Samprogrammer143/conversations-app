@@ -12,6 +12,7 @@
 //   requests are dropped unanswered (a new process may reuse the same request ids).
 // - Nothing runs without asking unless you chose a mode that allows it, as with Claude.
 
+import { registerChat } from "../browser/owners";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -278,7 +279,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
       developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
-      config: threadConfig(this.effort, codexSharing.tools ? withoutOwn(sharedServers(this.cwd).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))) : {}),
+      config: threadConfig(this.effort, { ...(codexSharing.tools ? withoutOwn(sharedServers(this.cwd).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))) : {}), ...this.browserServer() }),
     };
     if (link) {
       try {
@@ -607,8 +608,16 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     await s.request("config/mcpServer/reload", {}, 30_000);
   }
 
+  /** The app's built-in browser, as this chat's own (its tab, its glowing logo). */
+  private browserLink: { key: string; url: string | null; release: () => void } | null = null;
+  private browserServer(): Record<string, unknown> {
+    if (!this.browserLink) this.browserLink = registerChat(() => ({ model: this.model, conversationId: this.id ?? null }));
+    return this.browserLink.url ? { browser: { url: this.browserLink.url } } : {};
+  }
+
   close() {
     if (this.ended) return;
+    this.browserLink?.release();
     this.ended = true;
     if (this.starting) this.starting.cancelled = true;
     this.answerPending("deny");

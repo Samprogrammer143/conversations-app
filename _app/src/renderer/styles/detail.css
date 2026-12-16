@@ -2236,3 +2236,89 @@
   font: 500 11px/14px var(--font-ui);
   color: var(--label-tertiary);
 }
+/* The model using the tab (Figma Agent Indicator): its logo, glowing by state. */
+.agent-ind-wrap {
+  position: relative;
+  flex: none;
+}
+.agent-ind {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 15px;
+  background: var(--bg-content);
+  box-shadow: inset 0 0 0 1px var(--separator-opaque);
+}
+.agent-ind.small {
+  width: 24px;
+  height: 24px;
+  border-radius: 12px;
+}
+.agent-ind.working.claude {
+  box-shadow: inset 0 0 0 1.5px var(--brand-assistant), 0 0 10px 1px rgba(217, 119, 87, 0.55);
+}
+.agent-ind.working.openai {
+  box-shadow: inset 0 0 0 1.5px #10a37f, 0 0 10px 1px rgba(16, 163, 127, 0.55);
+}
+.agent-ind.waiting {
+  box-shadow: inset 0 0 0 1.5px var(--status-warning-dot), 0 0 10px 1px rgba(255, 149, 0, 0.55);
+}
+.agent-ind.paused {
+  box-shadow: inset 0 0 0 1.5px var(--label-tertiary);
+}
+.agent-ind.paused .logo,
+.agent-ind.idle .logo {
+  opacity: 0.55;
+}
+.agent-ind .logo-claude {
+  color: var(--brand-assistant);
+}
+.agent-ind .logo-openai {
+  color: var(--label-primary);
+}
+.agent-ind .badge {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 5px;
+  border: 1.5px solid var(--bg-content);
+  background: var(--label-tertiary);
+}
+.agent-ind.waiting .badge {
+  background: var(--status-warning-dot);
+}
+.menu.agent-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 260px;
+}
+.agent-menu-head {
+  padding: 4px 10px 8px;
+}
+.agent-menu-head .title {
+  font: 600 12px/16px var(--font-ui);
+  color: var(--label-primary);
+}
+.agent-menu-head .sub {
+  font: 400 11px/14px var(--font-ui);
+  color: var(--label-secondary);
+}
+/* You have the controls (Figma B4): the model can't act here until you hand it back. */
+.browser-control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  background: var(--bg-accent-tint);
+  font: 500 12px/16px var(--font-ui);
+  color: var(--accent-glyph);
+}
+.browser-control .spacer {
+  flex: 1;
+}

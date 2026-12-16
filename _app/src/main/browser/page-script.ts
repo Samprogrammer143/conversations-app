@@ -49,3 +49,20 @@ export const SHOW_ACTION = (box: { left: number; top: number; width: number; hei
   setTimeout(() => host.remove(), 1800);
   return true;
 })()`;
+
+/**
+ * Types into whatever has the keyboard, in one step with the check (so a page can't move the
+ * keyboard to a password field in between): replaces what was there. "password": refused;
+ * "frame" or "other": the field is in a frame, or isn't one this can type into directly.
+ */
+export const TYPE_FOCUSED = (text: string) => String.raw`(() => {
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!a || a === document.body) return "other";
+  if (a.tagName === "INPUT" && a.type === "password") return "password";
+  if (a.tagName === "IFRAME" || a.tagName === "FRAME") return "frame";
+  if (a.tagName === "INPUT" || a.tagName === "TEXTAREA") a.select();
+  else if (a.isContentEditable) document.execCommand("selectAll");
+  else return "other";
+  return document.execCommand("insertText", false, ${JSON.stringify(text)}) ? "ok" : "other";
+})()`;

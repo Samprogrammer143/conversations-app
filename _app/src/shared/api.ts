@@ -174,6 +174,11 @@ export interface ConversationsApi {
     close(tabId: number): Promise<void>;
     /** Beside the chat (true), or collapsed to the chip. */
     setShown(shown: boolean): Promise<void>;
+    /** The model's tab is yours: it can't act there until you hand it back. */
+    takeOver(tabId: number): Promise<void>;
+    handBack(tabId: number): Promise<void>;
+    /** Stops the chat that is using this tab. */
+    stopAgent(tabId: number): Promise<void>;
     /** Where the page goes in the window (CSS px); null: nowhere right now. */
     setBounds(bounds: { x: number; y: number; width: number; height: number } | null): void;
   };
@@ -307,6 +312,9 @@ export const CHANNELS = [
   "browser:select",
   "browser:close",
   "browser:setShown",
+  "browser:takeOver",
+  "browser:handBack",
+  "browser:stopAgent",
   "copy:can",
   "copy:get",
   "copy:diff",

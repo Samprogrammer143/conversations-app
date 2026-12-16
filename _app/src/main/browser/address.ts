@@ -11,6 +11,8 @@ export const isWebUrl = (u: string) => {
 
 /** What a page may navigate to: the web, plus about:blank and its own blob: pages (sign-in popups, PDFs). */
 export const isPageUrl = (u: string) => isWebUrl(u) || u === "about:blank" || u.startsWith("blob:http");
+/** A frame inside a page may also be one the page wrote itself. */
+export const isFrameUrl = (u: string) => isPageUrl(u) || u === "about:srcdoc" || u.startsWith("data:");
 
 /** What was typed in the address bar: an address (with or without https://), or a search. */
 export function addressFor(typed: string): string | null {
