@@ -77,4 +77,7 @@ export function forgetCodexModels() {
 
 /** An OpenAI model id, as the app tells which engine answers a chat. */
 export const isCodexModel = (model: string | null | undefined, known: ModelChoice[] = cache?.models ?? []): boolean =>
-  !!model && (/^gpt-/i.test(model) || known.some((m) => m.value === model));
+  !!model && (OPENAI_MODEL.test(model) || known.some((m) => m.value === model));
+
+/** OpenAI's model ids by their look (the window uses the same test to label replies). */
+export const OPENAI_MODEL = /^(gpt-|o\d|codex)/i;

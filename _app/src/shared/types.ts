@@ -479,6 +479,19 @@ export interface PlanUsage {
   meters: UsageMeter[];
 }
 
+/** Codex on this PC and the ChatGPT account it is signed in with (Settings > Accounts). */
+export interface CodexAccount {
+  installed: boolean;
+  version: string | null;
+  path: string | null;
+  signedIn: boolean;
+  email: string | null;
+  /** "plus", "pro", "free"… as Codex says. */
+  plan: string | null;
+  /** Codex couldn't be asked (it didn't start). */
+  error?: string;
+}
+
 /** A model in the composer's menu, as Claude Code offers it to this account. */
 export interface ModelChoice {
   value: string;

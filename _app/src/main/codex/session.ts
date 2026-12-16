@@ -3,6 +3,14 @@
 // answered. Underneath it is a Codex thread on the shared app server, and everything said
 // and done is written into the conversation's Claude Code transcript (see history.ts), so
 // the chat stays one conversation whichever company's model answers.
+//
+// Rules that keep it safe:
+// - One turn at a time. A turn is "in flight" from the moment it is asked for (before any
+//   await), so a second message queues instead of starting a second turn; Stop cancels a
+//   turn still starting with a token that each step checks before it writes anything.
+// - An approval belongs to the server process that asked. When that process ends, its
+//   requests are dropped unanswered (a new process may reuse the same request ids).
+// - Nothing runs without asking unless you chose a mode that allows it, as with Claude.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -15,8 +23,9 @@ import { isDecision } from "../validate";
 import type { SessionLike } from "../chat/manager";
 import type { SessionOptions } from "../chat/session";
 import { classifyCommand } from "../chat/destructive";
-import { appendEntries, EntryWriter, historyFor, lastUuid, readEntries, stepsFor, unwrapShell } from "./history";
+import { appendEntries, EntryWriter, historyFor, lastUuid, readEntries, stepsFor, unwrapShell, type Entry } from "./history";
 import { codexHub, linkFor, saveLink } from "./server";
+import type { AppServer } from "./rpc";
 import { codexInstall } from "./locate";
 import { codexModels } from "./models";
 import { log } from "../log";
@@ -30,31 +39,57 @@ export const CODEX_NOTE = [
   "The user talks to you in the app's chat window, not a terminal.",
 ].join("\n");
 
-/** How Ask first, Accept edits, Auto and Plan map onto Codex's approval and sandbox settings. */
-export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; sandbox: string; approvalsReviewer: string } {
+/**
+ * How Ask first, Accept edits, Auto and Plan map onto Codex. Every mode but Auto asks you
+ * before a command runs ("untrusted": only Codex's known read-only commands go ahead); Accept
+ * edits also lets file changes in the project through without asking; Auto hands the asking
+ * to Codex's own reviewer (as Claude's auto mode does to its classifier); Plan is read-only.
+ */
+export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; sandbox: string; approvalsReviewer: string; autoAcceptEdits: boolean } {
   switch (mode) {
     case "acceptEdits":
-      return { approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "user" };
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user", autoAcceptEdits: true };
     case "auto":
-      return { approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "auto_review" };
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "auto_review", autoAcceptEdits: false };
     case "plan":
-      return { approvalPolicy: "on-request", sandbox: "read-only", approvalsReviewer: "user" };
+      return { approvalPolicy: "untrusted", sandbox: "read-only", approvalsReviewer: "user", autoAcceptEdits: false };
     default:
-      return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user" };
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user", autoAcceptEdits: false };
   }
 }
 
-/** The project's and your Claude Code instructions (CLAUDE.md), for Codex too. Codex reads AGENTS.md itself. */
+/** A CLAUDE.md, with its own `@path` imports read in (one level, as Claude Code reads them). */
+function readInstructions(file: string, home: string): string {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8").trim();
+  } catch {
+    return "";
+  }
+  return text
+    .split("\n")
+    .map((line) => {
+      const m = /^@(\S+)\s*$/.exec(line.trim());
+      if (!m) return line;
+      const target = m[1].startsWith("~") ? path.join(home, m[1].slice(1)) : path.resolve(path.dirname(file), m[1]);
+      try {
+        return fs.readFileSync(target, "utf8").trim().slice(0, 20_000);
+      } catch {
+        return line;
+      }
+    })
+    .join("\n");
+}
+
+/** Your and the project's Claude Code instructions (CLAUDE.md), for Codex too. Codex reads AGENTS.md itself. */
 export function sharedInstructions(cwd: string, home = os.homedir()): string {
   const parts: string[] = [];
   for (const [label, file] of [
     ["Your instructions for every project (~/.claude/CLAUDE.md)", path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(home, ".claude"), "CLAUDE.md")],
     ["This project's instructions (CLAUDE.md)", path.join(cwd, "CLAUDE.md")],
   ] as const) {
-    try {
-      const t = fs.readFileSync(file, "utf8").trim();
-      if (t) parts.push(`## ${label}\n${t.slice(0, 20_000)}`);
-    } catch {}
+    const t = readInstructions(file, home);
+    if (t) parts.push(`## ${label}\n${t.slice(0, 40_000)}`);
   }
   return parts.length ? `The user keeps these instructions for Claude Code; follow them too.\n\n${parts.join("\n\n")}` : "";
 }
@@ -64,11 +99,18 @@ interface Pending {
   method: string;
   params: Record<string, unknown>;
   request: PermissionRequest;
+  /** The server process that asked: only it can be answered. */
+  server: AppServer;
 }
 
 export interface CodexSessionOptions extends SessionOptions {
   /** Where this conversation's transcript is (computed from cwd and id when left out). */
   transcript?: string;
+}
+
+/** A turn being started: Stop sets `cancelled`, and each step checks it before writing. */
+interface TurnToken {
+  cancelled: boolean;
 }
 
 export class CodexChatSession extends EventEmitter implements SessionLike {
@@ -83,18 +125,24 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   private mode: PermissionMode;
   private effort: EffortLevel | null;
   private threadId: string | null = null;
+  /** The server the thread is open on (a new one after a restart needs the thread opened again). */
+  private threadServer: AppServer | null = null;
   private turnId: string | null = null;
+  /** Turns that have ended, so a late turn/start answer doesn't bring one back. */
+  private doneTurns = new Set<string>();
+  private starting: TurnToken | null = null;
   private file: string;
   private writer: EntryWriter | null = null;
   private ended = false;
+  private created = false;
   private queue: { text: string; attachments: Attachment[] }[] = [];
   private pending: Pending[] = [];
   private streamText = "";
-  private stopRequested = false;
 
   constructor(private opts: CodexSessionOptions) {
     super();
     this.id = opts.resume ?? null;
+    this.created = !!opts.resume;
     this.cwd = opts.cwd;
     this.model = opts.model ?? "";
     this.mode = opts.permissionMode;
@@ -108,7 +156,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   }
 
   get busy() {
-    return ["starting", "thinking", "running-tool", "writing", "waiting-approval"].includes(this.status.state);
+    return !!this.starting || !!this.turnId || ["starting", "thinking", "running-tool", "writing", "waiting-approval"].includes(this.status.state);
   }
 
   private set(patch: Partial<ChatStatus>) {
@@ -131,41 +179,72 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     void this.runTurn(text, attachments);
   }
 
-  /** One message: written to the transcript, Codex brought up to date, the turn started. */
+  /** One message: Codex brought up to date, your message written to the transcript, the turn started. */
   private async runTurn(text: string, attachments: Attachment[]) {
+    const token: TurnToken = { cancelled: false };
+    this.starting = token;
     this.used = true;
-    this.stopRequested = false;
     this.streamText = "";
     this.set({ state: "starting", activity: this.threadId ? null : "Starting Codex", error: null, streamingText: "", turnTokens: null });
     try {
-      const isNew = !this.id;
-      if (isNew) {
+      if (!this.id) {
         this.id = randomUUID();
         this.file = path.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
         fs.mkdirSync(path.dirname(this.file), { recursive: true });
       } else if (!this.file) this.file = path.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
       const server = await codexHub.get();
+      if (token.cancelled) return this.cancelledStart();
+      await this.checkSignedIn(server);
+      if (token.cancelled) return this.cancelledStart();
       const before = readEntries(this.file);
-      const link = isNew ? null : linkFor(this.id!);
+      // The thread's place in the transcript must still be there; otherwise (the file was
+      // replaced, say by an older copy) a new thread gets the whole chat, never a repeat.
+      let link = this.created ? linkFor(this.id) : null;
+      if (link && link.seenUuid && !before.some((e) => e.uuid === link!.seenUuid)) link = null;
+      if (!link && this.threadId && this.threadServer === server) {
+        // This session's own thread, still open: it has seen everything it wrote.
+        link = { threadId: this.threadId, seenUuid: this.writer?.last ?? null };
+      }
       await this.openThread(server, link);
-      // Everything the thread hasn't seen, before your message.
-      const history = historyFor(before, link && link.threadId === this.threadId ? link.seenUuid : null);
+      if (token.cancelled) return this.cancelledStart();
+      // Everything the thread hasn't seen, before your message (your message is the turn's input).
+      const history = historyFor(before, link && link.threadId === this.threadId ? link.seenUuid : null, this.threadId!);
       if (history.length) await server.request("thread/inject_items", { threadId: this.threadId, items: history }, 120_000);
-      this.writer = new EntryWriter({ sessionId: this.id!, cwd: this.cwd, threadId: this.threadId!, model: this.model, version: `codex ${codexInstall().version ?? ""}`.trim() }, lastUuid(before));
-      this.write([this.writer.user(text)]);
-      if (isNew) this.emit("created", this.id);
-      this.set({ state: "thinking", activity: null });
+      if (token.cancelled) return this.cancelledStart();
+      this.writer = new EntryWriter({ sessionId: this.id, cwd: this.cwd, threadId: this.threadId!, model: this.model, version: `codex ${codexInstall().version ?? ""}`.trim() }, lastUuid(before));
+      this.write([this.writer.user(text, attachments)]);
+      if (!this.created) {
+        this.created = true;
+        this.emit("created", this.id);
+      }
       const input: unknown[] = [{ type: "text", text, text_elements: [] }, ...attachments.map((a) => ({ type: "image", url: `data:${a.mediaType};base64,${a.data}` }))];
+      this.set({ state: "thinking", activity: null });
       const r = await server.request<{ turn?: { id?: string } }>("turn/start", { threadId: this.threadId, input, model: this.model || undefined, effort: this.effort ?? undefined, ...this.policy() });
-      this.turnId = r.turn?.id ?? null;
-      // Stop pressed while it started: interrupt now.
-      if (this.stopRequested) void this.interrupt();
+      const turnId = r.turn?.id ?? null;
+      // The thread has your message now: save its place at once, so a crash doesn't hand it over twice.
+      saveLink(this.id, { threadId: this.threadId!, seenUuid: this.writer.last });
+      if (turnId && !this.doneTurns.has(turnId)) this.turnId = turnId;
+      if (this.starting === token) this.starting = null;
+      // Stop pressed while it started: interrupt it now.
+      if (token.cancelled && this.turnId) void this.interruptTurn();
     } catch (e) {
+      if (this.starting === token) this.starting = null;
       this.fail(e as Error);
     }
   }
 
-  /** This turn's approval and sandbox settings, from the permission mode now chosen. */
+  /** A start that Stop called off before anything was written: back to idle, nothing sent. */
+  private cancelledStart() {
+    this.starting = null;
+    this.set({ state: "idle", activity: null, permission: null, streamingText: "" });
+  }
+
+  private async checkSignedIn(server: AppServer) {
+    const r = await server.request<{ account?: unknown }>("account/read", {}, 15_000).catch(() => ({ account: undefined }));
+    if (r.account === null) throw new NotSignedIn();
+  }
+
+  /** This turn's approval and sandbox settings, from the permission mode chosen now. */
   private policy() {
     const p = codexPolicy(this.mode);
     const sandboxPolicy = p.sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
@@ -173,8 +252,9 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   }
 
   /** The chat's thread on this server: resumed if it has one, otherwise a new one. */
-  private async openThread(server: Awaited<ReturnType<typeof codexHub.get>>, link: { threadId: string } | null) {
-    if (this.threadId) return;
+  private async openThread(server: AppServer, link: { threadId: string } | null) {
+    if (this.threadId && this.threadServer === server) return;
+    this.threadId = null;
     const p = codexPolicy(this.mode);
     const settings = {
       model: this.model || undefined,
@@ -197,13 +277,14 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       const r = await server.request<{ thread?: { id?: string } }>("thread/start", settings);
       if (!r.thread?.id) throw new Error("Codex didn't start a thread");
       this.threadId = r.thread.id;
-      // A new thread has seen nothing: forget the old link, so all history goes in.
-      if (this.id) saveLink(this.id, null);
+      // A new thread has seen nothing: the old link no longer says where it is.
+      if (this.id && this.created) saveLink(this.id, null);
     }
-    codexHub.attach(this.threadId, { onNote: (m, p) => this.onNote(m, p), onRequest: (id, m, p) => this.onRequest(id, m, p) });
+    this.threadServer = server;
+    codexHub.attach(this.threadId, { onNote: (m, p) => this.onNote(m, p), onRequest: (id, m, p) => this.onRequest(server, id, m, p) });
   }
 
-  private write(entries: ReturnType<EntryWriter["user"]>[]) {
+  private write(entries: Entry[]) {
     if (!entries.length) return;
     try {
       appendEntries(this.file, entries);
@@ -242,69 +323,100 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         return;
       }
       case "thread/tokenUsage/updated": {
-        const u = params.tokenUsage as { last?: { inputTokens?: number; outputTokens?: number }; total?: { outputTokens?: number }; modelContextWindow?: number | null } | undefined;
+        const u = params.tokenUsage as { last?: { inputTokens?: number }; modelContextWindow?: number | null } | undefined;
         const win = u?.modelContextWindow;
         if (u?.last?.inputTokens && win) this.set({ contextPercent: Math.min(100, Math.round((u.last.inputTokens / win) * 100)) });
         return;
       }
       case "turn/completed":
-        this.endTurn((params.turn ?? {}) as { status?: string; error?: { message?: string } | null });
+        this.endTurn((params.turn ?? {}) as { id?: string; status?: string; error?: { message?: string } | null });
         return;
       case "error": {
         const err = (params.error ?? {}) as { message?: string };
-        if (params.willRetry) return;
-        log("codex", `turn error: ${err.message ?? "unknown"}`);
+        if (!params.willRetry) log("codex", `turn error: ${err.message ?? "unknown"}`);
         return;
       }
       case "app/exited":
-        // The server ended: this thread has to be opened again for the next message.
+        // The server ended: its requests can't be answered any more (a new server reuses their
+        // ids), and the thread has to be opened again for the next message.
+        this.dropPending();
         if (this.threadId) codexHub.detach(this.threadId);
         this.threadId = null;
-        if (this.busy) this.fail(new Error("Codex stopped"));
+        this.threadServer = null;
+        this.turnId = null;
+        if (this.busy || this.starting) {
+          this.starting = null;
+          this.fail(new Error("Codex stopped"));
+        }
         return;
     }
   }
 
-  private endTurn(turn: { status?: string; error?: { message?: string } | null }) {
-    for (const p of this.pending) void this.server().then((s) => s?.respond(p.rpcId, denyFor(p.method)));
-    this.pending = [];
+  private endTurn(turn: { id?: string; status?: string; error?: { message?: string } | null }) {
+    if (turn.id) this.doneTurns.add(turn.id);
+    this.answerPending("deny");
     if (this.id && this.threadId) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer?.last ?? null });
     this.turnId = null;
     this.streamText = "";
     if (turn.status === "failed") {
       const msg = turn.error?.message ?? "Codex couldn't finish this reply";
-      this.set({ state: "error", activity: null, permission: null, streamingText: "", error: limitError(msg) ?? { title: "Codex stopped", body: msg } });
-      this.emit("turnFailed", msg);
-    } else this.set({ state: "idle", activity: null, permission: null, streamingText: "", queued: this.queue.map((q) => q.text) });
+      const limit = limitError(msg);
+      this.set({ state: "error", activity: null, permission: null, streamingText: "", error: limit ?? { title: "Codex stopped", body: msg } });
+      if (limit) this.emit("limit", msg);
+      // Messages waiting behind a failed turn go back to the message box.
+      this.returnQueue();
+      return;
+    }
+    this.set({ state: "idle", activity: null, permission: null, streamingText: "", queued: this.queue.map((q) => q.text) });
     const next = this.queue.shift();
-    if (next && turn.status !== "failed") {
+    if (next) {
       this.set({ queued: this.queue.map((q) => q.text) });
       void this.runTurn(next.text, next.attachments);
     }
   }
 
-  private fail(e: Error) {
-    log("codex", `chat ${this.id} failed: ${e.message}`);
-    this.turnId = null;
+  private returnQueue() {
     const returned = [...this.queue];
     this.queue = [];
-    this.set({ state: "error", activity: null, permission: null, streamingText: "", queued: [], error: limitError(e.message) ?? { title: /isn't installed/.test(e.message) ? "Codex isn't installed" : "Codex stopped", body: e.message } });
+    this.set({ queued: [] });
     if (returned.length) this.emit("returned", returned);
   }
 
-  private server() {
-    return codexHub.get().catch(() => null);
+  private fail(e: Error) {
+    log("codex", `chat ${this.id} failed: ${e.message}`);
+    this.turnId = null;
+    this.dropPending();
+    const notSignedIn = e instanceof NotSignedIn;
+    const limit = limitError(e.message);
+    this.set({
+      state: "error",
+      activity: null,
+      permission: null,
+      streamingText: "",
+      error: notSignedIn
+        ? { title: "Codex isn't signed in to ChatGPT", body: "Sign in under Settings > Accounts, then send your message again." }
+        : (limit ?? { title: /isn't installed/.test(e.message) ? "Codex isn't installed" : "Codex stopped", body: e.message }),
+    });
+    if (limit) this.emit("limit", e.message);
+    this.returnQueue();
+    // A new chat that never got going ends here, so whoever waits for it hears at once.
+    if (!this.created) {
+      this.ended = true;
+      this.emit("ended");
+    }
   }
 
   // ------------------------------------------------------------ approvals
 
-  private onRequest(rpcId: number | string, method: string, params: Record<string, unknown>) {
+  private onRequest(server: AppServer, rpcId: number | string, method: string, params: Record<string, unknown>) {
     const folder = path.basename(this.cwd);
     const who = this.model ? labelFor(this.model) : "Codex";
+    const policy = codexPolicy(this.mode);
     let request: PermissionRequest | null = null;
-    const base = { requestId: `codex-${String(rpcId)}`, conversationId: this.id ?? "", createdAt: new Date().toISOString() };
-    if (method === "item/commandExecution/requestApproval" || method === "execCommandApproval") {
-      const command = unwrapShell(String(params.command ?? (Array.isArray(params.command) ? (params.command as string[]).join(" ") : "")));
+    const base = { requestId: `codex-${String(params.threadId ?? this.threadId)}-${String(rpcId)}`, conversationId: this.id ?? "", createdAt: new Date().toISOString() };
+    if (method === "item/commandExecution/requestApproval") {
+      const raw = Array.isArray(params.command) ? (params.command as unknown[]).map(String).join(" ") : String(params.command ?? "");
+      const command = unwrapShell(raw);
       const v = classifyCommand(command, this.cwd);
       const network = !!params.networkApprovalContext;
       request = {
@@ -317,8 +429,13 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         destructive: v.destructive,
         allowAlways: !v.destructive,
       };
-    } else if (method === "item/fileChange/requestApproval" || method === "applyPatchApproval") {
+    } else if (method === "item/fileChange/requestApproval") {
       const root = typeof params.grantRoot === "string" ? params.grantRoot : null;
+      // Accept edits: changes inside the project go ahead; outside it, it still asks.
+      if (policy.autoAcceptEdits && !root) {
+        server.respond(rpcId, decisionFor(method, "allow", params));
+        return;
+      }
       request = {
         ...base,
         toolName: "Edit",
@@ -327,7 +444,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         body: root,
         consequence: typeof params.reason === "string" ? params.reason : null,
         destructive: false,
-        allowAlways: true,
+        // Writing outside the project is asked about each time.
+        allowAlways: !root,
       };
     } else if (method === "item/permissions/requestApproval") {
       const perms = params.permissions as { network?: unknown; fileSystem?: unknown } | undefined;
@@ -339,25 +457,39 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         body: typeof params.reason === "string" ? params.reason : null,
         consequence: "Codex works in a sandbox that blocks the internet and files outside the project unless you allow it.",
         destructive: false,
-        allowAlways: true,
+        allowAlways: false,
       };
     } else {
       // Questions and MCP forms aren't shown in the app yet: Codex is told no, and carries on.
-      void this.server().then((s) => s?.respond(rpcId, denyFor(method)));
+      server.respond(rpcId, denyFor(method));
       return;
     }
-    this.pending.push({ rpcId, method, params, request });
+    this.pending.push({ rpcId, method, params, request, server });
     this.showNext();
   }
 
   private showNext() {
     const next = this.pending[0]?.request ?? null;
-    this.set(next ? { state: "waiting-approval", permission: next } : { state: this.turnId ? "thinking" : this.status.state === "waiting-approval" ? "thinking" : this.status.state, permission: null });
-    if (next) this.emit("permission", next);
+    if (next) {
+      this.set({ state: "waiting-approval", permission: next });
+      this.emit("permission", next);
+    } else this.set({ state: this.turnId || this.starting ? "thinking" : this.status.state === "waiting-approval" ? "idle" : this.status.state, permission: null });
+  }
+
+  /** Answers every request still waiting, on the server that asked (if it is still there). */
+  private answerPending(decision: Decision) {
+    for (const p of this.pending) if (p.server.alive) p.server.respond(p.rpcId, decisionFor(p.method, decision, p.params));
+    this.pending = [];
+  }
+
+  /** Forgets requests whose server has gone: never answered, never shown again. */
+  private dropPending() {
+    this.pending = [];
+    if (this.status.permission) this.set({ permission: null });
   }
 
   pendingRequests(): PermissionRequest[] {
-    return this.pending.map((p) => p.request);
+    return this.pending.filter((p) => p.server.alive).map((p) => p.request);
   }
 
   respond(requestId: string, answer: Decision): boolean {
@@ -366,7 +498,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     const [p] = this.pending.splice(i, 1);
     let decision: Decision = isDecision(answer) ? answer : "deny";
     if (decision === "allow-always" && !p.request.allowAlways) decision = "deny";
-    void this.server().then((s) => s?.respond(p.rpcId, decisionFor(p.method, decision, p.params)));
+    // Only the server that asked can be answered: a new one may use the same id for something else.
+    if (p.server.alive) p.server.respond(p.rpcId, decisionFor(p.method, decision, p.params));
     this.showNext();
     return true;
   }
@@ -374,19 +507,21 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   // ------------------------------------------------------------ controls
 
   async interrupt() {
-    this.stopRequested = true;
-    const returned = [...this.queue];
-    this.queue = [];
-    if (returned.length) this.emit("returned", returned);
-    for (const p of this.pending) void this.server().then((s) => s?.respond(p.rpcId, denyFor(p.method)));
-    this.pending = [];
-    if (!this.threadId || !this.turnId) {
-      if (this.busy) this.set({ state: "idle", activity: null, permission: null, streamingText: "", queued: [] });
+    if (this.starting) this.starting.cancelled = true;
+    this.returnQueue();
+    this.answerPending("deny");
+    if (!this.turnId) {
+      // Still starting: the start sees the token and stops before writing anything.
+      if (!this.starting && this.busy) this.set({ state: "idle", activity: null, permission: null, streamingText: "" });
       return;
     }
+    await this.interruptTurn();
+  }
+
+  private async interruptTurn() {
+    if (!this.threadId || !this.turnId || !this.threadServer?.alive) return;
     try {
-      const s = await codexHub.get();
-      await s.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId });
+      await this.threadServer.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId });
     } catch (e) {
       log("codex", `interrupt failed: ${(e as Error).message}`);
       this.set({ state: "idle", activity: null, permission: null, streamingText: "" });
@@ -417,12 +552,22 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   close() {
     if (this.ended) return;
     this.ended = true;
-    if (this.threadId) codexHub.detach(this.threadId);
-    for (const p of this.pending) void this.server().then((s) => s?.respond(p.rpcId, denyFor(p.method)));
-    this.pending = [];
-    if (this.id && this.threadId) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer?.last ?? linkFor(this.id)?.seenUuid ?? null });
+    if (this.starting) this.starting.cancelled = true;
+    this.answerPending("deny");
+    if (this.threadId) {
+      codexHub.detach(this.threadId);
+      // The server needn't keep the thread loaded for this chat any more.
+      if (this.threadServer?.alive) void this.threadServer.request("thread/unsubscribe", { threadId: this.threadId }).catch(() => {});
+    }
+    if (this.id && this.threadId && this.writer) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer.last });
     this.set({ state: this.status.state === "error" ? "error" : "idle", activity: null, permission: null, streamingText: "" });
     this.emit("ended");
+  }
+}
+
+class NotSignedIn extends Error {
+  constructor() {
+    super("Codex isn't signed in to ChatGPT");
   }
 }
 
@@ -449,7 +594,6 @@ export function limitError(message: string): { title: string; body: string; kind
 export function decisionFor(method: string, decision: Decision, params: Record<string, unknown>): unknown {
   const allow = decision !== "deny";
   if (method === "item/permissions/requestApproval") return allow ? { permissions: params.permissions ?? {}, scope: decision === "allow-always" ? "session" : "turn" } : { permissions: {}, scope: "turn" };
-  if (method === "execCommandApproval" || method === "applyPatchApproval") return { decision: allow ? (decision === "allow-always" ? "approved_for_session" : "approved") : "denied" };
   return { decision: allow ? (decision === "allow-always" ? "acceptForSession" : "accept") : "decline" };
 }
 

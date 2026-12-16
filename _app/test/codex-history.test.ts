@@ -45,14 +45,33 @@ describe("the transcript as Codex's history", () => {
 
   it("hands over only what the thread hasn't seen: Claude's turns since, never Codex's own", () => {
     const later: Entry[] = [...CLAUDE_CHAT, assistant("x1", "note", [{ type: "text", text: "Codex said this" }], { codex: { threadId: "t", model: "gpt-6-sol" } }), user("u2", "x1", "Back to Claude"), assistant("c2", "u2", [{ type: "text", text: "Claude again" }])];
-    const items = JSON.stringify(historyFor(later, "note"));
+    const items = JSON.stringify(historyFor(later, "note", "t"));
     expect(items).toContain("Back to Claude");
     expect(items).toContain("Claude again");
     expect(items).not.toContain("Codex said this");
     expect(items).not.toContain("Make the season picker");
     // A thread that lost its place (the entry is gone) gets the whole chat.
     expect(JSON.stringify(historyFor(later, "missing"))).toContain("Make the season picker");
-    expect(historyFor(CLAUDE_CHAT, "note")).toEqual([]);
+    expect(historyFor(CLAUDE_CHAT, "note", "t")).toEqual([]);
+  });
+
+  it("hands over Codex turns from another thread (another PC's), not this thread's own", () => {
+    const later: Entry[] = [...CLAUDE_CHAT, assistant("x1", "note", [{ type: "text", text: "Mine" }], { codex: { threadId: "here", model: "gpt-6-sol" } }), assistant("x2", "x1", [{ type: "text", text: "From the laptop" }], { codex: { threadId: "laptop", model: "gpt-6-sol" } })];
+    const items = JSON.stringify(historyFor(later, "note", "here"));
+    expect(items).toContain("From the laptop");
+    expect(items).not.toContain("Mine");
+  });
+
+  it("keeps the end of a newest turn too long to fit, rather than nothing", () => {
+    const items = toResponseItems([{ role: "user", text: "q" }, { role: "assistant", text: "x".repeat(100) + "THE END" }], 20) as { content: { text: string }[] }[];
+    expect(items.length).toBeGreaterThan(0);
+    expect(JSON.stringify(items)).toContain("THE END");
+  });
+
+  it("records your images with your message, as Claude Code does", () => {
+    const w = new EntryWriter({ sessionId: "s", cwd: "/x", threadId: "t", model: "gpt-6-sol", version: "codex" }, null);
+    const u = w.user("Look", [{ mediaType: "image/png", data: "AAAA" }]);
+    expect(u.message!.content).toEqual([{ type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }, { type: "text", text: "Look" }]);
   });
 });
 
@@ -134,17 +153,19 @@ describe("Codex's turns written into the transcript", () => {
 
 describe("Codex's settings, answers and names", () => {
   it("maps the four permission modes onto Codex's approvals and sandbox", () => {
-    expect(codexPolicy("default")).toEqual({ approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user" });
-    expect(codexPolicy("acceptEdits").approvalPolicy).toBe("on-request");
-    expect(codexPolicy("auto").approvalsReviewer).toBe("auto_review");
+    expect(codexPolicy("default")).toEqual({ approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user", autoAcceptEdits: false });
+    // Accept edits still asks before commands (as Claude Code does), only file changes go ahead.
+    expect(codexPolicy("acceptEdits")).toMatchObject({ approvalPolicy: "untrusted", autoAcceptEdits: true });
+    expect(codexPolicy("auto")).toMatchObject({ approvalPolicy: "untrusted", approvalsReviewer: "auto_review" });
     expect(codexPolicy("plan").sandbox).toBe("read-only");
+    // No mode lets commands run without anyone looking.
+    for (const m of ["default", "acceptEdits", "auto", "plan"] as const) expect(codexPolicy(m).approvalPolicy).not.toBe("never");
   });
   it("answers Codex's requests in each request's own words", () => {
     expect(decisionFor("item/commandExecution/requestApproval", "allow", {})).toEqual({ decision: "accept" });
     expect(decisionFor("item/fileChange/requestApproval", "allow-always", {})).toEqual({ decision: "acceptForSession" });
     expect(decisionFor("item/commandExecution/requestApproval", "deny", {})).toEqual({ decision: "decline" });
     expect(decisionFor("item/permissions/requestApproval", "allow", { permissions: { network: { enabled: true } } })).toEqual({ permissions: { network: { enabled: true } }, scope: "turn" });
-    expect(decisionFor("execCommandApproval", "allow-always", {})).toEqual({ decision: "approved_for_session" });
     expect(denyFor("item/tool/requestUserInput")).toEqual({ answers: {} });
     expect(denyFor("mcpServer/elicitation/request")).toEqual({ action: "decline", content: null, _meta: null });
   });

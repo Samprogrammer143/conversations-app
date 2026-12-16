@@ -23,7 +23,7 @@ import { encodeCwd } from "../resume-folder";
 import { agentLogFile, mergeAgentLogs, readAgentLog, type AgentResult } from "./agents";
 import { PC } from "../words";
 import { CodexChatSession } from "../codex/session";
-import { codexModels, isCodexModel } from "../codex/models";
+import { codexModels, isCodexModel, knownCodexModels } from "../codex/models";
 import { encodeCwd as encodeFolder } from "../resume-folder";
 
 export interface ChatManagerLike extends EventEmitter {
@@ -142,6 +142,7 @@ interface Start {
 export const NEW_CHAT_STARTING = "A new chat is already starting in this folder. Send it again in a moment.";
 export const SHELL_BUSY = "A command is already running in this conversation. Stop it or wait for it to finish.";
 export const SHELL_WHILE_WORKING = "Claude is working in this conversation. Run the command when it finishes, or press Stop first.";
+export const SWITCH_WHILE_WORKING = "This chat is still answering on the other company's model. Wait for it to finish, or press Stop, then send to switch.";
 export const SHELL_RUNNING = "A command is running in this conversation. Send your message when it finishes, or press Stop.";
 
 /** A "!" command running now. */
@@ -474,11 +475,22 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     // The model chosen now is the other company's: the session that answered so far ends
     // (once it is idle), and the chat goes on with the other one, from the same transcript.
     const live = this.sessions.get(id);
-    if (live?.alive && args.model && !live.busy && engineOf(live) !== engineFor(args.model)) {
+    if (live?.alive && args.model && engineOf(live) !== engineFor(args.model)) {
+      // Mid-reply, the message would go to the model answering now: it waits for you instead.
+      if (live.busy) return { ok: false, err: SWITCH_WHILE_WORKING };
       await live.settle?.();
       // Its writes stay ours: the next engine's start mustn't take them for a terminal's.
       this.ownWrites.set(id, live.lastWriteAt);
-      live.close();
+      // Claude Code may still be writing as it shuts down: the other engine starts once it has gone.
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 10_000);
+        live.once("ended", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        live.close();
+      });
+      this.ownWrites.set(id, Math.max(this.ownWrites.get(id) ?? 0, live.lastWriteAt));
       if (this.sessions.get(id) === live) this.sessions.delete(id);
       log("chat", `${id} switches to ${engineFor(args.model) === "codex" ? "Codex" : "Claude Code"} (${args.model})`);
     }
@@ -753,7 +765,10 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
   }
 
   async setModel(id: string, model: string) {
-    await this.sessions.get(id)?.setModel(model);
+    const s = this.sessions.get(id);
+    // The other company's model is never handed to this one's session: the switch happens
+    // with the next message (send), once the session is idle.
+    if (s && engineOf(s) === engineFor(model)) await s.setModel(model);
   }
 
   async setEffort(id: string, level: EffortLevel) {
@@ -787,7 +802,9 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       }
     }
     if (!claude.length) claude = knownModels(this.deps.claudePath());
-    const codex = await Promise.race([codexModels(), new Promise<ModelChoice[]>((r) => setTimeout(() => r([]), 4000))]);
+    // Codex's list as kept (instant); only the very first ask waits for it, briefly.
+    const kept = knownCodexModels();
+    const codex = kept.length ? kept : await Promise.race([codexModels(), new Promise<ModelChoice[]>((r) => setTimeout(() => r([]), 4000))]);
     return [...claude.map((m) => ({ ...m, company: m.company ?? ("Anthropic" as const) })), ...codex];
   }
 

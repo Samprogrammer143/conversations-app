@@ -117,7 +117,14 @@ export function toResponseItems(turns: Turn[], max = HISTORY_MAX): unknown[] {
   let total = 0;
   let from = turns.length;
   while (from > 0 && total + turns[from - 1].text.length <= max) total += turns[--from].text.length;
-  const kept = turns.slice(from);
+  let kept = turns.slice(from);
+  // A newest turn longer than everything allowed still goes in: its end, the part nearest now.
+  if (!kept.length && turns.length) {
+    const last = turns[turns.length - 1];
+    from = turns.length - 1;
+    kept = [{ role: last.role, text: `[… its start left out to fit]
+${last.text.slice(-max)}` }];
+  }
   const items = kept.map((t) => ({ type: "message", role: t.role, content: [{ type: t.role === "user" ? "input_text" : "output_text", text: t.text }] }));
   if (from > 0) items.unshift({ type: "message", role: "user", content: [{ type: "input_text", text: `[Conversations app: the first ${from} turns of this chat are left out to fit; what follows is the rest of it.]` }] });
   return items;
@@ -128,14 +135,15 @@ export function toResponseItems(turns: Turn[], max = HISTORY_MAX): unknown[] {
  * whole chat for a new thread, or, for one that has seen it up to `seenUuid`, only the turns
  * added since that weren't its own (Claude's, after a switch back and forth).
  */
-export function historyFor(entries: Entry[], seenUuid: string | null): unknown[] {
+export function historyFor(entries: Entry[], seenUuid: string | null, threadId: string | null = null): unknown[] {
   let from = 0;
   if (seenUuid) {
     const i = entries.findIndex((e) => e.uuid === seenUuid);
     if (i < 0) return toResponseItems(toTurns(entries));
     from = i + 1;
   }
-  return toResponseItems(toTurns(entries.slice(from).filter((e) => !e.codex)));
+  // This thread's own turns it has; anyone else's (Claude, or Codex on another PC) it hasn't.
+  return toResponseItems(toTurns(entries.slice(from).filter((e) => !threadId || e.codex?.threadId !== threadId)));
 }
 
 // ------------------------------------------------------------ Codex → transcript
@@ -182,10 +190,11 @@ export class EntryWriter {
     return e;
   }
 
-  /** Your message. Not marked as Codex's: it is part of the chat whoever answers. */
-  user(text: string): Entry {
+  /** Your message, with its images, as Claude Code records one. Not marked as Codex's: it is part of the chat whoever answers. */
+  user(text: string, images: { mediaType: string; data: string }[] = []): Entry {
     const { codex: _, ...e } = this.base("user");
-    return { ...e, message: { role: "user", content: text }, promptSource: "typed", origin: { kind: "human" } };
+    const content = images.length ? [...images.map((a) => ({ type: "image", source: { type: "base64", media_type: a.mediaType, data: a.data } })), { type: "text", text }] : text;
+    return { ...e, message: { role: "user", content }, promptSource: "typed", origin: { kind: "human" } };
   }
 
   assistantText(text: string): Entry {
@@ -266,7 +275,8 @@ export function stepsFor(w: EntryWriter, item: Record<string, unknown>): Entry[]
       for (const c of (Array.isArray(item.changes) ? item.changes : []) as CodexFileChange[]) {
         const patch = patchFromDiff(c.diff ?? "");
         const name = c.kind?.type === "add" ? "Write" : "Edit";
-        const input = name === "Write" ? { file_path: c.path, content: patch.flatMap((h) => h.lines.filter((l) => l.startsWith("+")).map((l) => l.slice(1))).join("\n") } : { file_path: c.path, old_string: "", new_string: "", replace_all: false };
+        const input = name === "Write" ? { file_path: c.path, content: patch.flatMap((h) => h.lines.filter((l) => l.startsWith("+")).map((l) => l.slice(1))).join("\n") } : { file_path: c.path, diff: cut(c.diff ?? "", 20_000) };
+        // (Claude reads the change itself in `diff`: Codex gives a diff, not the before and after.)
         out.push(...w.step(name, input, failed ? `The change to ${c.path} was ${status}.` : `Changed ${c.path}`, failed, { type: c.kind?.type === "add" ? "create" : "update", filePath: c.path, structuredPatch: patch }));
       }
       return out;

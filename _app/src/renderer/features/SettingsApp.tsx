@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { AppInfo, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
+import type { AppInfo, CodexAccount, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
 import { Icon } from "../components/Icon";
 import { Button, Segmented, Toggle } from "../components/controls";
 import { api } from "../lib/api";
@@ -88,13 +88,51 @@ function MachineName({ name }: { name: string }) {
  */
 function Accounts({ info }: { info: AppInfo }) {
   const [list, setList] = useState<WorkspaceInfo[] | null>(null);
+  const [current, setCurrent] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<{ id: string; text: string } | null>(null);
+  // Codex and its ChatGPT sign-in, for the workspace this copy of the app is in.
+  const [codex, setCodex] = useState<CodexAccount | null>(null);
+  const [codexBusy, setCodexBusy] = useState<"signin" | "signout" | "install" | null>(null);
+  const [codexError, setCodexError] = useState<string | null>(null);
+  const [confirmInstall, setConfirmInstall] = useState(false);
   useEffect(() => {
-    const load = () => void api.workspace.list().then((r) => setList(r.workspaces.filter((w) => w.setUp && !w.disconnected)));
+    // Only the newest answer counts: one asked before a sign-out may arrive after it.
+    let asked = 0;
+    const load = () => {
+      const n = ++asked;
+      void api.workspace.list().then((r) => {
+        if (n !== asked) return;
+        setList(r.workspaces.filter((w) => w.setUp && !w.disconnected));
+        setCurrent(r.current);
+      });
+    };
     load();
     return api.on("workspaces-changed", load);
   }, []);
+  useEffect(() => {
+    let asked = 0;
+    const load = () => {
+      const n = ++asked;
+      void api.codex.account().then((a) => n === asked && setCodex(a));
+    };
+    load();
+    return api.on("codex-account", (r) => {
+      setCodexBusy(null);
+      if (!r.ok && r.err) setCodexError(r.err);
+      load();
+    });
+  }, []);
+  const codexAction = async (what: "signin" | "signout" | "install") => {
+    setCodexError(null);
+    setConfirmInstall(false);
+    setCodexBusy(what);
+    const r = what === "signin" ? await api.codex.signIn() : what === "signout" ? await api.codex.signOut() : await api.codex.install();
+    // A sign-in finishes in the browser ("codex-account" says when); the others are done now.
+    if (what !== "signin" || !r.ok) setCodexBusy(null);
+    if (!r.ok) setCodexError(r.err ?? "That didn't work");
+    void api.codex.account().then(setCodex);
+  };
   // Sign out asks first, in the row itself: what it stops, then Cancel or Sign out.
   const [confirming, setConfirming] = useState<{ id: string; running: number } | null>(null);
   const askSignOut = async (w: WorkspaceInfo) => {
@@ -118,11 +156,44 @@ function Accounts({ info }: { info: AppInfo }) {
   };
   return (
     <>
-      <p className="s-intro">Each workspace signs in to its own accounts. Chats run on your subscription, so nothing is billed per message.</p>
+      <p className="s-intro">Each workspace signs in to its own accounts. Claude and Codex both run on your subscriptions, so nothing is billed per message.</p>
       {(list ?? []).map((w) => {
         const asking = confirming?.id === w.id ? confirming : null;
         return (
           <Group key={w.id} title={list && list.length > 1 ? `${w.name} workspace` : undefined}>
+            {codex?.installed && (
+              <div className="s-row">
+                <Icon name="logo-openai" size={20} className="s-logo logo-openai" />
+                <div className="s-text">
+                  <div className="s-label">ChatGPT</div>
+                  <div className="s-detail">
+                    {w.id !== current
+                      ? `Open ${w.name} to sign in to ChatGPT there.`
+                      : codexError
+                        ? codexError
+                        : codexBusy === "signin"
+                          ? "Finish signing in in your browser…"
+                          : codex.signedIn
+                            ? [codex.email, codex.plan && `${codex.plan.charAt(0).toUpperCase()}${codex.plan.slice(1)} plan`].filter(Boolean).join(" · ") || "Signed in"
+                            : "Not signed in. OpenAI models stay greyed out in this workspace."}
+                  </div>
+                </div>
+                {w.id === current &&
+                  (codexBusy === "signin" ? (
+                    <Button kind="plain" onClick={() => setCodexBusy(null)}>
+                      Cancel
+                    </Button>
+                  ) : codex.signedIn ? (
+                    <Button kind="plain" disabled={codexBusy === "signout"} onClick={() => void codexAction("signout")}>
+                      {codexBusy === "signout" ? "Signing out…" : "Sign out"}
+                    </Button>
+                  ) : (
+                    <Button kind="primary" onClick={() => void codexAction("signin")}>
+                      Sign in…
+                    </Button>
+                  ))}
+              </div>
+            )}
             <div className="s-row">
               <Icon name="logo-claude" size={20} className="s-logo logo-claude" />
               <div className="s-text">
@@ -159,6 +230,38 @@ function Accounts({ info }: { info: AppInfo }) {
             {info.claude.found ? `Version ${info.claude.version ?? "?"}` : "Not found"}
           </Value>
         </Row>
+        <div className="s-row">
+          <div className="s-text">
+            <div className="s-label">{confirmInstall ? "Install Codex?" : "Codex"}</div>
+            <div className="s-detail">
+              {confirmInstall
+                ? "OpenAI's coding agent, for OpenAI's models: a download of about 470 MB from OpenAI (npm) that takes a minute or two. Then you sign in with your ChatGPT account."
+                : codexBusy === "install"
+                  ? "Installing Codex from OpenAI…"
+                  : codex?.installed
+                    ? (codex.path ?? "On this PC")
+                    : "Not installed. Install it to use OpenAI's models."}
+            </div>
+          </div>
+          {confirmInstall ? (
+            <>
+              <Button kind="plain" autoFocus onClick={() => setConfirmInstall(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" onClick={() => void codexAction("install")}>
+                Install
+              </Button>
+            </>
+          ) : codex?.installed ? (
+            <Value chevron={null} keep>
+              {`Version ${codex.version ?? "?"}`}
+            </Value>
+          ) : (
+            <Button kind="secondary" disabled={codexBusy === "install" || !codex} onClick={() => setConfirmInstall(true)}>
+              {codexBusy === "install" ? "Installing…" : "Install Codex…"}
+            </Button>
+          )}
+        </div>
       </Group>
       <SignInSheet />
     </>

@@ -43,6 +43,10 @@ import { StartupQueue } from "./startup-queue";
 import { cleanStages, writeRunningMark } from "../shell/stages";
 import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
+import { codexHub } from "./codex/server";
+import { codexHomeFor } from "./codex/locate";
+import { chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, toCodexUsage } from "./codex/account";
+import { forgetCodexModels } from "./codex/models";
 import { authStatus, cancelAllLogins, cancelLogin, loginEnded, logout, signingIn, startLogin, submitLoginCode } from "./auth";
 import { isMac, macAppMenu, macGitHubSignIn, setStartAtLogin, trayIconFile } from "./mac";
 import { showPointer } from "./pointer";
@@ -101,6 +105,16 @@ if (process.argv.includes("--restart-for-update")) {
 // brings it forward rather than switching to it), and says so again every minute.
 let markingOpen = true;
 markOpen(currentWorkspace().id);
+// Codex for this workspace: the first one uses this PC's ~/.codex, each other its own folder.
+{
+  const home = codexHomeFor(currentWorkspace());
+  if (home) {
+    try {
+      fs.mkdirSync(home, { recursive: true });
+    } catch {}
+  }
+  codexHub.env = { ...process.env, ...(home ? { CODEX_HOME: home } : {}) };
+}
 setInterval(() => markingOpen && markOpen(currentWorkspace().id), MARK_EVERY_MS).unref();
 /** This copy no longer has its workspace open (Quit, or a switch to another). */
 function closeMark() {
@@ -284,6 +298,13 @@ function broadcast(event: string, payload: unknown) {
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(`event:${event}`, payload);
   phoneLink?.broadcast(event, payload);
 }
+
+// Codex's news for every window: its plan's usage after each reply, and sign-in changes.
+codexHub.on("rateLimits", (snap) => broadcast("codex-usage", toCodexUsage(snap)));
+codexHub.on("account", (p: { success?: boolean; error?: string | null } | undefined) => {
+  forgetCodexModels();
+  broadcast("codex-account", { ok: p?.success !== false, err: p?.error ?? null });
+});
 
 // The usage meters: fresh numbers on start, on focus, after a reply, and every five
 // minutes while the window is on screen. Each ask costs nothing but a short process.
@@ -563,6 +584,7 @@ function quit() {
   quitting = true;
   chat.closeAll();
   cancelAllLogins();
+  codexHub.stop();
   scheduler?.stop();
   index.stop();
   app.quit();
@@ -890,6 +912,26 @@ function registerIpc() {
   handle("workspace:signInCancel", (id: unknown) => {
     if (typeof id === "string") cancelLogin(id);
   });
+  // Codex: its install, the ChatGPT sign-in, its usage (Settings > Accounts, the sidebar).
+  handle("codex:account", () => codexAccount());
+  handle("codex:signIn", async () => {
+    const r = await startChatGptSignIn();
+    if (!r.ok || !r.url) return { ok: false, err: r.err ?? "Couldn't start the ChatGPT sign-in" };
+    await shell.openExternal(r.url);
+    return { ok: true };
+  });
+  handle("codex:signOut", async () => {
+    const r = await chatGptSignOut();
+    broadcast("codex-account", { ok: r.ok });
+    return r;
+  });
+  handle("codex:install", async () => {
+    const r = await installCodex();
+    log("app", r.ok ? "Codex installed" : `Codex install failed: ${r.err}`);
+    broadcast("codex-account", { ok: r.ok, err: r.err ?? null });
+    return r;
+  });
+  handle("codex:usage", () => codexUsage());
   // One sign-out per workspace at a time (two windows may ask).
   const signingOut = new Set<string>();
   handle("workspace:signOut", async (id: unknown, confirmed: unknown) => {
@@ -1491,6 +1533,7 @@ app.on("before-quit", () => {
   }
   quitting = true;
   cancelAllLogins();
+  codexHub.stop();
   composer.closing = true;
   composer.flush();
 });

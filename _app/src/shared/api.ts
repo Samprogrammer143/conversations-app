@@ -3,6 +3,7 @@
 
 import type {
   AgentDetail,
+  CodexAccount,
   Attachment,
   Effort,
   SlashCommandInfo,
@@ -145,6 +146,16 @@ export interface ConversationsApi {
     reconnect(id: string): Promise<{ ok: boolean; err?: string; synced?: boolean }>;
     rename(id: string, name: string): Promise<void>;
   };
+  /** Codex (OpenAI's models): its install, the ChatGPT sign-in for this workspace, and its usage. */
+  codex: {
+    account(): Promise<CodexAccount>;
+    /** Starts the ChatGPT sign-in: its page opens in the browser; "codex-account" follows when it ends. */
+    signIn(): Promise<{ ok: boolean; err?: string }>;
+    signOut(): Promise<{ ok: boolean; err?: string }>;
+    /** Installs Codex from npm (only after the window has said what it downloads). */
+    install(): Promise<{ ok: boolean; err?: string }>;
+    usage(): Promise<PlanUsage | null>;
+  };
   /** Unsent messages and per-chat model, effort and mode, kept by the app. */
   composer: {
     load(): Promise<ComposerState>;
@@ -156,6 +167,9 @@ export interface ConversationsApi {
   on(event: "sync-status", cb: (s: SyncStatus) => void): () => void;
   on(event: "usage", cb: (u: PlanUsage | null) => void): () => void;
   on(event: "workspaces-changed", cb: () => void): () => void;
+  /** Codex's ChatGPT sign-in changed (signed in, out, or a sign-in ended). */
+  on(event: "codex-account", cb: (r: { ok: boolean; err?: string | null }) => void): () => void;
+  on(event: "codex-usage", cb: (u: PlanUsage | null) => void): () => void;
   /** A sign-in ended in the browser, without a code from the window. */
   on(event: "signin-finished", cb: (r: { id: string; ok: boolean; email?: string | null; err?: string | null }) => void): () => void;
   on(event: "chat-status", cb: (s: ChatStatus) => void): () => void;
@@ -228,6 +242,11 @@ export const CHANNELS = [
   "workspace:signInCode",
   "workspace:signInCancel",
   "workspace:signOut",
+  "codex:account",
+  "codex:signIn",
+  "codex:signOut",
+  "codex:install",
+  "codex:usage",
   "workspace:disconnect",
   "workspace:reconnect",
   "composer:load",
@@ -236,4 +255,4 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage"] as const;

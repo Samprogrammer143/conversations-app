@@ -54,16 +54,18 @@ class CodexHub extends EventEmitter {
   private threads = new Map<string, { onNote: (method: string, params: Record<string, unknown>) => void; onRequest: (id: number | string, method: string, params: Record<string, unknown>) => void }>();
   /** The environment Codex runs with (its folder for this workspace). Set when the app starts. */
   env: NodeJS.ProcessEnv = process.env;
+  /** Tests run a scripted stand-in instead of Codex. */
+  command: { exe: string; args: string[] } | null = null;
 
   /** The running server, started when needed. Rejects when Codex isn't installed or won't start. */
   get(): Promise<AppServer> {
     if (this.server?.alive) return Promise.resolve(this.server);
     if (this.starting) return this.starting;
-    const exe = codexInstall().path;
+    const exe = this.command?.exe ?? codexInstall().path;
     if (!exe) return Promise.reject(new Error("Codex isn't installed on this PC"));
     const env = { ...this.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    const s = new AppServer(exe, env, os.homedir());
+    const s = new AppServer(exe, env, os.homedir(), this.command?.args);
     s.on("notification", (method: string, params: Record<string, unknown>) => this.onNote(method, params ?? {}));
     s.on("request", (id: number | string, method: string, params: Record<string, unknown>) => {
       const t = typeof params?.threadId === "string" ? this.threads.get(params.threadId) : undefined;

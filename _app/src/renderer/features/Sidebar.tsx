@@ -16,7 +16,7 @@ type Scope = ListQuery["scope"];
 const STALE_MS = 20 * 60_000;
 
 /** A meter's name in the hover card: "Session", "Weekly", "Fable weekly". */
-const meterName = (key: string, label: string) => (key === "session" ? "Session" : key === "week" ? "Weekly" : `${label.replace(/^Weekly · /, "")} weekly`);
+const meterName = (key: string, label: string) => (key === "session" ? "Session" : key === "week" ? "Weekly" : label.startsWith("Weekly · ") ? `${label.slice(9)} weekly` : label);
 
 interface PlanPill {
   /** The account's name ("Claude"), the card's title. */

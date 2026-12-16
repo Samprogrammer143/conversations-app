@@ -1,0 +1,197 @@
+// A Codex chat's life against a scripted stand-in for `codex app-server` (helpers/fake-codex.mjs):
+// turns, queueing, Stop while starting, approvals (and approvals whose server has gone), not
+// signed in, Accept edits, and bringing a thread up to date after Claude has answered.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.hoisted(() => {
+  const dir = require("node:fs").mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "codex-session-"));
+  process.env.CONVERSATIONS_DATA_DIR = dir;
+  process.env.CLAUDE_CONFIG_DIR = require("node:path").join(dir, "claude");
+});
+vi.mock("../src/main/log", () => ({ log: () => {} }));
+
+const { CodexChatSession } = await import("../src/main/codex/session");
+const { codexHub, linkFor } = await import("../src/main/codex/server");
+const { readEntries } = await import("../src/main/codex/history");
+
+const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), "helpers", "fake-codex.mjs");
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "codex-work-"));
+let logFile = "";
+const requests = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+const sent = (method: string) => requests().filter((r) => r.method === method);
+
+function useFake(env: Record<string, string> = {}) {
+  codexHub.stop();
+  logFile = path.join(work, `log-${Math.random().toString(36).slice(2)}.jsonl`);
+  codexHub.command = { exe: process.execPath, args: [fake] };
+  codexHub.env = { ...process.env, FAKE_CODEX_LOG: logFile, ...env };
+}
+
+const transcript = () => path.join(work, `${Math.random().toString(36).slice(2)}.jsonl`);
+const session = (opts: Partial<ConstructorParameters<typeof CodexChatSession>[0]> = {}) =>
+  new CodexChatSession({ cwd: work, claudePath: "claude", machine: "Home PC", model: "gpt-6-luna", permissionMode: "default", transcript: transcript(), ...opts });
+
+/** Waits until the session is idle (or errored) after `f`. */
+async function until(s: InstanceType<typeof CodexChatSession>, test: () => boolean, ms = 8000) {
+  const t0 = Date.now();
+  while (!test()) {
+    if (Date.now() - t0 > ms) throw new Error(`timed out; status ${JSON.stringify(s.status)}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+const idle = (s: InstanceType<typeof CodexChatSession>) => () => !s.busy && (s.status.state === "idle" || s.status.state === "error");
+const texts = (file: string) =>
+  readEntries(file)
+    .filter((e) => e.type === "assistant" || e.type === "user")
+    .map((e) => {
+      const c = e.message?.content;
+      return `${e.type}:${typeof c === "string" ? c : (c as { type: string; text?: string; name?: string; content?: string }[]).map((b) => b.text ?? b.name ?? b.content ?? b.type).join("|")}`;
+    });
+
+beforeEach(() => useFake());
+afterEach(() => codexHub.stop());
+afterAll(() => codexHub.stop());
+
+describe("a Codex chat", () => {
+  it("answers, writes both sides into the transcript, and remembers where its thread is", async () => {
+    const s = session();
+    const created: string[] = [];
+    s.on("created", (id) => created.push(id));
+    s.start("hello");
+    await until(s, () => created.length === 1);
+    await until(s, idle(s));
+    const file = (s as unknown as { file: string }).file;
+    expect(texts(file)).toEqual(["user:hello", "assistant:echo: hello"]);
+    expect(linkFor(created[0])).toMatchObject({ threadId: "thread-1" });
+    expect(linkFor(created[0])!.seenUuid).toBe(readEntries(file).at(-1)!.uuid);
+    s.close();
+  });
+
+  it("queues a message sent while it works, and runs it after", async () => {
+    const s = session();
+    s.start("first");
+    s.send("second");
+    expect(s.status.queued).toEqual(["second"]);
+    await until(s, () => texts((s as unknown as { file: string }).file).length === 4);
+    await until(s, idle(s));
+    expect(texts((s as unknown as { file: string }).file)).toEqual(["user:first", "assistant:echo: first", "user:second", "assistant:echo: second"]);
+    expect(sent("turn/start")).toHaveLength(2);
+    s.close();
+  });
+
+  it("Stop while it is still starting sends nothing and writes nothing, and the next message starts cleanly", async () => {
+    useFake({ FAKE_CODEX_START_MS: "300" });
+    const s = session();
+    s.start("never");
+    await new Promise((r) => setTimeout(r, 100));
+    await s.interrupt();
+    await until(s, idle(s));
+    expect(sent("turn/start")).toHaveLength(0);
+    expect(fs.existsSync((s as unknown as { file: string }).file) ? texts((s as unknown as { file: string }).file) : []).toEqual([]);
+    s.send("now");
+    await until(s, () => sent("turn/start").length === 1);
+    await until(s, idle(s));
+    expect(sent("turn/start")).toHaveLength(1);
+    s.close();
+  });
+
+  it("asks before a command, says when it destroys files, and a No reaches Codex as a decline", async () => {
+    const s = session();
+    s.start("approve rm -rf build");
+    await until(s, () => !!s.status.permission);
+    const p = s.status.permission!;
+    expect(p.title).toBe("Allow a command that permanently deletes files?");
+    expect(p.body).toBe("rm -rf build");
+    expect(p.destructive).toBe(true);
+    expect(p.allowAlways).toBe(false);
+    expect(s.respond(p.requestId, "allow-always")).toBe(true);
+    await until(s, idle(s));
+    // "Always" wasn't offered on a destructive command: it counts as No.
+    const answers = requests().filter((r) => r.id != null && !r.method);
+    expect(answers.at(-1).result).toEqual({ decision: "decline" });
+    expect(texts((s as unknown as { file: string }).file).some((t) => t.includes("The user declined this command."))).toBe(true);
+    s.close();
+  });
+
+  it("drops approvals whose server has died, and never answers them on a new server", async () => {
+    const s = session();
+    s.start("die");
+    await until(s, () => s.status.state === "error");
+    expect(s.status.permission).toBeNull();
+    expect(s.pendingRequests()).toEqual([]);
+    expect(s.respond(`codex-thread-1-0`, "allow")).toBe(false);
+    // The next message opens the thread again on a fresh server.
+    useFake();
+    s.send("again");
+    await until(s, idle(s));
+    expect(texts((s as unknown as { file: string }).file).at(-1)).toBe("assistant:echo: again");
+    expect(requests().filter((r) => r.id != null && !r.method)).toEqual([]);
+    s.close();
+  });
+
+  it("says so when ChatGPT isn't signed in, and a new chat ends at once", async () => {
+    useFake({ FAKE_CODEX_SIGNED_OUT: "1" });
+    const s = session();
+    let ended = false;
+    s.on("ended", () => (ended = true));
+    s.start("hi");
+    await until(s, () => ended);
+    expect(s.alive).toBe(false);
+    expect(s.status.error?.title).toBe("Codex isn't signed in to ChatGPT");
+    expect(sent("turn/start")).toHaveLength(0);
+  });
+
+  it("Accept edits lets file changes in the project through, but still asks before commands", async () => {
+    const s = session({ permissionMode: "acceptEdits" });
+    s.start("edit lib/a.ts");
+    await until(s, idle(s));
+    expect(requests().filter((r) => r.id != null && !r.method)[0].result).toEqual({ decision: "accept" });
+    s.send("approve npm test");
+    await until(s, () => !!s.status.permission);
+    expect(s.status.permission!.title).toBe("Allow GPT-6 Luna to run this command?");
+    s.respond(s.status.permission!.requestId, "allow");
+    await until(s, idle(s));
+    s.close();
+  });
+
+  it("Stop during a turn interrupts it", async () => {
+    const s = session();
+    s.start("slow");
+    await until(s, () => sent("turn/start").length === 1 && s.busy);
+    await new Promise((r) => setTimeout(r, 100));
+    await s.interrupt();
+    await until(s, idle(s));
+    expect(sent("turn/interrupt")).toHaveLength(1);
+    s.close();
+  });
+
+  it("after Claude has answered, hands the thread only what it hasn't seen", async () => {
+    const s = session();
+    const ids: string[] = [];
+    s.on("created", (id) => ids.push(id));
+    s.start("one");
+    await until(s, idle(s));
+    const file = (s as unknown as { file: string }).file;
+    s.close();
+    // Claude answers in between (written as Claude Code would).
+    const last = readEntries(file).at(-1)!.uuid!;
+    fs.appendFileSync(file, JSON.stringify({ type: "user", uuid: "cu", parentUuid: last, isSidechain: false, message: { role: "user", content: "a question for Claude" } }) + "\n" + JSON.stringify({ type: "assistant", uuid: "ca", parentUuid: "cu", isSidechain: false, message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "Claude's answer" }] } }) + "\n");
+    const again = session({ resume: ids[0], transcript: file });
+    again.send("two");
+    await until(again, idle(again));
+    const inject = sent("thread/inject_items");
+    expect(inject).toHaveLength(1);
+    const handed = JSON.stringify(inject[0].params.items);
+    expect(handed).toContain("Claude's answer");
+    expect(handed).not.toContain("echo: one");
+    expect(sent("thread/resume")[0].params.threadId).toBe("thread-1");
+    // The chain stays whole: each entry follows the one before.
+    const chain = readEntries(file).filter((e) => e.uuid);
+    expect(chain.every((e, i) => i === 0 || e.parentUuid === chain[i - 1].uuid)).toBe(true);
+    again.close();
+  });
+});

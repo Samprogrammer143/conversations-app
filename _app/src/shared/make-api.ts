@@ -97,6 +97,13 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       disconnect: (id, force) => invoke("workspace:disconnect", id, force === true),
       reconnect: (id) => invoke("workspace:reconnect", id),
     },
+    codex: {
+      account: () => invoke("codex:account"),
+      signIn: () => invoke("codex:signIn"),
+      signOut: () => invoke("codex:signOut"),
+      install: () => invoke("codex:install"),
+      usage: () => invoke("codex:usage"),
+    },
     composer: {
       load: () => invoke("composer:load"),
       save: (patch) => invoke("composer:save", patch),

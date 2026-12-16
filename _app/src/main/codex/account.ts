@@ -1,0 +1,144 @@
+// The ChatGPT account Codex uses in this workspace, its plan's usage limits, and installing
+// Codex: what Settings > Accounts and the sidebar's usage pill show for OpenAI.
+
+import { spawn } from "node:child_process";
+import type { CodexAccount, PlanUsage, UsageMeter } from "../../shared/types";
+import { codexHub } from "./server";
+import { codexInstall } from "./locate";
+import { forgetCodexModels } from "./models";
+import { log } from "../log";
+
+/** Only OpenAI's own sign-in pages are opened from the app. */
+export function isChatGptSignInUrl(u: string): boolean {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && /(^|\.)(openai\.com|chatgpt\.com)$/i.test(x.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** What Codex says of its sign-in here; `installed: false` when there is no Codex to ask. */
+export async function codexAccount(): Promise<CodexAccount> {
+  const inst = codexInstall();
+  if (!inst.path) return { installed: false, version: null, path: null, signedIn: false, email: null, plan: null };
+  try {
+    const s = await codexHub.get();
+    const r = await s.request<{ account?: { type?: string; email?: string; planType?: string } | null }>("account/read", {}, 15_000);
+    const a = r.account ?? null;
+    return { installed: true, version: inst.version, path: inst.path, signedIn: !!a, email: a?.email ?? null, plan: a?.planType ?? null };
+  } catch (e) {
+    log("codex", `account: ${(e as Error).message}`);
+    return { installed: true, version: inst.version, path: inst.path, signedIn: false, email: null, plan: null, error: (e as Error).message };
+  }
+}
+
+/** Starts the ChatGPT sign-in: the page to open in the browser. It finishes there; codexHub reports it. */
+export async function startChatGptSignIn(): Promise<{ ok: boolean; url?: string; err?: string }> {
+  try {
+    const s = await codexHub.get();
+    const r = await s.request<{ type?: string; authUrl?: string }>("account/login/start", { type: "chatgpt" });
+    if (!r.authUrl || !isChatGptSignInUrl(r.authUrl)) return { ok: false, err: "Codex didn't give a ChatGPT sign-in page" };
+    return { ok: true, url: r.authUrl };
+  } catch (e) {
+    return { ok: false, err: (e as Error).message };
+  }
+}
+
+export async function chatGptSignOut(): Promise<{ ok: boolean; err?: string }> {
+  try {
+    const s = await codexHub.get();
+    await s.request("account/logout", {});
+    forgetCodexModels();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, err: (e as Error).message };
+  }
+}
+
+// ------------------------------------------------------------ usage
+
+type Window = { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null } | null | undefined;
+
+/** "Session" for a 5-hour window, "Weekly" for a week, otherwise by its length. */
+export function windowName(mins: number | null | undefined, fallback: string): string {
+  if (!mins) return fallback;
+  if (mins <= 6 * 60) return "Session";
+  if (mins >= 6 * 24 * 60 && mins <= 8 * 24 * 60) return "Weekly";
+  if (mins >= 27 * 24 * 60) return "Monthly";
+  if (mins >= 24 * 60) return `${Math.round(mins / (24 * 60))}-day`;
+  return `${Math.round(mins / 60)}-hour`;
+}
+
+/**
+ * Codex's rate-limit snapshot → the same meters as Claude's: a window of up to six hours is the
+ * "session"; the others are weekly (or monthly, on the free plan), keyed so the pill's lower bar
+ * takes the nearest of them.
+ */
+export function toCodexUsage(snap: { primary?: Window; secondary?: Window; planType?: string | null } | null | undefined, at = Date.now()): PlanUsage | null {
+  if (!snap) return null;
+  const windows = [snap.primary, snap.secondary].filter((w): w is NonNullable<Window> => !!w && typeof w.usedPercent === "number");
+  windows.sort((a, b) => (a.windowDurationMins ?? 0) - (b.windowDurationMins ?? 0));
+  const meters: UsageMeter[] = windows.map((w) => {
+    const name = windowName(w.windowDurationMins, "Weekly");
+    const key = name === "Session" ? "session" : name === "Weekly" ? "week" : `week:${name.toLowerCase()}`;
+    const label = name === "Session" ? "Current session" : name === "Weekly" ? "Weekly · All models" : name;
+    return { key, label, percent: Math.max(0, Math.min(100, Math.round(w.usedPercent ?? 0))), resetsAt: w.resetsAt ? new Date(w.resetsAt * 1000).toISOString() : null };
+  });
+  return meters.length ? { at, plan: snap.planType ?? null, meters } : null;
+}
+
+let lastCodexUsage: PlanUsage | null = null;
+codexHub.on("rateLimits", (snap) => {
+  const u = toCodexUsage(snap);
+  if (u) lastCodexUsage = u;
+});
+
+/** The last reading (from a turn, or asked now when there is none or it's old). */
+export async function codexUsage(fresh = false): Promise<PlanUsage | null> {
+  if (!codexInstall().path) return null;
+  if (!fresh && lastCodexUsage && Date.now() - lastCodexUsage.at < 5 * 60_000) return lastCodexUsage;
+  try {
+    const s = await codexHub.get();
+    const r = await s.request<{ rateLimits?: Parameters<typeof toCodexUsage>[0] }>("account/rateLimits/read", {}, 15_000);
+    lastCodexUsage = toCodexUsage(r.rateLimits) ?? lastCodexUsage;
+  } catch (e) {
+    log("codex", `usage: ${(e as Error).message}`);
+  }
+  return lastCodexUsage;
+}
+
+export const knownCodexUsage = () => lastCodexUsage;
+
+// ------------------------------------------------------------ installing
+
+let installing: Promise<{ ok: boolean; err?: string }> | null = null;
+
+/**
+ * Installs Codex from npm (`npm install -g @openai/codex`): OpenAI's own package, about 470 MB.
+ * Only ever started by you, from Settings or the model menu, after the app has said so.
+ */
+export function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "npm"): Promise<{ ok: boolean; err?: string }> {
+  installing ??= new Promise<{ ok: boolean; err?: string }>((resolve) => {
+    let out = "";
+    try {
+      // npm.cmd is a batch file: Windows runs it through the shell. Nothing here comes from outside.
+      const child = spawn(npm, ["install", "-g", "@openai/codex"], { shell: process.platform === "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (out += d));
+      child.on("error", (e) => resolve({ ok: false, err: `npm couldn't run: ${e.message}` }));
+      child.on("close", (code) => {
+        const found = codexInstall(true).path;
+        if (code === 0 && found) resolve({ ok: true });
+        else resolve({ ok: false, err: out.trim().split("\n").slice(-3).join(" ").slice(0, 300) || `npm ended with code ${code}` });
+      });
+    } catch (e) {
+      resolve({ ok: false, err: (e as Error).message });
+    }
+  }).finally(() => {
+    installing = null;
+  });
+  return installing;
+}
+
+export const codexInstalling = () => !!installing;
