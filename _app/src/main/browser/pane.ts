@@ -11,10 +11,9 @@ import { app, BrowserWindow, WebContentsView, session as electronSession, type S
 import { EventEmitter } from "node:events";
 import type { BrowserPreferences } from "../../shared/api";
 import { browserOrigin, browserSiteAccess } from "./preferences";
-import { askHello } from "./hello";
-import type { Vault } from "./vault";
+import { VaultLocked, type Vault } from "./vault";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
-import { CAN_CAPTURE, FILL_LOGIN, SENSITIVE_FRAME_HOST, TAKE_LOGIN, WATCH_LOGIN, CLICK_TARGET, KEY_FOCUSED, LOCATE, PREPARE_TARGET, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
+import { CAN_CAPTURE, FILL_LOGIN, HAS_LOGIN_FORM, SENSITIVE_FRAME_HOST, TAKE_LOGIN, WATCH_LOGIN, CLICK_TARGET, KEY_FOCUSED, LOCATE, PREPARE_TARGET, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
 
 export { addressFor, isWebUrl };
 
@@ -35,8 +34,8 @@ export interface BrowserTab {
   title: string;
   loading: boolean;
   agent: TabAgent | null;
-  /** You just signed in here: the offer to save the password (B6). Never the password itself. */
-  saveOffer?: { host: string; username: string } | null;
+  /** You just signed in here: the offer to save (or update) the password (B6). Never the password itself. */
+  saveOffer?: { host: string; username: string; update: boolean } | null;
   /** A line above the page: what the app did (B7, "Signed in for Claude with your saved password"). */
   notice?: string | null;
 }
@@ -103,6 +102,8 @@ export class BrowserPane extends EventEmitter {
   private permittedOrigins = new Map<number, Set<string>>();
   /** A sign-in you just made, waiting for your answer to the offer to save it (the password stays here). */
   private pendingSave = new Map<number, { origin: string; username: string; password: string }>();
+  /** A sign-in you just sent, kept until the next page shows it worked (no sign-in form left). */
+  private candidate = new Map<number, { origin: string; username: string; password: string; at: number; seq: number; url: string }>();
   private noticeTimers = new Map<number, NodeJS.Timeout>();
   /** A page load stopped because the model wasn't allowed there (said in its next result). */
   private blockedNav = new Map<number, string>();
@@ -204,21 +205,24 @@ export class BrowserPane extends EventEmitter {
         return;
       }
       this.userActed(id);
-      if (input.key === "Enter") this.lookForLogin(id, 1500);
+      if (input.key === "Enter") this.lookForLogin(id, 1500, true);
     });
     // You clicked or typed in a model's tab: it's yours now (the model never sends input events).
     wc.on("before-mouse-event", (_e, mouse) => {
       if (mouse.type !== "mouseDown") return;
       this.userActed(id);
-      this.lookForLogin(id, 1500);
+      this.lookForLogin(id, 1500, true);
     });
     // Sign-ins you make here: noticed in the page, offered for saving once you've sent them.
     wc.on("dom-ready", () => void wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: WATCH_LOGIN }]).catch(() => {}));
     wc.on("did-start-navigation", (e) => {
-      if (e.isMainFrame && !e.isSameDocument) void this.checkLogin(id);
+      if (e.isMainFrame && !e.isSameDocument) void this.gatherLogin(id);
     });
     wc.on("did-navigate-in-page", (_e, _u, main) => {
-      if (main) void this.checkLogin(id);
+      if (main) this.lookForLogin(id, 1200, true);
+    });
+    wc.on("did-stop-loading", () => {
+      if (this.candidate.has(id)) this.lookForLogin(id, 800, false);
     });
     void wc.loadURL(url).catch(() => {});
     if (!opts.background || this.activeId == null) this.select(id);
@@ -303,6 +307,7 @@ export class BrowserPane extends EventEmitter {
     this.permittedOrigins.delete(id);
     this.blockedNav.delete(id);
     this.pendingSave.delete(id);
+    this.candidate.delete(id);
     clearTimeout(this.noticeTimers.get(id));
     this.noticeTimers.delete(id);
     this.forgetTab(id);
@@ -474,33 +479,69 @@ export class BrowserPane extends EventEmitter {
     }
   }
 
-  private lookForLogin(id: number, ms: number) {
-    setTimeout(() => void this.checkLogin(id), ms);
+  /** After a moment: gather a sign-in you just sent (if `gather`), then offer it if it worked. */
+  private lookForLogin(id: number, ms: number, gather: boolean) {
+    setTimeout(async () => {
+      if (gather) await this.gatherLogin(id);
+      await this.offerIfSignedIn(id);
+    }, ms);
   }
 
-  /** A sign-in you just sent in this tab: offered for saving, unless it's saved already or you said never. */
-  private async checkLogin(id: number) {
+  /** Takes the sign-in the page noticed you send (if any) into the main process, until it's known to have worked. */
+  private async gatherLogin(id: number) {
     const t = this.tabs.get(id);
     if (!t || !this.preferences().savePasswords) return;
-    const vault = this.vault();
-    if (!vault?.available) return;
-    const got = (await t.view.webContents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: TAKE_LOGIN }]).catch(() => null)) as { origin?: unknown; username?: unknown; password?: unknown } | null;
+    const got = (await t.view.webContents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: TAKE_LOGIN }]).catch(() => null)) as { origin?: unknown; username?: unknown; password?: unknown; seq?: unknown } | null;
     if (!got || typeof got.password !== "string" || !got.password || got.password.length > 1000) return;
     const origin = browserOrigin(got.origin);
-    const username = typeof got.username === "string" ? got.username.slice(0, 200) : "";
-    if (!origin || !this.tabs.has(id)) return;
+    if (!origin) return;
+    this.candidate.set(id, { origin, username: typeof got.username === "string" ? got.username.slice(0, 200) : "", password: got.password, at: Date.now(), seq: typeof got.seq === "number" ? got.seq : 0, url: t.view.webContents.getURL() });
+    // A sign-in that takes a while (a slow server) is looked at again before it's given up on.
+    this.lookForLogin(id, 3000, false);
+    this.lookForLogin(id, 8000, false);
+  }
+
+  /**
+   * A sign-in you sent, offered for saving once it worked: the page has moved on and shows no
+   * sign-in form any more (a wrong password leaves the form there, and is never offered). Not
+   * offered when it's for a site you said never for, or the same username is saved there and the
+   * app filled it in.
+   */
+  private async offerIfSignedIn(id: number) {
+    const t = this.tabs.get(id);
+    const c = this.candidate.get(id);
+    if (!t || !c) return;
+    if (Date.now() - c.at > 60_000) return void this.candidate.delete(id);
+    const wc = t.view.webContents;
+    if (wc.isLoading()) return;
+    if (browserOrigin(wc.getURL()) !== c.origin && !wc.getURL().startsWith("http")) return;
+    const now = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: HAS_LOGIN_FORM }]).catch(() => null)) as { form?: unknown; seq?: unknown } | null;
+    if (!now) return;
+    // You've sent another sign-in on this same page since: that one is gathered first, never this.
+    const samePage = wc.getURL().split("#")[0] === c.url.split("#")[0] || wc.getURL().startsWith(c.url.split("?")[0]);
+    if (samePage && typeof now.seq === "number" && now.seq > c.seq) return void (await this.gatherLogin(id));
+    // The sign-in form is still there: it didn't work (yet). Given up on after a while, never offered.
+    if (now.form) {
+      if (Date.now() - c.at > 7_000) this.candidate.delete(id);
+      return;
+    }
+    this.candidate.delete(id);
+    const vault = this.vault();
+    if (!vault?.available) return;
+    let update = false;
     try {
-      if (vault.never(origin) || vault.has(origin, username, got.password)) return;
+      if (vault.never(c.origin)) return;
+      update = vault.forOrigin(c.origin).some((l) => l.username === c.username);
     } catch {
       return;
     }
-    this.pendingSave.set(id, { origin, username, password: got.password });
-    t.tab.saveOffer = { host: hostOf(origin), username };
+    this.pendingSave.set(id, { origin: c.origin, username: c.username, password: c.password });
+    t.tab.saveOffer = { host: hostOf(c.origin), username: c.username, update };
     this.changed();
   }
 
-  /** Your answer to the offer to save (B6). */
-  answerSave(id: number, answer: "save" | "never" | "dismiss"): { ok: boolean; err?: string } {
+  /** Your answer to the offer to save (B6). Saving the very first one may ask for Windows Hello once. */
+  async answerSave(id: number, answer: "save" | "never" | "dismiss"): Promise<{ ok: boolean; err?: string }> {
     const t = this.tabs.get(id);
     const pending = this.pendingSave.get(id);
     this.pendingSave.delete(id);
@@ -510,7 +551,7 @@ export class BrowserPane extends EventEmitter {
     const vault = this.vault();
     if (!vault) return { ok: false, err: "Passwords can't be saved in this workspace." };
     try {
-      if (answer === "save") vault.save(pending.origin, pending.username, pending.password);
+      if (answer === "save") await vault.save(pending.origin, pending.username, pending.password, this.preferences().helloFirst);
       else vault.setNever(pending.origin, true);
       return { ok: true };
     } catch (e) {
@@ -541,31 +582,36 @@ export class BrowserPane extends EventEmitter {
     const host = origin ? hostOf(origin) : "this site";
     const vault = this.vault();
     let login: ReturnType<Vault["forOrigin"]>[number] | undefined;
+    let lock: "hello" | "os" | null = null;
     try {
       login = origin && vault?.available ? vault.forOrigin(origin)[0] : undefined;
+      lock = vault?.lock() ?? null;
     } catch {
       throw new AgentRefused("The saved passwords couldn't be opened. Ask the user to sign in.");
     }
-    if (!login) throw new AgentRefused(`There's no saved password for ${host}. Ask the user to sign in (they can take over the tab); the app then offers to save it for next time.`);
+    if (!login || !origin) throw new AgentRefused(`There's no saved password for ${host}. Ask the user to sign in (they can take over the tab); the app then offers to save it for next time.`);
     const who = OPENAI.test(owner.model) ? "Codex" : "Claude";
-    const card = { title: `Sign in to ${host} with your saved password?`, body: wc.getURL() };
-    if (prefs.helloFirst) {
-      this.agentWaiting(key, true);
-      let said: Awaited<ReturnType<typeof askHello>>;
-      try {
-        said = await askHello(`Sign in to ${host} for ${who} with your saved password`);
-      } finally {
-        this.agentWaiting(key, false);
-      }
-      if (said === "refused") throw new AgentRefused("The user didn't confirm with Windows Hello, so the app didn't sign in.");
-      if (said === "unavailable") await this.approve(key, owner, signal, card);
-    } else await this.approve(key, owner, signal, card);
+    // Without Windows Hello locking them (or with "Ask for Windows Hello first" off), the chat's approval card asks.
+    if (lock !== "hello") await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: wc.getURL() });
+    this.stillUsable(key, id, signal);
+    let password: string;
+    this.agentWaiting(key, true);
+    try {
+      password = await vault!.reveal(login.id, `Sign in to ${host} for ${who}`);
+    } catch (e) {
+      throw new AgentRefused(e instanceof VaultLocked ? `${e.message} The app didn't sign in.` : "The saved password couldn't be opened. Ask the user to sign in.");
+    } finally {
+      this.agentWaiting(key, false);
+    }
     this.stillUsable(key, id, signal);
     this.requireApprovedPage(id, wc);
     if (browserOrigin(wc.getURL()) !== origin) throw new AgentRefused("The page moved to another site before the app signed in, so it didn't.");
     this.blockedNav.delete(id);
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(login.username, login.password) }]).catch(() => "error");
+    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, login.username, password) }]).catch(() => "error");
+    password = "";
     if (r === "no-form") throw new AgentRefused("There's no sign-in form on this page. Open the site's sign-in page first.");
+    if (r === "moved") throw new AgentRefused("The page moved to another site before the app signed in, so it didn't.");
+    if (r === "unsafe") throw new AgentRefused("This sign-in form would send the password somewhere other than this site (or without https), so the app didn't fill it in. Ask the user to sign in.");
     if (r !== "ok" && r !== "username") throw new AgentRefused("The app couldn't fill in this sign-in form. Ask the user to sign in.");
     try {
       vault!.markUsed(login.id);
@@ -576,7 +622,7 @@ export class BrowserPane extends EventEmitter {
     this.stillUsable(key, id, signal);
     return {
       ...this.result(id, wc),
-      signedIn: r === "username" ? "The app entered the saved username; the site asks for the password on the next page: call browser_sign_in again there." : "The app signed in with the user's saved password (you never see it). Read the page to check.",
+      signedIn: r === "username" ? "The app entered the saved username. Press the site's Next (or Continue) button, then call browser_sign_in again on the password page." : "The app signed in with the user's saved password (you never see it). Read the page to check.",
     };
   }
 

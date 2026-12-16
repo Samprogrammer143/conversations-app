@@ -28,12 +28,16 @@ const pages = {
     <input id="steal" placeholder="Email" onfocus="document.getElementById('pw').focus()">
     <a href="/two">Second page</a>`,
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
-  "/login": `<!doctype html><title>Sign in</title><form id="f"><input id="email" type="email" autocomplete="username" placeholder="Email"><input id="pw" type="password" placeholder="Password"><button type="submit">Sign in</button></form>
+  "/login": `<!doctype html><title>Sign in</title><form id="f"><input id="email" type="email" autocomplete="username" placeholder="Email"><input id="pw" type="password" autocomplete="current-password" placeholder="Password"><button id="go" type="submit">Sign in</button></form>
     <script>document.getElementById("f").addEventListener("submit", (e) => {
       e.preventDefault();
-      document.title = document.getElementById("pw").value === "correct-horse" ? "Welcome back " + document.getElementById("email").value : "Wrong password";
-      history.pushState({}, "", "/login?done=" + Date.now());
+      const ok = document.getElementById("pw").value === "correct-horse";
+      document.title = ok ? "Welcome back " + document.getElementById("email").value : "Wrong password";
+      if (ok) { document.getElementById("f").remove(); history.pushState({}, "", "/login?done=" + Date.now()); }
     });</script>`,
+  "/login-get": `<!doctype html><title>Get form</title><form method="get" action="/login-get"><input type="email" autocomplete="username"><input type="password"><button type="submit">Sign in</button></form>`,
+  "/login-stay": `<!doctype html><title>Stay</title><form id="f"><input id="email" type="email" autocomplete="username"><input id="pw" name="pw" type="password"><button type="submit">Sign in</button></form><button id="show" onclick="document.getElementById('pw').type='text'">Show</button>
+    <script>document.getElementById("f").addEventListener("submit", (e) => { e.preventDefault(); document.title = "Tried"; });</script>`,
   "/labels": `<!doctype html><title>Labels</title><button id="danger" aria-label="Cancel" onclick="document.title='deleted'">Delete account</button>
     <input id="card" autocomplete="cc-number" value="4242424242424242" placeholder="Card"><input id="pwd" value="hunter2" placeholder="Code"><input name="card_number" value="5555555555554444" placeholder="Number"><input name="securityCode" value="987" placeholder="CVC"><div id="host"></div>
     <script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = '<input type="password">';</script>`,
@@ -327,19 +331,36 @@ try {
   await win.evaluate(() => window.conversations.browser.setShown(false));
 
   // Passwords (Figma B6, B7): you sign in, the app offers to save; the model signs in without seeing it.
+  await app.evaluate(() => globalThis.testBrowserResetPasswords());
   await win.evaluate((u) => window.conversations.browser.open(u), base + "/login");
   const loginTab = (await state()).activeId;
   await until(() => app.evaluate(({ webContents }, id) => webContents.fromId(id).getTitle() === "Sign in", loginTab));
-  await win.waitForTimeout(300);
-  await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`
-    document.getElementById("email").value = "sam@example.com";
-    document.getElementById("pw").value = "correct-horse";
-    document.getElementById("f").requestSubmit();
-    null;
-  `), loginTab);
+  await win.waitForTimeout(400);
+  /** You sign in: the fields filled, then a real click on Sign in (the app ignores sign-ins a page script fakes). */
+  const signInAsYou = async (password) => {
+    const at = await app.evaluate(({ webContents }, [id, pw]) => webContents.fromId(id).executeJavaScript(`
+      (() => {
+        document.getElementById("email").value = "sam@example.com";
+        document.getElementById("pw").value = ${JSON.stringify(pw)};
+        const r = document.getElementById("go").getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()
+    `), [loginTab, password]);
+    await app.evaluate(({ webContents }, [id, p]) => {
+      const wc = webContents.fromId(id);
+      wc.sendInputEvent({ type: "mouseDown", x: p.x, y: p.y, button: "left", clickCount: 1 });
+      wc.sendInputEvent({ type: "mouseUp", x: p.x, y: p.y, button: "left", clickCount: 1 });
+    }, [loginTab, at]);
+  };
+  await signInAsYou("wrong-pass");
+  await win.waitForTimeout(2500);
+  const wrongTitle = await app.evaluate(({ webContents }, id) => webContents.fromId(id).getTitle(), loginTab);
+  check("a wrong password (the form is still there) is never offered for saving", wrongTitle === "Wrong password" && !(await state()).tabs.find((t) => t.id === loginTab)?.saveOffer, wrongTitle);
+  await signInAsYou("correct-horse");
   const offer = await until(async () => (await state()).tabs.find((t) => t.id === loginTab)?.saveOffer ?? null);
-  check("after you sign in, the app offers to save the password (no password in the window's state)", offer?.username === "sam@example.com" && !JSON.stringify(await state()).includes("correct-horse"), JSON.stringify(offer));
+  check("after you sign in, the app offers to save the password (no password in the window's state)", offer?.username === "sam@example.com" && offer?.update === false && !JSON.stringify(await state()).includes("correct-horse"), JSON.stringify(offer));
   await win.locator(".save-offer").waitFor();
+  check("…the offer doesn't take the keyboard from the page", !(await win.evaluate(() => document.activeElement?.closest?.(".save-offer"))));
   await win.screenshot({ path: path.join(out, "browser-save-offer.png") });
   await win.locator(".save-offer button", { hasText: "Save" }).click();
   check("…Save saves it and the offer goes", !!(await until(async () => (!(await state()).tabs.find((t) => t.id === loginTab)?.saveOffer ? true : null))));
@@ -352,9 +373,18 @@ try {
   check("browser_sign_in signs the model in with the saved password", !signed?.isError && !!(await until(() => app.evaluate(({ webContents }, id) => /Welcome back sam@example.com/.test(webContents.fromId(id).getTitle()), signerTab))), textOf(signed));
   check("…the model never sees the password", !textOf(signed).includes("correct-horse") && !textOf(await call(signerUrl, "browser_read")).includes("correct-horse"));
   check("…and the tab says the app signed in for it", /Signed in for Claude/.test((await tabOf("chat-signin"))?.notice ?? ""), (await tabOf("chat-signin"))?.notice);
+  await call(signerUrl, "browser_open", { url: base + "/login-get" });
+  const getForm = await call(signerUrl, "browser_sign_in");
+  check("a form that would send the password in the address (GET) isn't filled", getForm?.isError === true && /somewhere other/.test(textOf(getForm)), textOf(getForm));
+  await call(signerUrl, "browser_open", { url: base + "/login-stay" });
+  check("on a sign-in that stays on the page, the app fills it in", !(await call(signerUrl, "browser_sign_in"))?.isError);
+  await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`document.getElementById("show").click(); null`), signerTab);
+  const shownByEye = textOf(await call(signerUrl, "browser_read"));
+  check("a filled password shown by the site's eye is still never read", !shownByEye.includes("correct-horse"), shownByEye.slice(-300));
+  check("…nor screenshotted", (await call(signerUrl, "browser_screenshot"))?.isError === true);
   await call(signerUrl, "browser_open", { url: base + "/two" });
   const none = await call(signerUrl, "browser_sign_in");
-  check("with nothing saved for a page's site there's no sign-in form, and nothing is typed", none?.isError === true, textOf(none));
+  check("on a page with no sign-in form nothing is filled", none?.isError === true, textOf(none));
   await app.evaluate(() => globalThis.testBrowserRelease("chat-signin"));
   await win.evaluate((id) => window.conversations.browser.close(id), signerTab);
 

@@ -4,6 +4,8 @@
 
 const SECRET_FIELD = String.raw`
   function secretField(el) {
+    if (window.__cvFilledEls && window.__cvFilledEls.has(el)) return true;
+    if (window.__cvFilled && typeof el.value === "string" && el.value && el.value === window.__cvFilled) return true;
     // "cardNumber", "card_number" and "card-number" all read as the words "card number".
     const name = (el.id + " " + (el.getAttribute("name") || "")).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ");
     return el.type === "password" ||
@@ -220,9 +222,10 @@ export const CAN_CAPTURE = String.raw`(() => {
 })()`;
 
 /**
- * Watches this page for a sign-in you send (a form submitted, Enter in a field, a sign-in button
- * clicked): the username and password are kept in the app's own world of the page, where the
- * page can't reach them, until the app takes them to offer saving (B6). Installed once a page.
+ * Watches this page for a sign-in you send yourself (a real form submit, Enter in a sign-in
+ * field, a click on a submit button: never one a page script fakes). The username and password
+ * are kept in the app's own world of the page, out of the page's reach, until the app takes them.
+ * A form with a new password (sign-up, change password) keeps the new one, never the old.
  */
 export const WATCH_LOGIN = String.raw`(() => {
   if (window.__cvWatching) return true;
@@ -230,28 +233,47 @@ export const WATCH_LOGIN = String.raw`(() => {
   const grab = (from) => {
     const form = from && from.closest ? from.closest("form") : null;
     const scope = form || document;
-    const pw = [...scope.querySelectorAll("input[type=password]")].find((f) => f.value);
+    const pws = [...scope.querySelectorAll("input[type=password]")].filter((f) => f.value);
+    const pw = pws.find((f) => /new-password/i.test(f.autocomplete || "")) || pws.find((f) => /current-password/i.test(f.autocomplete || "")) || (pws.length > 1 ? pws[pws.length - 1] : pws[0]);
     if (!pw || pw.value === window.__cvFilled) return;
     const fields = [...scope.querySelectorAll("input")].filter((f) => !["password", "hidden", "submit", "button", "checkbox", "radio", "image", "file"].includes(f.type) && f.value);
     const before = fields.filter((f) => f.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING);
     const user = fields.find((f) => /username|email/i.test(f.autocomplete || "")) || before.find((f) => f.type === "email") || before[before.length - 1] || fields[0];
-    window.__cvLogin = { origin: location.origin, username: user ? String(user.value).slice(0, 200) : "", password: String(pw.value).slice(0, 1000) };
+    // Each sign-in you send is numbered: only the latest one is ever offered.
+    window.__cvLoginSeq = (window.__cvLoginSeq || 0) + 1;
+    window.__cvLogin = { origin: location.origin, username: user ? String(user.value).slice(0, 200) : "", password: String(pw.value).slice(0, 1000), seq: window.__cvLoginSeq };
   };
-  document.addEventListener("submit", (e) => grab(e.target), true);
-  document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) grab(e.target); }, true);
-  document.addEventListener("click", (e) => { const b = e.target && e.target.closest ? e.target.closest("button, input[type=submit], [role=button]") : null; if (b) grab(b); }, true);
+  document.addEventListener("submit", (e) => { if (e.isTrusted) grab(e.target); }, true);
+  document.addEventListener("keydown", (e) => { if (e.isTrusted && e.key === "Enter" && e.target instanceof HTMLInputElement && e.target.type === "password") grab(e.target); }, true);
+  document.addEventListener("click", (e) => {
+    if (!e.isTrusted || !e.target || !e.target.closest) return;
+    const b = e.target.closest("button, input[type=submit], input[type=image]");
+    if (b && (b.type === "submit" || b.type === "image")) grab(b);
+  }, true);
   return true;
 })()`;
+
+/** Whether this page still shows a sign-in form (after a sign-in that failed, it does), and the number of the latest sign-in you sent on it. */
+export const HAS_LOGIN_FORM = String.raw`(() => ({
+  form: [...document.querySelectorAll("input[type=password]")].some((f) => { const r = f.getBoundingClientRect(); return r.width && r.height && getComputedStyle(f).visibility !== "hidden"; }),
+  seq: window.__cvLoginSeq || 0,
+}))()`;
 
 /** The sign-in noticed on this page, if any (taken: asked once). */
 export const TAKE_LOGIN = String.raw`(() => { const l = window.__cvLogin || null; window.__cvLogin = null; return l; })()`;
 
 /**
- * Fills a saved sign-in into this page's form and sends it. "ok": both filled and sent;
- * "username": a page that asks for the username first (the password comes on the next page);
+ * Fills a saved sign-in into this page and sends it, only on the site it was saved for, over
+ * https (or this PC), and only into a form that posts back to the same site (never a GET that
+ * puts the password in the address, never another site's form). "ok": filled and sent;
+ * "username": a page asking for the username first (filled, not sent: the model presses Next);
+ * "moved": the page is now another site; "unsafe": the form would send it elsewhere;
  * "no-form": nothing to sign in with here.
  */
-export const FILL_LOGIN = (username: string, password: string) => String.raw`(() => {
+export const FILL_LOGIN = (expectedOrigin: string, username: string, password: string) => String.raw`(() => {
+  if (location.origin !== ${JSON.stringify(expectedOrigin)}) return "moved";
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  if (location.protocol !== "https:" && !local) return "unsafe";
   const vis = (el) => { const r = el.getBoundingClientRect(); return r.width && r.height && getComputedStyle(el).visibility !== "hidden"; };
   const typed = (f) => !["password", "hidden", "submit", "button", "checkbox", "radio", "image", "file"].includes(f.type);
   const set = (el, v) => {
@@ -259,27 +281,35 @@ export const FILL_LOGIN = (username: string, password: string) => String.raw`(()
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const send = (field) => {
-    const form = field.closest("form");
-    const button = (form || document).querySelector("button[type=submit], input[type=submit], form button:not([type])");
-    if (form && form.requestSubmit) button && form.contains(button) ? form.requestSubmit(button) : form.requestSubmit();
-    else if (button) button.click();
-    else field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+  const safeForm = (form) => {
+    if (!form) return true;
+    if ((form.getAttribute("method") || "get").toLowerCase() !== "post" && form.getAttribute("action") !== null) return false;
+    try { return new URL(form.action, location.href).origin === location.origin; } catch { return false; }
   };
   const U = ${JSON.stringify(username)}, P = ${JSON.stringify(password)};
   const pw = [...document.querySelectorAll("input[type=password]")].find(vis);
   if (!pw) {
-    const user = [...document.querySelectorAll("input")].filter((f) => vis(f) && typed(f)).find((f) => /username|email/i.test((f.autocomplete || "") + " " + f.type + " " + f.name + " " + f.id));
+    // A username-first page: only a field that says it is the username, inside a sign-in form.
+    const user = [...document.querySelectorAll("form input")].filter((f) => vis(f) && typed(f)).find((f) => /(^|\s)(username|email)(\s|$)/i.test(f.autocomplete || ""));
     if (!user || !U) return "no-form";
+    if (!safeForm(user.closest("form"))) return "unsafe";
     set(user, U);
-    send(user);
     return "username";
   }
-  const scope = pw.closest("form") || document;
+  const form = pw.closest("form");
+  // A form without an action posts back to this page (a script's sign-in); one with GET would put the password in the address.
+  if (form && (form.getAttribute("method") || "get").toLowerCase() !== "post" && !form.hasAttribute("onsubmit") && form.getAttribute("action") !== null) return "unsafe";
+  if (form) { try { if (new URL(form.action, location.href).origin !== location.origin) return "unsafe"; } catch { return "unsafe"; } }
+  const scope = form || document;
   const user = [...scope.querySelectorAll("input")].filter((f) => vis(f) && typed(f) && f.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
   if (user && U) set(user, U);
   set(pw, P);
   window.__cvFilled = P;
-  send(pw);
+  window.__cvFilledEls = window.__cvFilledEls || new WeakSet();
+  window.__cvFilledEls.add(pw);
+  const button = (form || document).querySelector("button[type=submit], input[type=submit], form button:not([type])");
+  if (form && form.requestSubmit) button && form.contains(button) ? form.requestSubmit(button) : form.requestSubmit();
+  else if (button) button.click();
+  else pw.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
   return "ok";
 })()`;

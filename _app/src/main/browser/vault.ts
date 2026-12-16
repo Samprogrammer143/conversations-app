@@ -1,25 +1,28 @@
-// Saved passwords for one workspace's built-in browser (Figma B6 to B8). Kept in the workspace's
-// data folder as one file: a random workspace key, itself encrypted by the operating system for
-// this Windows or Mac user (Electron's safeStorage), and every saved sign-in encrypted with that
-// key (AES-256-GCM). Syncing to the workspace's other PCs hands on the same key, encrypted to them,
-// so this file's sealed part can travel as it is. Passwords never leave the main process except
-// into the page's own field when the app fills it in; a model is never given one.
+// Saved passwords for one workspace's built-in browser (Figma B6 to B8), in one file in the
+// workspace's data folder.
+//
+// Two locks, so that nothing running as you (a model's shell command included) can read a
+// password without you:
+// - The list (sites, usernames, dates) is sealed with a key the operating system keeps for this
+//   user (Electron's safeStorage): the window can show it without asking.
+// - Each password is sealed to a key pair: anyone can add one (the public key), but opening one
+//   needs the private key, which is itself locked by Windows Hello (a signature only your PIN,
+//   fingerprint or face can make, turned into a key). Without Hello the private key is locked
+//   by the operating system's key instead, and Settings says so.
+// Passwords never leave the main process except into the page's own field when the app fills
+// it in; a model is never given one.
 
 import fs from "node:fs";
 import path from "node:path";
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { constants, createCipheriv, createDecipheriv, createHash, generateKeyPairSync, hkdfSync, privateDecrypt, publicEncrypt, randomBytes, randomUUID } from "node:crypto";
 
-export interface SavedLogin {
+export interface SavedLoginInfo {
   id: string;
   origin: string;
   username: string;
-  password: string;
   created: string;
   used: string | null;
 }
-
-/** What the window may know of a saved sign-in: never its password. */
-export type SavedLoginInfo = Omit<SavedLogin, "password">;
 
 /** The operating system's encryption for this user (safeStorage in the app; a stand-in in tests). */
 export interface Protector {
@@ -28,46 +31,64 @@ export interface Protector {
   decrypt(sealed: Buffer): string;
 }
 
-interface Contents {
-  logins: SavedLogin[];
+/**
+ * Windows Hello: a signature over `challenge` that only you can make (the same every time for
+ * the same challenge), or why there isn't one.
+ */
+export type HelloSigner = (challenge: Buffer, reason: string) => Promise<Buffer | "refused" | "unavailable">;
+
+interface Index {
+  logins: SavedLoginInfo[];
   /** Sites you said never to offer to save for. */
   never: string[];
 }
 
 interface VaultFile {
-  v: 1;
-  /** The workspace key, sealed by the operating system for this user. */
-  key: string;
-  /** The saved sign-ins: iv (12) | tag (16) | ciphertext, base64. */
-  sealed: string;
+  v: 2;
+  /** The list's key, sealed by the operating system. */
+  listKey: string;
+  /** The list (sites, usernames, dates): iv | tag | ciphertext, base64. */
+  list: string;
+  /** The public key passwords are sealed to (SPKI, base64). */
+  pub: string;
+  /** What locks the private key: Windows Hello, or the operating system's key. */
+  lock: "hello" | "os";
+  /** For "hello": the challenge Hello signs. For "os": the lock key, sealed by the operating system. */
+  lockData: string;
+  /** The private key (PKCS8), sealed with the lock key. */
+  priv: string;
+  /** Each password: the sealed message key (RSA-OAEP) | iv | tag | ciphertext, base64, by login id. */
+  secrets: Record<string, string>;
 }
 
 const FILE = "browser-passwords.json";
 const MAX_LOGINS = 5000;
+const RSA_BYTES = 384; // 3072-bit
 
 export class VaultUnavailable extends Error {}
+export class VaultLocked extends Error {}
 
-function seal(key: Buffer, contents: Contents): string {
+const sealAes = (key: Buffer, plain: Buffer): string => {
   const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  const body = Buffer.concat([cipher.update(JSON.stringify(contents), "utf8"), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), body]).toString("base64");
-}
-
-function open(key: Buffer, sealed: string): Contents {
+  const c = createCipheriv("aes-256-gcm", key, iv);
+  const body = Buffer.concat([c.update(plain), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), body]).toString("base64");
+};
+const openAes = (key: Buffer, sealed: string): Buffer => {
   const raw = Buffer.from(sealed, "base64");
-  const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
-  decipher.setAuthTag(raw.subarray(12, 28));
-  const plain = Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
-  const c = JSON.parse(plain) as Partial<Contents>;
-  return { logins: Array.isArray(c.logins) ? c.logins : [], never: Array.isArray(c.never) ? c.never : [] };
-}
+  const d = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
+  d.setAuthTag(raw.subarray(12, 28));
+  return Buffer.concat([d.update(raw.subarray(28)), d.final()]);
+};
+const helloKey = (signature: Buffer, challenge: Buffer) => Buffer.from(hkdfSync("sha256", signature, challenge, "conversations browser passwords", 32));
+const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** One workspace's saved passwords. Every call reads the file again (another window may have changed it). */
 export class Vault {
   constructor(
     private dataDir: string,
     private protector: Protector,
+    private hello: HelloSigner = async () => "unavailable",
   ) {}
 
   get available(): boolean {
@@ -78,105 +99,245 @@ export class Vault {
     return path.join(this.dataDir, FILE);
   }
 
-  /** The key and what it opens; a new key when there is no file yet. A file that can't be opened is never overwritten. */
-  private read(): { key: Buffer; contents: Contents } {
+  private readFile(): VaultFile | null {
     if (!this.protector.available()) throw new VaultUnavailable("This PC can't keep passwords encrypted for you right now.");
     let text: string;
     try {
       text = fs.readFileSync(this.file(), "utf8");
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw new VaultUnavailable("The saved passwords couldn't be read.");
-      return { key: randomBytes(32), contents: { logins: [], never: [] } };
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw new VaultUnavailable("The saved passwords couldn't be read.");
     }
     try {
       const f = JSON.parse(text) as VaultFile;
-      const key = Buffer.from(this.protector.decrypt(Buffer.from(f.key, "base64")), "base64");
-      if (key.length !== 32) throw new Error("bad key");
-      return { key, contents: open(key, f.sealed) };
+      if (f.v !== 2) throw new Error("old");
+      return f;
     } catch {
-      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC.");
+      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Browser > Passwords.");
     }
   }
 
-  private write(key: Buffer, contents: Contents) {
-    const f: VaultFile = { v: 1, key: this.protector.encrypt(key.toString("base64")).toString("base64"), sealed: seal(key, contents) };
+  private listKey(f: VaultFile): Buffer {
+    try {
+      const k = Buffer.from(this.protector.decrypt(Buffer.from(f.listKey, "base64")), "base64");
+      if (k.length !== 32) throw new Error("bad key");
+      return k;
+    } catch {
+      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Browser > Passwords.");
+    }
+  }
+
+  private index(f: VaultFile): Index {
+    try {
+      const c = JSON.parse(openAes(this.listKey(f), f.list).toString("utf8")) as Partial<Index>;
+      return { logins: Array.isArray(c.logins) ? c.logins : [], never: Array.isArray(c.never) ? c.never : [] };
+    } catch (e) {
+      if (e instanceof VaultUnavailable) throw e;
+      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Browser > Passwords.");
+    }
+  }
+
+  /** Written whole, synced to disk, the previous copy kept as .bak; a rename blocked for a moment (antivirus) is tried again. */
+  private write(f: VaultFile) {
     fs.mkdirSync(this.dataDir, { recursive: true });
     const tmp = `${this.file()}.${randomUUID()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(f));
+    const fd = fs.openSync(tmp, "w");
     try {
-      fs.renameSync(tmp, this.file());
+      fs.writeSync(fd, JSON.stringify(f));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      if (fs.existsSync(this.file())) fs.copyFileSync(this.file(), `${this.file()}.bak`);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          fs.renameSync(tmp, this.file());
+          return;
+        } catch (e) {
+          if (attempt >= 4 || !["EPERM", "EBUSY", "EACCES"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
+          sleep(100 * (attempt + 1));
+        }
+      }
     } catch (e) {
       fs.rmSync(tmp, { force: true });
       throw e;
     }
   }
 
+  private writeIndex(f: VaultFile, index: Index) {
+    f.list = sealAes(this.listKey(f), Buffer.from(JSON.stringify(index)));
+    this.write(f);
+  }
+
+  /** The lock key: Windows Hello's signature (you're asked), or the operating system's. */
+  private async lockKey(f: VaultFile, reason: string): Promise<Buffer> {
+    if (f.lock === "os") return Buffer.from(this.protector.decrypt(Buffer.from(f.lockData, "base64")), "base64");
+    const challenge = Buffer.from(f.lockData, "base64");
+    const sig = await this.hello(challenge, reason);
+    if (sig === "refused") throw new VaultLocked("The user didn't confirm with Windows Hello.");
+    if (sig === "unavailable") throw new VaultLocked("Windows Hello isn't available on this PC right now, so saved passwords can't be opened.");
+    return helloKey(sig, challenge);
+  }
+
+  /** A new vault: its keys made, the private one locked by Windows Hello when you have it (asked once now), otherwise by the operating system. */
+  private async create(preferHello: boolean): Promise<VaultFile> {
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: RSA_BYTES * 8 });
+    const listKey = randomBytes(32);
+    let lock: VaultFile["lock"] = "os";
+    let lockData: string;
+    let key: Buffer;
+    const challenge = randomBytes(32);
+    const sig = preferHello ? await this.hello(challenge, "Turn on saved passwords for the built-in browser") : "unavailable";
+    if (sig === "refused") throw new VaultLocked("The user didn't confirm with Windows Hello, so nothing was saved.");
+    if (Buffer.isBuffer(sig)) {
+      lock = "hello";
+      lockData = challenge.toString("base64");
+      key = helloKey(sig, challenge);
+    } else {
+      key = randomBytes(32);
+      lockData = this.protector.encrypt(key.toString("base64")).toString("base64");
+    }
+    const f: VaultFile = {
+      v: 2,
+      listKey: this.protector.encrypt(listKey.toString("base64")).toString("base64"),
+      list: sealAes(listKey, Buffer.from(JSON.stringify({ logins: [], never: [] }))),
+      pub: publicKey.export({ type: "spki", format: "der" }).toString("base64"),
+      lock,
+      lockData,
+      priv: sealAes(key, privateKey.export({ type: "pkcs8", format: "der" })),
+      secrets: {},
+    };
+    return f;
+  }
+
+  /** What locks the passwords on this PC (null: nothing saved yet). */
+  lock(): "hello" | "os" | null {
+    return this.readFile()?.lock ?? null;
+  }
+
   /** Every saved sign-in, without passwords, newest use first. */
   list(): { logins: SavedLoginInfo[]; never: string[] } {
-    if (!fs.existsSync(this.file())) return { logins: [], never: [] };
-    const { contents } = this.read();
-    const logins = contents.logins.map(({ password: _p, ...info }) => info).sort((a, b) => (b.used ?? b.created).localeCompare(a.used ?? a.created));
-    return { logins, never: [...contents.never].sort() };
+    const f = this.readFile();
+    if (!f) return { logins: [], never: [] };
+    const { logins, never } = this.index(f);
+    return { logins: [...logins].sort((a, b) => (b.used ?? b.created).localeCompare(a.used ?? a.created)), never: [...never].sort() };
   }
 
-  /** The saved sign-ins for a site, with their passwords: for the main process only. */
-  forOrigin(origin: string): SavedLogin[] {
-    if (!fs.existsSync(this.file())) return [];
-    return this.read()
-      .contents.logins.filter((l) => l.origin === origin)
-      .sort((a, b) => (b.used ?? b.created).localeCompare(a.used ?? a.created));
-  }
-
-  /** Whether this exact sign-in is already saved (so it isn't offered again). */
-  has(origin: string, username: string, password: string): boolean {
-    return this.forOrigin(origin).some((l) => l.username === username && l.password === password);
+  /** The saved sign-ins for a site (no passwords), newest use first. */
+  forOrigin(origin: string): SavedLoginInfo[] {
+    return this.list().logins.filter((l) => l.origin === origin);
   }
 
   never(origin: string): boolean {
-    if (!fs.existsSync(this.file())) return false;
-    return this.read().contents.never.includes(origin);
+    return this.list().never.includes(origin);
   }
 
-  /** Saves a sign-in (replacing the password of the same username on the same site). */
-  save(origin: string, username: string, password: string): SavedLoginInfo {
+  /**
+   * Saves a sign-in (replacing the password of the same username on the same site). Sealed to
+   * the public key: no Windows Hello needed, except once when the very first one is saved.
+   */
+  async save(origin: string, username: string, password: string, preferHello: boolean): Promise<SavedLoginInfo> {
     if (!password) throw new Error("There's no password to save.");
-    const { key, contents } = this.read();
+    const f = this.readFile() ?? (await this.create(preferHello));
+    const index = this.index(f);
     const now = new Date().toISOString();
-    let login = contents.logins.find((l) => l.origin === origin && l.username === username);
-    if (login) login.password = password;
-    else {
-      if (contents.logins.length >= MAX_LOGINS) throw new Error("There are too many saved passwords.");
-      login = { id: randomUUID(), origin, username, password, created: now, used: null };
-      contents.logins.push(login);
+    let login = index.logins.find((l) => l.origin === origin && l.username === username);
+    if (!login) {
+      if (index.logins.length >= MAX_LOGINS) throw new Error("There are too many saved passwords.");
+      login = { id: randomUUID(), origin, username, created: now, used: null };
+      index.logins.push(login);
     }
-    contents.never = contents.never.filter((o) => o !== origin);
-    this.write(key, contents);
-    const { password: _p, ...info } = login;
-    return info;
+    const messageKey = randomBytes(32);
+    const wrapped = publicEncrypt({ key: Buffer.from(f.pub, "base64"), format: "der", type: "spki", padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, messageKey);
+    f.secrets[login.id] = Buffer.concat([wrapped, Buffer.from(sealAes(messageKey, Buffer.from(password, "utf8")), "base64")]).toString("base64");
+    index.never = index.never.filter((o) => o !== origin);
+    this.writeIndex(f, index);
+    return { ...login };
+  }
+
+  /** A saved password, opened for the app to fill in: Windows Hello first when it locks them. */
+  async reveal(id: string, reason: string): Promise<string> {
+    const f = this.readFile();
+    const sealed = f?.secrets[id];
+    if (!f || !sealed) throw new VaultUnavailable("That saved password is gone.");
+    const key = await this.lockKey(f, reason);
+    let priv: Buffer;
+    try {
+      priv = openAes(key, f.priv);
+    } catch {
+      throw new VaultLocked("The saved passwords couldn't be unlocked.");
+    }
+    const raw = Buffer.from(sealed, "base64");
+    const messageKey = privateDecrypt({ key: priv, format: "der", type: "pkcs8", padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, raw.subarray(0, RSA_BYTES));
+    return openAes(messageKey, raw.subarray(RSA_BYTES).toString("base64")).toString("utf8");
+  }
+
+  /**
+   * Changes what locks the passwords (Settings' "Ask for Windows Hello first"): unlocked once
+   * with the old lock (Hello may ask), locked again with the new one.
+   */
+  async setLock(lock: "hello" | "os"): Promise<void> {
+    const f = this.readFile();
+    if (!f || f.lock === lock) return;
+    const old = await this.lockKey(f, "Change how saved passwords are locked");
+    const priv = openAes(old, f.priv);
+    let key: Buffer;
+    if (lock === "hello") {
+      const challenge = randomBytes(32);
+      const sig = await this.hello(challenge, "Lock saved passwords with Windows Hello");
+      if (!Buffer.isBuffer(sig)) throw new VaultLocked(sig === "refused" ? "The user didn't confirm with Windows Hello." : "Windows Hello isn't set up on this PC.");
+      key = helloKey(sig, challenge);
+      f.lockData = challenge.toString("base64");
+    } else {
+      key = randomBytes(32);
+      f.lockData = this.protector.encrypt(key.toString("base64")).toString("base64");
+    }
+    f.lock = lock;
+    f.priv = sealAes(key, priv);
+    this.write(f);
   }
 
   markUsed(id: string) {
-    const { key, contents } = this.read();
-    const login = contents.logins.find((l) => l.id === id);
+    const f = this.readFile();
+    if (!f) return;
+    const index = this.index(f);
+    const login = index.logins.find((l) => l.id === id);
     if (!login) return;
     login.used = new Date().toISOString();
-    this.write(key, contents);
+    this.writeIndex(f, index);
   }
 
   remove(id: string): boolean {
-    const { key, contents } = this.read();
-    const before = contents.logins.length;
-    contents.logins = contents.logins.filter((l) => l.id !== id);
-    if (contents.logins.length === before) return false;
-    this.write(key, contents);
+    const f = this.readFile();
+    if (!f) return false;
+    const index = this.index(f);
+    const before = index.logins.length;
+    index.logins = index.logins.filter((l) => l.id !== id);
+    if (index.logins.length === before) return false;
+    delete f.secrets[id];
+    this.writeIndex(f, index);
     return true;
   }
 
-  /** Never offer to save for this site (or, with false, offer again). */
+  /** Never offer to save for this site (or, with false, offer again). Before anything is saved there is nothing to remember it in. */
   setNever(origin: string, on: boolean) {
-    const { key, contents } = this.read();
-    contents.never = contents.never.filter((o) => o !== origin);
-    if (on) contents.never.push(origin);
-    this.write(key, contents);
+    const f = this.readFile();
+    if (!f) return;
+    const index = this.index(f);
+    index.never = index.never.filter((o) => o !== origin);
+    if (on) index.never.push(origin);
+    this.writeIndex(f, index);
+  }
+
+  /** Starts again with nothing saved (a file that can't be opened on this PC is kept aside, never deleted). */
+  reset() {
+    if (fs.existsSync(this.file())) fs.renameSync(this.file(), `${this.file()}.reset-${Date.now()}`);
+  }
+
+  /** A short fingerprint of what Hello signs here (tests and diagnostics; never the key). */
+  lockId(): string | null {
+    const f = this.readFile();
+    return f ? createHash("sha256").update(f.lockData).digest("hex").slice(0, 8) : null;
   }
 }

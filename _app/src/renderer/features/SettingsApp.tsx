@@ -323,14 +323,25 @@ function when(iso: string): string {
 
 /** Settings > Browser > <workspace> > Passwords (Figma B8): the switches, then every saved sign-in. */
 function PasswordSettings({ workspace, preferences, saving, save, back }: { workspace: WorkspaceInfo; preferences: BrowserPreferences; saving: boolean; save: (change: BrowserPreferenceChange) => Promise<boolean>; back: () => void }) {
-  const [data, setData] = useState<{ available: boolean; logins: SavedLoginInfo[]; error?: string } | null>(null);
+  const [data, setData] = useState<{ available: boolean; logins: SavedLoginInfo[]; lock?: "hello" | "os" | null; error?: string } | null>(null);
   const [search, setSearch] = useState("");
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const [lockError, setLockError] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), []);
   const load = () => void api.browser.passwords(workspace.id).then(setData, () => setData({ available: true, logins: [], error: "The saved passwords couldn't be read." }));
   useEffect(load, [workspace.id]);
   const shown = (data?.logins ?? []).filter((l) => !search.trim() || `${l.origin} ${l.username}`.toLowerCase().includes(search.trim().toLowerCase()));
-  const host = (origin: string) => origin.replace(/^https?:\/\//, "");
+  // An http site is marked: its password travels unencrypted, unlike the https one of the same name.
+  const host = (origin: string) => (origin.startsWith("http://") ? `${origin.slice(7)} (not secure)` : origin.replace(/^https:\/\//, ""));
+  const setHello = (value: boolean) => {
+    setLockError(null);
+    void save({ setting: "helloFirst", value }).then((ok) => {
+      if (!ok) setLockError(value ? "Windows Hello didn't confirm, so the passwords stay as they were." : "Windows Hello didn't confirm, so they stay locked by it.");
+      load();
+    });
+  };
   return (
     <>
       <div className="s-browser-heading">
@@ -341,13 +352,23 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
         <Row label="Save passwords in the built-in browser" detail="Offered after you sign in. Encrypted on this PC.">
           <Toggle label="Save passwords in the built-in browser" checked={preferences.savePasswords} disabled={saving} onChange={(value) => void save({ setting: "savePasswords", value })} />
         </Row>
-        <Row label="Sign in automatically" detail="The app fills in saved sign-ins for models. They never see the password.">
-          <Toggle label="Sign in automatically" checked={preferences.signInForModels} disabled={saving} onChange={(value) => void save({ setting: "signInForModels", value })} />
+        <Row label="Sign in for models" detail="After you confirm, the app fills a saved sign-in in for a model. They never see the password.">
+          <Toggle label="Sign in for models" checked={preferences.signInForModels} disabled={saving} onChange={(value) => void save({ setting: "signInForModels", value })} />
         </Row>
-        <Row label={isMac() ? "Ask before signing in" : "Ask for Windows Hello first"} detail={isMac() ? "The app asks you before it signs in for a model." : "PIN or fingerprint before the app signs in for a model. Without Hello, the app asks you instead."}>
-          <Toggle label={isMac() ? "Ask before signing in" : "Ask for Windows Hello first"} checked={preferences.helloFirst} disabled={saving} onChange={(value) => void save({ setting: "helloFirst", value })} />
-        </Row>
+        {!isMac() && (
+          <Row
+            label="Ask for Windows Hello first"
+            detail={
+              data?.lock === "os"
+                ? "Saved passwords are locked by Windows' encryption for your account only: a program running as you (a model's command included) could open them. Turn this on to lock them with Windows Hello."
+                : "Saved passwords open only with your PIN, fingerprint or face, so nothing running as you can read them without you."
+            }
+          >
+            <Toggle label="Ask for Windows Hello first" checked={preferences.helloFirst} disabled={saving} onChange={setHello} />
+          </Row>
+        )}
       </Group>
+      {lockError && <div className="s-detail" role="alert">{lockError}</div>}
       {data && !data.available && <div className="s-detail" role="alert">This {pcWord()} can't keep passwords encrypted right now, so none are saved.</div>}
       {data?.error && <div className="s-detail" role="alert">{data.error}</div>}
       <Group title={`Saved · ${data?.logins.length ?? 0}`}>
@@ -359,13 +380,36 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
             <div className="s-text">
               <div className="s-detail">{l.used ? `Last used to sign in ${when(l.used).toLowerCase()}.` : "Not used to sign in yet."} The password is never shown to models.</div>
             </div>
-            <Button kind="danger" aria-label={`Remove the saved password for ${host(l.origin)}`} onClick={() => void api.browser.forgetPassword(workspace.id, l.id).then(load)}>
-              Remove
-            </Button>
+            {removing === l.id ? (
+              <>
+                <Button kind="plain" onClick={() => setRemoving(null)}>Keep it</Button>
+                <Button kind="danger" aria-label={`Remove the saved password for ${host(l.origin)} for good`} onClick={() => void api.browser.forgetPassword(workspace.id, l.id).then(() => (setRemoving(null), load()))}>
+                  Remove for good
+                </Button>
+              </>
+            ) : (
+              <Button kind="danger" aria-label={`Remove the saved password for ${host(l.origin)}`} onClick={() => setRemoving(l.id)}>
+                Remove
+              </Button>
+            )}
           </Disclosure>
         ))}
         {data && !shown.length && <Row label={search.trim() ? "No saved password matches" : "No saved passwords yet"} detail={search.trim() ? undefined : "Sign in to a site in the built-in browser and the app offers to save it."} />}
       </Group>
+      {(data?.error || (data?.logins.length ?? 0) > 0) && (
+        <Group>
+          <Row label="Reset saved passwords" detail="Starts again with none saved in this workspace on this PC. A file this PC can't open is kept aside, not deleted.">
+            {resetting ? (
+              <>
+                <Button kind="plain" onClick={() => setResetting(false)}>Cancel</Button>
+                <Button kind="danger" onClick={() => void api.browser.resetPasswords(workspace.id).then(() => (setResetting(false), load()))}>Reset</Button>
+              </>
+            ) : (
+              <Button kind="danger" onClick={() => setResetting(true)}>Reset…</Button>
+            )}
+          </Row>
+        </Group>
+      )}
     </>
   );
 }

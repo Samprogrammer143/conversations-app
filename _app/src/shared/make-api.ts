@@ -119,6 +119,7 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       configure: (workspaceId, change) => invoke("browser:configure", workspaceId, change),
       passwords: (workspaceId) => invoke("browser:passwords", workspaceId),
       forgetPassword: (workspaceId, id) => invoke("browser:forgetPassword", workspaceId, id),
+      resetPasswords: (workspaceId) => invoke("browser:resetPasswords", workspaceId),
       answerSave: (tabId, answer) => invoke("browser:answerSave", tabId, answer),
       open: (url) => invoke("browser:open", url),
       navigate: (typed) => invoke("browser:navigate", typed),

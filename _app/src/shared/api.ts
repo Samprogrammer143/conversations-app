@@ -167,7 +167,9 @@ export interface ConversationsApi {
     preferences(workspaceId: string): Promise<BrowserPreferences>;
     configure(workspaceId: string, change: BrowserPreferenceChange): Promise<BrowserPreferences>;
     /** Settings > Browser > Passwords: a workspace's saved sign-ins (no passwords), and removing one. */
-    passwords(workspaceId: string): Promise<{ available: boolean; logins: SavedLoginInfo[]; error?: string }>;
+    passwords(workspaceId: string): Promise<{ available: boolean; logins: SavedLoginInfo[]; lock?: "hello" | "os" | null; error?: string }>;
+    /** Starts again with nothing saved (a file this PC can't open is kept aside). */
+    resetPasswords(workspaceId: string): Promise<boolean>;
     forgetPassword(workspaceId: string, id: string): Promise<boolean>;
     /** The offer to save a password you just signed in with (B6): save it, never for this site, or not now. */
     answerSave(tabId: number, answer: "save" | "never" | "dismiss"): Promise<{ ok: boolean; err?: string }>;
@@ -315,6 +317,7 @@ export const CHANNELS = [
   "browser:configure",
   "browser:passwords",
   "browser:forgetPassword",
+  "browser:resetPasswords",
   "browser:answerSave",
   "browser:open",
   "browser:navigate",
@@ -381,7 +384,7 @@ export type BrowserPreferenceChange =
 export interface BrowserState {
   open: boolean;
   shown: boolean;
-  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI"; model: string; conversationId: string | null; state: "working" | "waiting" | "paused" | "idle"; action: string | null } | null; saveOffer?: { host: string; username: string } | null; notice?: string | null }[];
+  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI"; model: string; conversationId: string | null; state: "working" | "waiting" | "paused" | "idle"; action: string | null } | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
   activeId: number | null;
   canGoBack: boolean;
   canGoForward: boolean;

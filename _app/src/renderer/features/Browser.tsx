@@ -295,17 +295,18 @@ export function BrowserPane({ state }: { state: BrowserState }) {
  * After you sign in (Figma B6): save the password for this site? Saved to this workspace,
  * encrypted; models never see it, the app fills it in for them next time.
  */
-function SaveOffer({ tabId, offer }: { tabId: number; offer: { host: string; username: string } }) {
+function SaveOffer({ tabId, offer }: { tabId: number; offer: { host: string; username: string; update: boolean } }) {
   const [error, setError] = useState<string | null>(null);
-  const save = useRef<HTMLButtonElement>(null);
-  useEffect(() => save.current?.focus(), [tabId]);
+  // A new offer starts clean; it never takes the keyboard from the page you're typing in.
+  useEffect(() => setError(null), [tabId, offer.host, offer.username]);
   const answer = async (a: "save" | "never" | "dismiss") => {
     const r = await api.browser.answerSave(tabId, a);
     if (!r.ok) setError(r.err ?? "The password couldn't be saved.");
   };
+  const title = offer.update ? `Update the saved password for ${offer.host}?` : `Save password for ${offer.host}?`;
   return (
-    <div className="menu save-offer" role="dialog" aria-label={`Save password for ${offer.host}?`} onKeyDown={(e) => e.key === "Escape" && void answer("dismiss")}>
-      <div className="save-offer-title">{`Save password for ${offer.host}?`}</div>
+    <div className="menu save-offer" role="region" aria-label={title} onKeyDown={(e) => e.key === "Escape" && void answer("dismiss")}>
+      <div className="save-offer-title" role="status">{title}</div>
       <div className="save-offer-field">
         <span>Username</span>
         <span className="value">{offer.username || "(none)"}</span>
@@ -314,11 +315,13 @@ function SaveOffer({ tabId, offer }: { tabId: number; offer: { host: string; use
         <span>Password</span>
         <span className="value" aria-label="Hidden">••••••••••••</span>
       </div>
-      <div className="save-offer-note">Saved to this workspace, encrypted. Models never see it: next time the app signs in for them.</div>
+      <div className="save-offer-note">Saved to this workspace, encrypted. Models never see it: next time the app signs in for them, after you confirm.</div>
       {error && <div className="save-offer-note" role="alert">{error}</div>}
       <div className="save-offer-actions">
         <button type="button" className="btn btn-plain" onClick={() => void answer("never")}>Never for this site</button>
-        <button ref={save} type="button" className="btn btn-primary" onClick={() => void answer("save")}>Save</button>
+        <span className="spacer" />
+        <button type="button" className="btn btn-secondary" onClick={() => void answer("dismiss")}>Not now</button>
+        <button type="button" className="btn btn-primary" onClick={() => void answer("save")}>{offer.update ? "Update" : "Save"}</button>
       </div>
     </div>
   );

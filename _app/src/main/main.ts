@@ -57,6 +57,7 @@ import { startToolServer } from "./browser/tools";
 import { browserHooks, ownerOf, registerChat, setBrowserPreferences, setToolServer } from "./browser/owners";
 import { readBrowserPreferences, updateBrowserPreferences } from "./browser/preferences";
 import { Vault, type Protector } from "./browser/vault";
+import { helloSign } from "./browser/hello";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -503,7 +504,7 @@ const protector: Protector = {
   encrypt: (plain) => safeStorage.encryptString(plain),
   decrypt: (sealed) => safeStorage.decryptString(sealed),
 };
-const vaultFor = (dataDir: string) => new Vault(dataDir, protector);
+const vaultFor = (dataDir: string) => new Vault(dataDir, protector, helloSign);
 
 function registerBrowser() {
   setBrowserPreferences(() => readBrowserPreferences(currentWorkspace().dataDir));
@@ -516,15 +517,25 @@ function registerBrowser() {
     return workspace;
   };
   ipcMain.handle("browser:preferences", (event, id: unknown) => readBrowserPreferences(settingsWorkspace(event, id).dataDir));
-  ipcMain.handle("browser:configure", (event, id: unknown, change: unknown) => updateBrowserPreferences(settingsWorkspace(event, id).dataDir, change));
+  ipcMain.handle("browser:configure", async (event, id: unknown, change: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    // "Ask for Windows Hello first" also changes what locks the saved passwords (Hello may ask once).
+    const c = change as { setting?: unknown; value?: unknown } | null;
+    if (c?.setting === "helloFirst" && typeof c.value === "boolean") await vaultFor(workspace.dataDir).setLock(c.value ? "hello" : "os");
+    return updateBrowserPreferences(workspace.dataDir, change);
+  });
   ipcMain.handle("browser:passwords", (event, id: unknown) => {
     const vault = vaultFor(settingsWorkspace(event, id).dataDir);
     if (!vault.available) return { available: false, logins: [] };
     try {
-      return { available: true, logins: vault.list().logins };
+      return { available: true, logins: vault.list().logins, lock: vault.lock() };
     } catch (e) {
       return { available: true, logins: [], error: (e as Error).message };
     }
+  });
+  ipcMain.handle("browser:resetPasswords", (event, id: unknown) => {
+    vaultFor(settingsWorkspace(event, id).dataDir).reset();
+    return true;
   });
   ipcMain.handle("browser:forgetPassword", (event, id: unknown, loginId: unknown) => typeof loginId === "string" && loginId.length <= 64 && vaultFor(settingsWorkspace(event, id).dataDir).remove(loginId));
 
@@ -589,6 +600,7 @@ function registerBrowser() {
             return link.url;
           },
           testBrowserRelease: (conversationId: string) => links.get(conversationId)?.release(),
+          testBrowserResetPasswords: () => vaultFor(currentWorkspace().dataDir).reset(),
           testBrowserHoldNext: (id: string) => { holdNext.add(id); },
           testBrowserPending: (id: string) => {
             const card = pending.get(id);

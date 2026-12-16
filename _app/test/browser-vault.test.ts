@@ -1,10 +1,12 @@
-// Saved passwords (browser/vault.ts): sealed on disk, never listed with their passwords, replaced
-// rather than duplicated, "never for this site", and a file that can't be opened is never overwritten.
+// Saved passwords (browser/vault.ts): the list sealed by the operating system, each password
+// sealed to a key pair whose private half only Windows Hello (or, without it, the operating
+// system) unlocks; nothing in plain text on disk; a file that can't be opened is never overwritten.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { Vault, VaultUnavailable, type Protector } from "../src/main/browser/vault";
+import { Vault, VaultLocked, VaultUnavailable, type HelloSigner, type Protector } from "../src/main/browser/vault";
 
 /** A stand-in for the operating system's encryption: reversible, and visibly not plain text. */
 const protector = (available = true): Protector => ({
@@ -16,59 +18,96 @@ const protector = (available = true): Protector => ({
     return Buffer.from(s.slice(7), "hex").toString();
   },
 });
+/** A stand-in for Windows Hello: the same signature for the same challenge; counts its prompts. */
+function hello(answer: "yes" | "no" | "none" = "yes") {
+  const asked: string[] = [];
+  const sign: HelloSigner = async (challenge, reason) => {
+    asked.push(reason);
+    if (answer === "no") return "refused";
+    if (answer === "none") return "unavailable";
+    return createHash("sha256").update("you").update(challenge).digest();
+  };
+  return { sign, asked };
+}
 const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "browser-vault-"));
 
 describe("saved passwords", () => {
-  it("keeps passwords sealed on disk and out of the list", () => {
+  it("keeps everything sealed on disk; the list has no passwords; opening one needs Windows Hello", async () => {
     const d = dir();
-    const v = new Vault(d, protector());
-    v.save("https://linear.app", "sam@example.com", "hunter2-secret");
+    const h = hello();
+    const v = new Vault(d, protector(), h.sign);
+    const saved = await v.save("https://linear.app", "sam@example.com", "hunter2-secret", true);
+    expect(h.asked).toHaveLength(1); // the first save sets the lock up
+    await v.save("https://github.com", "sam", "other-secret", true);
+    expect(h.asked).toHaveLength(1); // later saves don't ask
     const raw = fs.readFileSync(path.join(d, "browser-passwords.json"), "utf8");
-    expect(raw).not.toContain("hunter2-secret");
-    expect(raw).not.toContain("sam@example.com");
-    const { logins } = v.list();
-    expect(logins).toHaveLength(1);
-    expect(logins[0]).toMatchObject({ origin: "https://linear.app", username: "sam@example.com" });
-    expect(JSON.stringify(logins)).not.toContain("hunter2-secret");
-    expect(v.forOrigin("https://linear.app")[0].password).toBe("hunter2-secret");
-    expect(v.forOrigin("https://other.app")).toEqual([]);
+    for (const plain of ["hunter2-secret", "sam@example.com", "linear.app"]) expect(raw).not.toContain(plain);
+    expect(v.lock()).toBe("hello");
+    expect(JSON.stringify(v.list())).not.toContain("hunter2-secret");
+    expect(v.forOrigin("https://linear.app")).toHaveLength(1);
+    expect(await v.reveal(saved.id, "test")).toBe("hunter2-secret");
+    expect(h.asked).toHaveLength(2);
   });
 
-  it("replaces a site's password for the same username, and knows what's already saved", () => {
-    const v = new Vault(dir(), protector());
-    v.save("https://linear.app", "sam", "one");
-    v.save("https://linear.app", "sam", "two");
-    v.save("https://linear.app", "ahmet", "three");
-    expect(v.list().logins).toHaveLength(2);
-    expect(v.has("https://linear.app", "sam", "two")).toBe(true);
-    expect(v.has("https://linear.app", "sam", "one")).toBe(false);
+  it("with the operating system's key alone (the OS can read it), the list and the protector can't open passwords without its key", async () => {
+    const d = dir();
+    const v = new Vault(d, protector(), hello("none").sign);
+    const s = await v.save("https://a.example", "me", "pw-1", true);
+    expect(v.lock()).toBe("os");
+    expect(await v.reveal(s.id, "test")).toBe("pw-1");
+    // Someone else's Hello can't open a Hello-locked vault.
+    const d2 = dir();
+    const mine = new Vault(d2, protector(), hello().sign);
+    const s2 = await mine.save("https://a.example", "me", "pw-2", true);
+    const theirs = new Vault(d2, protector(), async (c) => createHash("sha256").update("someone else").update(c).digest());
+    await expect(theirs.reveal(s2.id, "test")).rejects.toThrow(VaultLocked);
   });
 
-  it("remembers never for a site until a password is saved there", () => {
-    const v = new Vault(dir(), protector());
-    v.setNever("https://bank.example", true);
-    expect(v.never("https://bank.example")).toBe(true);
-    v.save("https://bank.example", "me", "pw");
-    expect(v.never("https://bank.example")).toBe(false);
+  it("refused Hello opens nothing and, on the first save, saves nothing", async () => {
+    const d = dir();
+    await expect(new Vault(d, protector(), hello("no").sign).save("https://a.example", "me", "pw", true)).rejects.toThrow(VaultLocked);
+    expect(fs.existsSync(path.join(d, "browser-passwords.json"))).toBe(false);
+    const v = new Vault(d, protector(), hello().sign);
+    const s = await v.save("https://a.example", "me", "pw", true);
+    await expect(new Vault(d, protector(), hello("no").sign).reveal(s.id, "test")).rejects.toThrow(VaultLocked);
   });
 
-  it("removes one and marks one used", () => {
-    const v = new Vault(dir(), protector());
-    const a = v.save("https://a.example", "me", "pw");
-    v.markUsed(a.id);
+  it("changes its lock both ways without losing a password", async () => {
+    const v = new Vault(dir(), protector(), hello().sign);
+    const s = await v.save("https://a.example", "me", "pw", true);
+    await v.setLock("os");
+    expect(v.lock()).toBe("os");
+    expect(await v.reveal(s.id, "t")).toBe("pw");
+    await v.setLock("hello");
+    expect(v.lock()).toBe("hello");
+    expect(await v.reveal(s.id, "t")).toBe("pw");
+  });
+
+  it("replaces a username's password, remembers never, removes, marks used", async () => {
+    const v = new Vault(dir(), protector(), hello().sign);
+    await v.save("https://a.example", "sam", "one", true);
+    const s = await v.save("https://a.example", "sam", "two", true);
+    expect(v.list().logins).toHaveLength(1);
+    expect(await v.reveal(s.id, "t")).toBe("two");
+    v.setNever("https://b.example", true);
+    expect(v.never("https://b.example")).toBe(true);
+    v.markUsed(s.id);
     expect(v.list().logins[0].used).not.toBeNull();
-    expect(v.remove(a.id)).toBe(true);
-    expect(v.remove(a.id)).toBe(false);
+    expect(v.remove(s.id)).toBe(true);
     expect(v.list().logins).toEqual([]);
   });
 
-  it("refuses to work without the operating system's encryption, and never overwrites a file it can't open", () => {
+  it("refuses without the operating system's encryption; never overwrites a file it can't open; reset keeps it aside", async () => {
     const d = dir();
-    expect(() => new Vault(d, protector(false)).save("https://a.example", "me", "pw")).toThrow(VaultUnavailable);
-    new Vault(d, protector()).save("https://a.example", "me", "pw");
-    const before = fs.readFileSync(path.join(d, "browser-passwords.json"), "utf8");
+    await expect(new Vault(d, protector(false)).save("https://a.example", "me", "pw", false)).rejects.toThrow(VaultUnavailable);
+    await new Vault(d, protector(), hello().sign).save("https://a.example", "me", "pw", true);
+    const file = path.join(d, "browser-passwords.json");
+    const before = fs.readFileSync(file, "utf8");
     const other: Protector = { ...protector(), decrypt: () => { throw new Error("another user"); } };
-    expect(() => new Vault(d, other).save("https://b.example", "me", "pw")).toThrow(VaultUnavailable);
-    expect(fs.readFileSync(path.join(d, "browser-passwords.json"), "utf8")).toBe(before);
+    await expect(new Vault(d, other, hello().sign).save("https://b.example", "me", "pw", true)).rejects.toThrow(VaultUnavailable);
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
+    new Vault(d, other).reset();
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.readdirSync(d).some((f) => f.startsWith("browser-passwords.json.reset-"))).toBe(true);
   });
 });
