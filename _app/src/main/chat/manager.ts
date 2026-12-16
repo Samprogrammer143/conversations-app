@@ -490,7 +490,11 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
         });
         live.close();
       });
-      this.ownWrites.set(id, Math.max(this.ownWrites.get(id) ?? 0, live.lastWriteAt));
+      // "ended" comes as close() starts; the process may still be writing its last entries. The
+      // next engine starts once the transcript has been still for a moment (ten seconds at most).
+      const file = this.deps.localTranscript(id);
+      if (file) await waitQuiet(file);
+      this.ownWrites.set(id, Math.max(this.ownWrites.get(id) ?? 0, live.lastWriteAt, Date.now()));
       if (this.sessions.get(id) === live) this.sessions.delete(id);
       log("chat", `${id} switches to ${engineFor(args.model) === "codex" ? "Codex" : "Claude Code"} (${args.model})`);
     }
@@ -844,3 +848,26 @@ export function engineFor(model: string | null | undefined): "codex" | "claude" 
   return isCodexModel(model) ? "codex" : "claude";
 }
 const engineOf = (s: SessionLike): "codex" | "claude" => (s.engine === "codex" ? "codex" : "claude");
+
+/** Waits until a file has stopped changing for `quietMs` (its size and time both), or `capMs` has passed. */
+export async function waitQuiet(file: string, quietMs = 500, capMs = 10_000): Promise<void> {
+  const look = () => {
+    try {
+      const st = fs.statSync(file);
+      return `${st.size}:${st.mtimeMs}`;
+    } catch {
+      return "none";
+    }
+  };
+  const t0 = Date.now();
+  let last = look();
+  let since = Date.now();
+  while (Date.now() - t0 < capMs) {
+    await new Promise((r) => setTimeout(r, 100));
+    const now = look();
+    if (now !== last) {
+      last = now;
+      since = Date.now();
+    } else if (Date.now() - since >= quietMs) return;
+  }
+}

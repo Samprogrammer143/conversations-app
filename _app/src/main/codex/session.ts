@@ -137,6 +137,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   private created = false;
   private queue: { text: string; attachments: Attachment[] }[] = [];
   private pending: Pending[] = [];
+  /** The files each file change in progress touches (from item/started), to judge its approval by. */
+  private changes = new Map<string, string[]>();
   private streamText = "";
 
   constructor(private opts: CodexSessionOptions) {
@@ -233,15 +235,22 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     }
   }
 
-  /** A start that Stop called off before anything was written: back to idle, nothing sent. */
+  /** A start that Stop called off before anything was written: back to idle, nothing sent; a message sent since goes now. */
   private cancelledStart() {
     this.starting = null;
     this.set({ state: "idle", activity: null, permission: null, streamingText: "" });
+    const next = this.queue.shift();
+    if (next) {
+      this.set({ queued: this.queue.map((q) => q.text) });
+      void this.runTurn(next.text, next.attachments);
+    }
   }
 
   private async checkSignedIn(server: AppServer) {
+    if (signedIn.get(server)) return;
     const r = await server.request<{ account?: unknown }>("account/read", {}, 15_000).catch(() => ({ account: undefined }));
     if (r.account === null) throw new NotSignedIn();
+    if (r.account) signedIn.set(server, true);
   }
 
   /** This turn's approval and sandbox settings, from the permission mode chosen now. */
@@ -307,12 +316,16 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       case "item/started":
         if (!item) return;
         if (item.type === "commandExecution") this.set({ state: "running-tool", activity: describe(unwrapShell(String(item.command ?? ""))) });
-        else if (item.type === "fileChange") this.set({ state: "running-tool", activity: "Editing files" });
+        else if (item.type === "fileChange") {
+          this.changes.set(String(item.id ?? ""), filesOf(item));
+          this.set({ state: "running-tool", activity: "Editing files" });
+        }
         else if (item.type === "mcpToolCall") this.set({ state: "running-tool", activity: `Using ${String(item.server ?? "a tool")}` });
         else if (item.type === "webSearch") this.set({ state: "running-tool", activity: "Searching the web" });
         else if (item.type === "reasoning") this.set({ state: "thinking", activity: null });
         return;
       case "item/completed": {
+        if (item?.type === "fileChange") this.changes.delete(String(item.id ?? ""));
         if (!item || !this.writer) return;
         if (item.type === "agentMessage") {
           const text = String(item.text ?? "").trim();
@@ -431,8 +444,10 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       };
     } else if (method === "item/fileChange/requestApproval") {
       const root = typeof params.grantRoot === "string" ? params.grantRoot : null;
-      // Accept edits: changes inside the project go ahead; outside it, it still asks.
-      if (policy.autoAcceptEdits && !root) {
+      // Accept edits: a change goes ahead only when every file it touches is known and inside
+      // the project; anything else (outside it, or files not known) still asks.
+      const files = this.changes.get(String(params.itemId ?? "")) ?? [];
+      if (policy.autoAcceptEdits && !root && files.length && files.every((f) => insideFolder(f, this.cwd))) {
         server.respond(rpcId, decisionFor(method, "allow", params));
         return;
       }
@@ -441,7 +456,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         toolName: "Edit",
         title: root ? `Let ${who} change files outside this project?` : `Allow ${who} to change files?`,
         context: [who, "edit", `in ${folder}`, this.opts.machine].join("  ·  "),
-        body: root,
+        body: root ?? (files.length ? files.join("\n") : null),
         consequence: typeof params.reason === "string" ? params.reason : null,
         destructive: false,
         // Writing outside the project is asked about each time.
@@ -507,7 +522,11 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   // ------------------------------------------------------------ controls
 
   async interrupt() {
-    if (this.starting) this.starting.cancelled = true;
+    if (this.starting) {
+      this.starting.cancelled = true;
+      // Shown as stopped at once; the start ends itself at its next step.
+      this.set({ state: "idle", activity: null, permission: null, streamingText: "" });
+    }
     this.returnQueue();
     this.answerPending("deny");
     if (!this.turnId) {
@@ -563,6 +582,46 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     this.set({ state: this.status.state === "error" ? "error" : "idle", activity: null, permission: null, streamingText: "" });
     this.emit("ended");
   }
+}
+
+/** Servers that have said they're signed in (asked once per server; a sign-in change starts a new answer). */
+const signedIn = new WeakMap<AppServer, boolean>();
+codexHub.on("account", () => {
+  // The next turn asks again.
+  for (const s of [codexHub.current()].filter((x): x is AppServer => !!x)) signedIn.delete(s);
+});
+
+/** The files a file-change item touches (and where any is moved to). */
+export function filesOf(item: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  for (const c of (Array.isArray(item.changes) ? item.changes : []) as { path?: unknown; kind?: { move_path?: unknown } }[]) {
+    if (typeof c.path === "string") out.push(c.path);
+    if (typeof c.kind?.move_path === "string") out.push(c.kind.move_path);
+  }
+  return out;
+}
+
+/** Inside the project folder, following links: no "..", no other drive, no link out of it. */
+export function insideFolder(file: string, folder: string): boolean {
+  const real = (p: string) => {
+    // The nearest part that exists, as it really is (a new file's folder may be a link).
+    let cur = p;
+    const rest: string[] = [];
+    for (;;) {
+      try {
+        return path.join(fs.realpathSync.native(cur), ...rest.reverse());
+      } catch {
+        const up = path.dirname(cur);
+        if (up === cur) return p;
+        rest.push(path.basename(cur));
+        cur = up;
+      }
+    }
+  };
+  const root = real(path.resolve(folder));
+  const target = real(path.resolve(folder, file));
+  const rel = path.relative(root, target);
+  return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
 class NotSignedIn extends Error {

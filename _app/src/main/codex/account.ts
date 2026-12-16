@@ -33,17 +33,50 @@ export async function codexAccount(): Promise<CodexAccount> {
   }
 }
 
+/** The sign-in under way (one at a time): its id, and the timer that gives up on it. */
+let login: { id: string; timer: NodeJS.Timeout } | null = null;
+/** How long a sign-in may wait for the browser before it is called off. */
+const SIGN_IN_MS = 10 * 60_000;
+
+/** Calls off a sign-in under way (Codex stops listening for the browser). */
+export async function cancelChatGptSignIn() {
+  const l = login;
+  login = null;
+  if (!l) return;
+  clearTimeout(l.timer);
+  const s = codexHub.current();
+  await s?.request("account/login/cancel", { loginId: l.id }, 10_000).catch(() => {});
+}
+
 /** Starts the ChatGPT sign-in: the page to open in the browser. It finishes there; codexHub reports it. */
-export async function startChatGptSignIn(): Promise<{ ok: boolean; url?: string; err?: string }> {
+export async function startChatGptSignIn(onTimeout?: () => void): Promise<{ ok: boolean; url?: string; err?: string }> {
   try {
+    await cancelChatGptSignIn();
     const s = await codexHub.get();
-    const r = await s.request<{ type?: string; authUrl?: string }>("account/login/start", { type: "chatgpt" });
+    const r = await s.request<{ type?: string; authUrl?: string; loginId?: string }>("account/login/start", { type: "chatgpt" });
     if (!r.authUrl || !isChatGptSignInUrl(r.authUrl)) return { ok: false, err: "Codex didn't give a ChatGPT sign-in page" };
+    if (r.loginId) {
+      const id = r.loginId;
+      login = {
+        id,
+        timer: setTimeout(() => {
+          if (login?.id !== id) return;
+          void cancelChatGptSignIn();
+          onTimeout?.();
+        }, SIGN_IN_MS),
+      };
+    }
     return { ok: true, url: r.authUrl };
   } catch (e) {
     return { ok: false, err: (e as Error).message };
   }
 }
+
+codexHub.on("account", () => {
+  // The sign-in ended (in the browser): nothing left to call off.
+  if (login) clearTimeout(login.timer);
+  login = null;
+});
 
 export async function chatGptSignOut(): Promise<{ ok: boolean; err?: string }> {
   try {
@@ -118,18 +151,33 @@ let installing: Promise<{ ok: boolean; err?: string }> | null = null;
  * Installs Codex from npm (`npm install -g @openai/codex`): OpenAI's own package, about 470 MB.
  * Only ever started by you, from Settings or the model menu, after the app has said so.
  */
-export function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "npm"): Promise<{ ok: boolean; err?: string }> {
+export function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "npm", timeoutMs = 15 * 60_000): Promise<{ ok: boolean; err?: string }> {
+  // Codex answering in a chat holds its program open (Windows won't let npm replace it).
+  if (!installing && codexHub.openThreads > 0) return Promise.resolve({ ok: false, err: "Codex is answering in a chat. Install when it has finished." });
   installing ??= new Promise<{ ok: boolean; err?: string }>((resolve) => {
     let out = "";
+    codexHub.stop();
     try {
       // npm.cmd is a batch file: Windows runs it through the shell. Nothing here comes from outside.
       const child = spawn(npm, ["install", "-g", "@openai/codex"], { shell: process.platform === "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       child.stdout.on("data", (d) => (out += d));
       child.stderr.on("data", (d) => (out += d));
-      child.on("error", (e) => resolve({ ok: false, err: `npm couldn't run: ${e.message}` }));
+      // npm waiting on something that never comes (a proxy, a prompt): given up on, not left hanging.
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {}
+        resolve({ ok: false, err: "The install took too long and was stopped. Try again, or run npm install -g @openai/codex yourself." });
+      }, timeoutMs);
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        resolve({ ok: false, err: `npm couldn't run: ${e.message}` });
+      });
       child.on("close", (code) => {
+        clearTimeout(timer);
         const found = codexInstall(true).path;
         if (code === 0 && found) resolve({ ok: true });
+        else if (/not recognized|command not found|ENOENT/i.test(out)) resolve({ ok: false, err: "Installing Codex needs Node.js (with npm) on this PC. Install it from nodejs.org, then try again." });
         else resolve({ ok: false, err: out.trim().split("\n").slice(-3).join(" ").slice(0, 300) || `npm ended with code ${code}` });
       });
     } catch (e) {

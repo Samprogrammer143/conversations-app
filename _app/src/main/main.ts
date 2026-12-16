@@ -45,7 +45,7 @@ import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
 import { codexHub } from "./codex/server";
 import { codexHomeFor } from "./codex/locate";
-import { chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, toCodexUsage } from "./codex/account";
+import { cancelChatGptSignIn, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, toCodexUsage } from "./codex/account";
 import { forgetCodexModels } from "./codex/models";
 import { authStatus, cancelAllLogins, cancelLogin, loginEnded, logout, signingIn, startLogin, submitLoginCode } from "./auth";
 import { isMac, macAppMenu, macGitHubSignIn, setStartAtLogin, trayIconFile } from "./mac";
@@ -915,7 +915,7 @@ function registerIpc() {
   // Codex: its install, the ChatGPT sign-in, its usage (Settings > Accounts, the sidebar).
   handle("codex:account", () => codexAccount());
   handle("codex:signIn", async () => {
-    const r = await startChatGptSignIn();
+    const r = await startChatGptSignIn(() => broadcast("codex-account", { ok: false, err: "The ChatGPT sign-in timed out. Start it again." }));
     if (!r.ok || !r.url) return { ok: false, err: r.err ?? "Couldn't start the ChatGPT sign-in" };
     await shell.openExternal(r.url);
     return { ok: true };
@@ -1533,6 +1533,7 @@ app.on("before-quit", () => {
   }
   quitting = true;
   cancelAllLogins();
+  void cancelChatGptSignIn();
   codexHub.stop();
   composer.closing = true;
   composer.flush();

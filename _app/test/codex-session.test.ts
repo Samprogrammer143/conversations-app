@@ -158,6 +158,33 @@ describe("a Codex chat", () => {
     s.close();
   });
 
+  it("Accept edits still asks for a change outside the project", async () => {
+    const s = session({ permissionMode: "acceptEdits" });
+    s.start("edit ../outside.txt");
+    await until(s, () => !!s.status.permission);
+    expect(s.status.permission!.title).toBe("Allow GPT-6 Luna to change files?");
+    expect(s.status.permission!.body).toBe("../outside.txt");
+    s.respond(s.status.permission!.requestId, "deny");
+    await until(s, idle(s));
+    expect(requests().filter((r) => r.id != null && !r.method).at(-1).result).toEqual({ decision: "decline" });
+    s.close();
+  });
+
+  it("a message sent after Stop, while the start is still on its way, goes once the start has ended", async () => {
+    useFake({ FAKE_CODEX_START_MS: "400" });
+    const s = session();
+    s.start("never");
+    await new Promise((r) => setTimeout(r, 100));
+    await s.interrupt();
+    expect(s.status.state).toBe("idle");
+    s.send("after stop");
+    await until(s, () => sent("turn/start").length === 1, 10_000);
+    await until(s, idle(s));
+    expect(texts((s as unknown as { file: string }).file)).toEqual(["user:after stop", "assistant:echo: after stop"]);
+    expect(s.status.queued).toEqual([]);
+    s.close();
+  });
+
   it("Stop during a turn interrupts it", async () => {
     const s = session();
     s.start("slow");
@@ -193,5 +220,38 @@ describe("a Codex chat", () => {
     const chain = readEntries(file).filter((e) => e.uuid);
     expect(chain.every((e, i) => i === 0 || e.parentUuid === chain[i - 1].uuid)).toBe(true);
     again.close();
+  });
+});
+
+describe("switching engine", () => {
+  it("waits for the transcript to go quiet before the other engine writes", async () => {
+    const { waitQuiet } = await import("../src/main/chat/manager");
+    const f = path.join(work, "busy.jsonl");
+    fs.writeFileSync(f, "");
+    const writer = setInterval(() => fs.appendFileSync(f, "x\n"), 50);
+    setTimeout(() => clearInterval(writer), 600);
+    const t0 = Date.now();
+    await waitQuiet(f, 300, 5000);
+    const took = Date.now() - t0;
+    const size = fs.statSync(f).size;
+    await new Promise((r) => setTimeout(r, 200));
+    expect(took).toBeGreaterThanOrEqual(800);
+    expect(fs.statSync(f).size).toBe(size);
+    // A file nobody writes: back at once (after the quiet time).
+    const t1 = Date.now();
+    await waitQuiet(f, 200, 5000);
+    expect(Date.now() - t1).toBeLessThan(1000);
+  });
+});
+
+describe("Accept edits' folder test", async () => {
+  const { insideFolder, filesOf } = await import("../src/main/codex/session");
+  it("lets only files inside the project through", () => {
+    expect(insideFolder("lib/a.ts", work)).toBe(true);
+    expect(insideFolder(path.join(work, "lib", "b.ts"), work)).toBe(true);
+    expect(insideFolder("../x.ts", work)).toBe(false);
+    expect(insideFolder(path.join(os.tmpdir(), "elsewhere.ts"), work)).toBe(false);
+    expect(insideFolder(".", work)).toBe(false);
+    expect(filesOf({ changes: [{ path: "a", kind: { type: "update", move_path: "../b" } }] })).toEqual(["a", "../b"]);
   });
 });

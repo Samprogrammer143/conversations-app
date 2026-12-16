@@ -38,6 +38,8 @@ async function runTurn(threadId, turnId, text) {
     item({ type: "commandExecution", id: itemId, command, status: ok ? "completed" : "declined", aggregatedOutput: ok ? "ran" : null, exitCode: ok ? 0 : null });
   } else if (text.startsWith("edit ")) {
     const file = text.slice(5);
+    const changes = [{ path: file, kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-a\n+b\n" }];
+    note("item/started", { threadId, turnId, item: { type: "fileChange", id: `patch-${turnId}`, status: "inProgress", changes } });
     const r = await ask("item/fileChange/requestApproval", { threadId, turnId, itemId: `patch-${turnId}` });
     const ok = r?.decision === "accept" || r?.decision === "acceptForSession";
     item({ type: "fileChange", id: `patch-${turnId}`, status: ok ? "completed" : "declined", changes: [{ path: file, kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-a\n+b\n" }] });

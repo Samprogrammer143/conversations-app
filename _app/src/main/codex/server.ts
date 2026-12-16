@@ -96,6 +96,16 @@ class CodexHub extends EventEmitter {
     if (id) this.threads.get(id)?.onNote(method, params);
   }
 
+  /** The server running now, if any. */
+  current(): AppServer | null {
+    return this.server?.alive ? this.server : null;
+  }
+
+  /** Threads chats have open (none while no Codex chat is working). */
+  get openThreads() {
+    return this.threads.size;
+  }
+
   /** A chat listens to its thread's traffic. */
   attach(threadId: string, handlers: { onNote: (method: string, params: Record<string, unknown>) => void; onRequest: (id: number | string, method: string, params: Record<string, unknown>) => void }) {
     this.threads.set(threadId, handlers);

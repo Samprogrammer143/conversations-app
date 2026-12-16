@@ -115,3 +115,19 @@ describe("model menu order", () => {
     expect(parseModel({ value: "opus", label: "Opus 5.5", hint: "", current: true, company: "Anthropic" })?.company).toBe("Anthropic");
   });
 });
+
+describe("the matching model at the other company", async () => {
+  const { matchingModel } = await import("../src/shared/models");
+  const all = [...CLAUDE.map((x) => ({ ...x, company: "Anthropic" as const })), ...OPENAI.map((x) => ({ ...x, company: "OpenAI" as const }))];
+  it("goes to the same tier's newest, both ways", () => {
+    expect(matchingModel("opus", all)?.value).toBe("gpt-6-sol");
+    expect(matchingModel("claude-fable-5-2", all)?.value).toBe("gpt-6-astra");
+    expect(matchingModel("gpt-6-sol", all)?.value).toBe("opus");
+    expect(matchingModel("gpt-6-luna", all)?.value).toBe("haiku");
+  });
+  it("falls back to the nearest tier, stronger first, and is null with nobody to go to", () => {
+    const onlyLuna = [...CLAUDE, m("gpt-6-luna", "GPT-6 Luna")].map((x) => ({ ...x, company: (x.value.startsWith("gpt") ? "OpenAI" : "Anthropic") as "OpenAI" | "Anthropic" }));
+    expect(matchingModel("opus", onlyLuna)?.value).toBe("gpt-6-luna");
+    expect(matchingModel("opus", CLAUDE)).toBeNull();
+  });
+});
