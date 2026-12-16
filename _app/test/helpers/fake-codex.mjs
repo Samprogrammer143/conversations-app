@@ -98,10 +98,18 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       if (!live.has(p.expectedTurnId)) return send({ id: m.id, error: { code: -32600, message: "no active turn" } });
       reply({ turnId: p.expectedTurnId });
       // Codex takes it in a moment later (its userMessage item); "ignored" ones never are.
-      if (!(p.input?.[0]?.text ?? "").startsWith("ignored")) setTimeout(() => note("item/completed", { threadId: p.threadId, turnId: p.expectedTurnId, item: { type: "userMessage", id: "u-" + (nextServerId++), clientId: p.clientUserMessageId ?? null, content: p.input } }), 30);
+      const said = p.input?.[0]?.text ?? "";
+      // "silent": Codex reads it and replies, but never reports taking it in.
+      if (said.startsWith("silent")) setTimeout(() => {
+        const item = { type: "agentMessage", id: "a-" + (nextServerId++), text: "noted" };
+        note("item/started", { threadId: p.threadId, turnId: p.expectedTurnId, item });
+        note("item/completed", { threadId: p.threadId, turnId: p.expectedTurnId, item });
+      }, 20);
+      if (!said.startsWith("ignored") && !said.startsWith("silent")) setTimeout(() => note("item/completed", { threadId: p.threadId, turnId: p.expectedTurnId, item: { type: "userMessage", id: "u-" + (nextServerId++), clientId: p.clientUserMessageId ?? null, content: p.input } }), 30);
       return;
     case "turn/interrupt":
       reply({});
+      if (p.turnId === "finish") return;
       if (active.has(p.turnId)) active.get(p.turnId)();
       else stopAsked.add(p.turnId);
       return;
