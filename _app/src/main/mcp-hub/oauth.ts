@@ -114,7 +114,7 @@ export async function register(server: AuthServer, redirectUri: string): Promise
   } catch (e) {
     // Refused (only apps it knows): as good as no registration at all.
     const status = (e as { status?: number }).status;
-    if (status && status >= 400 && status < 500) throw new NoRegistration(`The server refused to register the app (${status}).`);
+    if (status === 401 || status === 403) throw new NoRegistration(`The server refused to register the app (${status}).`);
     throw e;
   }
   if (typeof r.client_id !== "string") throw new NoRegistration("The server didn't register the app.");
