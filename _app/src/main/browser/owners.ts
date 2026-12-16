@@ -7,8 +7,16 @@ import type { AgentOwner } from "./pane";
 
 const owners = new Map<string, () => AgentOwner>();
 let urlFor: ((key: string) => string) | null = null;
-/** Settings > Browser: the built-in browser for models, and whether Claude uses your Chrome instead. */
-export const browserForModels = { enabled: true, chromeForClaude: false };
+/** Settings > Browser: the built-in browser for models, and whether Claude also keeps your Chrome (Claude in Chrome). */
+export const browserForModels = { enabled: true, chromeForClaude: true };
+/** The MCP server's name in each engine: one no other server is likely to have. */
+export const BROWSER_SERVER = "conversations_browser";
+/** The browser's side of a chat: its card waiting, the chat gone, and what a call would do. */
+export const browserHooks: {
+  waiting: (key: string, waiting: boolean) => void;
+  released: (key: string) => void;
+  describe: (key: string, tool: string, args: Record<string, unknown>) => Promise<{ host: string | null; target: string | null }>;
+} = { waiting: () => {}, released: () => {}, describe: async () => ({ host: null, target: null }) };
 
 export function setToolServer(fn: ((key: string) => string) | null) {
   urlFor = fn;
@@ -18,7 +26,13 @@ export function setToolServer(fn: ((key: string) => string) | null) {
 export function registerChat(who: () => AgentOwner): { key: string; url: string | null; release: () => void } {
   const key = randomUUID();
   owners.set(key, who);
-  return { key, url: browserForModels.enabled && urlFor ? urlFor(key) : null, release: () => owners.delete(key) };
+  return {
+    key,
+    url: browserForModels.enabled && urlFor ? urlFor(key) : null,
+    release: () => {
+      if (owners.delete(key)) browserHooks.released(key);
+    },
+  };
 }
 
 export function ownerOf(key: string): AgentOwner | null {

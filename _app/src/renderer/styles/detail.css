@@ -2322,3 +2322,9 @@
 .browser-control .spacer {
   flex: 1;
 }
+.agent-ind.tiny {
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  flex: none;
+}

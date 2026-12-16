@@ -66,3 +66,27 @@ export const TYPE_FOCUSED = (text: string) => String.raw`(() => {
   else return "other";
   return document.execCommand("insertText", false, ${JSON.stringify(text)}) ? "ok" : "other";
 })()`;
+
+/** A numbered element's name, without moving the page (for the approval card). */
+export const NAME_OF = (ref: number) => String.raw`(() => {
+  const el = (window.__cvRefs || [])[${ref} - 1];
+  if (!el || !el.isConnected) return null;
+  return (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 80);
+})()`;
+
+/**
+ * A key that changes a field's text (Backspace, Delete, Space), checked and done in one step like
+ * TYPE_FOCUSED. "password" and "frame": refused; "none": nothing editable has the keyboard, so the
+ * key goes to the page as a key (Space scrolls, or presses a button).
+ */
+export const KEY_FOCUSED = (key: "Backspace" | "Delete" | "Space") => String.raw`(() => {
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!a || a === document.body) return "none";
+  if (a.tagName === "INPUT" && a.type === "password") return "password";
+  if (a.tagName === "IFRAME" || a.tagName === "FRAME") return "frame";
+  const editable = a.isContentEditable || a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image"].includes(a.type));
+  if (!editable) return "none";
+  ${key === "Space" ? 'document.execCommand("insertText", false, " ")' : key === "Backspace" ? 'document.execCommand("delete")' : 'document.execCommand("forwardDelete")'};
+  return "ok";
+})()`;

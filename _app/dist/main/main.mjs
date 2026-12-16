@@ -3166,14 +3166,24 @@ function refresh(claudePath) {
 import { randomUUID } from "node:crypto";
 var owners = /* @__PURE__ */ new Map();
 var urlFor = null;
-var browserForModels = { enabled: true, chromeForClaude: false };
+var browserForModels = { enabled: true, chromeForClaude: true };
+var BROWSER_SERVER = "conversations_browser";
+var browserHooks = { waiting: () => {
+}, released: () => {
+}, describe: async () => ({ host: null, target: null }) };
 function setToolServer(fn) {
   urlFor = fn;
 }
 function registerChat(who) {
   const key = randomUUID();
   owners.set(key, who);
-  return { key, url: browserForModels.enabled && urlFor ? urlFor(key) : null, release: () => owners.delete(key) };
+  return {
+    key,
+    url: browserForModels.enabled && urlFor ? urlFor(key) : null,
+    release: () => {
+      if (owners.delete(key)) browserHooks.released(key);
+    }
+  };
 }
 function ownerOf(key) {
   return owners.get(key)?.() ?? null;
@@ -4563,8 +4573,10 @@ var ChatSession = class extends EventEmitter4 {
       fs22.mkdirSync(refsDir(), { recursive: true });
     } catch {
     }
-    this.browserLink?.release();
-    this.browserLink = registerChat(() => ({ model: this.status.model ?? this.opts.model ?? "", conversationId: this.id }));
+    if (!this.browserLink?.url) {
+      this.browserLink?.release();
+      this.browserLink = registerChat(() => ({ model: this.status.model ?? this.opts.model ?? "", conversationId: this.id }));
+    }
     const browserTools = this.browserLink.url;
     this.q = query({
       prompt: this.input,
@@ -4582,9 +4594,9 @@ var ChatSession = class extends EventEmitter4 {
         systemPrompt: systemPrompt(!!this.opts.resume),
         // Where the app saves the chats a message links to: read without asking.
         additionalDirectories: [refsDir()],
-        // The built-in browser (Settings > Browser), or the same Claude in Chrome integration a
-        // terminal session has (`claude --chrome`) when you chose your Chrome: never both.
-        ...browserTools ? { mcpServers: { browser: { type: "http", url: browserTools } } } : {},
+        // The built-in browser (Settings > Browser), and the same Claude in Chrome integration a
+        // terminal session has (`claude --chrome`) unless you turned that off.
+        ...browserTools ? { mcpServers: { [BROWSER_SERVER]: { type: "http", url: browserTools } } } : {},
         ...!browserTools || browserForModels.chromeForClaude ? { extraArgs: { chrome: null } } : {},
         env,
         canUseTool: (toolName, input, o) => this.askPermission(toolName, input, o),
@@ -4877,7 +4889,7 @@ var ChatSession = class extends EventEmitter4 {
   }
   // ------------------------------------------------------------ permissions
   askPermission(toolName, input, o) {
-    if (toolName.startsWith("mcp__browser__browser_")) return Promise.resolve({ behavior: "allow", updatedInput: input });
+    if (toolName.startsWith(`mcp__${BROWSER_SERVER}__`)) return this.askBrowser(toolName, input, o);
     const requestId = o.toolUseID || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const questions = toolName === "AskUserQuestion" ? readQuestions(input) : null;
     if (toolName === "AskUserQuestion" && !questions) {
@@ -4958,6 +4970,42 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
     };
     return new Promise((resolve) => {
       this.pending.set(requestId, { request, input, suggestions: o.suggestions ?? [], resolve });
+      this.permissionQueue.push(requestId);
+      o.signal.addEventListener("abort", () => this.respond(requestId, "deny", true));
+      this.showNextPermission();
+    });
+  }
+  /**
+   * The built-in browser: looking (read, scroll, screenshot, back) needs no card; opening a page,
+   * clicking, typing and pressing keys ask, in words (the site, the button's name), when the
+   * permission mode asks. The tab's logo turns amber while the card waits.
+   */
+  async askBrowser(toolName, input, o) {
+    const tool = toolName.split("__")[2] ?? "";
+    if (["browser_read", "browser_scroll", "browser_screenshot", "browser_back"].includes(tool)) return { behavior: "allow", updatedInput: input };
+    const key = this.browserLink?.key ?? "";
+    const { host, target } = await browserHooks.describe(key, tool, input).catch(() => ({ host: null, target: null }));
+    const where = host ? ` on ${host}` : " in the browser";
+    const named = target ? ` "${target}"` : "";
+    const title = tool === "browser_open" ? `Allow Claude to open ${host || "a web page"}?` : tool === "browser_click" ? `Allow Claude to click${named}${where}?` : tool === "browser_type" ? `Allow Claude to type into${named || " a field"}${where}?` : tool === "browser_press" ? `Allow Claude to press ${String(input.key ?? "a key")}${where}?` : `Allow Claude to use the browser${where}?`;
+    const body = tool === "browser_open" ? String(input.url ?? "") : tool === "browser_type" ? String(input.text ?? "").slice(0, 1e3) : null;
+    const requestId = o.toolUseID || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const request = {
+      requestId,
+      conversationId: this.id ?? "",
+      toolName,
+      title,
+      context: ["Browser", `in ${path23.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
+      body: body || null,
+      consequence: "It acts as you, signed in on your accounts.",
+      destructive: false,
+      allowAlways: !o.suppressAlwaysAllowRule && !!o.suggestions?.length,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    browserHooks.waiting(key, true);
+    return new Promise((resolve) => {
+      const done = (r) => (browserHooks.waiting(key, false), resolve(r));
+      this.pending.set(requestId, { request, input, suggestions: o.suggestions ?? [], resolve: done });
       this.permissionQueue.push(requestId);
       o.signal.addEventListener("abort", () => this.respond(requestId, "deny", true));
       this.showNextPermission();
@@ -6607,8 +6655,11 @@ ${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "ima
   /** The app's built-in browser, as this chat's own (its tab, its glowing logo). */
   browserLink = null;
   browserServer() {
-    if (!this.browserLink) this.browserLink = registerChat(() => ({ model: this.model, conversationId: this.id ?? null }));
-    return this.browserLink.url ? { browser: { url: this.browserLink.url } } : {};
+    if (!this.browserLink?.url) {
+      this.browserLink?.release();
+      this.browserLink = registerChat(() => ({ model: this.model, conversationId: this.id ?? null }));
+    }
+    return this.browserLink.url ? { [BROWSER_SERVER]: { url: this.browserLink.url } } : {};
   }
   close() {
     if (this.ended) return;
@@ -8304,6 +8355,22 @@ var TYPE_FOCUSED = (text) => String.raw`(() => {
   else return "other";
   return document.execCommand("insertText", false, ${JSON.stringify(text)}) ? "ok" : "other";
 })()`;
+var NAME_OF = (ref) => String.raw`(() => {
+  const el = (window.__cvRefs || [])[${ref} - 1];
+  if (!el || !el.isConnected) return null;
+  return (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 80);
+})()`;
+var KEY_FOCUSED = (key) => String.raw`(() => {
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!a || a === document.body) return "none";
+  if (a.tagName === "INPUT" && a.type === "password") return "password";
+  if (a.tagName === "IFRAME" || a.tagName === "FRAME") return "frame";
+  const editable = a.isContentEditable || a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image"].includes(a.type));
+  if (!editable) return "none";
+  ${key === "Space" ? 'document.execCommand("insertText", false, " ")' : key === "Backspace" ? 'document.execCommand("delete")' : 'document.execCommand("forwardDelete")'};
+  return "ok";
+})()`;
 
 // src/main/browser/pane.ts
 var AgentRefused = class extends Error {
@@ -8417,7 +8484,12 @@ var BrowserPane = class extends EventEmitter9 {
       return { action: "deny" };
     });
     wc.on("did-create-window", (child) => {
-      const titled = () => !child.isDestroyed() && child.setTitle(hostOf(child.webContents.getURL()) || "Sign in");
+      const titled = () => {
+        if (child.isDestroyed()) return;
+        const u = child.webContents.getURL();
+        const own = isWebUrl(u) ? hostOf(u) : u.startsWith("blob:") ? hostOf(u.slice(5)) : "";
+        child.setTitle(own || `${hostOf(wc.getURL())} (a window it opened)`);
+      };
       child.webContents.on("page-title-updated", (e) => (e.preventDefault(), titled()));
       child.webContents.on("did-navigate", titled);
       titled();
@@ -8553,6 +8625,12 @@ var BrowserPane = class extends EventEmitter9 {
     if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back, or ask them what they need.");
     return { id, wc: this.tabs.get(id).view.webContents };
   }
+  /** Checked again right before input goes to the page: you may have taken over meanwhile. */
+  stillUsable(id) {
+    const o = this.owners.get(id);
+    if (!o || !this.tabs.has(id)) throw new AgentRefused("This browser tab was closed.");
+    if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back, or ask them what they need.");
+  }
   settled(wc, ms = 15e3) {
     if (!wc.isLoading()) return Promise.resolve();
     return new Promise((ok) => {
@@ -8570,7 +8648,9 @@ var BrowserPane = class extends EventEmitter9 {
     if (!isWebUrl(url)) throw new AgentRefused("Only http and https addresses can be opened.");
     let id = this.ownTab(key);
     if (id == null) {
-      id = this.open(url, { show: this.showForModels || this.shown });
+      const made = this.open(url, { show: this.showForModels || this.shown, background: this.shown });
+      if (made == null) throw new AgentRefused(`The browser has ${MAX_TABS} tabs open, its most. Ask the user to close some.`);
+      id = made;
       this.owners.set(id, { key, owner, takenOver: false, idle: null });
     } else {
       this.usable(key, owner);
@@ -8612,6 +8692,7 @@ var BrowserPane = class extends EventEmitter9 {
     const { id, wc } = this.usable(key, owner);
     const at = await this.locate(wc, ref);
     await this.show(id, wc, at, "clicking", at.name);
+    this.stillUsable(id);
     await this.clickAt(wc, at.x, at.y);
     await new Promise((r) => setTimeout(r, 400));
     await this.settled(wc);
@@ -8623,39 +8704,35 @@ var BrowserPane = class extends EventEmitter9 {
     if (at.password) throw new AgentRefused(PASSWORD_REFUSAL);
     if (!at.editable) throw new AgentRefused(`Element ${ref} isn't a field you can type in.`);
     await this.show(id, wc, at, "typing in", at.name);
+    this.stillUsable(id);
     await this.clickAt(wc, at.x, at.y);
     await new Promise((r) => setTimeout(r, 150));
+    this.stillUsable(id);
     const typed = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: TYPE_FOCUSED(text) }]).catch(() => "other");
     if (typed === "password") throw new AgentRefused(PASSWORD_REFUSAL);
-    if (typed !== "ok") {
-      if (await this.passwordFocused(wc)) throw new AgentRefused(PASSWORD_REFUSAL);
-      wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
-      wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
-      await new Promise((r) => setTimeout(r, 50));
-      if (await this.passwordFocused(wc)) throw new AgentRefused(PASSWORD_REFUSAL);
-      await wc.insertText(text);
-    }
+    if (typed === "frame") throw new AgentRefused("That field is inside a frame from another page, which the browser doesn't type into for you. Ask the user to fill it in.");
+    if (typed !== "ok") throw new AgentRefused(`Element ${ref} didn't take the typing. Read the page again, or ask the user to fill it in.`);
     if (submit) await this.agentKey(key, owner, "Enter");
     await new Promise((r) => setTimeout(r, 300));
     await this.settled(wc);
     return { url: wc.getURL(), title: wc.getTitle() };
   }
-  /** Whether a password field has the keyboard, in the page or any frame in it. */
-  async passwordFocused(wc) {
-    const probe = `(() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return !!a && a.tagName === "INPUT" && a.type === "password"; })()`;
-    if (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: probe }]).catch(() => false) === true) return true;
-    for (const f of wc.mainFrame.framesInSubtree) {
-      if (f === wc.mainFrame) continue;
-      if (await f.executeJavaScript(probe).catch(() => false) === true) return true;
-    }
-    return false;
-  }
   async agentKey(key, owner, keyName) {
     const { id, wc } = this.usable(key, owner);
     const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
     if (!allowed.includes(keyName)) throw new AgentRefused(`Only these keys: ${allowed.join(", ")}.`);
-    if (!["Enter", "Tab", "Escape"].includes(keyName) && await this.passwordFocused(wc)) throw new AgentRefused(PASSWORD_REFUSAL);
     this.agentState(id, "working", `pressing ${keyName}`);
+    this.stillUsable(id);
+    if (keyName === "Backspace" || keyName === "Delete" || keyName === "Space") {
+      const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: KEY_FOCUSED(keyName) }]).catch(() => "frame");
+      if (r === "password") throw new AgentRefused(PASSWORD_REFUSAL);
+      if (r === "frame") throw new AgentRefused("The keyboard is in a frame from another page, which the browser doesn't type into for you.");
+      if (r === "ok") {
+        await new Promise((r2) => setTimeout(r2, 100));
+        return;
+      }
+      this.stillUsable(id);
+    }
     const code = keyName === "Space" ? " " : keyName;
     wc.sendInputEvent({ type: "keyDown", keyCode: code });
     if (keyName === "Enter" || keyName === "Space") wc.sendInputEvent({ type: "char", keyCode: keyName === "Enter" ? "\r" : " " });
@@ -8679,10 +8756,55 @@ var BrowserPane = class extends EventEmitter9 {
   async agentScreenshot(key, owner) {
     const { id, wc } = this.usable(key, owner);
     this.agentState(id, "working", "looking at the page");
-    let img = await wc.capturePage();
-    const { width } = img.getSize();
-    if (width > 1280) img = img.resize({ width: 1280 });
+    const view = this.tabs.get(id).view;
+    const win = this.win();
+    const inWindow = !!win?.contentView.children.includes(view);
+    const timeout = (p) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error("the page didn't draw in time")), 1e4))]);
+    let img;
+    if (inWindow || !win) img = await timeout(wc.capturePage());
+    else {
+      const size = this.offstage();
+      win.contentView.addChildView(view, 0);
+      view.setBounds({ x: -size.width - 50, y: 0, width: size.width, height: size.height });
+      view.setVisible(true);
+      try {
+        await new Promise((r) => setTimeout(r, 150));
+        img = await timeout(wc.capturePage());
+      } finally {
+        if (!(id === this.activeId && this.shown && this.bounds)) {
+          view.setVisible(false);
+          win.contentView.removeChildView(view);
+          view.setBounds(size);
+        } else this.place();
+      }
+    }
+    if (img.getSize().width > 1280) img = img.resize({ width: 1280 });
     return img.toPNG().toString("base64");
+  }
+  /** A chat's question for you about this tab is waiting (its card), or answered. */
+  agentWaiting(key, waiting) {
+    const id = this.ownTab(key);
+    if (id != null) this.agentState(id, waiting ? "waiting" : "idle");
+  }
+  /** The chat closed: its tab stays, as an ordinary tab. */
+  releaseKey(key) {
+    for (const [id, o] of [...this.owners]) {
+      if (o.key !== key) continue;
+      if (o.idle) clearTimeout(o.idle);
+      this.owners.delete(id);
+      const t = this.tabs.get(id);
+      if (t) t.tab.agent = null;
+    }
+    this.changed();
+  }
+  /** What a tool call would do, in words for its approval card: the site, and the element's name. */
+  async describe(key, tool, args) {
+    const id = this.ownTab(key);
+    const wc = id != null ? this.tabs.get(id).view.webContents : null;
+    const host = tool === "browser_open" ? hostOf(String(args.url ?? "")) : wc ? hostOf(wc.getURL()) : null;
+    let target = null;
+    if (wc && typeof args.ref === "number" && Number.isFinite(args.ref)) target = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: NAME_OF(Math.floor(args.ref)) }]).catch(() => null);
+    return { host, target };
   }
   /** You take the tab over: the model can't act in it until you hand it back. */
   takeOver(tabId) {
@@ -8716,16 +8838,25 @@ var hostOf = (u) => {
 import http from "node:http";
 import { randomBytes } from "node:crypto";
 var TOOLS = [
-  { name: "browser_open", description: "Open a web page in the user's built-in browser (beside the chat), in this chat's own tab. Signed in as the user on sites they use. Returns the page's title and address.", inputSchema: { type: "object", properties: { url: { type: "string", description: "An http or https address." } }, required: ["url"] } },
-  { name: "browser_read", description: "Read the page in this chat's tab: its text, and the links, buttons and fields on it, each with a number (ref) to use with browser_click and browser_type. Read again after the page changes.", inputSchema: { type: "object", properties: {} } },
-  { name: "browser_click", description: "Click an element by its number from browser_read. The user sees a ring and a cursor on it.", inputSchema: { type: "object", properties: { ref: { type: "number" } }, required: ["ref"] } },
-  { name: "browser_type", description: "Type text into a field by its number from browser_read, replacing what was there; submit presses Enter after. Password fields are refused: the app fills those in itself.", inputSchema: { type: "object", properties: { ref: { type: "number" }, text: { type: "string" }, submit: { type: "boolean" } }, required: ["ref", "text"] } },
-  { name: "browser_press", description: "Press a key in the page: Enter, Tab, Escape, Backspace, Delete, arrows, PageUp, PageDown, Home, End or Space.", inputSchema: { type: "object", properties: { key: { type: "string" } }, required: ["key"] } },
-  { name: "browser_scroll", description: "Scroll the page up or down by most of a screen.", inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["up", "down"] } }, required: ["direction"] } },
-  { name: "browser_back", description: "Go back to the previous page in this chat's tab.", inputSchema: { type: "object", properties: {} } },
-  { name: "browser_screenshot", description: "See the page in this chat's tab as an image (when its text isn't enough).", inputSchema: { type: "object", properties: {} } }
+  { name: "browser_open", description: "Open a web page in the user's built-in browser (beside the chat), in this chat's own tab. Signed in as the user on sites they use. Returns the page's title and address.", inputSchema: { type: "object", properties: { url: { type: "string", description: "An http or https address." } }, required: ["url"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_read", description: "Read the page in this chat's tab: its text, and the links, buttons and fields on it, each with a number (ref) to use with browser_click and browser_type. Read again after the page changes.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } },
+  { name: "browser_click", description: "Click an element by its number from browser_read. The user sees a ring and a cursor on it.", inputSchema: { type: "object", properties: { ref: { type: "number" } }, required: ["ref"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_type", description: "Type text into a field by its number from browser_read, replacing what was there; submit presses Enter after. Password fields are refused: the app fills those in itself.", inputSchema: { type: "object", properties: { ref: { type: "number" }, text: { type: "string" }, submit: { type: "boolean" } }, required: ["ref", "text"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_press", description: "Press a key in the page: Enter, Tab, Escape, Backspace, Delete, arrows, PageUp, PageDown, Home, End or Space.", inputSchema: { type: "object", properties: { key: { type: "string" } }, required: ["key"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_scroll", description: "Scroll the page up or down by most of a screen.", inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["up", "down"] } }, required: ["direction"] }, annotations: { readOnlyHint: true, openWorldHint: true } },
+  { name: "browser_back", description: "Go back to the previous page in this chat's tab.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } },
+  { name: "browser_screenshot", description: "See the page in this chat's tab as an image (when its text isn't enough).", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } }
 ];
-async function runTool(pane, key, owner, name, args) {
+var queues = /* @__PURE__ */ new Map();
+function runTool(pane, key, owner, name, args) {
+  const run3 = (queues.get(key) ?? Promise.resolve()).then(() => runToolNow(pane, key, owner, name, args));
+  const tail = run3.catch(() => {
+  });
+  queues.set(key, tail);
+  void tail.then(() => queues.get(key) === tail && queues.delete(key));
+  return run3;
+}
+async function runToolNow(pane, key, owner, name, args) {
   const text = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
   const num = (v) => typeof v === "number" && Number.isFinite(v) ? v : NaN;
   try {
@@ -10544,11 +10675,25 @@ function registerBrowser() {
     const chatId = tab?.agent?.conversationId;
     if (chatId) await chat.stop(chatId);
   });
+  browserHooks.waiting = (key, waiting) => browserPane?.agentWaiting(key, waiting);
+  browserHooks.released = (key) => browserPane?.releaseKey(key);
+  browserHooks.describe = (key, tool, args) => browser().describe(key, tool, args);
   void startToolServer(() => browser(), ownerOf, APP_VERSION).then(
     (server) => {
       setToolServer((key) => server.urlFor(key));
-      if (!app5.isPackaged && process.env.CONVERSATIONS_TEST_BROWSER_TOOLS === "1")
-        globalThis.testBrowserChat = (model, conversationId) => registerChat(() => ({ model, conversationId })).url;
+      if (!app5.isPackaged && process.env.CONVERSATIONS_TEST_BROWSER_TOOLS === "1") {
+        const links = /* @__PURE__ */ new Map();
+        Object.assign(globalThis, {
+          testBrowserChat: (model, conversationId) => {
+            const link = registerChat(() => ({ model, conversationId }));
+            links.set(conversationId, link);
+            return link.url;
+          },
+          testBrowserRelease: (conversationId) => links.get(conversationId)?.release(),
+          testBrowserWaiting: (conversationId, on) => browserHooks.waiting(links.get(conversationId)?.key ?? "", on),
+          testBrowserDescribe: (conversationId, tool, args) => browserHooks.describe(links.get(conversationId)?.key ?? "", tool, args)
+        });
+      }
     },
     (e) => log("browser", `the browser's tools didn't start: ${e.message}`)
   );

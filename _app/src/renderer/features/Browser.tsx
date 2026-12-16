@@ -56,43 +56,60 @@ const SAYS: Record<Agent["state"], string> = { working: "is using this tab", wai
 function AgentIndicator({ tabId, agent }: { tabId: number; agent: Agent }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const close = (refocus: boolean) => {
+    setOpen(false);
+    if (refocus) button.current?.focus();
+  };
   useEffect(() => {
     if (!open) return;
+    // Focus goes into the menu, like the app's other menus; Escape brings it back to the logo.
+    ref.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
     const away = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
     window.addEventListener("mousedown", away);
-    window.addEventListener("keydown", esc);
-    return () => {
-      window.removeEventListener("mousedown", away);
-      window.removeEventListener("keydown", esc);
-    };
+    return () => window.removeEventListener("mousedown", away);
   }, [open]);
+  const onMenuKey = (e: React.KeyboardEvent) => {
+    const items = [...(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(at + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+    } else if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      items[e.key === "Home" ? 0 : items.length - 1]?.focus();
+    } else if (e.key === "Tab") close(false);
+  };
   const who = WHO[agent.company];
   const paused = agent.state === "paused";
   return (
     <div className="agent-ind-wrap" ref={ref}>
-      <button type="button" className={`agent-ind ${agent.state} ${agent.company === "OpenAI" ? "openai" : "claude"}`} aria-label={`${who} ${SAYS[agent.state]}`} title={`${who} ${SAYS[agent.state]}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button ref={button} type="button" className={`agent-ind ${agent.state} ${agent.company === "OpenAI" ? "openai" : "claude"}`} aria-label={`${who} ${SAYS[agent.state]}`} title={`${who} ${SAYS[agent.state]}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name={LOGO[agent.company]} size={16} className={`logo ${LOGO[agent.company]}`} />
         {(agent.state === "waiting" || paused) && <span className="badge" aria-hidden />}
       </button>
       {open && (
-        <div className="menu agent-menu" role="menu">
+        <div className="menu agent-menu" role="menu" aria-label={`${who} in this tab`} onKeyDown={onMenuKey}>
           <div className="agent-menu-head">
             <div className="title">{`${who} ${SAYS[agent.state]}`}</div>
             {agent.action && <div className="sub">{agent.action}</div>}
           </div>
           {paused ? (
-            <button type="button" role="menuitem" className="menu-item" onClick={() => (setOpen(false), void api.browser.handBack(tabId))}>
+            <button type="button" role="menuitem" className="menu-item" onClick={() => (close(true), void api.browser.handBack(tabId))}>
               <Icon name="arrow-left-right" />
               <span className="text">{`Hand back to ${who}`}</span>
             </button>
           ) : (
-            <button type="button" role="menuitem" className="menu-item" onClick={() => (setOpen(false), void api.browser.takeOver(tabId))}>
+            <button type="button" role="menuitem" className="menu-item" onClick={() => (close(true), void api.browser.takeOver(tabId))}>
               <Icon name="mouse-pointer-click" />
               <span className="text">Take over</span>
             </button>
           )}
-          <button type="button" role="menuitem" className="menu-item" onClick={() => (setOpen(false), void api.browser.stopAgent(tabId))}>
+          <button type="button" role="menuitem" className="menu-item" onClick={() => (close(true), void api.browser.stopAgent(tabId))}>
             <Icon name="x-stop-fill" />
             <span className="text">{`Stop ${who}`}</span>
           </button>
@@ -176,7 +193,13 @@ export function BrowserPane({ state }: { state: BrowserState }) {
               }}
               title={t.title}
             >
-              <Icon name={t.loading ? "loader-circle" : "globe"} size={14} className={t.loading ? "spinner" : undefined} />
+              {t.agent && !t.loading ? (
+                <span className={`agent-ind tiny ${t.agent.state} ${t.agent.company === "OpenAI" ? "openai" : "claude"}`} role="img" aria-label={`${WHO[t.agent.company]} ${SAYS[t.agent.state]}`}>
+                  <Icon name={LOGO[t.agent.company]} size={12} className={`logo ${LOGO[t.agent.company]}`} />
+                </span>
+              ) : (
+                <Icon name={t.loading ? "loader-circle" : "globe"} size={14} className={t.loading ? "spinner" : undefined} />
+              )}
               <span className="ellipsis">{t.title || t.url}</span>
               <button
                 type="button"
@@ -242,9 +265,9 @@ export function BrowserPane({ state }: { state: BrowserState }) {
         )}
       </div>
       {active?.agent?.state === "paused" && (
-        <div className="browser-control" role="status">
+        <div className="browser-control">
           <Icon name="lock" size={14} />
-          <span>{`${WHO[active.agent.company]} can't see or click this tab until you hand it back.`}</span>
+          <span role="status">{`${WHO[active.agent.company]} can't see or click this tab until you hand it back.`}</span>
           <span className="spacer" />
           <button type="button" className="btn btn-primary" onClick={() => void api.browser.handBack(active.id)}>
             {`Hand back to ${WHO[active.agent.company]}`}

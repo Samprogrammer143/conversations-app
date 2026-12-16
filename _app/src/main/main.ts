@@ -54,7 +54,7 @@ import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy,
 import { LimitSwitcher } from "./chat/limit-switch";
 import { BrowserPane, isWebUrl } from "./browser/pane";
 import { startToolServer } from "./browser/tools";
-import { ownerOf, registerChat, setToolServer } from "./browser/owners";
+import { browserHooks, ownerOf, registerChat, setToolServer } from "./browser/owners";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -512,13 +512,27 @@ function registerBrowser() {
     const chatId = tab?.agent?.conversationId;
     if (chatId) await chat.stop(chatId);
   });
+  browserHooks.waiting = (key, waiting) => browserPane?.agentWaiting(key, waiting);
+  browserHooks.released = (key) => browserPane?.releaseKey(key);
+  browserHooks.describe = (key, tool, args) => browser().describe(key, tool, args);
   // The models' tools: a server on this PC only; each chat connects with its own key.
   void startToolServer(() => browser(), ownerOf, APP_VERSION).then(
     (server) => {
       setToolServer((key) => server.urlFor(key));
       // Tests only (never a packaged app): a pretend chat's tool address, to drive the tools as a model would.
-      if (!app.isPackaged && process.env.CONVERSATIONS_TEST_BROWSER_TOOLS === "1")
-        (globalThis as { testBrowserChat?: unknown }).testBrowserChat = (model: string, conversationId: string) => registerChat(() => ({ model, conversationId })).url;
+      if (!app.isPackaged && process.env.CONVERSATIONS_TEST_BROWSER_TOOLS === "1") {
+        const links = new Map<string, ReturnType<typeof registerChat>>();
+        Object.assign(globalThis, {
+          testBrowserChat: (model: string, conversationId: string) => {
+            const link = registerChat(() => ({ model, conversationId }));
+            links.set(conversationId, link);
+            return link.url;
+          },
+          testBrowserRelease: (conversationId: string) => links.get(conversationId)?.release(),
+          testBrowserWaiting: (conversationId: string, on: boolean) => browserHooks.waiting(links.get(conversationId)?.key ?? "", on),
+          testBrowserDescribe: (conversationId: string, tool: string, args: Record<string, unknown>) => browserHooks.describe(links.get(conversationId)?.key ?? "", tool, args),
+        });
+      }
     },
     (e) => log("browser", `the browser's tools didn't start: ${(e as Error).message}`),
   );

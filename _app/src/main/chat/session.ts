@@ -2,7 +2,7 @@
 // kept open in streaming-input mode so follow-ups, Stop, model and permission
 // changes all apply to the same live session.
 
-import { browserForModels, registerChat } from "../browser/owners";
+import { BROWSER_SERVER, browserForModels, browserHooks, registerChat } from "../browser/owners";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -294,8 +294,12 @@ export class ChatSession extends EventEmitter {
       // Only chat links need it.
     }
     // The app's built-in browser, as this chat's own (its tab, its glowing logo).
-    this.browserLink?.release();
-    this.browserLink = registerChat(() => ({ model: this.status.model ?? this.opts.model ?? "", conversationId: this.id }));
+    // One key for the chat's life (its tab survives resumes and model switches); made again only
+    // if the browser's tools weren't running yet last time.
+    if (!this.browserLink?.url) {
+      this.browserLink?.release();
+      this.browserLink = registerChat(() => ({ model: this.status.model ?? this.opts.model ?? "", conversationId: this.id }));
+    }
     const browserTools = this.browserLink.url;
     this.q = query({
       prompt: this.input,
@@ -313,9 +317,9 @@ export class ChatSession extends EventEmitter {
         systemPrompt: systemPrompt(!!this.opts.resume),
         // Where the app saves the chats a message links to: read without asking.
         additionalDirectories: [refsDir()],
-        // The built-in browser (Settings > Browser), or the same Claude in Chrome integration a
-        // terminal session has (`claude --chrome`) when you chose your Chrome: never both.
-        ...(browserTools ? { mcpServers: { browser: { type: "http" as const, url: browserTools } } } : {}),
+        // The built-in browser (Settings > Browser), and the same Claude in Chrome integration a
+        // terminal session has (`claude --chrome`) unless you turned that off.
+        ...(browserTools ? { mcpServers: { [BROWSER_SERVER]: { type: "http" as const, url: browserTools } } } : {}),
         ...(!browserTools || browserForModels.chromeForClaude ? { extraArgs: { chrome: null } } : {}),
         env,
         canUseTool: (toolName, input, o) => this.askPermission(toolName, input, o),
@@ -650,8 +654,7 @@ export class ChatSession extends EventEmitter {
   // ------------------------------------------------------------ permissions
 
   private askPermission(toolName: string, input: Record<string, unknown>, o: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
-    // The built-in browser asks for itself (a new site, your OK): no card per click here.
-    if (toolName.startsWith("mcp__browser__browser_")) return Promise.resolve({ behavior: "allow", updatedInput: input });
+    if (toolName.startsWith(`mcp__${BROWSER_SERVER}__`)) return this.askBrowser(toolName, input, o);
     const requestId = o.toolUseID || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     // Claude asks you something: a question card, answered with your choices (not Allow/Deny).
     const questions = toolName === "AskUserQuestion" ? readQuestions(input) : null;
@@ -737,6 +740,48 @@ export class ChatSession extends EventEmitter {
     };
     return new Promise<PermissionResult>((resolve) => {
       this.pending.set(requestId, { request, input, suggestions: o.suggestions ?? [], resolve });
+      this.permissionQueue.push(requestId);
+      o.signal.addEventListener("abort", () => this.respond(requestId, "deny", true));
+      this.showNextPermission();
+    });
+  }
+
+  /**
+   * The built-in browser: looking (read, scroll, screenshot, back) needs no card; opening a page,
+   * clicking, typing and pressing keys ask, in words (the site, the button's name), when the
+   * permission mode asks. The tab's logo turns amber while the card waits.
+   */
+  private async askBrowser(toolName: string, input: Record<string, unknown>, o: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
+    const tool = toolName.split("__")[2] ?? "";
+    if (["browser_read", "browser_scroll", "browser_screenshot", "browser_back"].includes(tool)) return { behavior: "allow", updatedInput: input };
+    const key = this.browserLink?.key ?? "";
+    const { host, target } = await browserHooks.describe(key, tool, input).catch(() => ({ host: null, target: null }));
+    const where = host ? ` on ${host}` : " in the browser";
+    const named = target ? ` "${target}"` : "";
+    const title =
+      tool === "browser_open" ? `Allow Claude to open ${host || "a web page"}?`
+      : tool === "browser_click" ? `Allow Claude to click${named}${where}?`
+      : tool === "browser_type" ? `Allow Claude to type into${named || " a field"}${where}?`
+      : tool === "browser_press" ? `Allow Claude to press ${String(input.key ?? "a key")}${where}?`
+      : `Allow Claude to use the browser${where}?`;
+    const body = tool === "browser_open" ? String(input.url ?? "") : tool === "browser_type" ? String(input.text ?? "").slice(0, 1000) : null;
+    const requestId = o.toolUseID || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const request: PermissionRequest = {
+      requestId,
+      conversationId: this.id ?? "",
+      toolName,
+      title,
+      context: ["Browser", `in ${path.basename(this.cwd)}`, this.opts.machine].join("  ·  "),
+      body: body || null,
+      consequence: "It acts as you, signed in on your accounts.",
+      destructive: false,
+      allowAlways: !o.suppressAlwaysAllowRule && !!o.suggestions?.length,
+      createdAt: new Date().toISOString(),
+    };
+    browserHooks.waiting(key, true);
+    return new Promise<PermissionResult>((resolve) => {
+      const done = (r: PermissionResult) => (browserHooks.waiting(key, false), resolve(r));
+      this.pending.set(requestId, { request, input, suggestions: o.suggestions ?? [], resolve: done });
       this.permissionQueue.push(requestId);
       o.signal.addEventListener("abort", () => this.respond(requestId, "deny", true));
       this.showNextPermission();

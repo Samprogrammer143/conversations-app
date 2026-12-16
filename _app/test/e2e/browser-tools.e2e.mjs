@@ -28,6 +28,8 @@ const pages = {
     <input id="steal" placeholder="Email" onfocus="document.getElementById('pw').focus()">
     <a href="/two">Second page</a>`,
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
+  "/fields": `<!doctype html><title>Fields</title><input id="a" placeholder="First"><input id="b" placeholder="Second">
+    <iframe id="f" srcdoc="<input id=inner placeholder=Inner>"></iframe>`,
   "/frames": `<!doctype html><title>Frames</title><iframe id="f" srcdoc="<p id=x>written by the page</p>"></iframe>`,
   "/opener": `<!doctype html><title>Opener</title>`,
   "/popup": `<!doctype html><title>Totally your bank</title><h1>Popup</h1>`,
@@ -45,7 +47,12 @@ const rpc = async (url, method, params) => {
   const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }) });
   return { status: r.status, body: r.status === 200 ? await r.json() : null };
 };
-const call = async (url, name, args = {}) => (await rpc(url, "tools/call", { name, arguments: args })).body?.result;
+const call = async (url, name, args = {}) => {
+  const t0 = Date.now();
+  const r = (await rpc(url, "tools/call", { name, arguments: args })).body?.result;
+  if (process.env.E2E_TRACE) console.log(`  ${name} ${Date.now() - t0}ms`);
+  return r;
+};
 const textOf = (res) => res?.content?.map((c) => c.text ?? "").join("\n") ?? "";
 
 const app = await electron.launch({ args: [root], cwd: root, env: launchEnv({ CONVERSATIONS_TEST_BROWSER_TOOLS: "1" }), colorScheme: "light", timeout: 60_000 });
@@ -79,6 +86,8 @@ try {
   check("…which answers initialize", init.body?.result?.serverInfo?.name === "conversations-browser");
   const list = await rpc(claudeUrl, "tools/list", {});
   check("…and lists the eight browser tools", list.body?.result?.tools?.length === 8, list.body?.result?.tools?.map((t) => t.name).join(","));
+  const ann = Object.fromEntries((list.body?.result?.tools ?? []).map((t) => [t.name, t.annotations?.readOnlyHint]));
+  check("…looking tools marked read-only, acting ones not", ann.browser_read === true && ann.browser_screenshot === true && ann.browser_click === false && ann.browser_type === false && ann.browser_open === false, JSON.stringify(ann));
   const wrong = await rpc(claudeUrl.replace(/\/mcp\/[^/]+\//, "/mcp/not-the-secret/"), "tools/list", {});
   check("the wrong secret gets nothing", wrong.status === 404);
   const stranger = await call(claudeUrl.replace(/[^/]+$/, "00000000-0000-0000-0000-000000000000"), "browser_open", { url: `${base}/form` });
@@ -128,8 +137,8 @@ try {
   // 6. Take over and hand back, from the logo in the address bar
   await win.evaluate(() => window.conversations.browser.setShown(true));
   await win.evaluate((id) => window.conversations.browser.select(id), t1wc);
-  await until(() => win.locator(".browser-pane .agent-ind.claude").count());
-  await win.locator(".browser-pane .agent-ind").click();
+  await until(() => win.locator(".browser-pane button.agent-ind.claude").count());
+  await win.locator(".browser-pane button.agent-ind").click();
   await until(() => win.locator(".agent-menu").count());
   await win.screenshot({ path: path.join(out, "browser-agent-menu.png") });
   await win.locator(".agent-menu .menu-item", { hasText: "Take over" }).click();
@@ -169,17 +178,68 @@ try {
   check("…even when the page changes its title", popupOwnTitle === new URL(base).host, popupOwnTitle);
 
   // 9. Muted while the window is away (hidden to the tray)
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
+  await (await app.browserWindow(win)).evaluate((w) => w.hide());
   await win.waitForTimeout(500);
   const muted = await app.evaluate(({ webContents }, id) => webContents.fromId(id).audioMuted, t1wc);
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
+  await (await app.browserWindow(win)).evaluate((w) => w.show());
   await win.waitForTimeout(500);
   const unmuted = await app.evaluate(({ webContents }, id) => webContents.fromId(id).audioMuted, t1wc);
   check("pages are muted while the window is hidden, and not after", muted === true && unmuted === false, `${muted} ${unmuted}`);
 
+  // 10. Space and Backspace edit a field; a frame's field is never typed into; parallel calls queue
+  await call(claudeUrl, "browser_open", { url: `${base}/fields` });
+  const fr = textOf(await call(claudeUrl, "browser_read"));
+  const fItems = JSON.parse(fr.slice(fr.indexOf("[")));
+  const aRef = fItems.find((i) => i.name === "First")?.ref, bRef = fItems.find((i) => i.name === "Second")?.ref;
+  await Promise.all([call(claudeUrl, "browser_type", { ref: aRef, text: "one" }), call(claudeUrl, "browser_type", { ref: bRef, text: "two" })]);
+  const both = await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`[document.getElementById("a").value, document.getElementById("b").value]`), t1wc);
+  check("two calls at once don't interleave (each field gets its own text)", both[0] === "one" && both[1] === "two", JSON.stringify(both));
+  await call(claudeUrl, "browser_press", { key: "Space" });
+  await call(claudeUrl, "browser_press", { key: "Backspace" });
+  await call(claudeUrl, "browser_press", { key: "Backspace" });
+  const edited = await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`document.getElementById("b").value`), t1wc);
+  check("Space and Backspace edit the focused field", edited === "tw", edited);
+  await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`document.getElementById("f").contentDocument.getElementById("inner").focus()`), t1wc);
+  const inFrame = await call(claudeUrl, "browser_press", { key: "Backspace" });
+  check("keys that edit text aren't sent into a frame", inFrame?.isError === true && /frame/.test(textOf(inFrame)), textOf(inFrame));
+
+  // 11. A screenshot of a tab that isn't showing still has the page in it
+  await win.evaluate(() => window.conversations.browser.setShown(false));
+  const shot = await call(claudeUrl, "browser_screenshot");
+  const png = shot?.content?.[0]?.data ? Buffer.from(shot.content[0].data, "base64") : null;
+  check("a screenshot of a collapsed tab is a real image", !!png && png.length > 2000 && png.readUInt32BE(16) > 200, png ? `${png.length} bytes, ${png.readUInt32BE(16)}x${png.readUInt32BE(20)}` : textOf(shot) || "none");
+
+  // 12. The approval card's words: the site and the button's name
+  const said = await app.evaluate(() => globalThis.testBrowserDescribe("chat-claude", "browser_click", { ref: 1 }));
+  check("an approval names the site and the element", said?.host === new URL(base).host && said?.target === "First", JSON.stringify(said));
+  await app.evaluate(() => globalThis.testBrowserWaiting("chat-claude", true));
+  check("while its card waits, the tab's logo is amber (waiting)", (await tabOf("chat-claude"))?.agent?.state === "waiting");
+  await app.evaluate(() => globalThis.testBrowserWaiting("chat-claude", false));
+
+  // 13. Your tab stays yours: a model's new tab opens behind it
+  await win.evaluate(() => window.conversations.browser.setShown(true));
+  await win.evaluate((id) => window.conversations.browser.select(id), t2.id);
+  const mineBefore = (await state()).activeId;
+  const thirdUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-sonnet-5-5", "chat-third"));
+  await call(thirdUrl, "browser_open", { url: `${base}/two` });
+  check("a model's new tab doesn't take over the tab you're looking at", (await state()).activeId === mineBefore && !!(await tabOf("chat-third")));
+
+  // 14. A closed chat leaves its tab as an ordinary one
+  await app.evaluate(() => globalThis.testBrowserRelease("chat-third"));
+  await win.waitForTimeout(200);
+  check("a closed chat's tab loses its logo", (await state()).tabs.every((t) => t.agent?.conversationId !== "chat-third"));
+  check("…and its address no longer acts", (await call(thirdUrl, "browser_read"))?.isError === true);
+
+  // 15. The most tabs: a model is told, nothing breaks
+  for (let i = (await state()).tabs.length; i < 12; i++) await win.evaluate((u) => window.conversations.browser.open(u), `${base}/two?${i}`);
+  const fourthUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-opus-5-5", "chat-fourth"));
+  const full = await call(fourthUrl, "browser_open", { url: `${base}/two` });
+  check("with 12 tabs open, a model is told to ask you to close some", full?.isError === true && /12 tabs/.test(textOf(full)), textOf(full));
+  check("…and the first chat still works", !(await call(claudeUrl, "browser_read"))?.isError);
+
   for (const t of (await state()).tabs) await win.evaluate((id) => window.conversations.browser.close(id), t.id);
 } catch (e) {
-  check("no unexpected error", false, e.stack);
+  check("no unexpected error", false, `${e.stack} cause: ${e.cause?.stack ?? e.cause}`);
 } finally {
   await app.close();
   server.close();

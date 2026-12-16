@@ -12,7 +12,7 @@
 //   requests are dropped unanswered (a new process may reuse the same request ids).
 // - Nothing runs without asking unless you chose a mode that allows it, as with Claude.
 
-import { registerChat } from "../browser/owners";
+import { BROWSER_SERVER, registerChat } from "../browser/owners";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -611,8 +611,12 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   /** The app's built-in browser, as this chat's own (its tab, its glowing logo). */
   private browserLink: { key: string; url: string | null; release: () => void } | null = null;
   private browserServer(): Record<string, unknown> {
-    if (!this.browserLink) this.browserLink = registerChat(() => ({ model: this.model, conversationId: this.id ?? null }));
-    return this.browserLink.url ? { browser: { url: this.browserLink.url } } : {};
+    // Made again only if the browser's tools weren't running yet last time.
+    if (!this.browserLink?.url) {
+      this.browserLink?.release();
+      this.browserLink = registerChat(() => ({ model: this.model, conversationId: this.id ?? null }));
+    }
+    return this.browserLink.url ? { [BROWSER_SERVER]: { url: this.browserLink.url } } : {};
   }
 
   close() {

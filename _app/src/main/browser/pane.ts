@@ -10,7 +10,7 @@
 import { app, BrowserWindow, WebContentsView, session as electronSession, type Session, type WebContents } from "electron";
 import { EventEmitter } from "node:events";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
-import { LOCATE, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
+import { KEY_FOCUSED, LOCATE, NAME_OF, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
 
 export { addressFor, isWebUrl };
 
@@ -192,7 +192,12 @@ export class BrowserPane extends EventEmitter {
     });
     wc.on("did-create-window", (child) => {
       // A popup has no address bar: its title says which site it really is, whatever the page sets.
-      const titled = () => !child.isDestroyed() && child.setTitle(hostOf(child.webContents.getURL()) || "Sign in");
+      const titled = () => {
+        if (child.isDestroyed()) return;
+        const u = child.webContents.getURL();
+        const own = isWebUrl(u) ? hostOf(u) : u.startsWith("blob:") ? hostOf(u.slice(5)) : "";
+        child.setTitle(own || `${hostOf(wc.getURL())} (a window it opened)`);
+      };
       child.webContents.on("page-title-updated", (e) => (e.preventDefault(), titled()));
       child.webContents.on("did-navigate", titled);
       titled();
@@ -346,6 +351,13 @@ export class BrowserPane extends EventEmitter {
     return { id, wc: this.tabs.get(id)!.view.webContents };
   }
 
+  /** Checked again right before input goes to the page: you may have taken over meanwhile. */
+  private stillUsable(id: number) {
+    const o = this.owners.get(id);
+    if (!o || !this.tabs.has(id)) throw new AgentRefused("This browser tab was closed.");
+    if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back, or ask them what they need.");
+  }
+
   private settled(wc: WebContents, ms = 15_000): Promise<void> {
     if (!wc.isLoading()) return Promise.resolve();
     return new Promise((ok) => {
@@ -364,7 +376,11 @@ export class BrowserPane extends EventEmitter {
     if (!isWebUrl(url)) throw new AgentRefused("Only http and https addresses can be opened.");
     let id = this.ownTab(key);
     if (id == null) {
-      id = this.open(url, { show: this.showForModels || this.shown })!;
+      // Beside the chat only when you've chosen that (Settings > Browser); when the browser is
+      // already open, behind the tab you're using.
+      const made = this.open(url, { show: this.showForModels || this.shown, background: this.shown });
+      if (made == null) throw new AgentRefused(`The browser has ${MAX_TABS} tabs open, its most. Ask the user to close some.`);
+      id = made;
       this.owners.set(id, { key, owner, takenOver: false, idle: null });
     } else {
       this.usable(key, owner);
@@ -409,6 +425,7 @@ export class BrowserPane extends EventEmitter {
     const { id, wc } = this.usable(key, owner);
     const at = await this.locate(wc, ref);
     await this.show(id, wc, at, "clicking", at.name);
+    this.stillUsable(id);
     await this.clickAt(wc, at.x, at.y);
     await new Promise((r) => setTimeout(r, 400));
     await this.settled(wc);
@@ -422,45 +439,41 @@ export class BrowserPane extends EventEmitter {
     if (at.password) throw new AgentRefused(PASSWORD_REFUSAL);
     if (!at.editable) throw new AgentRefused(`Element ${ref} isn't a field you can type in.`);
     await this.show(id, wc, at, "typing in", at.name);
+    this.stillUsable(id);
     await this.clickAt(wc, at.x, at.y);
     await new Promise((r) => setTimeout(r, 150));
-    // Checked and typed in one step: the click may have put the keyboard somewhere else (a page
-    // that moves focus on purpose), and it can't move it again in between.
+    this.stillUsable(id);
+    // Checked and typed in one step, in the app's own world of the page: the click may have put
+    // the keyboard somewhere else (a page that moves focus on purpose), and it can't move it again
+    // in between. Fields inside frames aren't typed into (their pages could hide a password field).
     const typed = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: TYPE_FOCUSED(text) }]).catch(() => "other");
     if (typed === "password") throw new AgentRefused(PASSWORD_REFUSAL);
-    if (typed !== "ok") {
-      // A field inside a frame: typed as keystrokes, once no password field anywhere has the keyboard.
-      if (await this.passwordFocused(wc)) throw new AgentRefused(PASSWORD_REFUSAL);
-      wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
-      wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
-      await new Promise((r) => setTimeout(r, 50));
-      if (await this.passwordFocused(wc)) throw new AgentRefused(PASSWORD_REFUSAL);
-      await wc.insertText(text);
-    }
+    if (typed === "frame") throw new AgentRefused("That field is inside a frame from another page, which the browser doesn't type into for you. Ask the user to fill it in.");
+    if (typed !== "ok") throw new AgentRefused(`Element ${ref} didn't take the typing. Read the page again, or ask the user to fill it in.`);
     if (submit) await this.agentKey(key, owner, "Enter");
     await new Promise((r) => setTimeout(r, 300));
     await this.settled(wc);
     return { url: wc.getURL(), title: wc.getTitle() };
   }
 
-  /** Whether a password field has the keyboard, in the page or any frame in it. */
-  private async passwordFocused(wc: WebContents): Promise<boolean> {
-    const probe = `(() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return !!a && a.tagName === "INPUT" && a.type === "password"; })()`;
-    if ((await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: probe }]).catch(() => false)) === true) return true;
-    for (const f of wc.mainFrame.framesInSubtree) {
-      if (f === wc.mainFrame) continue;
-      if ((await f.executeJavaScript(probe).catch(() => false)) === true) return true;
-    }
-    return false;
-  }
-
   async agentKey(key: string, owner: AgentOwner, keyName: string) {
     const { id, wc } = this.usable(key, owner);
     const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
     if (!allowed.includes(keyName)) throw new AgentRefused(`Only these keys: ${allowed.join(", ")}.`);
-    // Moving on from a password field is fine; changing what's in it is not.
-    if (!["Enter", "Tab", "Escape"].includes(keyName) && (await this.passwordFocused(wc))) throw new AgentRefused(PASSWORD_REFUSAL);
     this.agentState(id, "working", `pressing ${keyName}`);
+    this.stillUsable(id);
+    // Keys that change a field's text: checked and done in one step, never in a password field
+    // (moving on from one with Tab or Enter is fine).
+    if (keyName === "Backspace" || keyName === "Delete" || keyName === "Space") {
+      const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: KEY_FOCUSED(keyName) }]).catch(() => "frame");
+      if (r === "password") throw new AgentRefused(PASSWORD_REFUSAL);
+      if (r === "frame") throw new AgentRefused("The keyboard is in a frame from another page, which the browser doesn't type into for you.");
+      if (r === "ok") {
+        await new Promise((r) => setTimeout(r, 100));
+        return;
+      }
+      this.stillUsable(id);
+    }
     const code = keyName === "Space" ? " " : keyName;
     wc.sendInputEvent({ type: "keyDown", keyCode: code });
     if (keyName === "Enter" || keyName === "Space") wc.sendInputEvent({ type: "char", keyCode: keyName === "Enter" ? "\r" : " " });
@@ -487,10 +500,62 @@ export class BrowserPane extends EventEmitter {
   async agentScreenshot(key: string, owner: AgentOwner): Promise<string> {
     const { id, wc } = this.usable(key, owner);
     this.agentState(id, "working", "looking at the page");
-    let img = await wc.capturePage();
-    const { width } = img.getSize();
-    if (width > 1280) img = img.resize({ width: 1280 });
+    const view = this.tabs.get(id)!.view;
+    const win = this.win();
+    const inWindow = !!win?.contentView.children.includes(view);
+    // A tab out of the window paints nothing (capturePage would wait for ever): for the picture
+    // it joins the window just past its left edge, where you can't see it, then leaves again.
+    // Nothing may hang a model's call.
+    const timeout = <T,>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error("the page didn't draw in time")), 10_000))]);
+    let img: Electron.NativeImage;
+    if (inWindow || !win) img = await timeout(wc.capturePage());
+    else {
+      const size = this.offstage();
+      win.contentView.addChildView(view, 0);
+      view.setBounds({ x: -size.width - 50, y: 0, width: size.width, height: size.height });
+      view.setVisible(true);
+      try {
+        await new Promise((r) => setTimeout(r, 150));
+        img = await timeout(wc.capturePage());
+      } finally {
+        // Unless you opened it meanwhile, back out of the window.
+        if (!(id === this.activeId && this.shown && this.bounds)) {
+          view.setVisible(false);
+          win.contentView.removeChildView(view);
+          view.setBounds(size);
+        } else this.place();
+      }
+    }
+    if (img.getSize().width > 1280) img = img.resize({ width: 1280 });
     return img.toPNG().toString("base64");
+  }
+
+  /** A chat's question for you about this tab is waiting (its card), or answered. */
+  agentWaiting(key: string, waiting: boolean) {
+    const id = this.ownTab(key);
+    if (id != null) this.agentState(id, waiting ? "waiting" : "idle");
+  }
+
+  /** The chat closed: its tab stays, as an ordinary tab. */
+  releaseKey(key: string) {
+    for (const [id, o] of [...this.owners]) {
+      if (o.key !== key) continue;
+      if (o.idle) clearTimeout(o.idle);
+      this.owners.delete(id);
+      const t = this.tabs.get(id);
+      if (t) t.tab.agent = null;
+    }
+    this.changed();
+  }
+
+  /** What a tool call would do, in words for its approval card: the site, and the element's name. */
+  async describe(key: string, tool: string, args: Record<string, unknown>): Promise<{ host: string | null; target: string | null }> {
+    const id = this.ownTab(key);
+    const wc = id != null ? this.tabs.get(id)!.view.webContents : null;
+    const host = tool === "browser_open" ? hostOf(String(args.url ?? "")) : wc ? hostOf(wc.getURL()) : null;
+    let target: string | null = null;
+    if (wc && typeof args.ref === "number" && Number.isFinite(args.ref)) target = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: NAME_OF(Math.floor(args.ref)) }]).catch(() => null)) as string | null;
+    return { host, target };
   }
 
   /** You take the tab over: the model can't act in it until you hand it back. */
