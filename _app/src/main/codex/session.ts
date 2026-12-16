@@ -183,11 +183,41 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   send(text: string, attachments: Attachment[] = [], context?: string) {
     if (this.ended) return;
     if (this.busy) {
-      this.queue.push({ text, attachments, context });
-      this.set({ queued: this.queue.map((q) => q.text) });
+      // A turn is under way: the message joins it, as a follow-up does with Claude. Only while
+      // one is still starting (no turn yet) does it wait for the next turn.
+      if (this.turnId && !this.starting && this.threadId && this.threadServer?.alive && this.writer) return void this.steer(text, attachments, context);
+      this.enqueue(text, attachments, context);
       return;
     }
     void this.runTurn(text, attachments, context);
+  }
+
+  private enqueue(text: string, attachments: Attachment[], context?: string) {
+    this.queue.push({ text, attachments, context });
+    this.set({ queued: this.queue.map((q) => q.text) });
+  }
+
+  /** What Codex is given for a message: your words (and the app's note, which isn't written as yours) and images. */
+  private inputFor(text: string, attachments: Attachment[], context?: string): unknown[] {
+    return [{ type: "text", text: context ? `${text}\n\n${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "image", url: `data:${a.mediaType};base64,${a.data}` }))];
+  }
+
+  /** Adds a message to the turn Codex is working on (turn/steer); if that turn has just ended, it starts the next one. */
+  private async steer(text: string, attachments: Attachment[], context?: string) {
+    const server = this.threadServer!, threadId = this.threadId!, turnId = this.turnId!;
+    try {
+      await server.request("turn/steer", { threadId, expectedTurnId: turnId, input: this.inputFor(text, attachments, context) });
+    } catch (e) {
+      log("codex", `the message couldn't join the turn, so it goes next: ${(e as Error).message}`);
+      if (this.ended) return;
+      if (this.busy) this.enqueue(text, attachments, context);
+      else void this.runTurn(text, attachments, context);
+      return;
+    }
+    // Codex has it: it goes into the transcript as yours, and the thread's place moves past it.
+    if (!this.writer || this.ended) return;
+    this.write([this.writer.user(text, attachments)]);
+    if (this.id) saveLink(this.id, { threadId, seenUuid: this.writer.last });
   }
 
   /** One message: Codex brought up to date, your message written to the transcript, the turn started. */
@@ -229,7 +259,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         this.emit("created", this.id);
       }
       // The app's note (why the chat moved here, linked chats) goes with it, but isn't written as yours.
-      const input: unknown[] = [{ type: "text", text: context ? `${text}\n\n${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "image", url: `data:${a.mediaType};base64,${a.data}` }))];
+      const input = this.inputFor(text, attachments, context);
       this.browserLink?.resume();
       this.set({ state: "thinking", activity: null });
       const r = await server.request<{ turn?: { id?: string } }>("turn/start", { threadId: this.threadId, input, model: this.model || undefined, effort: this.effort ?? undefined, ...this.policy() });
