@@ -139,8 +139,8 @@ body.solid .sidebar,
 .usage-pills {
   display: flex;
   flex-direction: column;
-  /* Short bars: two thin lines read best about a hundred pixels long. */
-  max-width: 140px;
+  /* Bars as long as the card's (260 px card, 232 px bars), as far as the sidebar allows. */
+  max-width: 262px;
 }
 .usage-pill {
   display: flex;
@@ -177,12 +177,13 @@ body.solid .sidebar,
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
 }
+/* 4 px, as in the card: long bars that thin would look longer still. */
 .usage-track {
-  height: 3px;
-  border-radius: 1.5px;
+  height: 4px;
+  border-radius: 2px;
   background: var(--fill-secondary);
   overflow: hidden;
 }
@@ -328,7 +329,9 @@ body.solid .sidebar,
   z-index: 9;
   left: 20px;
   bottom: 20px;
-  width: 140px;
+  /* As long as the card's bars where there is room; narrower so it never reaches the chat
+     column (centred, var(--reading) wide): 20 px either side. */
+  width: min(262px, calc((100vw - var(--reading)) / 2 - 40px));
   opacity: 0.6;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
@@ -339,7 +342,7 @@ body.solid .sidebar,
 .focus-usage .sb-usage {
   padding: 0;
 }
-/* No room beside the chat in a narrower window: a thin line under it instead. */
+/* No room beside the chat at all: a thin line under it instead. */
 @media (max-width: 1099px) {
   .focus-usage {
     position: static;

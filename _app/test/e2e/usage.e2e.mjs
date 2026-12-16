@@ -42,7 +42,7 @@ for (const scheme of ["light", "dark"]) {
       check("its label says every limit for screen readers", /Session \d+%/.test(pill?.label ?? "") && /Weekly \d+%/.test(pill?.label ?? ""));
       check("no title over the meters", (await win.locator(".usage-legend").count()) === 0);
       const rows = await win.evaluate(() => [...document.querySelectorAll(".sidebar .usage-pill")].map((p) => { const r = p.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left) }; }));
-      check("short rows, at most 140 px", await win.evaluate(() => [...document.querySelectorAll(".sidebar .usage-pill")].every((p) => p.getBoundingClientRect().width <= 140)));
+      check("rows as wide as the sidebar allows, bars 4 px", await win.evaluate(() => [...document.querySelectorAll(".sidebar .usage-pill")].every((p) => p.getBoundingClientRect().width >= 200) && [...document.querySelectorAll(".sidebar .usage-track")].every((t) => Math.round(t.getBoundingClientRect().height) === 4)));
       check("one plan per row, stacked close together", rows.length < 2 || rows.slice(1).every((r, i) => r.top >= rows[i].bottom - 1 && r.top - rows[i].bottom <= 2 && r.left === rows[0].left), JSON.stringify(rows));
       const box = await win.evaluate(() => {
         const a = document.querySelector(".sb-usage").getBoundingClientRect();
@@ -78,6 +78,9 @@ for (const scheme of ["light", "dark"]) {
       check("the reading is kept for the next start", !!kept?.meters?.length);
       // Focus mode (Figma B12): one plan per row, stacked, no title; the card lists each limit with its bar.
       await win.mouse.move(700, 300);
+      // Wide enough for the meters beside the chat, at the bottom left.
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900));
+      await win.waitForTimeout(300);
       await win.keyboard.press("Control+f");
       await win.waitForSelector(".focus-usage .usage-pill");
       const f = await win.evaluate(() => {
@@ -86,9 +89,9 @@ for (const scheme of ["light", "dark"]) {
         return { legend: document.querySelectorAll(".focus-usage .usage-legend").length, width: Math.round(box.width), pills: pills.map((r) => ({ top: Math.round(r.top), bottom: Math.round(r.bottom), w: Math.round(r.width), left: Math.round(r.left) })) };
       });
       check("focus mode: no title over the meters", f.legend === 0, JSON.stringify(f));
-      check("focus mode: 140 px wide", f.width === 140, JSON.stringify(f));
+      check("focus mode: 262 px wide, its bars as long as the card's", f.width === 262, JSON.stringify(f));
       const stackedOk = f.pills.length < 2 || f.pills.slice(1).every((r, i) => r.top >= f.pills[i].bottom - 1 && r.top - f.pills[i].bottom <= 2 && r.left === f.pills[0].left);
-      check("focus mode: the plans stack, close together, full width", stackedOk && f.pills.every((r) => r.w >= 136), JSON.stringify(f.pills));
+      check("focus mode: the plans stack, close together, full width", stackedOk && f.pills.every((r) => r.w >= 256), JSON.stringify(f.pills));
       await win.hover(".focus-usage .usage-pill[aria-label^=\"Claude\"]");
       await win.waitForSelector(".usage-card .usage-card-meter");
       const fc = await win.evaluate(() => ({
@@ -107,6 +110,21 @@ for (const scheme of ["light", "dark"]) {
       await win.waitForTimeout(250);
       check("focus mode: at full strength when a row has the keyboard focus", (await win.evaluate(() => getComputedStyle(document.querySelector(".focus-usage")).opacity)) === "1");
       await win.screenshot({ path: path.join(out, `usage-focus-${scheme}.png`) });
+      // Narrower, they shrink to stay clear of the message box; below 1100 px, a strip under the chat.
+      // (1120, not 1100: a 1100 px window can give the page 1099 px, the other side of the line.)
+      for (const w of [1300, 1200, 1120, 1000]) {
+        await app.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0].setContentSize(w, 900), w);
+        await win.waitForTimeout(300);
+        const clash = await win.evaluate(() => {
+          const a = document.querySelector(".focus-usage")?.getBoundingClientRect();
+          const b = document.querySelector(".composer")?.getBoundingClientRect();
+          return !!a && !!b && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        });
+        const fixedHere = await win.evaluate(() => getComputedStyle(document.querySelector(".focus-usage")).position === "fixed");
+        check(`focus mode at ${w} px: the meters don't cover the message box${w >= 1100 ? ", still at the bottom left" : ""}`, !clash && fixedHere === w >= 1100);
+      }
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 820));
+      await win.waitForTimeout(300);
       await win.mouse.move(700, 300);
       await win.keyboard.press("Control+f");
       await win.waitForTimeout(300);

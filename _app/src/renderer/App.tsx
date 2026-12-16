@@ -10,7 +10,7 @@ import { TagMenu, TagPicker } from "./features/Tags";
 import { api } from "./lib/api";
 import { isBack, isDelete, mod, modKey } from "./lib/keys";
 
-/** Full three panes from 1100 px; the sidebar folds away below that; list and conversation stack below 900 px. */
+/** Full three panes from 1100 px; the sidebar folds away below that; list and conversation stack below 900 px. (Focus mode's usage meters follow the same 1100 px line: layout.css .focus-usage.) */
 function useWidth() {
   const [w, setW] = useState(window.innerWidth);
   useEffect(() => {
