@@ -756,6 +756,8 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
   const [imported, setImported] = useState<string | null>(null);
   const importRow = useRef<HTMLButtonElement>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [view, setView] = useState<"main" | "recovery-new" | "recovery-use">("main");
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -916,18 +918,27 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
             <Value>{""}</Value>
           </button>
           {(data?.logins.length ?? 0) > 0 && (
-            <Row label="Export…" detail="A CSV file another browser can import. Anyone who opens it can read every password.">
+            <Row label="Export…" detail="A CSV file another browser can import. Anyone who opens it can read every password, so don't save it in a folder OneDrive or another service syncs.">
               {exporting ? (
                 <>
-                  <Button kind="plain" onClick={() => setExporting(false)}>Cancel</Button>
+                  <Button kind="plain" disabled={exportBusy} onClick={() => setExporting(false)}>Cancel</Button>
                   <Button
                     kind="danger"
-                    onClick={() =>
-                      void api.browser.exportPasswords(workspace.id).then(
-                        (r) => (setExporting(false), r && setImported(`${plural(r.count, "password")} exported to ${r.fileName}. Delete it once it's imported where you need it.`)),
-                        (e) => (setExporting(false), setImported(errorText(e))),
-                      )
-                    }
+                    disabled={exportBusy}
+                    onClick={() => {
+                      setExportBusy(true);
+                      setExportError(null);
+                      void api.browser
+                        .exportPasswords(workspace.id)
+                        .then(
+                          (r) => {
+                            setExporting(false);
+                            if (r) setImported(`${plural(r.count, "password")} exported to ${r.fileName}.${r.damaged ? ` ${r.damaged} couldn't be opened and ${r.damaged === 1 ? "was" : "were"} left out.` : ""} Delete it once it's imported where you need it.`);
+                          },
+                          (e) => setExportError(errorText(e)),
+                        )
+                        .finally(() => setExportBusy(false));
+                    }}
                   >
                     Export unencrypted
                   </Button>
@@ -939,6 +950,7 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
           )}
         </Group>
       )}
+      {exportError && <div className="s-detail" role="alert">{exportError}</div>}
       {/* Mounted from the start, so the result is announced when it arrives. */}
       <div className="s-detail" role="status">{imported ?? ""}</div>
       {importing && (

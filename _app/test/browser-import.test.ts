@@ -114,4 +114,11 @@ describe("importing them", () => {
     expect(back.source).toBe("Chrome or Edge");
     expect(back.logins.map((l) => l.password).sort()).toEqual([...odd].sort());
   });
+
+  it("export always needs Windows Hello, even when it doesn't lock the passwords", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vault-export-hello-"));
+    await new Vault(dir, protector(), async (c) => Buffer.from(c)).save("https://a.example", "me", "pw", false);
+    await expect(new Vault(dir, protector(), async () => "unavailable").exportCsv()).rejects.toThrow(/needs Windows Hello/);
+    await expect(new Vault(dir, protector(), async () => "refused").exportCsv()).rejects.toThrow(/didn't confirm/);
+  });
 });

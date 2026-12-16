@@ -500,20 +500,34 @@ export class Vault {
    * Every saved password as a CSV in Chrome's columns (name,url,username,password), for another
    * browser to import (B8 > Export). Windows Hello asks once first. Anyone with the file can read them.
    */
-  async exportCsv(): Promise<{ csv: string; count: number }> {
+  async exportCsv(): Promise<{ csv: string; count: number; damaged: number }> {
     const f = this.vault();
     if (!f || !Object.keys(f.logins).length) throw new VaultUnavailable("There are no saved passwords to export.");
+    // Every password at once, in plain text: Windows Hello always asks, even when it doesn't lock them.
+    if (f.lock === "os") {
+      const sig = await this.hello(randomBytes(32), "Export every saved password to a file");
+      if (sig === "refused") throw new VaultLocked("The user didn't confirm with Windows Hello, so nothing was exported.");
+      if (sig === "unavailable") throw new VaultLocked("Exporting needs Windows Hello (a PIN, fingerprint or face) set up on this PC.");
+    }
     const { priv } = await this.unlock(f, "Export every saved password to a file");
     const L = this.listKey(f);
     // Quoted as CSV needs, never changed: a password starting with = or - must import back as it is.
     const cell = (v: string) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
     const rows = ["name,url,username,password"];
+    let damaged = 0;
     for (const l of Object.values(f.logins)) {
       const m = this.meta(L, l);
-      if (!m) continue;
-      rows.push([new URL(m.origin).host, m.origin, m.username, this.openSecret(priv, l.secret)].map(cell).join(","));
+      let password: string;
+      try {
+        if (!m) throw new Error("meta");
+        password = this.openSecret(priv, l.secret);
+      } catch {
+        damaged++;
+        continue;
+      }
+      rows.push([new URL(m.origin).host, m.origin, m.username, password].map(cell).join(","));
     }
-    return { csv: rows.join("\r\n") + "\r\n", count: rows.length - 1 };
+    return { csv: rows.join("\r\n") + "\r\n", count: rows.length - 1, damaged };
   }
 
   async reveal(id: string, reason: string): Promise<string> {
