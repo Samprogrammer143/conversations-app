@@ -64,8 +64,7 @@ async function runToolNow(pane: BrowserPane, key: string, owner: AgentOwner, nam
         if (typeof args.text !== "string" || args.text.length > 10_000) return refused("Use up to 10,000 characters of text.");
         return text(await pane.agentType(key, owner, ref(), args.text, args.submit === true));
       case "browser_press":
-        await pane.agentKey(key, owner, String(args.key ?? ""));
-        return text("done");
+        return text(await pane.agentKey(key, owner, String(args.key ?? "")));
       case "browser_scroll":
         await pane.agentScroll(key, owner, args.direction === "up" ? "up" : "down");
         return text("done");

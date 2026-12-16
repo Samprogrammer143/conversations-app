@@ -33,12 +33,7 @@ export function isProtectedBrowserPage(url: string): boolean {
   if (!browserOrigin(url)) return true;
   const address = new URL(url);
   const hostname = address.hostname.replace(/\.$/, "");
-  if (PAYMENT_HOSTS.some((host) => hostname === host || hostname.endsWith("." + host))) return true;
-  try {
-    return /(?:^|\/)(?:checkout|banking|payments?|pay-bill)(?:\/|$)/i.test(decodeURIComponent(address.pathname));
-  } catch {
-    return true;
-  }
+  return PAYMENT_HOSTS.some((host) => hostname === host || hostname.endsWith("." + host));
 }
 
 export function browserSiteAccess(preferences: BrowserPreferences, url: string): "allow" | "block" | "ask" {

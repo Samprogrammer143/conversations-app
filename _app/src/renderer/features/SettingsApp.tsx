@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AppInfo, CodexAccount, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
 import type { BrowserPreferenceChange, BrowserPreferences } from "../../shared/api";
 import { Icon } from "../components/Icon";
@@ -317,6 +317,9 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [address, setAddress] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  // Opening a workspace's page puts the keyboard on its name.
+  useEffect(() => heading.current?.focus(), []);
   useEffect(() => {
     let current = true;
     void api.browser.preferences(workspace.id).then(
@@ -350,7 +353,7 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
     <>
       <div className="s-browser-heading">
         <Button kind="plain" icon="chevron-left" aria-label="Back to browser workspaces" onClick={back} />
-        <h2>{workspace.name}</h2>
+        <h2 ref={heading} tabIndex={-1}>{workspace.name}</h2>
       </div>
       {error && <div className="s-detail" role="alert">{error}</div>}
       {preferences ? (
@@ -372,15 +375,13 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
           <Group title="Site permissions">
             {preferences.sites.map((site) => (
               <Row key={site.origin} label={site.origin} detail={site.access === "allow" ? "Always allowed" : "Blocked for models"}>
-                <Button kind="plain" disabled={saving} onClick={() => void save({ site: site.origin, access: null })}>Ask again</Button>
+                <Button kind="plain" disabled={saving} aria-label={`Ask again for ${site.origin}`} onClick={() => void save({ site: site.origin, access: null })}>Ask again</Button>
               </Row>
             ))}
-            <form className="s-row s-browser-site" onSubmit={(event) => {
-              event.preventDefault();
-              if (address.trim() && !saving) setSite("allow");
-            }}>
+            {/* Enter chooses nothing: allowing or blocking a site is always a button you press. */}
+            <form className="s-row s-browser-site" onSubmit={(event) => event.preventDefault()}>
               <input aria-label="Site address" placeholder="example.com" value={address} onChange={(event) => setAddress(event.target.value)} />
-              <Button type="submit" disabled={saving || !address.trim()}>Allow</Button>
+              <Button type="button" disabled={saving || !address.trim()} onClick={() => setSite("allow")}>Allow</Button>
               <Button type="button" disabled={saving || !address.trim()} onClick={() => setSite("block")}>Block</Button>
             </form>
           </Group>
@@ -408,14 +409,24 @@ function BrowserWorkspaces() {
     const off = api.on("workspaces-changed", load);
     return () => { generation++; off(); };
   }, []);
-  if (workspace) return <WorkspaceBrowserSettings key={workspace.id} workspace={workspace} back={() => setWorkspace(null)} />;
+  // A workspace disconnected while its page was open: back to the list.
+  useEffect(() => {
+    if (workspace && list && !list.workspaces.some((entry) => entry.id === workspace.id && !entry.disconnected)) setWorkspace(null);
+  }, [list, workspace]);
+  // Back on the list, the keyboard returns to the workspace you came from.
+  const back = () => {
+    const from = workspace?.id;
+    setWorkspace(null);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-browser-workspace="${from}"]`)?.focus());
+  };
+  if (workspace) return <WorkspaceBrowserSettings key={workspace.id} workspace={workspace} back={back} />;
   if (unavailable) return <div className="s-detail" role="alert">Could not load workspaces.</div>;
   if (!list) return <div className="s-detail" role="status">Loading workspaces</div>;
 
   return (
     <Group title="Workspaces">
       {list.workspaces.filter((entry) => !entry.disconnected).map((entry) => (
-        <button key={entry.id} className="s-row s-link s-browser-workspace" type="button" onClick={() => setWorkspace(entry)}>
+        <button key={entry.id} data-browser-workspace={entry.id} className="s-row s-link s-browser-workspace" type="button" onClick={() => setWorkspace(entry)}>
           <span className="app-icon ws-badge" aria-hidden="true">{entry.name.trim().charAt(0).toUpperCase() || "?"}</span>
           <span className="s-text">
             <span className="s-label">{entry.name}</span>

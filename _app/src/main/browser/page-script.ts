@@ -6,8 +6,8 @@ const SECRET_FIELD = String.raw`
   function secretField(el) {
     const name = (el.id + " " + (el.getAttribute("name") || "")).replace(/([a-z])([A-Z])/g, "$1 $2");
     return el.type === "password" ||
-      /(?:^|\s)(?:current-password|new-password|one-time-code)(?:\s|$)/i.test(el.autocomplete || "") ||
-      /(?:^|[\s_-])(?:password|passwd|passcode|otp)(?:[\s_-]|$)/i.test(name);
+      /(?:^|\s)(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year)(?:\s|$)/i.test(el.autocomplete || "") ||
+      /(?:^|[\s_-])(?:password|passwd|pwd|pass|passcode|pin|otp|cvc|cvv|csc|card number|cardnumber|cc num|ccnum)(?:[\s_-]|$)/i.test(name);
   }
 `;
 
@@ -72,9 +72,17 @@ const TARGET_STATE = String.raw`
     return ref === null ? activeTarget() : (window.__cvRefs || [])[ref - 1];
   }
   function describe(el) {
+    const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
+    const text = clean(el.innerText), label = clean(el.getAttribute("aria-label"));
+    // What you see first; a different label the page gave it is shown too, so it can't pass as something else.
+    const name = text && label && label !== text ? text + ' (labelled "' + label + '")' : text || label || clean(el.getAttribute("placeholder")) || clean(el.getAttribute("title")) || clean(el.getAttribute("name"));
+    const web = (u) => (/^https?:/i.test(u || "") ? u : "");
+    const submitter = (el.tagName === "BUTTON" && el.type === "submit") || (el.tagName === "INPUT" && ["submit", "image"].includes(el.type));
+    const entry = el.tagName === "INPUT" && !submitter && !!el.form;
     return {
-      name: (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 120),
-      destination: el.href || el.formAction && el.getAttribute("formaction") && el.formAction || el.form?.action || "",
+      name: name.slice(0, 160),
+      // Where it can take the page: a link's address, or the form a submit button (or Enter in its field) sends.
+      destination: web(el.href) || (submitter ? web(el.formAction) : entry ? web(el.form.action) : ""),
       type: el.type || el.tagName,
       secret: secretField(el),
     };
@@ -174,9 +182,13 @@ export const KEY_FOCUSED = (key: string, ref: number | null = null) => String.ra
   return "ok";
 })()`;
 
-/** Refuse a screenshot containing credential controls or a frame we cannot check. */
+/**
+ * Whether a screenshot may be taken: no visible credential or card field (in the page, its open
+ * shadow roots or its readable frames), and no visible frame from a sign-in or payment page.
+ */
 export const CAN_CAPTURE = String.raw`(() => {
   ${SECRET_FIELD}
+  const SENSITIVE_FRAME = /(?:^|\.)(?:paypal\.com|stripe\.com|stripe\.network|braintreegateway\.com|adyen\.com|checkout\.com|accounts\.google\.com|appleid\.apple\.com|login\.microsoftonline\.com|login\.live\.com)$|(?:^|[.-])(?:login|signin|auth|pay|payment|checkout|secure)[.-]/i;
   function visible(el) {
     const r = el.getBoundingClientRect();
     return r.width && r.height && getComputedStyle(el).visibility !== "hidden";
@@ -185,8 +197,18 @@ export const CAN_CAPTURE = String.raw`(() => {
     for (const field of root.querySelectorAll("input,textarea")) {
       if (secretField(field) && visible(field)) return false;
     }
+    for (const host of root.querySelectorAll("*")) {
+      if (host.shadowRoot && !safe(host.shadowRoot)) return false;
+    }
     for (const frame of root.querySelectorAll("iframe,frame")) {
-      if (visible(frame) && (!frame.contentDocument || !safe(frame.contentDocument))) return false;
+      if (!visible(frame)) continue;
+      let doc = null;
+      try { doc = frame.contentDocument; } catch {}
+      if (doc) { if (!safe(doc)) return false; continue; }
+      let host = "";
+      try { host = new URL(frame.src, location.href).hostname; } catch {}
+      // Another site's frame can't be looked into: only a sign-in or payment one stops the picture.
+      if (!host || SENSITIVE_FRAME.test(host)) return false;
     }
     return true;
   }

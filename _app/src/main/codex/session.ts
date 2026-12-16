@@ -506,7 +506,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       conversationId: this.id ?? "",
       toolName: "Browser",
       title: "Allow Codex to " + approval.title[0].toLowerCase() + approval.title.slice(1),
-      context: ["Browser", this.opts.machine].join("  ?  "),
+      context: ["Browser", `in ${path.basename(this.cwd)}`, this.opts.machine].join("  ·  "),
       consequence: "Codex acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
@@ -605,7 +605,14 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   async setPermissionMode(mode: PermissionMode) {
     this.mode = mode;
-    if (mode === "plan") this.browserLink?.cancel();
+    // Plan stops browser actions at once; leaving it lets them run again.
+    if (mode === "plan") {
+      this.browserLink?.cancel();
+      this.browserPlanPaused = true;
+    } else if (this.browserPlanPaused) {
+      this.browserPlanPaused = false;
+      this.browserLink?.resume();
+    }
     this.set({ permissionMode: mode });
   }
 
@@ -654,6 +661,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   /** The app's built-in browser, as this chat's own (its tab, its glowing logo). */
   private browserLink: ReturnType<typeof registerChat> | null = null;
+  /** Browser actions were stopped by switching to Plan (and come back when you leave it). */
+  private browserPlanPaused = false;
   private browserServer(): Record<string, unknown> {
     // Made again only if the browser's tools weren't running yet last time.
     if (!this.browserLink?.url) {

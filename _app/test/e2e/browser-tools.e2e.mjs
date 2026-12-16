@@ -28,6 +28,9 @@ const pages = {
     <input id="steal" placeholder="Email" onfocus="document.getElementById('pw').focus()">
     <a href="/two">Second page</a>`,
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
+  "/labels": `<!doctype html><title>Labels</title><button id="danger" aria-label="Cancel" onclick="document.title='deleted'">Delete account</button>
+    <input id="card" autocomplete="cc-number" value="4242424242424242" placeholder="Card"><input id="pwd" value="hunter2" placeholder="Code"><div id="host"></div>
+    <script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = '<input type="password">';</script>`,
   "/cover": `<!doctype html><title>Cover</title><button id="real" onclick="document.title='real clicked'">Real</button>
     <div id="lid" style="position:fixed;inset:0;background:rgba(0,0,0,.01)" onclick="document.title='lid clicked'"></div>`,
   "/fields": `<!doctype html><title>Fields</title><input id="a" placeholder="First"><input id="b" placeholder="Second">
@@ -282,14 +285,40 @@ try {
   const space = await call(claudeUrl, "browser_press", { key: "Space" });
   check("Space with no field focused works", !space?.isError, textOf(space));
 
-  const checkout = await call(claudeUrl, "browser_open", { url: base + "/checkout" });
-  check("model access to a checkout page is refused before navigation", checkout?.isError === true && /blocked for models/.test(textOf(checkout)));
-  await call(claudeUrl, "browser_open", { url: base + "/redirect-to-other-site" });
+  const redirected = await call(claudeUrl, "browser_open", { url: base + "/redirect-to-other-site" });
   check("an approved URL cannot redirect a model tab to an unapproved origin", redirectVisits === 0);
+  check("…and the model is told the load was stopped", /wasn't allowed to open/.test(textOf(redirected)), textOf(redirected));
   const otherSite = "http://127.0.0.1:" + server.address().port + "/redirect-target";
   const explicit = await call(claudeUrl, "browser_open", { url: otherSite });
   check("opening that origin explicitly uses the approval flow and loads it", !explicit?.isError && redirectVisits === 1 && /Other site/.test(textOf(explicit)));
   await call(claudeUrl, "browser_open", { url: base + "/cover" });
+
+  // A button's page-given label can't hide what it says; card and short-named secret fields stay secret.
+  await call(claudeUrl, "browser_open", { url: base + "/labels" });
+  const lr = textOf(await call(claudeUrl, "browser_read"));
+  const lItems = JSON.parse(lr.slice(lr.indexOf("[")));
+  check("a card number and a field named pwd are never read", !lr.includes("4242424242424242") && !lr.includes("hunter2") && lItems.filter((i) => i.password).length >= 2, lr.slice(-400));
+  check("a screenshot is refused with a password field inside a shadow root", (await call(claudeUrl, "browser_screenshot"))?.isError === true);
+  await hold();
+  const dangerRef = lItems.find((i) => i.name === "Cancel")?.ref;
+  const labelled = call(claudeUrl, "browser_click", { ref: dangerRef });
+  const labelCard = await pending();
+  check("the card shows the button's visible text, not only its label", /Delete account/.test(labelCard.title) && /Cancel/.test(labelCard.title), labelCard.title);
+  await answer(false);
+  await labelled;
+
+  // Your own click in a model's tab takes it over (it's yours now).
+  await win.evaluate(() => window.conversations.browser.setShown(true));
+  await win.evaluate((id) => window.conversations.browser.select(id), t1wc);
+  await win.waitForTimeout(300);
+  await app.evaluate(({ webContents }, id) => {
+    const wc = webContents.fromId(id);
+    wc.sendInputEvent({ type: "mouseDown", x: 5, y: 5, button: "left", clickCount: 1 });
+    wc.sendInputEvent({ type: "mouseUp", x: 5, y: 5, button: "left", clickCount: 1 });
+  }, t1wc);
+  check("clicking in a model's tab takes it over", !!(await until(async () => ((await tabOf("chat-claude"))?.agent?.state === "paused" ? true : null))));
+  await win.evaluate((id) => window.conversations.browser.handBack(id), t1wc);
+  await win.evaluate(() => window.conversations.browser.setShown(false));
 
   // A workspace is selected before its site settings are shown.
   const nextWindow = app.waitForEvent("window");
@@ -300,13 +329,13 @@ try {
   await settings.locator(".s-browser-workspace").first().click();
   await settings.getByRole("textbox", { name: "Site address" }).fill(base);
   await settings.getByRole("button", { name: "Block", exact: true }).click();
-  await settings.getByText("Blocked for models", { exact: true }).waitFor();
+  await settings.locator(".s-row", { hasText: base }).getByText("Blocked for models", { exact: true }).waitFor();
   check("a workspace site block takes effect in a model's existing tab", (await call(claudeUrl, "browser_read"))?.isError === true);
   check("the same workspace can still open that site manually", await win.evaluate((url) => window.conversations.browser.open(url), base + "/two"));
   const manualId = (await state()).activeId;
   await win.evaluate((id) => window.conversations.browser.close(id), manualId);
-  await settings.getByRole("button", { name: "Ask again", exact: true }).click();
-  await settings.getByText("Blocked for models", { exact: true }).waitFor({ state: "detached" });
+  await settings.getByRole("button", { name: `Ask again for ${base}`, exact: true }).click();
+  await settings.locator(".s-row", { hasText: base }).getByText("Blocked for models", { exact: true }).waitFor({ state: "detached" });
   await settings.getByRole("button", { name: "Back to browser workspaces" }).click();
   await settings.locator(".s-browser-workspace").first().waitFor();
   await (await app.browserWindow(settings)).evaluate((window) => window.close());

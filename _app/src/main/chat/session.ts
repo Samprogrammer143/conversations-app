@@ -259,6 +259,8 @@ export class ChatSession extends EventEmitter {
   private planLimit: { resetsAt: number | null } | null = null;
   /** This chat's key with the built-in browser (its tab, its tool server address). */
   private browserLink: ReturnType<typeof registerChat> | null = null;
+  /** Browser actions were stopped by switching to Plan (and come back when you leave it). */
+  private browserPlanPaused = false;
 
   private set(patch: Partial<ChatStatus>) {
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
@@ -325,7 +327,7 @@ export class ChatSession extends EventEmitter {
         // The built-in browser (Settings > Browser), and the same Claude in Chrome integration a
         // terminal session has (`claude --chrome`) unless you turned that off.
         ...(browserTools ? { mcpServers: { [BROWSER_SERVER]: { type: "http" as const, url: browserTools } } } : {}),
-        ...(!browserTools || browserForModels().chromeForClaude ? { extraArgs: { chrome: null } } : {}),
+        ...(browserForModels().chromeForClaude ? { extraArgs: { chrome: null } } : {}),
         env,
         canUseTool: (toolName, input, o) => this.askPermission(toolName, input, o),
         stderr: (data: string) => log("claude", data.trim().slice(0, 400)),
@@ -766,7 +768,7 @@ export class ChatSession extends EventEmitter {
       conversationId: this.id ?? "",
       toolName: "Browser",
       title: "Allow Claude to " + approval.title[0].toLowerCase() + approval.title.slice(1),
-      context: ["Browser", this.opts.machine].join("  ?  "),
+      context: ["Browser", `in ${path.basename(this.cwd)}`, this.opts.machine].join("  ·  "),
       consequence: "Claude acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
@@ -958,9 +960,16 @@ export class ChatSession extends EventEmitter {
   }
 
   async setPermissionMode(mode: PermissionMode) {
+    // Plan stops browser actions at once (before Claude Code answers); leaving it lets them run again.
+    if (mode === "plan") {
+      this.browserLink?.cancel();
+      this.browserPlanPaused = true;
+    } else if (this.browserPlanPaused) {
+      this.browserPlanPaused = false;
+      this.browserLink?.resume();
+    }
     try {
       await this.q?.setPermissionMode(mode);
-      if (mode === "plan") this.browserLink?.cancel();
       this.set({ permissionMode: mode });
     } catch (e) {
       log("chat", `setPermissionMode failed: ${(e as Error).message}`);

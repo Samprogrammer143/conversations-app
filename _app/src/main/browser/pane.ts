@@ -95,6 +95,8 @@ export class BrowserPane extends EventEmitter {
   /** Each conversation's tab after its chat closed (it gets it back when it opens again). */
   private lastTab = new Map<string, number>();
   private permittedOrigins = new Map<number, Set<string>>();
+  /** A page load stopped because the model wasn't allowed there (said in its next result). */
+  private blockedNav = new Map<number, string>();
   /** Tabs drawn just out of sight for screenshots: place() leaves them be. */
   private capturing = new Set<number>();
   private watched = new WeakSet<BrowserWindow>();
@@ -110,7 +112,9 @@ export class BrowserPane extends EventEmitter {
       const id = request.webContentsId;
       const owner = id != null ? this.owners.get(id) : undefined;
       const controlled = request.resourceType === "mainFrame" && !!owner && !owner.takenOver;
-      done({ cancel: controlled && !this.allowedForModel(id!, request.url) });
+      const cancel = controlled && !this.allowedForModel(id!, request.url);
+      if (cancel) this.blockedNav.set(id!, request.url);
+      done({ cancel });
     });
     // No camera, microphone, location, notifications or the like for web pages here.
     this.session.setPermissionRequestHandler((_wc, _p, done) => done(false));
@@ -148,6 +152,8 @@ export class BrowserPane extends EventEmitter {
   /** A new tab with this address, made the active one (unless background), and the pane shown (unless show is false). */
   open(url: string, opts: { show?: boolean; background?: boolean; agent?: { key: string; owner: AgentOwner } } = {}): number | null {
     if (!isWebUrl(url) || this.tabs.size >= MAX_TABS) return null;
+    // A model's tab: its site checked before anything is made, so a refusal leaves nothing behind.
+    if (opts.agent) this.requireSite(url);
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
     view.setBorderRadius?.(0);
     // A size from the start: a page out of the window (collapsed to the chip, a model working in
@@ -158,11 +164,11 @@ export class BrowserPane extends EventEmitter {
     const tab: BrowserTab = { id, url, title: url, loading: true, agent: null };
     this.tabs.set(id, { view, tab });
     this.order.push(id);
+    this.guard(wc);
     if (opts.agent) {
       this.owners.set(id, { ...opts.agent, takenOver: false, idle: null, control: new AbortController() });
-      this.grantSite(id, url);
+      this.addOrigin(id, url);
     }
-    this.guard(wc);
     wc.on("page-title-updated", (_e, title) => ((tab.title = title), this.changed()));
     wc.on("did-start-loading", () => ((tab.loading = true), this.changed()));
     wc.on("did-stop-loading", () => ((tab.loading = false), this.changed()));
@@ -181,10 +187,17 @@ export class BrowserPane extends EventEmitter {
     });
     // The app's own shortcuts work while the page has the keyboard (Ctrl+Shift+B, Ctrl+K, Ctrl+N…).
     wc.on("before-input-event", (e, input) => {
-      if (input.type !== "keyDown" || !(input.control || input.meta)) return;
-      if (!APP_KEYS.has(input.key.toLowerCase())) return;
-      e.preventDefault();
-      this.emit("shortcut", { key: input.key, control: input.control, meta: input.meta, shift: input.shift, alt: input.alt });
+      if (input.type !== "keyDown") return;
+      if ((input.control || input.meta) && APP_KEYS.has(input.key.toLowerCase())) {
+        e.preventDefault();
+        this.emit("shortcut", { key: input.key, control: input.control, meta: input.meta, shift: input.shift, alt: input.alt });
+        return;
+      }
+      this.userActed(id);
+    });
+    // You clicked or typed in a model's tab: it's yours now (the model never sends input events).
+    wc.on("before-mouse-event", (_e, mouse) => {
+      if (mouse.type === "mouseDown") this.userActed(id);
     });
     void wc.loadURL(url).catch(() => {});
     if (!opts.background || this.activeId == null) this.select(id);
@@ -267,6 +280,7 @@ export class BrowserPane extends EventEmitter {
     if (o?.idle) clearTimeout(o.idle);
     this.owners.delete(id);
     this.permittedOrigins.delete(id);
+    this.blockedNav.delete(id);
     this.forgetTab(id);
     this.order = this.order.filter((x) => x !== id);
     if (this.activeId === id) this.activeId = this.order[this.order.length - 1] ?? null;
@@ -408,13 +422,45 @@ export class BrowserPane extends EventEmitter {
     if (browserSiteAccess(preferences, url) === "block") throw new AgentRefused("This address is blocked for models in this workspace. Ask the user to open it themselves.");
   }
 
-  private grantSite(id: number, url: string) {
-    if (!url) return;
-    this.requireSite(url);
-    const origin = browserOrigin(url)!;
+  /** The model's tab may load this site from now on; the returned function takes that back. */
+  private addOrigin(id: number, url: string): () => void {
+    const origin = browserOrigin(url);
+    if (!origin) return () => {};
     const granted = this.permittedOrigins.get(id) ?? new Set<string>();
-    granted.add(origin);
     this.permittedOrigins.set(id, granted);
+    if (granted.has(origin)) return () => {};
+    granted.add(origin);
+    return () => granted.delete(origin);
+  }
+
+  private grantSite(id: number, url: string): () => void {
+    if (!url) return () => {};
+    this.requireSite(url);
+    return this.addOrigin(id, url);
+  }
+
+  /** An approved action that may take the page to `destination`: the grant goes again if it fails. */
+  private async performTo(id: number, wc: WebContents, destination: string, code: string) {
+    const revoke = this.grantSite(id, destination);
+    try {
+      await this.perform(wc, code);
+    } catch (e) {
+      revoke();
+      throw e;
+    }
+  }
+
+  /** You clicked or typed in a model's tab. */
+  private userActed(id: number) {
+    const o = this.owners.get(id);
+    if (o && !o.takenOver) this.takeOver(id);
+  }
+
+  /** What a model's action ended on, and a page load that was stopped because it wasn't allowed there. */
+  private result(id: number, wc: WebContents) {
+    const blocked = this.blockedNav.get(id);
+    this.blockedNav.delete(id);
+    return { url: wc.getURL(), title: wc.getTitle(), ...(blocked ? { stopped: `The page tried to go to ${blocked}, which this chat wasn't allowed to open. Open it with browser_open to ask the user.` } : {}) };
   }
 
   private allowedForModel(id: number, url: string): boolean {
@@ -499,13 +545,14 @@ export class BrowserPane extends EventEmitter {
     } else {
       this.stillUsable(key, id, existing!.signal);
       this.grantSite(id, url);
+      this.blockedNav.delete(id);
       void this.tabs.get(id)!.view.webContents.loadURL(url).catch(() => {});
     }
     this.agentState(id, "working", `opening ${hostOf(url)}`);
     const { wc, signal } = this.usable(key, owner);
     await this.settled(wc);
     this.stillUsable(key, id, signal);
-    return { url: wc.getURL(), title: wc.getTitle() };
+    return this.result(id, wc);
   }
 
   async agentRead(key: string, owner: AgentOwner) {
@@ -550,12 +597,12 @@ export class BrowserPane extends EventEmitter {
     await this.show(id, wc, at, "clicking", at.name);
     this.stillUsable(key, id, signal);
     this.requireApprovedPage(id, wc);
-    this.grantSite(id, target.destination);
-    await this.perform(wc, CLICK_TARGET(ref));
+    this.blockedNav.delete(id);
+    await this.performTo(id, wc, target.destination, CLICK_TARGET(ref));
     await new Promise((r) => setTimeout(r, 400));
     await this.settled(wc);
     this.stillUsable(key, id, signal);
-    return { url: wc.getURL(), title: wc.getTitle() };
+    return this.result(id, wc);
   }
 
   async agentType(key: string, owner: AgentOwner, ref: number, text: string, submit: boolean) {
@@ -574,17 +621,17 @@ export class BrowserPane extends EventEmitter {
     await this.show(id, wc, at, "typing in", at.name);
     this.stillUsable(key, id, signal);
     this.requireApprovedPage(id, wc);
+    this.blockedNav.delete(id);
     await this.perform(wc, TYPE_FOCUSED(text, ref));
     if (submit) {
       this.stillUsable(key, id, signal);
       this.requireApprovedPage(id, wc);
-      this.grantSite(id, target.destination);
-      await this.perform(wc, KEY_FOCUSED("Enter", ref));
+      await this.performTo(id, wc, target.destination, KEY_FOCUSED("Enter", ref));
     }
     await new Promise((r) => setTimeout(r, 300));
     await this.settled(wc);
     this.stillUsable(key, id, signal);
-    return { url: wc.getURL(), title: wc.getTitle() };
+    return this.result(id, wc);
   }
 
   async agentKey(key: string, owner: AgentOwner, keyName: string) {
@@ -603,11 +650,12 @@ export class BrowserPane extends EventEmitter {
     this.agentState(id, "working", "pressing " + keyName);
     this.stillUsable(key, id, signal);
     this.requireApprovedPage(id, wc);
-    if (mayActivate) this.grantSite(id, target.destination);
-    await this.perform(wc, KEY_FOCUSED(keyName));
+    this.blockedNav.delete(id);
+    await this.performTo(id, wc, mayActivate ? target.destination : "", KEY_FOCUSED(keyName));
     await new Promise((r) => setTimeout(r, 300));
     await this.settled(wc);
     this.stillUsable(key, id, signal);
+    return this.result(id, wc);
   }
 
   async agentScroll(key: string, owner: AgentOwner, direction: "up" | "down") {
@@ -630,6 +678,7 @@ export class BrowserPane extends EventEmitter {
     if (history.getActiveIndex() !== before || history.getEntryAtIndex(before - 1)?.url !== destination.url)
       throw new AgentRefused("The browser history changed after approval.");
     this.grantSite(id, destination.url);
+    this.blockedNav.delete(id);
     this.agentState(id, "working", "going back");
     history.goBack();
     await new Promise((r) => setTimeout(r, 300));
