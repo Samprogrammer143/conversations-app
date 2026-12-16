@@ -127,7 +127,7 @@ body.solid .sidebar,
   flex: none;
 }
 
-/* Plan usage (Figma: "Codex (for review)" C6, option A): one quiet pill per account, above the sync status. */
+/* Plan usage (Figma: "Browser (for review)" B12): one short row per account, above the sync status. */
 .sb-usage {
   display: flex;
   flex-direction: column;
@@ -135,23 +135,20 @@ body.solid .sidebar,
   padding: 8px 12px 4px;
   flex: none;
 }
-.usage-legend {
-  padding: 0 8px;
-  font: 400 11px/14px var(--font-ui);
-  color: var(--label-tertiary);
-}
+/* One plan per row, ChatGPT over Claude, close together (Figma B12). */
 .usage-pills {
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  /* Short bars: two thin lines read best about a hundred pixels long. */
+  max-width: 140px;
 }
 .usage-pill {
   display: flex;
-  /* Half the width each, so one account's pill doesn't stretch across the sidebar. */
-  flex: 0 1 calc(50% - 4px);
+  width: 100%;
   min-width: 0;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px 7px 8px;
+  padding: 3px 8px 3px 6px;
   border-radius: var(--radius-md);
   outline: none;
   transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
@@ -202,17 +199,20 @@ body.solid .sidebar,
 .usage-fill.hot {
   background: var(--status-danger);
 }
+/* Its card: each limit with its name, percentage, own bar and reset time. */
 .usage-card {
   position: fixed;
   z-index: 60;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px 11px;
+  width: 260px;
+  gap: 10px;
+  padding: 12px 14px 14px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   box-shadow: var(--elevation-popover), 0 0 0 0.5px var(--border-glass);
-  white-space: nowrap;
+  /* A short window: it scrolls rather than running past the top. */
+  overflow-y: auto;
 }
 .usage-card-title {
   font: 600 12px/16px var(--font-ui);
@@ -222,10 +222,6 @@ body.solid .sidebar,
   font: 400 12px/16px var(--font-ui);
   font-variant-numeric: tabular-nums;
   color: var(--label-secondary);
-}
-.usage-card-line.strong {
-  font-weight: 500;
-  color: var(--label-primary);
 }
 
 .sb-footer {
@@ -332,7 +328,7 @@ body.solid .sidebar,
   z-index: 9;
   left: 20px;
   bottom: 20px;
-  width: 176px;
+  width: 140px;
   opacity: 0.6;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
@@ -353,26 +349,6 @@ body.solid .sidebar,
   .focus-usage .sb-usage {
     padding: 4px 24px 8px;
   }
-  .focus-usage .usage-pills {
-    max-width: 176px;
-  }
-}
-/* Stacked (focus mode, Figma B12): ChatGPT over Claude, close together, the bars longer. */
-.sb-usage.stacked .usage-pills {
-  flex-direction: column;
-  gap: 0;
-}
-.sb-usage.stacked .usage-pill {
-  flex: none;
-  width: 100%;
-  padding: 3px 8px 3px 6px;
-}
-/* Its card: each limit with its name, percentage, own bar and reset time. */
-.usage-card:has(.usage-card-meter) {
-  width: 260px;
-  gap: 10px;
-  padding: 12px 14px 14px;
-  white-space: normal;
 }
 .usage-card-meter {
   display: flex;

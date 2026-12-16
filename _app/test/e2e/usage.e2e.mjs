@@ -40,7 +40,10 @@ for (const scheme of ["light", "dark"]) {
       check("a Claude pill shows, with its logo", !!pill?.logo);
       check("two bars: the session and the nearest weekly limit", pill?.bars.length === 2 && pill.bars.every((w) => /^\d+%$/.test(w)), pill?.bars.join(" "));
       check("its label says every limit for screen readers", /Session \d+%/.test(pill?.label ?? "") && /Weekly \d+%/.test(pill?.label ?? ""));
-      check("the legend reads Usage · Session · Weekly", (await win.locator(".usage-legend").textContent()) === "Usage · Session · Weekly");
+      check("no title over the meters", (await win.locator(".usage-legend").count()) === 0);
+      const rows = await win.evaluate(() => [...document.querySelectorAll(".sidebar .usage-pill")].map((p) => { const r = p.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left) }; }));
+      check("short rows, at most 140 px", await win.evaluate(() => [...document.querySelectorAll(".sidebar .usage-pill")].every((p) => p.getBoundingClientRect().width <= 140)));
+      check("one plan per row, stacked close together", rows.length < 2 || rows.slice(1).every((r, i) => r.top >= rows[i].bottom - 1 && r.top - rows[i].bottom <= 2 && r.left === rows[0].left), JSON.stringify(rows));
       const box = await win.evaluate(() => {
         const a = document.querySelector(".sb-usage").getBoundingClientRect();
         const b = document.querySelector(".sync-status").getBoundingClientRect();
@@ -52,8 +55,9 @@ for (const scheme of ["light", "dark"]) {
       await win.waitForSelector(".usage-card");
       const card = await win.evaluate(() => [...document.querySelectorAll(".usage-card > div")].map((d) => d.textContent));
       console.log(JSON.stringify(card));
-      check("hovering shows every limit with the day it resets", card[0] === "Claude" && card.slice(1).some((l) => /resets (today|tomorrow|[A-Z][a-z]{2} \d+)/.test(l)));
-      check("one line, the nearest to its limit, is bold", (await win.locator(".usage-card-line.strong").count()) === 1);
+      check("hovering shows every limit with the day it resets", /^Claude/.test(card[0]) && card.slice(1).some((l) => /resets (today|tomorrow|[A-Z][a-z]{2} \d+)/i.test(l)));
+      check("each limit with its own bar", (await win.locator(".usage-card .usage-card-meter .usage-fill").count()) >= 2);
+      check("the card opens beside the rows, covering neither plan", await win.evaluate(() => { const c = document.querySelector(".usage-card").getBoundingClientRect(); const g = document.querySelector(".sidebar .usage-pills").getBoundingClientRect(); return c.left >= g.right; }));
       await win.screenshot({ path: path.join(out, `usage-hover-${scheme}.png`) });
       await win.mouse.move(700, 300);
       await win.waitForTimeout(400);
@@ -82,9 +86,9 @@ for (const scheme of ["light", "dark"]) {
         return { legend: document.querySelectorAll(".focus-usage .usage-legend").length, width: Math.round(box.width), pills: pills.map((r) => ({ top: Math.round(r.top), bottom: Math.round(r.bottom), w: Math.round(r.width), left: Math.round(r.left) })) };
       });
       check("focus mode: no title over the meters", f.legend === 0, JSON.stringify(f));
-      check("focus mode: 176 px wide", f.width === 176, JSON.stringify(f));
+      check("focus mode: 140 px wide", f.width === 140, JSON.stringify(f));
       const stackedOk = f.pills.length < 2 || f.pills.slice(1).every((r, i) => r.top >= f.pills[i].bottom - 1 && r.top - f.pills[i].bottom <= 2 && r.left === f.pills[0].left);
-      check("focus mode: the plans stack, close together, full width", stackedOk && f.pills.every((r) => r.w >= 170), JSON.stringify(f.pills));
+      check("focus mode: the plans stack, close together, full width", stackedOk && f.pills.every((r) => r.w >= 136), JSON.stringify(f.pills));
       await win.hover(".focus-usage .usage-pill[aria-label^=\"Claude\"]");
       await win.waitForSelector(".usage-card .usage-card-meter");
       const fc = await win.evaluate(() => ({
