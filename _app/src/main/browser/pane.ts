@@ -697,13 +697,21 @@ export class BrowserPane extends EventEmitter {
       // Every frame where it is now (a frame can start on one site and go to another): a sign-in or
       // payment site, a credential field inside it, or a frame that can't be checked stops the picture.
       for (const frame of wc.mainFrame.framesInSubtree) {
-        if (frame === wc.mainFrame) continue;
+        if (frame === wc.mainFrame || frame.url.startsWith("about:")) continue;
+        // A frame not on any address yet can't be checked: no picture.
+        if (!frame.url) throw refuse();
+        // Hidden helper frames (Stripe's, Google sign-in's) show nothing: they don't stop the picture.
+        // (This and the check below run in the frame's own world: a frame could lie about itself,
+        // but only to show its own fields, so it is a courtesy check, not an isolated guarantee.)
+        const size = (await frame.executeJavaScript("[innerWidth, innerHeight]").catch(() => null)) as [number, number] | null;
+        if (!size) throw refuse();
+        if (size[0] < 8 || size[1] < 8) continue;
         let host = "";
         try {
           host = new URL(frame.url).hostname;
         } catch {}
-        if (host && SENSITIVE_FRAME_HOST.test(host)) throw refuse();
-        if (frame.url && !frame.url.startsWith("about:") && (await frame.executeJavaScript(CAN_CAPTURE).catch(() => false)) !== true) throw refuse();
+        if (!host || SENSITIVE_FRAME_HOST.test(host)) throw refuse();
+        if ((await frame.executeJavaScript(CAN_CAPTURE).catch(() => false)) !== true) throw refuse();
       }
       this.stillUsable(key, id, signal);
       this.requireApprovedPage(id, wc);
