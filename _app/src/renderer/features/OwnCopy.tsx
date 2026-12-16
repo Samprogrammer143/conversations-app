@@ -9,6 +9,7 @@ import { Button } from "../components/controls";
 import { api } from "../lib/api";
 import { plural, SEP, time24 } from "../lib/format";
 import { useStore } from "../lib/store";
+import { slots } from "../lib/slots";
 
 const BUSY: ChatStatus["state"][] = ["starting", "thinking", "running-tool", "writing", "waiting-approval"];
 
@@ -58,7 +59,8 @@ export function OwnCopyBar({ id, copy, status, modelLabel, model, onChanged }: {
   const [discarding, setDiscarding] = useState(false);
   // On the phone a tap can land by mistake: Merge asks once more there.
   const [confirmMerge, setConfirmMerge] = useState(false);
-  const onPhone = document.body.dataset.platform === "android";
+  // The phone app (any phone) fills this slot; the desktop never does.
+  const onPhone = !!slots.composerTarget;
   useEffect(() => {
     if (!confirmMerge) return;
     const t = window.setTimeout(() => setConfirmMerge(false), 5000);

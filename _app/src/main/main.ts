@@ -52,6 +52,7 @@ import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
 import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy, discardCopy, mergeCopy, openCopy, readCopies, removeCopy, saveCopy, tidyCopies, type OwnCopy } from "./chat/own-copy";
 import { LimitSwitcher } from "./chat/limit-switch";
+import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
 import { isSchedule } from "../shared/schedule";
@@ -423,7 +424,11 @@ function registerOwnCopy() {
     const c = isUuid(id) ? openCopy(id) : null;
     if (!c || typeof file !== "string" || !file || file.length > 1000) return "";
     const d = await copyFileDiff(c, file).catch(() => "");
-    return d.length > 300_000 ? `${d.slice(0, 300_000)}\n@@ The rest of this file's changes are too long for the phone: see them on the PC. @@` : d;
+    // Measured in bytes as sent (JSON), well under the relay's 1 MB with encryption's overhead.
+    if (Buffer.byteLength(JSON.stringify(d)) <= 250_000) return d;
+    let cut = d.slice(0, 200_000);
+    while (Buffer.byteLength(JSON.stringify(cut)) > 250_000) cut = cut.slice(0, Math.floor(cut.length * 0.8));
+    return `${cut}\n@@ The rest of this file's changes are too long for the phone: see them on the PC. @@`;
   });
   handle("copy:diff", async (id: unknown, file: unknown) => {
     const c = isUuid(id) ? openCopy(id) : null;
@@ -1627,6 +1632,8 @@ function registerIpc() {
     }
     return r;
   });
+  /** Each sign-in's way back (its redirect_uri), by chat and server. */
+  const callbacks = new Map<string, string | null>();
   async function mcpAction(rawId: unknown, name: unknown, action: unknown, opts?: { model?: unknown; effort?: unknown; permissionMode?: unknown; url?: unknown }) {
     if (!isUuid(rawId)) return { ok: false, err: BAD_ID };
     if (typeof name !== "string" || !/^[^\u0000-\u001f]{1,200}$/.test(name)) return { ok: false, err: "That isn't a server name" };
@@ -1641,25 +1648,18 @@ function registerIpc() {
       permissionMode: isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode,
     };
     const r = await chat.mcpAction(rawId, name, action as McpAction, chatFolder(rawId, null, null).cwd, startWith, url);
+    const key = `${rawId}:${name}`;
+    // Where this sign-in will come back to: the only address the PC will open for it later.
+    const authUrl = (r as { url?: string | null }).url;
+    if (action === "signin" && r.ok && authUrl) callbacks.set(key, expectedCallback(authUrl));
     // A session that can't take the address itself (Codex listens on this PC for it): the PC opens
-    // that address here, where the sign-in waits, which finishes it.
-    if (action === "callback" && !r.ok && url && /no address to finish/i.test(r.err ?? "")) return finishOnThisPc(url);
+    // that address here, where the sign-in waits, which finishes it. Only that sign-in's own way back.
+    if (action === "callback" && !r.ok && url && /no address to finish/i.test(r.err ?? "")) {
+      if (!isExpectedCallback(callbacks.get(key), url)) return { ok: false, err: "That isn't the address this sign-in comes back to. Paste the address the browser ended on, or try Sign in again." };
+      callbacks.delete(key);
+      return openCallback(url);
+    }
     return r;
-  }
-  async function finishOnThisPc(url: string): Promise<{ ok: boolean; err?: string }> {
-    let u: URL;
-    try {
-      u = new URL(url);
-    } catch {
-      return { ok: false, err: "That isn't the address the browser ended on" };
-    }
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname) || u.protocol !== "http:") return { ok: false, err: "Paste the address the browser ended on: it starts with http://localhost" };
-    try {
-      const res = await fetch(u, { signal: AbortSignal.timeout(15_000), redirect: "manual" });
-      return res.status < 500 ? { ok: true } : { ok: false, err: `The sign-in on this ${PC} answered ${res.status}` };
-    } catch (e) {
-      return { ok: false, err: `Nothing on this ${PC} was waiting for that sign-in any more (${(e as Error).message}). Try Sign in again.` };
-    }
   }
   handle("chat:setPermissionMode", (id: unknown, mode: unknown) => (isUuid(id) && isPermissionMode(mode) ? chat.setPermissionMode(id, mode) : undefined));
   handle("chat:status", (id: unknown) => (isUuid(id) ? chat.status(id) : null));

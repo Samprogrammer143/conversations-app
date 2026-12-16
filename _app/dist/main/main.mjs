@@ -8193,6 +8193,36 @@ var LimitSwitcher = class {
   }
 };
 
+// src/main/chat/finish-signin.ts
+function expectedCallback(authorizationUrl) {
+  try {
+    const back = new URL(authorizationUrl).searchParams.get("redirect_uri");
+    if (!back) return null;
+    const u = new URL(back);
+    if (u.protocol !== "http:" || !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname)) return null;
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return null;
+  }
+}
+function isExpectedCallback(expected, pasted) {
+  if (!expected) return false;
+  try {
+    const u = new URL(pasted);
+    return `${u.origin}${u.pathname}` === expected;
+  } catch {
+    return false;
+  }
+}
+async function openCallback(url, fetcher = fetch, timeoutMs = 15e3) {
+  try {
+    const res = await fetcher(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "manual" });
+    return res.status >= 200 && res.status < 400 ? { ok: true } : { ok: false, err: `The sign-in on this PC answered ${res.status}. Try Sign in again.` };
+  } catch (e) {
+    return { ok: false, err: `Nothing on this PC was waiting for that sign-in any more (${e.message}). Try Sign in again.` };
+  }
+}
+
 // src/main/automations/runner.ts
 import fs34 from "node:fs";
 import path35 from "node:path";
@@ -9811,8 +9841,11 @@ function registerOwnCopy() {
     const c = isUuid(id) ? openCopy(id) : null;
     if (!c || typeof file4 !== "string" || !file4 || file4.length > 1e3) return "";
     const d = await copyFileDiff(c, file4).catch(() => "");
-    return d.length > 3e5 ? `${d.slice(0, 3e5)}
-@@ The rest of this file's changes are too long for the phone: see them on the PC. @@` : d;
+    if (Buffer.byteLength(JSON.stringify(d)) <= 25e4) return d;
+    let cut2 = d.slice(0, 2e5);
+    while (Buffer.byteLength(JSON.stringify(cut2)) > 25e4) cut2 = cut2.slice(0, Math.floor(cut2.length * 0.8));
+    return `${cut2}
+@@ The rest of this file's changes are too long for the phone: see them on the PC. @@`;
   });
   handle("copy:diff", async (id, file4) => {
     const c = isUuid(id) ? openCopy(id) : null;
@@ -10844,6 +10877,7 @@ function registerIpc() {
     }
     return r;
   });
+  const callbacks = /* @__PURE__ */ new Map();
   async function mcpAction(rawId, name, action, opts) {
     if (!isUuid(rawId)) return { ok: false, err: BAD_ID };
     if (typeof name !== "string" || !/^[^\u0000-\u001f]{1,200}$/.test(name)) return { ok: false, err: "That isn't a server name" };
@@ -10856,23 +10890,15 @@ function registerIpc() {
       permissionMode: isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode
     };
     const r = await chat.mcpAction(rawId, name, action, chatFolder(rawId, null, null).cwd, startWith, url);
-    if (action === "callback" && !r.ok && url && /no address to finish/i.test(r.err ?? "")) return finishOnThisPc(url);
+    const key = `${rawId}:${name}`;
+    const authUrl = r.url;
+    if (action === "signin" && r.ok && authUrl) callbacks.set(key, expectedCallback(authUrl));
+    if (action === "callback" && !r.ok && url && /no address to finish/i.test(r.err ?? "")) {
+      if (!isExpectedCallback(callbacks.get(key), url)) return { ok: false, err: "That isn't the address this sign-in comes back to. Paste the address the browser ended on, or try Sign in again." };
+      callbacks.delete(key);
+      return openCallback(url);
+    }
     return r;
-  }
-  async function finishOnThisPc(url) {
-    let u;
-    try {
-      u = new URL(url);
-    } catch {
-      return { ok: false, err: "That isn't the address the browser ended on" };
-    }
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname) || u.protocol !== "http:") return { ok: false, err: "Paste the address the browser ended on: it starts with http://localhost" };
-    try {
-      const res = await fetch(u, { signal: AbortSignal.timeout(15e3), redirect: "manual" });
-      return res.status < 500 ? { ok: true } : { ok: false, err: `The sign-in on this ${PC} answered ${res.status}` };
-    } catch (e) {
-      return { ok: false, err: `Nothing on this ${PC} was waiting for that sign-in any more (${e.message}). Try Sign in again.` };
-    }
   }
   handle("chat:setPermissionMode", (id, mode) => isUuid(id) && isPermissionMode(mode) ? chat.setPermissionMode(id, mode) : void 0);
   handle("chat:status", (id) => isUuid(id) ? chat.status(id) : null);
