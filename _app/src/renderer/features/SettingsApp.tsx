@@ -1148,7 +1148,7 @@ function AddKeySheet({ workspace, saved, close }: { workspace: WorkspaceInfo; sa
         <div className="s-dialog-option">
           <div className="s-text">
             <div className="s-label">Give it to chats</div>
-            <div className="s-detail">For Claude, Codex and their MCP servers. Off: only you.</div>
+            <div className="s-detail">For Claude, Codex and the commands and tools they run. Off: only you.</div>
           </div>
           <Toggle label="Give it to chats" checked={chats} disabled={busy} onChange={setChats} />
         </div>
@@ -1201,7 +1201,7 @@ function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () =
     void run().then(() => (done && setSaid(done), load()), fail);
   };
   const keys = data?.keys ?? [];
-  const mode = (k: (typeof keys)[number]) => (k.chats ? "Chats and MCP servers" : preferences?.helloToCopyKeys && !isMac() ? "Only you: copy with Windows Hello" : "Only you");
+  const mode = (k: (typeof keys)[number]) => (k.chats ? "Chats and their tools" : preferences?.helloToCopyKeys && !isMac() ? "Only you: copy with Windows Hello" : "Only you");
   return (
     <>
       <div className="s-browser-heading">
@@ -1212,7 +1212,7 @@ function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () =
       {preferences && (
         <>
           <Group>
-            <Row label="Give keys to chats" detail="As environment variables, for Claude, Codex and their MCP servers.">
+            <Row label="Give keys to chats" detail="As environment variables, for Claude, Codex and the commands and tools they run.">
               <Toggle label="Give keys to chats" checked={preferences.keysToChats} disabled={saving} onChange={(value) => set("keysToChats", value)} />
             </Row>
             {!isMac() && (

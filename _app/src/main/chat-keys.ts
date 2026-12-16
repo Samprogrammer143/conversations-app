@@ -19,7 +19,9 @@ const RESERVED = new RegExp(
       "SHELL", "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "IFS", "DYLD_.*", "LD_.*",
       ".*_PROXY", "SSL_.*", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_.*", "SSH_.*", "GNUPGHOME",
       "NODE_.*", "NPM_CONFIG_.*", "YARN_.*", "PNPM_.*", "PYTHON.*", "PIP_.*", "PERL5.*", "RUBY.*", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
-      "ELECTRON_.*", "CLAUDE_.*", "CODEX_.*", "CONVERSATIONS_.*", "ANTHROPIC_.*", "OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_ORG.*", "OPENAI_PROJECT.*", "DEBUG",
+      "BUN_.*", "DENO_.*", "CARGO_.*", "RUSTUP_.*", "GO.*",
+      "ELECTRON_.*", "CLAUDE_.*", "CODEX_.*", "CONVERSATIONS_.*", "ANTHROPIC_.*", "MCP_.*", "MAX_MCP_.*", "MAX_THINKING_TOKENS", "DISABLE_.*", "BASH_.*",
+      "OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_ORG.*", "OPENAI_PROJECT.*", "DEBUG",
     ].join("|") +
     ")$",
   "i",

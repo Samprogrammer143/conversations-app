@@ -703,7 +703,10 @@ export class Vault {
       // One name, one key (Windows doesn't tell OPENAI_KEY from openai_key).
       if (m && m.name.toLowerCase() === name.toLowerCase()) {
         if (id) {
+          // Removed for good, on the other PCs too (a sync would bring it back otherwise).
           delete f.secrets[s.id];
+          const at = new Date().toISOString();
+          f.removed[s.id] = { id: s.id, at, mac: this.sign(L, "removed", s.id, at) };
           continue;
         }
         id = s.id;
@@ -772,20 +775,23 @@ export class Vault {
     const f = this.vault();
     if (!f?.secrets) return {};
     const L = this.listKey(f);
-    // Two PCs saving one name apart: the newer wins, whatever its case.
-    const by = new Map<string, { name: string; value: string; updated: string }>();
+    // Two PCs saving one name apart: the newer wins, whatever its case (and if it's Only you, chats get neither).
+    const newest = new Map<string, { s: SharedSecret; m: SecretMeta }>();
     for (const s of Object.values(f.secrets)) {
-      if (!s.value.startsWith("L:")) continue;
       const m = this.secretMeta(L, s);
-      if (!m?.chats) continue;
-      const had = by.get(m.name.toLowerCase());
-      if (had && had.updated >= s.updated) continue;
+      if (!m) continue;
+      const had = newest.get(m.name.toLowerCase());
+      if (!had || had.s.updated < s.updated) newest.set(m.name.toLowerCase(), { s, m });
+    }
+    const out: Record<string, string> = {};
+    for (const { s, m } of newest.values()) {
+      if (!m.chats || !s.value.startsWith("L:")) continue;
       try {
         const value = this.openValue(L, null, s.value);
-        if (!value.includes("\0")) by.set(m.name.toLowerCase(), { name: m.name, value, updated: s.updated });
+        if (!value.includes("\0")) out[m.name] = value;
       } catch {}
     }
-    return Object.fromEntries([...by.values()].map((k) => [k.name, k.value]));
+    return out;
   }
 
   private neverId(L: Buffer, origin: string) {

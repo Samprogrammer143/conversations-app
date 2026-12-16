@@ -53,7 +53,7 @@ try {
   const row = st.locator(".s-row", { hasText: "OPENAI_API_KEY" });
   await row.waitFor();
   const rowText = await row.innerText();
-  check("the key is listed with a hint and who gets it, never its value", /4f2a/.test(rowText) && /Chats and MCP servers/.test(rowText) && !rowText.includes(VALUE), rowText);
+  check("the key is listed with a hint and who gets it, never its value", /4f2a/.test(rowText) && /Chats and their tools/.test(rowText) && !rowText.includes(VALUE), rowText);
   check("the page's text never holds the value", !(await st.locator("body").innerText()).includes(VALUE));
 
   // Copy (Hello faked as confirmed), then Only you.
