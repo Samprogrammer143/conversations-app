@@ -166,6 +166,11 @@ export interface ConversationsApi {
     state(): Promise<BrowserState>;
     preferences(workspaceId: string): Promise<BrowserPreferences>;
     configure(workspaceId: string, change: BrowserPreferenceChange): Promise<BrowserPreferences>;
+    /** Settings > Browser > Passwords: a workspace's saved sign-ins (no passwords), and removing one. */
+    passwords(workspaceId: string): Promise<{ available: boolean; logins: SavedLoginInfo[]; error?: string }>;
+    forgetPassword(workspaceId: string, id: string): Promise<boolean>;
+    /** The offer to save a password you just signed in with (B6): save it, never for this site, or not now. */
+    answerSave(tabId: number, answer: "save" | "never" | "dismiss"): Promise<{ ok: boolean; err?: string }>;
     open(url: string): Promise<boolean>;
     /** What was typed in the address bar: an address, or a search. */
     navigate(typed: string): Promise<boolean>;
@@ -308,6 +313,9 @@ export const CHANNELS = [
   "browser:state",
   "browser:preferences",
   "browser:configure",
+  "browser:passwords",
+  "browser:forgetPassword",
+  "browser:answerSave",
   "browser:open",
   "browser:navigate",
   "browser:back",
@@ -348,17 +356,32 @@ export interface BrowserPreferences {
   enabled: boolean;
   showForModels: boolean;
   chromeForClaude: boolean;
+  /** Offer to save a password after you sign in (B6). */
+  savePasswords: boolean;
+  /** The app signs in for models with a saved password (B7). */
+  signInForModels: boolean;
+  /** Windows Hello before the app signs in for a model. */
+  helloFirst: boolean;
   sites: { origin: string; access: "allow" | "block" }[];
 }
 
+/** A saved sign-in as the window may see it: never its password. */
+export interface SavedLoginInfo {
+  id: string;
+  origin: string;
+  username: string;
+  created: string;
+  used: string | null;
+}
+
 export type BrowserPreferenceChange =
-  | { setting: "enabled" | "showForModels" | "chromeForClaude"; value: boolean }
+  | { setting: "enabled" | "showForModels" | "chromeForClaude" | "savePasswords" | "signInForModels" | "helloFirst"; value: boolean }
   | { site: string; access: "allow" | "block" | null };
 
 export interface BrowserState {
   open: boolean;
   shown: boolean;
-  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI"; model: string; conversationId: string | null; state: "working" | "waiting" | "paused" | "idle"; action: string | null } | null }[];
+  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI"; model: string; conversationId: string | null; state: "working" | "waiting" | "paused" | "idle"; action: string | null } | null; saveOffer?: { host: string; username: string } | null; notice?: string | null }[];
   activeId: number | null;
   canGoBack: boolean;
   canGoForward: boolean;

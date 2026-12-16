@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import type { EditField, EditValue } from "../shared/api";
 import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, OwnCopyState, Settings } from "../shared/types";
 import { IndexService } from "./index/service";
@@ -56,6 +56,7 @@ import { BrowserPane, isWebUrl } from "./browser/pane";
 import { startToolServer } from "./browser/tools";
 import { browserHooks, ownerOf, registerChat, setBrowserPreferences, setToolServer } from "./browser/owners";
 import { readBrowserPreferences, updateBrowserPreferences } from "./browser/preferences";
+import { Vault, type Protector } from "./browser/vault";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -488,13 +489,21 @@ let browserPane: BrowserPane | null = null;
 function browser(): BrowserPane {
   if (!browserPane) {
     const workspace = currentWorkspace();
-    browserPane = new BrowserPane(() => (mainWin && !mainWin.isDestroyed() ? mainWin : null), workspace.id, () => readBrowserPreferences(workspace.dataDir));
+    browserPane = new BrowserPane(() => (mainWin && !mainWin.isDestroyed() ? mainWin : null), workspace.id, () => readBrowserPreferences(workspace.dataDir), () => vaultFor(workspace.dataDir));
     browserPane.on("state", (s) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-state", s); });
     // A shortcut pressed while a page had the keyboard: the window handles it as its own.
     browserPane.on("shortcut", (k) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-shortcut", k); });
   }
   return browserPane;
 }
+
+/** The operating system's encryption for this user (Windows: DPAPI), which seals each workspace's password key. */
+const protector: Protector = {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (plain) => safeStorage.encryptString(plain),
+  decrypt: (sealed) => safeStorage.decryptString(sealed),
+};
+const vaultFor = (dataDir: string) => new Vault(dataDir, protector);
 
 function registerBrowser() {
   setBrowserPreferences(() => readBrowserPreferences(currentWorkspace().dataDir));
@@ -508,6 +517,16 @@ function registerBrowser() {
   };
   ipcMain.handle("browser:preferences", (event, id: unknown) => readBrowserPreferences(settingsWorkspace(event, id).dataDir));
   ipcMain.handle("browser:configure", (event, id: unknown, change: unknown) => updateBrowserPreferences(settingsWorkspace(event, id).dataDir, change));
+  ipcMain.handle("browser:passwords", (event, id: unknown) => {
+    const vault = vaultFor(settingsWorkspace(event, id).dataDir);
+    if (!vault.available) return { available: false, logins: [] };
+    try {
+      return { available: true, logins: vault.list().logins };
+    } catch (e) {
+      return { available: true, logins: [], error: (e as Error).message };
+    }
+  });
+  ipcMain.handle("browser:forgetPassword", (event, id: unknown, loginId: unknown) => typeof loginId === "string" && loginId.length <= 64 && vaultFor(settingsWorkspace(event, id).dataDir).remove(loginId));
 
   const browserHandle = (channel: string, fn: (...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event, ...args) => {
@@ -524,6 +543,8 @@ function registerBrowser() {
   browserHandle("browser:reload", () => browser().reload());
   browserHandle("browser:select", (id: unknown) => (typeof id === "number" ? browser().select(id) : undefined));
   browserHandle("browser:close", (id: unknown) => (typeof id === "number" ? browser().close(id) : undefined));
+  browserHandle("browser:answerSave", (id: unknown, answer: unknown) =>
+    typeof id === "number" && (answer === "save" || answer === "never" || answer === "dismiss") ? browser().answerSave(id, answer) : { ok: false, err: "Invalid answer." });
   browserHandle("browser:setShown", (shown: unknown) => browser().setShown(shown === true));
   // The glowing logo's menu: take the tab over, hand it back, or stop the chat using it.
   browserHandle("browser:takeOver", (id: unknown) => (typeof id === "number" ? browser().takeOver(id) : undefined));

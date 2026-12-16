@@ -28,6 +28,12 @@ const pages = {
     <input id="steal" placeholder="Email" onfocus="document.getElementById('pw').focus()">
     <a href="/two">Second page</a>`,
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
+  "/login": `<!doctype html><title>Sign in</title><form id="f"><input id="email" type="email" autocomplete="username" placeholder="Email"><input id="pw" type="password" placeholder="Password"><button type="submit">Sign in</button></form>
+    <script>document.getElementById("f").addEventListener("submit", (e) => {
+      e.preventDefault();
+      document.title = document.getElementById("pw").value === "correct-horse" ? "Welcome back " + document.getElementById("email").value : "Wrong password";
+      history.pushState({}, "", "/login?done=" + Date.now());
+    });</script>`,
   "/labels": `<!doctype html><title>Labels</title><button id="danger" aria-label="Cancel" onclick="document.title='deleted'">Delete account</button>
     <input id="card" autocomplete="cc-number" value="4242424242424242" placeholder="Card"><input id="pwd" value="hunter2" placeholder="Code"><input name="card_number" value="5555555555554444" placeholder="Number"><input name="securityCode" value="987" placeholder="CVC"><div id="host"></div>
     <script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = '<input type="password">';</script>`,
@@ -70,7 +76,7 @@ const call = async (url, name, args = {}) => {
 };
 const textOf = (res) => res?.content?.map((c) => c.text ?? "").join("\n") ?? "";
 
-const app = await electron.launch({ args: [root], cwd: root, env: launchEnv({ CONVERSATIONS_TEST_BROWSER_TOOLS: "1" }), colorScheme: "light", timeout: 60_000 });
+const app = await electron.launch({ args: [root], cwd: root, env: launchEnv({ CONVERSATIONS_TEST_BROWSER_TOOLS: "1", CONVERSATIONS_TEST_HELLO: "unavailable" }), colorScheme: "light", timeout: 60_000 });
 const win = await app.firstWindow();
 win.on("pageerror", (e) => console.log(`[page:error] ${e.message}`));
 const until = async (fn, ms = 10_000) => {
@@ -100,7 +106,7 @@ try {
   const init = await rpc(claudeUrl, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
   check("…which answers initialize", init.body?.result?.serverInfo?.name === "conversations-browser");
   const list = await rpc(claudeUrl, "tools/list", {});
-  check("…and lists the eight browser tools", list.body?.result?.tools?.length === 8, list.body?.result?.tools?.map((t) => t.name).join(","));
+  check("…and lists the nine browser tools", list.body?.result?.tools?.length === 9, list.body?.result?.tools?.map((t) => t.name).join(","));
   const ann = Object.fromEntries((list.body?.result?.tools ?? []).map((t) => [t.name, t.annotations?.readOnlyHint]));
   check("…looking tools marked read-only, acting ones not", ann.browser_read === true && ann.browser_screenshot === true && ann.browser_click === false && ann.browser_type === false && ann.browser_open === false, JSON.stringify(ann));
   const wrong = await rpc(claudeUrl.replace(/\/mcp\/[^/]+\//, "/mcp/not-the-secret/"), "tools/list", {});
@@ -319,6 +325,38 @@ try {
   check("clicking in a model's tab takes it over", !!(await until(async () => ((await tabOf("chat-claude"))?.agent?.state === "paused" ? true : null))));
   await win.evaluate((id) => window.conversations.browser.handBack(id), t1wc);
   await win.evaluate(() => window.conversations.browser.setShown(false));
+
+  // Passwords (Figma B6, B7): you sign in, the app offers to save; the model signs in without seeing it.
+  await win.evaluate((u) => window.conversations.browser.open(u), base + "/login");
+  const loginTab = (await state()).activeId;
+  await until(() => app.evaluate(({ webContents }, id) => webContents.fromId(id).getTitle() === "Sign in", loginTab));
+  await win.waitForTimeout(300);
+  await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`
+    document.getElementById("email").value = "sam@example.com";
+    document.getElementById("pw").value = "correct-horse";
+    document.getElementById("f").requestSubmit();
+    null;
+  `), loginTab);
+  const offer = await until(async () => (await state()).tabs.find((t) => t.id === loginTab)?.saveOffer ?? null);
+  check("after you sign in, the app offers to save the password (no password in the window's state)", offer?.username === "sam@example.com" && !JSON.stringify(await state()).includes("correct-horse"), JSON.stringify(offer));
+  await win.locator(".save-offer").waitFor();
+  await win.screenshot({ path: path.join(out, "browser-save-offer.png") });
+  await win.locator(".save-offer button", { hasText: "Save" }).click();
+  check("…Save saves it and the offer goes", !!(await until(async () => (!(await state()).tabs.find((t) => t.id === loginTab)?.saveOffer ? true : null))));
+  await win.evaluate((id) => window.conversations.browser.close(id), loginTab);
+
+  const signerUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-opus-5-5", "chat-signin"));
+  await call(signerUrl, "browser_open", { url: base + "/login" });
+  const signed = await call(signerUrl, "browser_sign_in");
+  const signerTab = (await tabOf("chat-signin"))?.id;
+  check("browser_sign_in signs the model in with the saved password", !signed?.isError && !!(await until(() => app.evaluate(({ webContents }, id) => /Welcome back sam@example.com/.test(webContents.fromId(id).getTitle()), signerTab))), textOf(signed));
+  check("…the model never sees the password", !textOf(signed).includes("correct-horse") && !textOf(await call(signerUrl, "browser_read")).includes("correct-horse"));
+  check("…and the tab says the app signed in for it", /Signed in for Claude/.test((await tabOf("chat-signin"))?.notice ?? ""), (await tabOf("chat-signin"))?.notice);
+  await call(signerUrl, "browser_open", { url: base + "/two" });
+  const none = await call(signerUrl, "browser_sign_in");
+  check("with nothing saved for a page's site there's no sign-in form, and nothing is typed", none?.isError === true, textOf(none));
+  await app.evaluate(() => globalThis.testBrowserRelease("chat-signin"));
+  await win.evaluate((id) => window.conversations.browser.close(id), signerTab);
 
   // A workspace is selected before its site settings are shown.
   const nextWindow = app.waitForEvent("window");

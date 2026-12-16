@@ -267,6 +267,13 @@ export function BrowserPane({ state }: { state: BrowserState }) {
           </div>
         )}
       </div>
+      {active?.notice && (
+        <div className="browser-notice" role="status">
+          <Icon name="lock" size={14} />
+          <span>{active.notice}</span>
+        </div>
+      )}
+      {active?.saveOffer && <SaveOffer tabId={active.id} offer={active.saveOffer} />}
       {active?.agent?.state === "paused" && (
         <div className="browser-control">
           <Icon name="lock" size={14} />
@@ -281,6 +288,39 @@ export function BrowserPane({ state }: { state: BrowserState }) {
         <div ref={spot} className="browser-spot" style={width ? { width } : undefined} />
       </div>
     </section>
+  );
+}
+
+/**
+ * After you sign in (Figma B6): save the password for this site? Saved to this workspace,
+ * encrypted; models never see it, the app fills it in for them next time.
+ */
+function SaveOffer({ tabId, offer }: { tabId: number; offer: { host: string; username: string } }) {
+  const [error, setError] = useState<string | null>(null);
+  const save = useRef<HTMLButtonElement>(null);
+  useEffect(() => save.current?.focus(), [tabId]);
+  const answer = async (a: "save" | "never" | "dismiss") => {
+    const r = await api.browser.answerSave(tabId, a);
+    if (!r.ok) setError(r.err ?? "The password couldn't be saved.");
+  };
+  return (
+    <div className="menu save-offer" role="dialog" aria-label={`Save password for ${offer.host}?`} onKeyDown={(e) => e.key === "Escape" && void answer("dismiss")}>
+      <div className="save-offer-title">{`Save password for ${offer.host}?`}</div>
+      <div className="save-offer-field">
+        <span>Username</span>
+        <span className="value">{offer.username || "(none)"}</span>
+      </div>
+      <div className="save-offer-field">
+        <span>Password</span>
+        <span className="value" aria-label="Hidden">••••••••••••</span>
+      </div>
+      <div className="save-offer-note">Saved to this workspace, encrypted. Models never see it: next time the app signs in for them.</div>
+      {error && <div className="save-offer-note" role="alert">{error}</div>}
+      <div className="save-offer-actions">
+        <button type="button" className="btn btn-plain" onClick={() => void answer("never")}>Never for this site</button>
+        <button ref={save} type="button" className="btn btn-primary" onClick={() => void answer("save")}>Save</button>
+      </div>
+    </div>
   );
 }
 

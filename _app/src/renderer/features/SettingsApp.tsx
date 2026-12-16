@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AppInfo, CodexAccount, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
-import type { BrowserPreferenceChange, BrowserPreferences } from "../../shared/api";
+import type { BrowserPreferenceChange, BrowserPreferences, SavedLoginInfo } from "../../shared/api";
 import { Icon } from "../components/Icon";
 import { Button, Segmented, Toggle } from "../components/controls";
 import { api } from "../lib/api";
@@ -312,14 +312,75 @@ function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; 
   );
 }
 
+/** When a saved sign-in was last used (or saved), as the Passwords list shows it. */
+function when(iso: string): string {
+  const d = new Date(iso);
+  const days = Math.floor((Date.now() - d.getTime()) / 86_400_000);
+  if (days < 1 && new Date().getDate() === d.getDate()) return "Today";
+  if (days < 2) return "Yesterday";
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+/** Settings > Browser > <workspace> > Passwords (Figma B8): the switches, then every saved sign-in. */
+function PasswordSettings({ workspace, preferences, saving, save, back }: { workspace: WorkspaceInfo; preferences: BrowserPreferences; saving: boolean; save: (change: BrowserPreferenceChange) => Promise<boolean>; back: () => void }) {
+  const [data, setData] = useState<{ available: boolean; logins: SavedLoginInfo[]; error?: string } | null>(null);
+  const [search, setSearch] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), []);
+  const load = () => void api.browser.passwords(workspace.id).then(setData, () => setData({ available: true, logins: [], error: "The saved passwords couldn't be read." }));
+  useEffect(load, [workspace.id]);
+  const shown = (data?.logins ?? []).filter((l) => !search.trim() || `${l.origin} ${l.username}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const host = (origin: string) => origin.replace(/^https?:\/\//, "");
+  return (
+    <>
+      <div className="s-browser-heading">
+        <Button kind="plain" icon="chevron-left" aria-label={`Back to ${workspace.name}`} onClick={back} />
+        <h2 ref={heading} tabIndex={-1}>{`${workspace.name}  ·  Passwords`}</h2>
+      </div>
+      <Group>
+        <Row label="Save passwords in the built-in browser" detail="Offered after you sign in. Encrypted on this PC.">
+          <Toggle label="Save passwords in the built-in browser" checked={preferences.savePasswords} disabled={saving} onChange={(value) => void save({ setting: "savePasswords", value })} />
+        </Row>
+        <Row label="Sign in automatically" detail="The app fills in saved sign-ins for models. They never see the password.">
+          <Toggle label="Sign in automatically" checked={preferences.signInForModels} disabled={saving} onChange={(value) => void save({ setting: "signInForModels", value })} />
+        </Row>
+        <Row label={isMac() ? "Ask before signing in" : "Ask for Windows Hello first"} detail={isMac() ? "The app asks you before it signs in for a model." : "PIN or fingerprint before the app signs in for a model. Without Hello, the app asks you instead."}>
+          <Toggle label={isMac() ? "Ask before signing in" : "Ask for Windows Hello first"} checked={preferences.helloFirst} disabled={saving} onChange={(value) => void save({ setting: "helloFirst", value })} />
+        </Row>
+      </Group>
+      {data && !data.available && <div className="s-detail" role="alert">This {pcWord()} can't keep passwords encrypted right now, so none are saved.</div>}
+      {data?.error && <div className="s-detail" role="alert">{data.error}</div>}
+      <Group title={`Saved · ${data?.logins.length ?? 0}`}>
+        <div className="s-row s-browser-site">
+          <input aria-label="Search passwords" placeholder="Search passwords" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </div>
+        {shown.map((l) => (
+          <Disclosure key={l.id} label={host(l.origin)} detail={l.username || "No username"} value={when(l.used ?? l.created)}>
+            <div className="s-text">
+              <div className="s-detail">{l.used ? `Last used to sign in ${when(l.used).toLowerCase()}.` : "Not used to sign in yet."} The password is never shown to models.</div>
+            </div>
+            <Button kind="danger" aria-label={`Remove the saved password for ${host(l.origin)}`} onClick={() => void api.browser.forgetPassword(workspace.id, l.id).then(load)}>
+              Remove
+            </Button>
+          </Disclosure>
+        ))}
+        {data && !shown.length && <Row label={search.trim() ? "No saved password matches" : "No saved passwords yet"} detail={search.trim() ? undefined : "Sign in to a site in the built-in browser and the app offers to save it."} />}
+      </Group>
+    </>
+  );
+}
+
 function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInfo; back: () => void }) {
   const [preferences, setPreferences] = useState<BrowserPreferences | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [address, setAddress] = useState("");
+  const [page, setPage] = useState<"main" | "passwords">("main");
   const heading = useRef<HTMLHeadingElement>(null);
   // Opening a workspace's page puts the keyboard on its name.
-  useEffect(() => heading.current?.focus(), []);
+  useEffect(() => {
+    if (page === "main") heading.current?.focus();
+  }, [page]);
   useEffect(() => {
     let current = true;
     void api.browser.preferences(workspace.id).then(
@@ -349,6 +410,7 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
     });
   };
 
+  if (page === "passwords" && preferences) return <PasswordSettings workspace={workspace} preferences={preferences} saving={saving} save={save} back={() => setPage("main")} />;
   return (
     <>
       <div className="s-browser-heading">
@@ -371,6 +433,15 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
             <Row label="Claude in Chrome" detail="Available to new Claude chats in this workspace.">
               <Toggle label="Claude in Chrome" checked={preferences.chromeForClaude} disabled={saving} onChange={(value) => void save({ setting: "chromeForClaude", value })} />
             </Row>
+          </Group>
+          <Group title="Passwords">
+            <button type="button" className="s-row s-link" onClick={() => setPage("passwords")}>
+              <div className="s-text">
+                <div className="s-label">Passwords</div>
+                <div className="s-detail">Saved sign-ins the app fills in for models. They never see them.</div>
+              </div>
+              <Value>{""}</Value>
+            </button>
           </Group>
           <Group title="Site permissions">
             {preferences.sites.map((site) => (

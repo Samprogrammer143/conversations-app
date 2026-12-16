@@ -218,3 +218,68 @@ export const CAN_CAPTURE = String.raw`(() => {
   }
   return safe(document);
 })()`;
+
+/**
+ * Watches this page for a sign-in you send (a form submitted, Enter in a field, a sign-in button
+ * clicked): the username and password are kept in the app's own world of the page, where the
+ * page can't reach them, until the app takes them to offer saving (B6). Installed once a page.
+ */
+export const WATCH_LOGIN = String.raw`(() => {
+  if (window.__cvWatching) return true;
+  window.__cvWatching = true;
+  const grab = (from) => {
+    const form = from && from.closest ? from.closest("form") : null;
+    const scope = form || document;
+    const pw = [...scope.querySelectorAll("input[type=password]")].find((f) => f.value);
+    if (!pw || pw.value === window.__cvFilled) return;
+    const fields = [...scope.querySelectorAll("input")].filter((f) => !["password", "hidden", "submit", "button", "checkbox", "radio", "image", "file"].includes(f.type) && f.value);
+    const before = fields.filter((f) => f.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const user = fields.find((f) => /username|email/i.test(f.autocomplete || "")) || before.find((f) => f.type === "email") || before[before.length - 1] || fields[0];
+    window.__cvLogin = { origin: location.origin, username: user ? String(user.value).slice(0, 200) : "", password: String(pw.value).slice(0, 1000) };
+  };
+  document.addEventListener("submit", (e) => grab(e.target), true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) grab(e.target); }, true);
+  document.addEventListener("click", (e) => { const b = e.target && e.target.closest ? e.target.closest("button, input[type=submit], [role=button]") : null; if (b) grab(b); }, true);
+  return true;
+})()`;
+
+/** The sign-in noticed on this page, if any (taken: asked once). */
+export const TAKE_LOGIN = String.raw`(() => { const l = window.__cvLogin || null; window.__cvLogin = null; return l; })()`;
+
+/**
+ * Fills a saved sign-in into this page's form and sends it. "ok": both filled and sent;
+ * "username": a page that asks for the username first (the password comes on the next page);
+ * "no-form": nothing to sign in with here.
+ */
+export const FILL_LOGIN = (username: string, password: string) => String.raw`(() => {
+  const vis = (el) => { const r = el.getBoundingClientRect(); return r.width && r.height && getComputedStyle(el).visibility !== "hidden"; };
+  const typed = (f) => !["password", "hidden", "submit", "button", "checkbox", "radio", "image", "file"].includes(f.type);
+  const set = (el, v) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const send = (field) => {
+    const form = field.closest("form");
+    const button = (form || document).querySelector("button[type=submit], input[type=submit], form button:not([type])");
+    if (form && form.requestSubmit) button && form.contains(button) ? form.requestSubmit(button) : form.requestSubmit();
+    else if (button) button.click();
+    else field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+  };
+  const U = ${JSON.stringify(username)}, P = ${JSON.stringify(password)};
+  const pw = [...document.querySelectorAll("input[type=password]")].find(vis);
+  if (!pw) {
+    const user = [...document.querySelectorAll("input")].filter((f) => vis(f) && typed(f)).find((f) => /username|email/i.test((f.autocomplete || "") + " " + f.type + " " + f.name + " " + f.id));
+    if (!user || !U) return "no-form";
+    set(user, U);
+    send(user);
+    return "username";
+  }
+  const scope = pw.closest("form") || document;
+  const user = [...scope.querySelectorAll("input")].filter((f) => vis(f) && typed(f) && f.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
+  if (user && U) set(user, U);
+  set(pw, P);
+  window.__cvFilled = P;
+  send(pw);
+  return "ok";
+})()`;

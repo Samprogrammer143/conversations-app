@@ -7,10 +7,13 @@ export const DEFAULT_BROWSER_PREFERENCES: BrowserPreferences = {
   enabled: true,
   showForModels: false,
   chromeForClaude: true,
+  savePasswords: true,
+  signInForModels: true,
+  helloFirst: true,
   sites: [],
 };
 
-const SETTINGS = ["enabled", "showForModels", "chromeForClaude"] as const;
+const SETTINGS = ["enabled", "showForModels", "chromeForClaude", "savePasswords", "signInForModels", "helloFirst"] as const;
 
 export function browserOrigin(input: unknown): string | null {
   if (typeof input !== "string" || !input.trim() || input.length > 8000) return null;
