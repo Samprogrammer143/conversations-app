@@ -30,7 +30,7 @@ const WHERE: Record<string, string> = {
   claudeai: "claude.ai connector",
   plugin: "A plugin",
   sdk: "The app",
-  hub: "Your settings, signed in to once in the app: Claude and Codex both use it",
+  hub: "Your settings; signed in to once in the app",
   enterprise: "Your organisation",
   managed: "Your organisation",
 };
@@ -323,7 +323,7 @@ export function McpPanel({
             const heading = !shared ? null : i === 0 ? (s.scope === "hub" ? "Shared" : null) : rows[i - 1].scope === "hub" && s.scope !== "hub" ? "This chat's own" : null;
             return (
               <Fragment key={s.name}>
-              {heading && <div className="mcp-group">{heading}</div>}
+              {heading && <div className="mcp-group" role="heading" aria-level={3}>{heading}</div>}
               <div className="mcp-item" data-open={expanded || undefined}>
                 <div className="mcp-row" data-status={s.status}>
                   <button type="button" className="mcp-expand" aria-expanded={expanded} aria-label={`${s.name} details`} onClick={(e) => {
@@ -337,7 +337,7 @@ export function McpPanel({
                     <span className="mcp-what">
                       <span className="mcp-name ellipsis">{s.name}</span>
                       <span className="mcp-sub ellipsis" title={s.error ?? undefined}>
-                        {[waiting ? "Signing in…" : STATUS[s.status].label, s.status === "connected" && s.toolCount ? `${s.toolCount} tool${s.toolCount === 1 ? "" : "s"}` : null, s.scope, s.error].filter(Boolean).join(SEP)}
+                        {[waiting ? "Signing in…" : STATUS[s.status].label, s.status === "connected" && s.toolCount ? `${s.toolCount} tool${s.toolCount === 1 ? "" : "s"}` : null, s.scope === "hub" ? "shared" : s.scope, s.error].filter(Boolean).join(SEP)}
                       </span>
                     </span>
                   </button>

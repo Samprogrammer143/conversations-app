@@ -1,6 +1,7 @@
 // The app's MCP hub (mcp-hub/hub.ts) against a pretend web MCP server with its own sign-in (all on
-// 127.0.0.1): signing in once, passing requests on with the token, renewing it, and refusing what
-// isn't this PC's own.
+// 127.0.0.1): signing in once, passing requests on with the token, renewing it once however many
+// ask, streaming (and ending the server's stream when the client hangs up), a server whose
+// sign-in only lets known apps in, and refusing what isn't this PC's own.
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -18,7 +19,8 @@ let fake: http.Server;
 let origin = "";
 const seen: string[] = [];
 let valid = new Set(["tok-1"]);
-let issued = 0;
+let refreshes = 0;
+let streamOpen = false;
 
 beforeAll(async () => {
   fake = http.createServer(async (req, res) => {
@@ -36,13 +38,23 @@ beforeAll(async () => {
       const auth = req.headers.authorization ?? "";
       seen.push(auth);
       if (!valid.has(auth.replace(/^Bearer /, ""))) return send(401, { error: "unauthorized" }, { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` });
+      if (req.method === "GET") {
+        // A stream the server keeps open (keepalives) until the client goes.
+        streamOpen = true;
+        res.on("close", () => (streamOpen = false));
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("data: hello\n\n");
+        return;
+      }
       return send(200, { jsonrpc: "2.0", id: JSON.parse(body || "{}").id ?? null, result: { ok: true } }, { "mcp-session-id": "s-1" });
     }
+    if (url.pathname === "/closed") return send(401, {}, { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/closed"` });
     if (url.pathname === "/.well-known/oauth-protected-resource/mcp") return send(200, { resource: `${origin}/mcp`, authorization_servers: [origin], scopes_supported: ["read"] });
+    if (url.pathname === "/.well-known/oauth-protected-resource/closed") return send(200, { resource: `${origin}/closed`, authorization_servers: [`${origin}/as2`] });
     if (url.pathname === "/.well-known/oauth-authorization-server") return send(200, { issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`, registration_endpoint: `${origin}/register` });
+    if (url.pathname === "/.well-known/oauth-authorization-server/as2") return send(200, { issuer: `${origin}/as2`, authorization_endpoint: `${origin}/as2/authorize`, token_endpoint: `${origin}/as2/token` });
     if (url.pathname === "/register") return send(201, { client_id: "client-1", ...JSON.parse(body) });
     if (url.pathname === "/authorize") {
-      // The user signs in on the server's page; it sends the browser back with a code.
       const back = new URL(url.searchParams.get("redirect_uri")!);
       back.searchParams.set("code", "code-1");
       back.searchParams.set("state", url.searchParams.get("state")!);
@@ -55,9 +67,11 @@ beforeAll(async () => {
       const form = new URLSearchParams(body);
       if (form.get("grant_type") === "authorization_code" && form.get("code") === "code-1" && form.get("code_verifier")) return send(200, { access_token: "tok-1", refresh_token: "ref-1", expires_in: 3600, token_type: "Bearer" });
       if (form.get("grant_type") === "refresh_token" && form.get("refresh_token") === "ref-1") {
-        issued++;
-        valid = new Set([`tok-r${issued}`]);
-        return send(200, { access_token: `tok-r${issued}`, expires_in: 3600 });
+        refreshes++;
+        await new Promise((r) => setTimeout(r, 100));
+        valid = new Set([`tok-r${refreshes}`]);
+        // Rotated: the old refresh token works once.
+        return send(200, { access_token: `tok-r${refreshes}`, refresh_token: `ref-${refreshes + 1}`, expires_in: 3600 });
       }
       return send(400, { error: "invalid_grant" });
     }
@@ -69,12 +83,12 @@ beforeAll(async () => {
 afterAll(() => fake.close());
 
 describe("the MCP hub", () => {
-  it("signs in once, passes requests on with the sign-in, renews it, and keeps it sealed", async () => {
+  it("signs in once, passes requests on, renews once however many ask, streams, and keeps the sign-in sealed", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-"));
     const hub = new McpHub(() => dir, protector());
     await hub.start();
     hub.add([{ name: "fake", url: `${origin}/mcp` }]);
-    const id = serverId(`${origin}/mcp`);
+    const id = serverId("fake", `${origin}/mcp`);
     const hubUrl = hub.urlFor(id)!;
     const call = (headers: Record<string, string> = {}) =>
       fetch(hubUrl, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers }, body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/list" }) });
@@ -86,7 +100,7 @@ describe("the MCP hub", () => {
     expect(hub.state(id)).toBe("needs-sign-in");
 
     // Sign in: the server's page sends the browser back to the hub, which finishes it.
-    const started = await hub.signIn("fake");
+    const started = await hub.signIn(id);
     const page = await fetch(started.url, { redirect: "manual" });
     const done = await fetch(page.headers.get("location")!);
     expect(await done.text()).toContain("Signed in to fake");
@@ -98,16 +112,28 @@ describe("the MCP hub", () => {
     expect(await after.json()).toMatchObject({ id: 7, result: { ok: true } });
     expect(seen.at(-1)).toBe("Bearer tok-1");
 
-    // The token stops working: renewed with the refresh token, and the request goes through.
+    // The token stops working while three requests are under way: renewed once (the refresh token is spent once).
     valid = new Set();
-    const renewed = await call();
-    expect(renewed.status).toBe(200);
-    expect(seen.at(-1)).toBe("Bearer tok-r1");
+    const three = await Promise.all([call(), call(), call()]);
+    expect(three.map((r) => r.status)).toEqual([200, 200, 200]);
+    expect(refreshes).toBe(1);
+    expect(hub.state(id)).toBe("signed-in");
+
+    // A stream: passed on as it comes, and the server's end closes when the client hangs up.
+    const ac = new AbortController();
+    const stream = await fetch(hubUrl, { headers: { accept: "text/event-stream" }, signal: ac.signal });
+    expect(stream.headers.get("content-type")).toBe("text/event-stream");
+    const reader = stream.body!.getReader();
+    expect(Buffer.from((await reader.read()).value!).toString()).toContain("hello");
+    expect(streamOpen).toBe(true);
+    ac.abort();
+    for (let i = 0; i < 40 && streamOpen; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(streamOpen).toBe(false);
 
     // Sealed on this PC: no token in the file as it is.
     const file = fs.readFileSync(path.join(dir, "mcp-hub.json"), "utf8");
     expect(file).not.toContain("tok-");
-    expect(file).not.toContain("ref-1");
+    expect(file).not.toContain("ref-");
 
     // A web page (it sends an Origin) or a wrong address gets nothing.
     expect((await call({ origin: "https://evil.example" })).status).toBe(404);
@@ -115,8 +141,23 @@ describe("the MCP hub", () => {
     // A sign-in that wasn't started here can't be finished here.
     expect((await fetch(`${hubUrl.split("/hub/")[0]}/hub/callback?code=x&state=nope`)).status).toBe(400);
 
-    hub.signOut("fake");
+    hub.signOut(id);
     expect((await call()).status).toBe(401);
+    hub.stop();
+  });
+
+  it("a server whose sign-in only lets known apps in is left to Claude and Codex to sign in to themselves", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-closed-"));
+    const hub = new McpHub(() => dir, protector());
+    await hub.start();
+    hub.add([{ name: "closed", url: `${origin}/closed` }]);
+    const id = serverId("closed", `${origin}/closed`);
+    await expect(hub.signIn(id)).rejects.toThrow(/sign in to it themselves/);
+    expect(hub.isDirect(`${origin}/closed`)).toBe(true);
+    expect(hub.urlFor(id)).toBeNull();
+    // Not taken through the hub again.
+    hub.add([{ name: "closed", url: `${origin}/closed` }]);
+    expect(hub.urlFor(id)).toBeNull();
     hub.stop();
   });
 });

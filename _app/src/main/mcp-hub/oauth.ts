@@ -30,19 +30,26 @@ export interface Tokens {
 }
 
 const TIMEOUT = 15_000;
-const json = async (url: string, init?: RequestInit) => {
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT), redirect: "follow" });
-  if (!res.ok) throw Object.assign(new Error(`${new URL(url).host} answered ${res.status}`), { status: res.status });
-  return (await res.json()) as Record<string, unknown>;
-};
+/** The server's sign-in only lets apps registered by hand in (no registration endpoint). */
+export class NoRegistration extends Error {}
+const local = (u: URL) => /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname);
+/** Addresses a server names for its sign-in: https only (plain http only for a server on this PC itself, as in tests). */
+let allowLocal = false;
 const https = (u: unknown): u is string => {
   if (typeof u !== "string") return false;
   try {
     const p = new URL(u);
-    return p.protocol === "https:" || (p.protocol === "http:" && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(p.hostname));
+    return p.protocol === "https:" ? !local(p) || allowLocal : allowLocal && p.protocol === "http:" && local(p);
   } catch {
     return false;
   }
+};
+const json = async (url: string, init?: RequestInit) => {
+  if (!https(url)) throw new Error(`${String(url).slice(0, 80)} isn't a secure address.`);
+  // Never redirected somewhere the checks above didn't see.
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT), redirect: "error" });
+  if (!res.ok) throw Object.assign(new Error(`${new URL(url).host} answered ${res.status}`), { status: res.status });
+  return (await res.json()) as Record<string, unknown>;
 };
 
 /** `resource_metadata="…"` from a 401's WWW-Authenticate header. */
@@ -54,10 +61,12 @@ export function resourceMetadataUrl(header: string | null): string | null {
 /** Where a server's sign-in lives: its protected resource metadata, then its authorization server's. */
 export async function discover(serverUrl: string): Promise<{ server: AuthServer; scopes?: string[] }> {
   const url = new URL(serverUrl);
+  // Addresses on this PC are followed only for a server that is itself on this PC.
+  allowLocal = local(url);
   let prm: Record<string, unknown> | null = null;
   // The server's own answer to an unsigned request names its metadata.
   try {
-    const probe = await fetch(serverUrl, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Conversations", version: "1" } } }), signal: AbortSignal.timeout(TIMEOUT) });
+    const probe = await fetch(serverUrl, { redirect: "error", method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Conversations", version: "1" } } }), signal: AbortSignal.timeout(TIMEOUT) });
     const named = resourceMetadataUrl(probe.headers.get("www-authenticate"));
     await probe.body?.cancel().catch(() => {});
     if (named) prm = await json(named).catch(() => null);
@@ -75,6 +84,8 @@ export async function discover(serverUrl: string): Promise<{ server: AuthServer;
     if (meta) break;
   }
   if (!meta || !https(meta.authorization_endpoint) || !https(meta.token_endpoint)) throw new Error(`${url.host} doesn't say where to sign in, so it can't be signed in to from here.`);
+  // The sign-in server must be the one named (RFC 8414): a different one could be anyone's.
+  if (typeof meta.issuer === "string" && meta.issuer.replace(/\/$/, "") !== issuer.replace(/\/$/, "")) throw new Error(`${url.host}'s sign-in server doesn't match what it says it is, so it isn't used.`);
   const scopes = Array.isArray(prm?.scopes_supported) ? (prm!.scopes_supported as unknown[]).filter((s): s is string => typeof s === "string") : undefined;
   return {
     server: {
@@ -90,13 +101,13 @@ export async function discover(serverUrl: string): Promise<{ server: AuthServer;
 
 /** Registers the app with the server's sign-in for this redirect address (each server keeps its own). */
 export async function register(server: AuthServer, redirectUri: string): Promise<Client> {
-  if (!server.registration_endpoint) throw new Error("This server needs an app to be set up with it by hand, so it can't be signed in to from here yet.");
+  if (!server.registration_endpoint) throw new NoRegistration("This server needs an app to be set up with it by hand.");
   const r = await json(server.registration_endpoint, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({ client_name: "Conversations", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }),
   });
-  if (typeof r.client_id !== "string") throw new Error("The server didn't register the app.");
+  if (typeof r.client_id !== "string") throw new NoRegistration("The server didn't register the app.");
   return { client_id: r.client_id, client_secret: typeof r.client_secret === "string" ? r.client_secret : undefined, redirect_uri: redirectUri };
 }
 
