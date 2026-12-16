@@ -28,7 +28,8 @@ export function App() {
   const focus = useStore((s) => s.focus);
   const automations = useStore((s) => s.automations);
   // The browser beside the chat takes the list's room (Figma B1); collapsed, the list comes back.
-  const browserShown = useStore((s) => !!s.browser?.shown);
+  // Only beside a chat: a new chat, or none open, keeps the list.
+  const browserShown = useStore((s) => !!s.browser?.shown && !!s.detail && !s.draft);
   const usage = useStore((s) => s.usage);
   const settings = useStore((s) => s.settings);
   const [hidden, setHidden] = useState(false); // sidebar hidden by choice at full width
@@ -166,10 +167,14 @@ export function App() {
       useStore.setState({ showShortcuts: false });
     };
     window.addEventListener("keydown", onDown);
+    // A shortcut pressed while a page in the browser had the keyboard: handled as if pressed here.
+    // (On the body, so it reaches onDown with an element as its target, as a real key press does.)
+    const offBrowserKeys = api.on("browser-shortcut", (k) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k.key, ctrlKey: k.control, metaKey: k.meta, shiftKey: k.shift, altKey: k.alt, bubbles: true, cancelable: true })));
     window.addEventListener("keyup", onUp);
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onDown);
+    offBrowserKeys();
       window.removeEventListener("keyup", onUp);
       window.removeEventListener("blur", onBlur);
     };

@@ -7,18 +7,50 @@
 // placeholder is (setBounds), and the page goes exactly there. null hides it (collapsed, another
 // view, or a menu or sheet over that spot: a native view always draws above the window's DOM).
 
-import { BrowserWindow, WebContentsView, session as electronSession, type Session, type WebContents } from "electron";
+import { app, BrowserWindow, WebContentsView, session as electronSession, type Session, type WebContents } from "electron";
 import { EventEmitter } from "node:events";
-import { addressFor, isWebUrl } from "./address";
+import { addressFor, isPageUrl, isWebUrl } from "./address";
+import { LOCATE, READ_PAGE, SHOW_ACTION } from "./page-script";
 
 export { addressFor, isWebUrl };
+
+/** A model using a tab: whose, and what it is doing (the glowing logo in the address bar). */
+export interface TabAgent {
+  company: "Anthropic" | "OpenAI";
+  model: string;
+  conversationId: string | null;
+  /** working: acting now; waiting: needs your OK; paused: you took over; idle: open, not acting. */
+  state: "working" | "waiting" | "paused" | "idle";
+  /** What it is doing ("clicking Request indexing"), while working. */
+  action: string | null;
+}
 
 export interface BrowserTab {
   id: number;
   url: string;
   title: string;
   loading: boolean;
+  agent: TabAgent | null;
 }
+
+/** Who a model's tool call comes from (each chat has its own key), looked up when it acts. */
+export interface AgentOwner {
+  model: string;
+  conversationId: string | null;
+}
+
+/** Thrown to a model's tool call: the reason goes back to it as the tool's error. */
+export class AgentRefused extends Error {}
+
+const OPENAI = /^(gpt-|o\d|codex)/i;
+/** Tabs at most (each is a renderer process). */
+const MAX_TABS = 12;
+/** Sign-in popups open at once, at most. */
+const MAX_POPUPS = 3;
+/** Ctrl/Cmd + these reach the app even while a page has the keyboard. */
+const APP_KEYS = new Set(["b", "k", "n", "f", "m", "1", "2", "3", ",", "w"]);
+const IDLE_AFTER_MS = 4000;
+const ISOLATED_WORLD = 1001;
 
 export interface BrowserState {
   /** The browser has tabs (the chip or the pane shows). */
@@ -45,6 +77,8 @@ export class BrowserPane extends EventEmitter {
   private bounds: Bounds | null = null;
   private shown = false;
   private session: Session;
+  private popups = 0;
+  private lastPageTab = 0;
 
   constructor(
     private win: () => BrowserWindow | null,
@@ -55,8 +89,15 @@ export class BrowserPane extends EventEmitter {
     // No camera, microphone, location, notifications or the like for web pages here.
     this.session.setPermissionRequestHandler((_wc, _p, done) => done(false));
     this.session.setPermissionCheckHandler(() => false);
+    // No USB, HID, serial or Bluetooth devices: asked for, never given.
+    this.session.setDevicePermissionHandler(() => false);
+    this.session.on("select-hid-device", (e, _d, done) => (e.preventDefault(), done()));
+    this.session.on("select-serial-port", (e, _l, _wc, done) => (e.preventDefault(), done("")));
+    this.session.on("select-usb-device", (e, _d, done) => (e.preventDefault(), done()));
     // Downloads aren't part of this browser yet: refused, not saved anywhere.
     this.session.on("will-download", (e) => e.preventDefault());
+    // As plain Chrome: sites (Google's sign-in above all) refuse a browser that says Electron.
+    this.session.setUserAgent(this.session.getUserAgent().replace(/\s(Electron|conversations)\/\S+/gi, ""));
   }
 
   get partition(): Session {
@@ -80,14 +121,14 @@ export class BrowserPane extends EventEmitter {
     this.emit("state", this.state());
   }
 
-  /** A new tab with this address, made the active one, and the pane shown. */
-  open(url: string, opts: { show?: boolean } = {}): number | null {
-    if (!isWebUrl(url)) return null;
+  /** A new tab with this address, made the active one (unless background), and the pane shown (unless show is false). */
+  open(url: string, opts: { show?: boolean; background?: boolean } = {}): number | null {
+    if (!isWebUrl(url) || this.tabs.size >= MAX_TABS) return null;
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
     view.setBorderRadius?.(0);
     const wc = view.webContents;
     const id = wc.id;
-    const tab: BrowserTab = { id, url, title: url, loading: true };
+    const tab: BrowserTab = { id, url, title: url, loading: true, agent: null };
     this.tabs.set(id, { view, tab });
     this.order.push(id);
     this.guard(wc);
@@ -96,24 +137,67 @@ export class BrowserPane extends EventEmitter {
     wc.on("did-stop-loading", () => ((tab.loading = false), this.changed()));
     wc.on("did-navigate", (_e, u) => ((tab.url = u), this.changed()));
     wc.on("did-navigate-in-page", (_e, u) => ((tab.url = u), this.changed()));
+    wc.on("did-fail-load", (_e, code, desc, u, main) => {
+      if (!main || code === -3) return; // -3: replaced by another navigation
+      tab.loading = false;
+      tab.title = `Couldn't open ${hostOf(u)} (${desc})`;
+      this.changed();
+    });
+    wc.on("render-process-gone", () => {
+      tab.loading = false;
+      tab.title = "This page stopped working. Reload it.";
+      this.changed();
+    });
+    // The app's own shortcuts work while the page has the keyboard (Ctrl+Shift+B, Ctrl+K, Ctrl+N…).
+    wc.on("before-input-event", (e, input) => {
+      if (input.type !== "keyDown" || !(input.control || input.meta)) return;
+      if (!APP_KEYS.has(input.key.toLowerCase())) return;
+      e.preventDefault();
+      this.emit("shortcut", { key: input.key, control: input.control, meta: input.meta, shift: input.shift, alt: input.alt });
+    });
     void wc.loadURL(url).catch(() => {});
-    this.select(id);
+    if (!opts.background || this.activeId == null) this.select(id);
+    else this.changed();
     if (opts.show !== false) this.setShown(true);
     return id;
   }
 
   /** What a page may not do: open windows of its own (they open as tabs here), or leave the web. */
   private guard(wc: WebContents) {
-    wc.setWindowOpenHandler(({ url }) => {
-      if (isWebUrl(url)) setImmediate(() => this.open(url));
+    wc.setWindowOpenHandler(({ url, disposition }) => {
+      if (!isPageUrl(url)) return { action: "deny" };
+      // A real popup (a sign-in window that reports back to the page): a small window of its
+      // own, same profile, nothing of the app; a few at most.
+      if (disposition === "new-window" && this.popups < MAX_POPUPS) {
+        this.popups++;
+        return { action: "allow", overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, parent: this.win() ?? undefined, webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } } };
+      }
+      // Anything else: a tab here, opened behind (a page can't force the browser open); at most
+      // one a second from a page, and a cap on tabs.
+      const now = Date.now();
+      if (isWebUrl(url) && now - this.lastPageTab > 1000) {
+        this.lastPageTab = now;
+        setImmediate(() => this.open(url, { show: false, background: true }));
+      }
       return { action: "deny" };
     });
+    wc.on("did-create-window", (child) => {
+      child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      child.webContents.on("will-navigate", (e, u) => {
+        if (!isPageUrl(u)) e.preventDefault();
+      });
+      child.once("closed", () => (this.popups = Math.max(0, this.popups - 1)));
+    });
     wc.on("will-navigate", (e, url) => {
-      if (!isWebUrl(url)) e.preventDefault();
+      if (!isPageUrl(url)) e.preventDefault();
     });
     wc.on("will-redirect", (e, url) => {
-      if (!isWebUrl(url)) e.preventDefault();
+      if (!isPageUrl(url)) e.preventDefault();
     });
+    wc.on("will-frame-navigate", (e) => {
+      if (!isPageUrl(e.url)) e.preventDefault();
+    });
+    wc.on("select-bluetooth-device", (e, _l, done) => (e.preventDefault(), done("")));
     // No prompts from pages to install, share the screen, or open other apps.
     wc.on("will-attach-webview", (e) => e.preventDefault());
   }
@@ -131,6 +215,9 @@ export class BrowserPane extends EventEmitter {
     this.win()?.contentView.removeChildView(t.view);
     t.view.webContents.close();
     this.tabs.delete(id);
+    const o = this.owners.get(id);
+    if (o?.idle) clearTimeout(o.idle);
+    this.owners.delete(id);
     this.order = this.order.filter((x) => x !== id);
     if (this.activeId === id) this.activeId = this.order[this.order.length - 1] ?? null;
     if (!this.tabs.size) this.shown = false;
@@ -193,8 +280,189 @@ export class BrowserPane extends EventEmitter {
     }
   }
 
+  // ------------------------------------------------------------ a model using the browser
+
+  /** Which tab is whose (a chat's key), and whether you've taken it over. */
+  private owners = new Map<number, { key: string; owner: AgentOwner; takenOver: boolean; idle: NodeJS.Timeout | null }>();
+  /** Open a model's tabs beside the chat, or keep them to the chip (Settings > Browser). */
+  showForModels = false;
+
+  private ownTab(key: string): number | null {
+    let found: number | null = null;
+    for (const [id, o] of this.owners) if (o.key === key && this.tabs.has(id)) found = id;
+    return found;
+  }
+
+  private agentState(id: number, state: TabAgent["state"], action: string | null = null) {
+    const t = this.tabs.get(id), o = this.owners.get(id);
+    if (!t || !o) return;
+    t.tab.agent = { company: OPENAI.test(o.owner.model) ? "OpenAI" : "Anthropic", model: o.owner.model, conversationId: o.owner.conversationId, state: o.takenOver ? "paused" : state, action: o.takenOver ? null : action };
+    if (o.idle) clearTimeout(o.idle);
+    o.idle = state === "working" ? setTimeout(() => this.agentState(id, "idle"), IDLE_AFTER_MS) : null;
+    this.changed();
+  }
+
+  /** The chat's tab, ready for it: none yet, taken over, or gone are reasons it can't act. */
+  private usable(key: string, owner: AgentOwner): { id: number; wc: WebContents } {
+    const id = this.ownTab(key);
+    if (id == null) throw new AgentRefused("No page is open in the browser for this chat yet: open one with browser_open first.");
+    const o = this.owners.get(id)!;
+    o.owner = owner;
+    if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back, or ask them what they need.");
+    return { id, wc: this.tabs.get(id)!.view.webContents };
+  }
+
+  private settled(wc: WebContents, ms = 15_000): Promise<void> {
+    if (!wc.isLoading()) return Promise.resolve();
+    return new Promise((ok) => {
+      const t = setTimeout(done, ms);
+      function done() {
+        clearTimeout(t);
+        wc.off("did-stop-loading", done);
+        ok();
+      }
+      wc.on("did-stop-loading", done);
+    });
+  }
+
+  /** Opens a page for a chat: in its own tab (made for it the first time). */
+  async agentOpen(key: string, owner: AgentOwner, url: string): Promise<{ url: string; title: string }> {
+    if (!isWebUrl(url)) throw new AgentRefused("Only http and https addresses can be opened.");
+    let id = this.ownTab(key);
+    if (id == null) {
+      id = this.open(url, { show: this.showForModels || this.shown })!;
+      this.owners.set(id, { key, owner, takenOver: false, idle: null });
+    } else {
+      this.usable(key, owner);
+      void this.tabs.get(id)!.view.webContents.loadURL(url).catch(() => {});
+    }
+    this.agentState(id, "working", `opening ${hostOf(url)}`);
+    const wc = this.tabs.get(id)!.view.webContents;
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+
+  async agentRead(key: string, owner: AgentOwner) {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", "reading the page");
+    await this.settled(wc);
+    return wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: READ_PAGE }]) as Promise<{ title: string; url: string; text: string; items: unknown[] }>;
+  }
+
+  private async locate(wc: WebContents, ref: number) {
+    const at = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: LOCATE(Math.floor(ref)) }])) as { x: number; y: number; left: number; top: number; width: number; height: number; name: string; password: boolean; editable: boolean } | null;
+    if (!at) throw new AgentRefused(`Element ${ref} isn't on the page any more: read the page again (browser_read) for fresh numbers.`);
+    return at;
+  }
+
+  private async show(id: number, wc: WebContents, at: { left: number; top: number; width: number; height: number; x: number; y: number }, verb: string, name: string) {
+    const o = this.owners.get(id)!;
+    const who = OPENAI.test(o.owner.model) ? "Codex" : "Claude";
+    const color = OPENAI.test(o.owner.model) ? "#10a37f" : "#d97757";
+    const action = `${verb}${name ? ` ${name}` : ""}`;
+    this.agentState(id, "working", action);
+    await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SHOW_ACTION(at, `${who} · ${action}`, color) }]).catch(() => {});
+  }
+
+  private async clickAt(wc: WebContents, x: number, y: number) {
+    const p = { x: Math.round(x), y: Math.round(y) };
+    wc.sendInputEvent({ type: "mouseMove", ...p });
+    wc.sendInputEvent({ type: "mouseDown", ...p, button: "left", clickCount: 1 });
+    wc.sendInputEvent({ type: "mouseUp", ...p, button: "left", clickCount: 1 });
+  }
+
+  async agentClick(key: string, owner: AgentOwner, ref: number) {
+    const { id, wc } = this.usable(key, owner);
+    const at = await this.locate(wc, ref);
+    await this.show(id, wc, at, "clicking", at.name);
+    await this.clickAt(wc, at.x, at.y);
+    await new Promise((r) => setTimeout(r, 400));
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+
+  async agentType(key: string, owner: AgentOwner, ref: number, text: string, submit: boolean) {
+    const { id, wc } = this.usable(key, owner);
+    const at = await this.locate(wc, ref);
+    // Passwords are filled by the app from your saved ones, never typed by a model.
+    if (at.password) throw new AgentRefused("That's a password field: the app fills passwords in itself (Settings > Browser > Passwords). Ask the user to sign in, or to save the password, instead.");
+    if (!at.editable) throw new AgentRefused(`Element ${ref} isn't a field you can type in.`);
+    await this.show(id, wc, at, "typing in", at.name);
+    await this.clickAt(wc, at.x, at.y);
+    // Replace what was there.
+    wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
+    await wc.insertText(text);
+    if (submit) await this.agentKey(key, owner, "Enter");
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+
+  async agentKey(key: string, owner: AgentOwner, keyName: string) {
+    const { id, wc } = this.usable(key, owner);
+    const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
+    if (!allowed.includes(keyName)) throw new AgentRefused(`Only these keys: ${allowed.join(", ")}.`);
+    this.agentState(id, "working", `pressing ${keyName}`);
+    const code = keyName === "Space" ? " " : keyName;
+    wc.sendInputEvent({ type: "keyDown", keyCode: code });
+    if (keyName === "Enter" || keyName === "Space") wc.sendInputEvent({ type: "char", keyCode: keyName === "Enter" ? "\r" : " " });
+    wc.sendInputEvent({ type: "keyUp", keyCode: code });
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+  }
+
+  async agentScroll(key: string, owner: AgentOwner, direction: "up" | "down") {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", `scrolling ${direction}`);
+    await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: `window.scrollBy({ top: ${direction === "down" ? 1 : -1} * Math.round(innerHeight * 0.8) })` }]);
+  }
+
+  async agentBack(key: string, owner: AgentOwner) {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", "going back");
+    wc.navigationHistory.goBack();
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+
+  async agentScreenshot(key: string, owner: AgentOwner): Promise<string> {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", "looking at the page");
+    let img = await wc.capturePage();
+    const { width } = img.getSize();
+    if (width > 1280) img = img.resize({ width: 1280 });
+    return img.toPNG().toString("base64");
+  }
+
+  /** You take the tab over: the model can't act in it until you hand it back. */
+  takeOver(tabId: number) {
+    const o = this.owners.get(tabId);
+    if (!o) return;
+    o.takenOver = true;
+    this.agentState(tabId, "paused");
+    this.select(tabId);
+    this.setShown(true);
+  }
+
+  handBack(tabId: number) {
+    const o = this.owners.get(tabId);
+    if (!o) return;
+    o.takenOver = false;
+    this.agentState(tabId, "idle");
+  }
+
   /** The window closed: every tab goes. */
   dispose() {
     for (const id of [...this.order]) this.close(id);
   }
 }
+
+const hostOf = (u: string) => {
+  try {
+    return new URL(u).host;
+  } catch {
+    return u;
+  }
+};

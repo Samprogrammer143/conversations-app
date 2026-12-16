@@ -10,8 +10,19 @@ import { IconButton } from "../components/controls";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 
-/** Elements that draw over the page's spot: while one is open, the page hides. */
-const OVERLAYS = ".scrim, .menu, .sheet, .palette, .toast, .usage-card, .context-menu";
+/** Elements that can draw over the page's spot: while one does, the page hides. */
+const OVERLAYS = ".scrim, .menu, .sheet, .palette, .popover, .toast, .usage-card, .context-menu, .agent-panel";
+
+/** Is any overlay over this rectangle? */
+const covered = (r: { x: number; y: number; width: number; height: number }) =>
+  [...document.querySelectorAll<HTMLElement>(OVERLAYS)].some((el) => {
+    const o = el.getBoundingClientRect();
+    return o.width > 0 && o.height > 0 && o.left < r.x + r.width && r.x < o.right && o.top < r.y + r.height && r.y < o.bottom;
+  });
+
+/** Did these DOM changes add or take away an overlay? (Streaming text doesn't.) */
+const touchesOverlay = (records: MutationRecord[]) =>
+  records.some((m) => [...m.addedNodes, ...m.removedNodes].some((n) => n instanceof Element && (n.matches(OVERLAYS) || !!n.querySelector(OVERLAYS))));
 
 /** The browser's tabs and what they show, kept fresh. */
 export function useBrowser(): BrowserState | null {
@@ -46,20 +57,26 @@ export function BrowserPane({ state }: { state: BrowserState }) {
   }, [active?.url, active?.id, editing]);
   // Previews of your own app start at phone size; other sites at full width.
   useEffect(() => setSize(local ? "phone" : "desktop"), [active?.id, local]);
-  // Tell the main process where the page goes; nowhere while something is over its spot.
+  // Tell the main process where the page goes; nowhere while something is over its spot. Only
+  // when that changes: a streaming chat changes the DOM many times a second.
   useEffect(() => {
     let frame = 0;
+    let last = "";
     const report = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const covered = !!document.querySelector(OVERLAYS);
-        api.browser.setBounds(covered ? null : rectOf(spot.current));
+        const r = rectOf(spot.current);
+        const b = r && !covered(r) ? r : null;
+        const k = JSON.stringify(b);
+        if (k === last) return;
+        last = k;
+        api.browser.setBounds(b);
       });
     };
     report();
     const ro = new ResizeObserver(report);
     if (spot.current) ro.observe(spot.current);
-    const mo = new MutationObserver(report);
+    const mo = new MutationObserver((records) => touchesOverlay(records) && report());
     mo.observe(document.body, { childList: true, subtree: true });
     window.addEventListener("resize", report);
     return () => {
@@ -73,22 +90,45 @@ export function BrowserPane({ state }: { state: BrowserState }) {
   const width = SIZES.find((s) => s.key === size)!.width;
   return (
     <section className="browser-pane" aria-label="Browser">
-      <div className="browser-tabs drag" role="tablist" aria-label="Browser tabs">
-        {state.tabs.map((t) => (
-          <div key={t.id} role="tab" aria-selected={t.id === state.activeId} className={`browser-tab no-drag${t.id === state.activeId ? " active" : ""}`} onMouseDown={(e) => e.button === 1 && void api.browser.close(t.id)} onClick={() => void api.browser.select(t.id)} title={t.title}>
-            <Icon name={t.loading ? "loader-circle" : "globe"} size={14} className={t.loading ? "spinner" : undefined} />
-            <span className="ellipsis">{t.title || t.url}</span>
-            <IconButton
-              icon="x"
-              label="Close tab"
-              size={12}
-              onClick={(e) => {
-                e.stopPropagation();
-                void api.browser.close(t.id);
+      <div className="browser-tabs drag">
+        <div className="browser-tablist" role="tablist" aria-label="Browser tabs">
+          {state.tabs.map((t, i) => (
+            <div
+              key={t.id}
+              role="tab"
+              tabIndex={t.id === state.activeId ? 0 : -1}
+              aria-selected={t.id === state.activeId}
+              className={`browser-tab no-drag${t.id === state.activeId ? " active" : ""}`}
+              onMouseDown={(e) => e.button === 1 && void api.browser.close(t.id)}
+              onClick={() => void api.browser.select(t.id)}
+              onKeyDown={(e) => {
+                // Arrows move between tabs, Delete closes one (its x is for the mouse).
+                const to = e.key === "ArrowRight" ? state.tabs[i + 1] : e.key === "ArrowLeft" ? state.tabs[i - 1] : null;
+                if (to) {
+                  e.preventDefault();
+                  void api.browser.select(to.id);
+                  requestAnimationFrame(() => (e.currentTarget.parentElement?.children[state.tabs.indexOf(to)] as HTMLElement | undefined)?.focus());
+                } else if (e.key === "Delete") void api.browser.close(t.id);
               }}
-            />
-          </div>
-        ))}
+              title={t.title}
+            >
+              <Icon name={t.loading ? "loader-circle" : "globe"} size={14} className={t.loading ? "spinner" : undefined} />
+              <span className="ellipsis">{t.title || t.url}</span>
+              <button
+                type="button"
+                className="icon-btn"
+                tabIndex={-1}
+                aria-hidden
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void api.browser.close(t.id);
+                }}
+              >
+                <Icon name="x" size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
         <IconButton icon="plus" label="New tab" size={14} className="no-drag" onClick={() => void api.browser.open("https://www.google.com/")} />
         <span className="spacer" />
         <IconButton icon="panel-right" label="Collapse the browser (Ctrl+Shift+B)" size={16} className="no-drag" onClick={() => void api.browser.setShown(false)} />
@@ -106,7 +146,8 @@ export function BrowserPane({ state }: { state: BrowserState }) {
             (document.activeElement as HTMLElement | null)?.blur();
           }}
         >
-          <Icon name="lock" size={12} />
+          {/* The lock only where the connection is private; plain http says so. */}
+          {active?.url.startsWith("https://") ? <Icon name="lock" size={12} /> : <span className="browser-insecure">Not secure</span>}
           <input
             aria-label="Address"
             value={typed}

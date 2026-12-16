@@ -49,8 +49,8 @@ function appRepoDir() {
 }
 function engineScriptPath() {
   if (process.env.CONVERSATIONS_ENGINE) return process.env.CONVERSATIONS_ENGINE;
-  const app5 = path2.join(appRepoDir(), "_sync", "sync.mjs");
-  if (fs.existsSync(app5)) return app5;
+  const app6 = path2.join(appRepoDir(), "_sync", "sync.mjs");
+  if (fs.existsSync(app6)) return app6;
   return path2.join(repoDir(), "_sync", "sync.mjs");
 }
 function appDataDir() {
@@ -91,8 +91,8 @@ var engineOverridden = () => !!BASE.CONVERSATIONS_ENGINE;
 var baseRepoDir = () => path3.join(baseSyncHome(), "repo");
 var baseEngine = () => {
   if (BASE.CONVERSATIONS_ENGINE) return BASE.CONVERSATIONS_ENGINE;
-  const app5 = path3.join(appRepoDir(), "_sync", "sync.mjs");
-  return fs2.existsSync(app5) ? app5 : path3.join(baseRepoDir(), "_sync", "sync.mjs");
+  const app6 = path3.join(appRepoDir(), "_sync", "sync.mjs");
+  return fs2.existsSync(app6) ? app6 : path3.join(baseRepoDir(), "_sync", "sync.mjs");
 };
 function baseEnv() {
   const env = { ...process.env };
@@ -720,7 +720,7 @@ var AlertWatcher = class {
 };
 
 // src/main/main.ts
-import { app as app4, BrowserWindow as BrowserWindow3, clipboard, dialog as dialog3, ipcMain, Menu as Menu2, nativeImage, nativeTheme as nativeTheme2, Notification as Notification2, powerMonitor, powerSaveBlocker, session as electronSession2, shell as shell2, Tray } from "electron";
+import { app as app5, BrowserWindow as BrowserWindow3, clipboard, dialog as dialog3, ipcMain, Menu as Menu2, nativeImage, nativeTheme as nativeTheme2, Notification as Notification2, powerMonitor, powerSaveBlocker, session as electronSession2, shell as shell2, Tray } from "electron";
 
 // src/main/index/service.ts
 import fs8 from "node:fs";
@@ -8205,17 +8205,71 @@ var isWebUrl = (u) => {
     return false;
   }
 };
+var isPageUrl = (u) => isWebUrl(u) || u === "about:blank" || u.startsWith("blob:http");
 function addressFor(typed) {
   const t = typed.trim();
   if (!t) return null;
   if (isWebUrl(t)) return t;
   if (/^[a-z][a-z0-9+.-]*:/i.test(t) && !/^localhost:\d/i.test(t) && !/^[\w.-]+:\d+(\/|$)/.test(t)) return null;
   if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/.*)?$/i.test(t)) return `http://${t}`;
+  if (/^(\d{1,3}\.){3}\d{1,3}(:\d+)?(\/\S*)?$/.test(t)) return `http://${t}`;
   if (/^[^\s/]+\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(t)) return `https://${t}`;
   return `https://www.google.com/search?q=${encodeURIComponent(t)}`;
 }
 
+// src/main/browser/page-script.ts
+var READ_PAGE = String.raw`(() => {
+  const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
+  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [role=option], [contenteditable=""], [contenteditable=true], summary';
+  const els = [...document.querySelectorAll(sel)].filter(vis).slice(0, 400);
+  window.__cvRefs = els;
+  const name = (el) => (el.getAttribute("aria-label") || el.innerText || el.value && el.type !== "password" && el.value || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("alt") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  const items = els.map((el, i) => {
+    const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute("role") || (tag === "a" ? "link" : tag === "input" ? (el.type || "text") : tag);
+    const out = { ref: i + 1, role, name: name(el) };
+    if (tag === "a") out.href = el.href;
+    if ((tag === "input" || tag === "textarea") && el.type !== "password" && el.value) out.value = String(el.value).slice(0, 200);
+    if (el.type === "password") out.password = true;
+    if (el.disabled) out.disabled = true;
+    if (el.checked) out.checked = true;
+    return out;
+  });
+  const text = (document.body ? document.body.innerText : "").replace(/\n{3,}/g, "\n\n").slice(0, 20000);
+  return { title: document.title, url: location.href, text, items };
+})()`;
+var LOCATE = (ref) => String.raw`(() => {
+  const el = (window.__cvRefs || [])[${ref} - 1];
+  if (!el || !el.isConnected) return null;
+  el.scrollIntoView({ block: "center", inline: "center" });
+  const r = el.getBoundingClientRect();
+  const name = (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || el.getAttribute("title") || "").replace(/\s+/g, " ").trim().slice(0, 60);
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, top: r.top, width: r.width, height: r.height, name, password: el.type === "password", editable: el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) };
+})()`;
+var SHOW_ACTION = (box, label, color) => String.raw`(() => {
+  const old = document.getElementById("__cv-agent"); if (old) old.remove();
+  const host = document.createElement("div"); host.id = "__cv-agent";
+  host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647";
+  const root = host.attachShadow({ mode: "closed" });
+  const c = ${JSON.stringify(color)};
+  root.innerHTML = '<div style="position:fixed;left:${box.left - 4}px;top:${box.top - 4}px;width:${box.width + 8}px;height:${box.height + 8}px;border:2px solid ' + c + ';border-radius:9px;box-sizing:border-box"></div>'
+    + '<svg style="position:fixed;left:${box.x}px;top:${box.y}px" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="' + c + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4.1 12 6"/><path d="m5.1 8-2.9-.8"/><path d="m6 12-1.9 2"/><path d="M7.2 2.2 8 5.1"/><path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"/></svg>'
+    + '<div style="position:fixed;left:${box.x + 22}px;top:${box.y + 18}px;padding:4px 8px;border-radius:6px;background:' + c + ';color:#fff;font:500 11px/14px system-ui,sans-serif;white-space:nowrap"></div>';
+  root.lastChild.textContent = ${JSON.stringify(label)};
+  document.documentElement.appendChild(host);
+  setTimeout(() => host.remove(), 1800);
+  return true;
+})()`;
+
 // src/main/browser/pane.ts
+var AgentRefused = class extends Error {
+};
+var OPENAI = /^(gpt-|o\d|codex)/i;
+var MAX_TABS = 12;
+var MAX_POPUPS = 3;
+var APP_KEYS = /* @__PURE__ */ new Set(["b", "k", "n", "f", "m", "1", "2", "3", ",", "w"]);
+var IDLE_AFTER_MS = 4e3;
+var ISOLATED_WORLD = 1001;
 var BrowserPane = class extends EventEmitter9 {
   constructor(win, workspaceId) {
     super();
@@ -8223,7 +8277,12 @@ var BrowserPane = class extends EventEmitter9 {
     this.session = electronSession.fromPartition(`persist:browser-${workspaceId}`);
     this.session.setPermissionRequestHandler((_wc, _p, done) => done(false));
     this.session.setPermissionCheckHandler(() => false);
+    this.session.setDevicePermissionHandler(() => false);
+    this.session.on("select-hid-device", (e, _d, done) => (e.preventDefault(), done()));
+    this.session.on("select-serial-port", (e, _l, _wc, done) => (e.preventDefault(), done("")));
+    this.session.on("select-usb-device", (e, _d, done) => (e.preventDefault(), done()));
     this.session.on("will-download", (e) => e.preventDefault());
+    this.session.setUserAgent(this.session.getUserAgent().replace(/\s(Electron|conversations)\/\S+/gi, ""));
   }
   win;
   tabs = /* @__PURE__ */ new Map();
@@ -8232,6 +8291,8 @@ var BrowserPane = class extends EventEmitter9 {
   bounds = null;
   shown = false;
   session;
+  popups = 0;
+  lastPageTab = 0;
   get partition() {
     return this.session;
   }
@@ -8250,14 +8311,14 @@ var BrowserPane = class extends EventEmitter9 {
   changed() {
     this.emit("state", this.state());
   }
-  /** A new tab with this address, made the active one, and the pane shown. */
+  /** A new tab with this address, made the active one (unless background), and the pane shown (unless show is false). */
   open(url, opts = {}) {
-    if (!isWebUrl(url)) return null;
+    if (!isWebUrl(url) || this.tabs.size >= MAX_TABS) return null;
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
     view.setBorderRadius?.(0);
     const wc = view.webContents;
     const id = wc.id;
-    const tab = { id, url, title: url, loading: true };
+    const tab = { id, url, title: url, loading: true, agent: null };
     this.tabs.set(id, { view, tab });
     this.order.push(id);
     this.guard(wc);
@@ -8266,24 +8327,62 @@ var BrowserPane = class extends EventEmitter9 {
     wc.on("did-stop-loading", () => (tab.loading = false, this.changed()));
     wc.on("did-navigate", (_e, u) => (tab.url = u, this.changed()));
     wc.on("did-navigate-in-page", (_e, u) => (tab.url = u, this.changed()));
+    wc.on("did-fail-load", (_e, code, desc, u, main) => {
+      if (!main || code === -3) return;
+      tab.loading = false;
+      tab.title = `Couldn't open ${hostOf(u)} (${desc})`;
+      this.changed();
+    });
+    wc.on("render-process-gone", () => {
+      tab.loading = false;
+      tab.title = "This page stopped working. Reload it.";
+      this.changed();
+    });
+    wc.on("before-input-event", (e, input) => {
+      if (input.type !== "keyDown" || !(input.control || input.meta)) return;
+      if (!APP_KEYS.has(input.key.toLowerCase())) return;
+      e.preventDefault();
+      this.emit("shortcut", { key: input.key, control: input.control, meta: input.meta, shift: input.shift, alt: input.alt });
+    });
     void wc.loadURL(url).catch(() => {
     });
-    this.select(id);
+    if (!opts.background || this.activeId == null) this.select(id);
+    else this.changed();
     if (opts.show !== false) this.setShown(true);
     return id;
   }
   /** What a page may not do: open windows of its own (they open as tabs here), or leave the web. */
   guard(wc) {
-    wc.setWindowOpenHandler(({ url }) => {
-      if (isWebUrl(url)) setImmediate(() => this.open(url));
+    wc.setWindowOpenHandler(({ url, disposition }) => {
+      if (!isPageUrl(url)) return { action: "deny" };
+      if (disposition === "new-window" && this.popups < MAX_POPUPS) {
+        this.popups++;
+        return { action: "allow", overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, parent: this.win() ?? void 0, webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } } };
+      }
+      const now = Date.now();
+      if (isWebUrl(url) && now - this.lastPageTab > 1e3) {
+        this.lastPageTab = now;
+        setImmediate(() => this.open(url, { show: false, background: true }));
+      }
       return { action: "deny" };
     });
+    wc.on("did-create-window", (child) => {
+      child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      child.webContents.on("will-navigate", (e, u) => {
+        if (!isPageUrl(u)) e.preventDefault();
+      });
+      child.once("closed", () => this.popups = Math.max(0, this.popups - 1));
+    });
     wc.on("will-navigate", (e, url) => {
-      if (!isWebUrl(url)) e.preventDefault();
+      if (!isPageUrl(url)) e.preventDefault();
     });
     wc.on("will-redirect", (e, url) => {
-      if (!isWebUrl(url)) e.preventDefault();
+      if (!isPageUrl(url)) e.preventDefault();
     });
+    wc.on("will-frame-navigate", (e) => {
+      if (!isPageUrl(e.url)) e.preventDefault();
+    });
+    wc.on("select-bluetooth-device", (e, _l, done) => (e.preventDefault(), done("")));
     wc.on("will-attach-webview", (e) => e.preventDefault());
   }
   select(id) {
@@ -8298,6 +8397,9 @@ var BrowserPane = class extends EventEmitter9 {
     this.win()?.contentView.removeChildView(t.view);
     t.view.webContents.close();
     this.tabs.delete(id);
+    const o = this.owners.get(id);
+    if (o?.idle) clearTimeout(o.idle);
+    this.owners.delete(id);
     this.order = this.order.filter((x) => x !== id);
     if (this.activeId === id) this.activeId = this.order[this.order.length - 1] ?? null;
     if (!this.tabs.size) this.shown = false;
@@ -8354,9 +8456,170 @@ var BrowserPane = class extends EventEmitter9 {
       }
     }
   }
+  // ------------------------------------------------------------ a model using the browser
+  /** Which tab is whose (a chat's key), and whether you've taken it over. */
+  owners = /* @__PURE__ */ new Map();
+  /** Open a model's tabs beside the chat, or keep them to the chip (Settings > Browser). */
+  showForModels = false;
+  ownTab(key) {
+    let found = null;
+    for (const [id, o] of this.owners) if (o.key === key && this.tabs.has(id)) found = id;
+    return found;
+  }
+  agentState(id, state, action = null) {
+    const t = this.tabs.get(id), o = this.owners.get(id);
+    if (!t || !o) return;
+    t.tab.agent = { company: OPENAI.test(o.owner.model) ? "OpenAI" : "Anthropic", model: o.owner.model, conversationId: o.owner.conversationId, state: o.takenOver ? "paused" : state, action: o.takenOver ? null : action };
+    if (o.idle) clearTimeout(o.idle);
+    o.idle = state === "working" ? setTimeout(() => this.agentState(id, "idle"), IDLE_AFTER_MS) : null;
+    this.changed();
+  }
+  /** The chat's tab, ready for it: none yet, taken over, or gone are reasons it can't act. */
+  usable(key, owner) {
+    const id = this.ownTab(key);
+    if (id == null) throw new AgentRefused("No page is open in the browser for this chat yet: open one with browser_open first.");
+    const o = this.owners.get(id);
+    o.owner = owner;
+    if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back, or ask them what they need.");
+    return { id, wc: this.tabs.get(id).view.webContents };
+  }
+  settled(wc, ms = 15e3) {
+    if (!wc.isLoading()) return Promise.resolve();
+    return new Promise((ok) => {
+      const t = setTimeout(done, ms);
+      function done() {
+        clearTimeout(t);
+        wc.off("did-stop-loading", done);
+        ok();
+      }
+      wc.on("did-stop-loading", done);
+    });
+  }
+  /** Opens a page for a chat: in its own tab (made for it the first time). */
+  async agentOpen(key, owner, url) {
+    if (!isWebUrl(url)) throw new AgentRefused("Only http and https addresses can be opened.");
+    let id = this.ownTab(key);
+    if (id == null) {
+      id = this.open(url, { show: this.showForModels || this.shown });
+      this.owners.set(id, { key, owner, takenOver: false, idle: null });
+    } else {
+      this.usable(key, owner);
+      void this.tabs.get(id).view.webContents.loadURL(url).catch(() => {
+      });
+    }
+    this.agentState(id, "working", `opening ${hostOf(url)}`);
+    const wc = this.tabs.get(id).view.webContents;
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+  async agentRead(key, owner) {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", "reading the page");
+    await this.settled(wc);
+    return wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: READ_PAGE }]);
+  }
+  async locate(wc, ref) {
+    const at = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: LOCATE(Math.floor(ref)) }]);
+    if (!at) throw new AgentRefused(`Element ${ref} isn't on the page any more: read the page again (browser_read) for fresh numbers.`);
+    return at;
+  }
+  async show(id, wc, at, verb, name) {
+    const o = this.owners.get(id);
+    const who = OPENAI.test(o.owner.model) ? "Codex" : "Claude";
+    const color = OPENAI.test(o.owner.model) ? "#10a37f" : "#d97757";
+    const action = `${verb}${name ? ` ${name}` : ""}`;
+    this.agentState(id, "working", action);
+    await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SHOW_ACTION(at, `${who} \xB7 ${action}`, color) }]).catch(() => {
+    });
+  }
+  async clickAt(wc, x, y) {
+    const p = { x: Math.round(x), y: Math.round(y) };
+    wc.sendInputEvent({ type: "mouseMove", ...p });
+    wc.sendInputEvent({ type: "mouseDown", ...p, button: "left", clickCount: 1 });
+    wc.sendInputEvent({ type: "mouseUp", ...p, button: "left", clickCount: 1 });
+  }
+  async agentClick(key, owner, ref) {
+    const { id, wc } = this.usable(key, owner);
+    const at = await this.locate(wc, ref);
+    await this.show(id, wc, at, "clicking", at.name);
+    await this.clickAt(wc, at.x, at.y);
+    await new Promise((r) => setTimeout(r, 400));
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+  async agentType(key, owner, ref, text, submit) {
+    const { id, wc } = this.usable(key, owner);
+    const at = await this.locate(wc, ref);
+    if (at.password) throw new AgentRefused("That's a password field: the app fills passwords in itself (Settings > Browser > Passwords). Ask the user to sign in, or to save the password, instead.");
+    if (!at.editable) throw new AgentRefused(`Element ${ref} isn't a field you can type in.`);
+    await this.show(id, wc, at, "typing in", at.name);
+    await this.clickAt(wc, at.x, at.y);
+    wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
+    await wc.insertText(text);
+    if (submit) await this.agentKey(key, owner, "Enter");
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+  async agentKey(key, owner, keyName) {
+    const { id, wc } = this.usable(key, owner);
+    const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
+    if (!allowed.includes(keyName)) throw new AgentRefused(`Only these keys: ${allowed.join(", ")}.`);
+    this.agentState(id, "working", `pressing ${keyName}`);
+    const code = keyName === "Space" ? " " : keyName;
+    wc.sendInputEvent({ type: "keyDown", keyCode: code });
+    if (keyName === "Enter" || keyName === "Space") wc.sendInputEvent({ type: "char", keyCode: keyName === "Enter" ? "\r" : " " });
+    wc.sendInputEvent({ type: "keyUp", keyCode: code });
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+  }
+  async agentScroll(key, owner, direction) {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", `scrolling ${direction}`);
+    await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: `window.scrollBy({ top: ${direction === "down" ? 1 : -1} * Math.round(innerHeight * 0.8) })` }]);
+  }
+  async agentBack(key, owner) {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", "going back");
+    wc.navigationHistory.goBack();
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+    return { url: wc.getURL(), title: wc.getTitle() };
+  }
+  async agentScreenshot(key, owner) {
+    const { id, wc } = this.usable(key, owner);
+    this.agentState(id, "working", "looking at the page");
+    let img = await wc.capturePage();
+    const { width } = img.getSize();
+    if (width > 1280) img = img.resize({ width: 1280 });
+    return img.toPNG().toString("base64");
+  }
+  /** You take the tab over: the model can't act in it until you hand it back. */
+  takeOver(tabId) {
+    const o = this.owners.get(tabId);
+    if (!o) return;
+    o.takenOver = true;
+    this.agentState(tabId, "paused");
+    this.select(tabId);
+    this.setShown(true);
+  }
+  handBack(tabId) {
+    const o = this.owners.get(tabId);
+    if (!o) return;
+    o.takenOver = false;
+    this.agentState(tabId, "idle");
+  }
   /** The window closed: every tab goes. */
   dispose() {
     for (const id of [...this.order]) this.close(id);
+  }
+};
+var hostOf = (u) => {
+  try {
+    return new URL(u).host;
+  } catch {
+    return u;
   }
 };
 
@@ -9742,7 +10005,7 @@ var files = {
   preload: path38.join(DIST, "preload", "preload.cjs"),
   page: process.env.CONVERSATIONS_DEV_URL || path38.join(DIST, "renderer", "index.html")
 };
-var RESOURCES = app4.isPackaged ? process.resourcesPath : path38.resolve(DIST, "..", "resources");
+var RESOURCES = app5.isPackaged ? process.resourcesPath : path38.resolve(DIST, "..", "resources");
 var iconFile = (name) => {
   const own = path38.join(DIST, "icons", name);
   return !DIST.includes("app.asar") && fs38.existsSync(own) ? own : path38.join(RESOURCES, name);
@@ -9750,18 +10013,18 @@ var iconFile = (name) => {
 files.icon = iconFile("icon.ico");
 var APP_VERSION = (() => {
   try {
-    return JSON.parse(fs38.readFileSync(path38.join(DIST, "app.json"), "utf8")).version || app4.getVersion();
+    return JSON.parse(fs38.readFileSync(path38.join(DIST, "app.json"), "utf8")).version || app5.getVersion();
   } catch {
-    return app4.getVersion();
+    return app5.getVersion();
   }
 })();
-if (process.env.CONVERSATIONS_DATA_DIR || isMac2) app4.setPath("userData", path38.join(appDataDir(), "electron"));
-if (!app4.requestSingleInstanceLock()) {
-  app4.quit();
+if (process.env.CONVERSATIONS_DATA_DIR || isMac2) app5.setPath("userData", path38.join(appDataDir(), "electron"));
+if (!app5.requestSingleInstanceLock()) {
+  app5.quit();
   process.exit(0);
 }
 if (process.argv.includes("--restart-for-update")) {
-  app4.quit();
+  app5.quit();
   process.exit(0);
 }
 var markingOpen = true;
@@ -9781,7 +10044,7 @@ function closeMark() {
   markingOpen = false;
   unmarkOpen(currentWorkspace().id);
 }
-if (process.platform === "win32") app4.setAppUserModelId("com.samcan.conversations");
+if (process.platform === "win32") app5.setAppUserModelId("com.samcan.conversations");
 var mainWin = null;
 var settingsWin = null;
 var flyout = null;
@@ -10066,6 +10329,9 @@ function browser() {
     browserPane = new BrowserPane(() => mainWin && !mainWin.isDestroyed() ? mainWin : null, currentWorkspace().id);
     browserPane.on("state", (s) => {
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-state", s);
+    });
+    browserPane.on("shortcut", (k) => {
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-shortcut", k);
     });
   }
   return browserPane;
@@ -10368,7 +10634,7 @@ var sdkTriedAt = 0;
 async function retrySdk() {
   if (sdkLoadedFrom() || Date.now() - sdkTriedAt < 3e4) return;
   sdkTriedAt = Date.now();
-  const r = await loadSdk(app4.getAppPath(), app4.isPackaged ? process.resourcesPath : null);
+  const r = await loadSdk(app5.getAppPath(), app5.isPackaged ? process.resourcesPath : null);
   if (r.ok) log("app", `Agent SDK from ${r.from}`);
 }
 function checkForUpdate() {
@@ -10410,7 +10676,7 @@ function restart({ into, others }) {
   markRelaunch();
   const inSight = mainWin && !mainWin.isDestroyed() && mainWin.isVisible() || needsWelcome();
   const extra = [...inSight ? [] : ["--hidden"], ...others ? ["--restart-others"] : []];
-  if (!process.env.CONVERSATIONS_TEST_NO_RELAUNCH) app4.relaunch({ args: startArgs(process.argv, into ?? self, extra) });
+  if (!process.env.CONVERSATIONS_TEST_NO_RELAUNCH) app5.relaunch({ args: startArgs(process.argv, into ?? self, extra) });
   quit();
 }
 function restartOthers() {
@@ -10429,7 +10695,7 @@ function quit() {
   codexHub.stop();
   scheduler?.stop();
   index.stop();
-  app4.quit();
+  app5.quit();
 }
 var loginChoiceFile = () => sharedDataFile("start-at-login.json");
 function sharedStartAtLogin() {
@@ -10460,7 +10726,7 @@ function applySettings(s, patch) {
   if ("theme" in patch) nativeTheme2.themeSource = s.theme;
   if ("startAtLogin" in patch) {
     saveStartAtLogin(s.startAtLogin);
-    if (app4.isPackaged) setStartAtLogin(s.startAtLogin && !needsWelcome());
+    if (app5.isPackaged) setStartAtLogin(s.startAtLogin && !needsWelcome());
   }
   if ("theme" in patch) {
     for (const w of [mainWin, settingsWin]) if (w && !w.isDestroyed()) setTitleBarColors(w);
@@ -10682,7 +10948,7 @@ function registerIpc() {
     if (!w) return { ok: false, err: "There's no such workspace" };
     const claudePath = claudeInstall().path;
     if (!claudePath) return { ok: false, err: `Claude Code isn't installed on this ${PC}` };
-    const fake = app4.isPackaged ? void 0 : process.env.CONVERSATIONS_TEST_LOGIN?.split("|");
+    const fake = app5.isPackaged ? void 0 : process.env.CONVERSATIONS_TEST_LOGIN?.split("|");
     const r = fake?.length === 2 ? await startLogin(w, fake[0], [fake[1]]) : await startLogin(w, claudePath);
     log("app", r.ok ? `sign-in started for workspace ${w.id}` : `sign-in for workspace ${w.id} didn't start: ${r.err}`);
     if (r.ok)
@@ -10843,7 +11109,7 @@ function registerIpc() {
   handle("app:finishWelcome", (acceptedTerms) => {
     if (acceptedTerms !== true) return;
     settings.set({ welcomed: true, termsAcceptedAt: (/* @__PURE__ */ new Date()).toISOString() });
-    if (app4.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin);
+    if (app5.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin);
     if (welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.close();
   });
   handle("list:sidebar", () => index.ready ? { ...sidebarData(index.db, ctx(), readDevices(repoDir()), folders2()), pcCount: devices().length } : null);
@@ -10923,7 +11189,7 @@ function registerIpc() {
       folder = await chooseFolder(mainWin, pid.split("/").pop() ?? "the project", false);
       if (folder && !isGenericFolder(folder)) settings.set({ folders: { ...settings.get().folders, [pid]: folder } });
     }
-    return newChatInCli(folder ?? app4.getPath("home"));
+    return newChatInCli(folder ?? app5.getPath("home"));
   });
   handle("chat:send", async (rawId, text, opts) => {
     if (rawId !== null && !isUuid(rawId)) return { ok: false, err: BAD_ID };
@@ -10960,7 +11226,7 @@ function registerIpc() {
         cwd = await chooseFolder(mainWin, pid.split("/").pop() ?? "the project", false);
         if (cwd && !isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [pid]: cwd } });
       }
-      cwd ??= app4.getPath("home");
+      cwd ??= app5.getPath("home");
     }
     const askedMode = opts?.permissionMode;
     const askedModel = opts?.model;
@@ -11036,7 +11302,7 @@ function registerIpc() {
       const d = conversationDetail(index.db, id, ctx(), folders2());
       cwd = d?.folder ?? d?.row.cwd ?? null;
     } else if (isProjectId(projectId)) cwd = folders2()[projectId] ?? null;
-    if (!cwd || !fs38.existsSync(cwd)) cwd = app4.getPath("home");
+    if (!cwd || !fs38.existsSync(cwd)) cwd = app5.getPath("home");
     return { id, cwd };
   };
   handle("chat:commands", (rawId, projectId, folder) => {
@@ -11152,7 +11418,7 @@ function takeKeyboardWhenIdle(w, minimized) {
     } else {
       if (w.isMinimized()) w.restore();
       w.flashFrame(false);
-      if (isMac2) app4.focus({ steal: true });
+      if (isMac2) app5.focus({ steal: true });
       w.focus();
       setTimeout(() => {
         if (w.isDestroyed() || w.isFocused()) return;
@@ -11253,7 +11519,7 @@ function updateTrayBadge(onlyIfChanged = false) {
   pruneApprovals(new Set(waiting.map((p) => p.requestId)));
   if (!tray) return;
   tray.setImage(appIcon(trayIconFile(waiting.length > 0)));
-  if (isMac2) app4.dock?.setBadge(waiting.length ? String(waiting.length) : "");
+  if (isMac2) app5.dock?.setBadge(waiting.length ? String(waiting.length) : "");
   tray.setToolTip(waiting.length ? `${appLabel()} \xB7 ${waiting.every((p) => p.questions) ? "Claude has a question" : "Claude needs your approval"}` : appLabel());
   broadcast("chat-pending", waiting);
 }
@@ -11283,19 +11549,19 @@ function handleSecondInstance(argv) {
   }
   showMain();
 }
-app4.on("second-instance", (_e, argv) => secondInstances.push(argv));
+app5.on("second-instance", (_e, argv) => secondInstances.push(argv));
 var startedAt = Date.now();
-app4.on("activate", () => {
+app5.on("activate", () => {
   if (process.argv.includes("--hidden") && Date.now() - startedAt < 5e3) return;
   secondInstances.push([]);
 });
-app4.on("open-url", (e, url) => {
+app5.on("open-url", (e, url) => {
   e.preventDefault();
   secondInstances.push([url]);
 });
-app4.on("window-all-closed", () => {
+app5.on("window-all-closed", () => {
 });
-app4.on("before-quit", () => {
+app5.on("before-quit", () => {
   if (isMac2 && !quitting) {
     chat.closeAll();
     scheduler?.stop();
@@ -11310,8 +11576,8 @@ app4.on("before-quit", () => {
 });
 var forwarderStage = process.env.CONVERSATIONS_FORWARDER_STAGE || null;
 delete process.env.CONVERSATIONS_FORWARDER_STAGE;
-void app4.whenReady().then(async () => {
-  const sdk = await loadSdk(app4.getAppPath(), app4.isPackaged ? process.resourcesPath : null);
+void app5.whenReady().then(async () => {
+  const sdk = await loadSdk(app5.getAppPath(), app5.isPackaged ? process.resourcesPath : null);
   if (sdk.ok) log("app", `Agent SDK from ${sdk.from}`);
   else log("app", `Agent SDK not found: ${sdk.err}`);
   const s = settings.load();
@@ -11325,13 +11591,13 @@ void app4.whenReady().then(async () => {
   void tidyCopies();
   automations.runner.start();
   settings.on("change", applySettings);
-  if (app4.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin && !needsWelcome());
+  if (app5.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin && !needsWelcome());
   if (isMac2) {
     Menu2.setApplicationMenu(macAppMenu({ settings: () => openSettings(), reportProblem: () => void shell2.openExternal(reportProblemUrl(APP_VERSION, "Mac")), quit: () => userQuit(), quitLabel: workspaceLabel() ? `Quit ${workspaceLabel()}` : "Quit Conversations" }));
     const dockIcon = appIcon("icon-mac.png");
     if (!dockIcon.isEmpty()) {
       try {
-        app4.dock?.setIcon(dockIcon);
+        app5.dock?.setIcon(dockIcon);
       } catch (e) {
         log("app", `could not set the Dock icon: ${e.message}`);
       }
@@ -11457,7 +11723,7 @@ void app4.whenReady().then(async () => {
         chat.respond(p.requestId, "deny");
         updateTrayBadge();
       };
-      notifyApproval(p, title, () => openConversation(p.conversationId), currentWorkspace().id, deny, () => isMac2 && app4.dock?.bounce("informational"));
+      notifyApproval(p, title, () => openConversation(p.conversationId), currentWorkspace().id, deny, () => isMac2 && app5.dock?.bounce("informational"));
     }
   });
   buildTray();

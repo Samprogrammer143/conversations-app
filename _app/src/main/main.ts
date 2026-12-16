@@ -486,6 +486,8 @@ function browser(): BrowserPane {
   if (!browserPane) {
     browserPane = new BrowserPane(() => (mainWin && !mainWin.isDestroyed() ? mainWin : null), currentWorkspace().id);
     browserPane.on("state", (s) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-state", s); });
+    // A shortcut pressed while a page had the keyboard: the window handles it as its own.
+    browserPane.on("shortcut", (k) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-shortcut", k); });
   }
   return browserPane;
 }

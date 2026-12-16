@@ -103,13 +103,27 @@ try {
     return wc.getURL();
   }, base);
   check("a page can't go to a file on this PC", fileNav.startsWith("http"), fileNav);
+  check("a plain http page says Not secure (no lock)", (await win.locator(".browser-insecure").count()) === 1 && (await win.locator(".browser-address .icon").count()) === 0);
+  const ua = await app.evaluate(async ({ webContents }, base) => webContents.getAllWebContents().find((w) => w.getURL().startsWith(base)).executeJavaScript("navigator.userAgent"), base);
+  check("the browser says it's Chrome, not Electron (Google's sign-in refuses Electron)", /Chrome\//.test(ua) && !/Electron|conversations/i.test(ua), ua);
   await win.screenshot({ path: path.join(out, "browser-beside.png") });
   // 5. A menu over the page's spot hides the page; it comes back after
+  // A menu over the chat leaves the page be; one over the page's spot hides it (it would draw over the menu).
   await win.locator('button[aria-label="More"]').first().click();
   await win.waitForTimeout(400);
-  const hidden = (await views()).every((v) => !v.url?.startsWith(base) || !v.visible);
-  check("a menu over the page hides the page (it would draw over the menu)", hidden);
+  check("a menu over the chat leaves the page showing", (await views()).some((v) => v.url?.startsWith(base) && v.visible));
   await win.keyboard.press("Escape");
+  await win.evaluate(() => {
+    const r = document.querySelector(".browser-spot").getBoundingClientRect();
+    const m = document.createElement("div");
+    m.className = "menu";
+    m.id = "test-overlay";
+    m.style.cssText = `position:fixed;left:${r.left + 20}px;top:${r.top + 20}px;width:200px;height:120px;z-index:99`;
+    document.body.appendChild(m);
+  });
+  await win.waitForTimeout(400);
+  check("a menu over the page hides the page", (await views()).every((v) => !v.url?.startsWith(base)));
+  await win.evaluate(() => document.getElementById("test-overlay").remove());
   await win.waitForTimeout(400);
   check("…and it comes back when the menu closes", (await views()).some((v) => v.url?.startsWith(base) && v.visible));
   // 6. Collapse to the chip, and back with Ctrl+Shift+B
@@ -120,8 +134,38 @@ try {
   await win.screenshot({ path: path.join(out, "browser-chip.png") });
   await win.keyboard.press("Control+Shift+b");
   check("Ctrl+Shift+B brings it back", !!(await until(() => win.locator(".browser-pane").count())));
+  // 6b. A page's shortcut keys reach the app: Ctrl+Shift+B pressed in the page collapses it.
+  const st6 = await win.evaluate(() => window.conversations.browser.state());
+  const activeId = st6.activeId;
+  await app.evaluate(({ webContents }, activeId) => {
+    const wc = webContents.fromId(activeId);
+    wc.focus();
+    wc.sendInputEvent({ type: "keyDown", keyCode: "B", modifiers: ["control", "shift"] });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "B", modifiers: ["control", "shift"] });
+  }, activeId);
+  await win.waitForTimeout(600);
+  check("Ctrl+Shift+B pressed inside the page collapses the browser", (await win.locator(".browser-pane").count()) === 0 && (await win.locator(".browser-chip").count()) === 1);
+  // 6c. A popup flood from a script (no click): capped, behind, and it doesn't open the browser.
+  const before = (await win.evaluate(() => window.conversations.browser.state())).tabs.length;
+  await app.evaluate(async ({ webContents }, base) => {
+    const wc = webContents.getAllWebContents().find((w) => w.getURL().startsWith(base));
+    await wc.executeJavaScript(`for (let i = 0; i < 40; i++) window.open("${base}/two?" + i, "_blank", "noopener")`);
+  }, base);
+  await win.waitForTimeout(1500);
+  const flood = await win.evaluate(() => window.conversations.browser.state());
+  check("a script's popup flood is capped (one a second at most)", flood.tabs.length - before <= 2, `${before} -> ${flood.tabs.length}`);
+  check("…and doesn't open the browser over the chat", flood.shown === false);
+  await win.keyboard.press("Control+Shift+b");
+  await until(() => win.locator(".browser-pane").count());
+  // 6d. A new chat keeps the list (the browser sits beside a chat only).
+  await win.keyboard.press("Control+n");
+  await win.waitForTimeout(600);
+  check("a new chat keeps the list, browser open or not", (await win.locator(".list-col").count()) === 1);
+  await win.keyboard.press("Escape");
+  await win.locator(".row").first().click();
+  await win.waitForTimeout(600);
   // 7. Closing the tabs closes the browser
-  for (let i = 0; i < 2; i++) await win.locator('.browser-tab button[aria-label="Close tab"]').first().click();
+  for (const t of (await win.evaluate(() => window.conversations.browser.state())).tabs) await win.evaluate((id) => window.conversations.browser.close(id), t.id);
   await win.waitForTimeout(400);
   check("closing every tab closes the browser", (await win.locator(".browser-pane").count()) === 0 && (await win.locator(".browser-chip").count()) === 0);
 } catch (e) {

@@ -1234,7 +1234,14 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
 export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
   const detail = useStore((s) => s.detail);
   const browserState = useStore((s) => s.browser);
-  const browserShown = !!browserState?.shown;
+  // Beside the chat only where there is room (a narrow window keeps it as the chip).
+  const [roomForBrowser, setRoomForBrowser] = useState(() => window.innerWidth >= 900);
+  useEffect(() => {
+    const on = () => setRoomForBrowser(window.innerWidth >= 900);
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, []);
+  const browserShown = !!browserState?.shown && roomForBrowser;
   const draft = useStore((s) => s.draft);
   const toast = useStore((s) => s.toast);
   const openMenu = useStore((s) => s.openMenu);

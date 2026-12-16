@@ -214,6 +214,8 @@ export interface ConversationsApi {
   on(event: "copy-changed", cb: (id: string) => void): () => void;
   /** The browser's tabs or what they show changed. */
   on(event: "browser-state", cb: (s: BrowserState) => void): () => void;
+  /** An app shortcut pressed while a page had the keyboard. */
+  on(event: "browser-shortcut", cb: (k: { key: string; control: boolean; meta: boolean; shift: boolean; alt: boolean }) => void): () => void;
   /** An automation or one of its runs changed. */
   on(event: "automations-changed", cb: () => void): () => void;
   /** The app moved a chat to another model (its plan's usage limit was reached). */
@@ -324,7 +326,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage", "model-switched", "copy-changed", "automations-changed", "browser-state"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;
@@ -333,7 +335,7 @@ export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "
 export interface BrowserState {
   open: boolean;
   shown: boolean;
-  tabs: { id: number; url: string; title: string; loading: boolean }[];
+  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI"; model: string; conversationId: string | null; state: "working" | "waiting" | "paused" | "idle"; action: string | null } | null }[];
   activeId: number | null;
   canGoBack: boolean;
   canGoForward: boolean;
