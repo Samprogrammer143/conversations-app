@@ -48,9 +48,9 @@ const x25519 = () => {
 /** The whole pairing, as the two PCs and you do it: ask, answer, both show the code, you confirm on both. */
 async function pair(home: Vault, laptop: Vault, shared: Folder) {
   const ask = laptop.joinRequest("Laptop");
-  shared.apply([ask.change!]);
+  shared.apply(ask.changes);
   const before = sync(home, shared, "Home PC");
-  expect(before.requests).toEqual([{ pcId: expect.any(String), name: "Laptop", code: null, answeredElsewhere: false }]);
+  expect(before.requests).toEqual([{ pcId: expect.any(String), name: "Laptop", code: null, answered: false, answeredElsewhere: false }]);
   const id = before.requests[0].pcId;
   shared.apply(home.answer(id, shared.files, "Home PC"));
   const step = await laptop.joinStep(shared.files, true);
@@ -89,7 +89,7 @@ describe("saved passwords between PCs", () => {
     await home.save("https://a.example", "me", "pw", true);
     sync(home, shared, "Home PC");
     const laptop = pc("sam-laptop");
-    shared.apply([laptop.joinRequest("Laptop").change!]);
+    shared.apply(laptop.joinRequest("Laptop").changes);
     const id = sync(home, shared, "Home PC").requests[0].pcId;
     shared.apply(home.answer(id, shared.files, "Home PC"));
     shared.apply((await laptop.joinStep(shared.files, true)).changes);
@@ -106,8 +106,8 @@ describe("saved passwords between PCs", () => {
     sync(home, shared, "Home PC");
     const laptop = pc("sam-laptop");
     const ask = laptop.joinRequest("Laptop");
-    shared.apply([ask.change!]);
-    const id = ask.change!.path.slice(9, -5);
+    shared.apply(ask.changes);
+    const id = ask.changes[0].path.slice(9, -5);
     // The attacker puts their own key (and their own commitment) in the request.
     const evilNonce = randomBytes(16).toString("base64");
     const evilPub = x25519();
@@ -131,10 +131,10 @@ describe("saved passwords between PCs", () => {
     sync(home, shared, "Home PC");
     const laptop = pc("sam-laptop");
     const ask = laptop.joinRequest("Laptop");
-    shared.apply([ask.change!]);
-    const id = ask.change!.path.slice(9, -5);
+    shared.apply(ask.changes);
+    const id = ask.changes[0].path.slice(9, -5);
     // The attacker answers first, as "Home PC".
-    shared.files[`answers/${id}.json`] = { by: "evil", name: "Home PC", pub: x25519(), nonce: randomBytes(16).toString("base64"), for: (ask.change!.value as { pub: string }).pub, at: new Date().toISOString() };
+    shared.files[`answers/${id}.json`] = { by: "evil", name: "Home PC", pub: x25519(), nonce: randomBytes(16).toString("base64"), for: (ask.changes[0].value as { pub: string }).pub, at: new Date().toISOString() };
     const step = await laptop.joinStep(shared.files, true);
     shared.apply(step.changes);
     expect(step.state?.code).toMatch(/^\d{3} \d{3}$/);
@@ -324,7 +324,7 @@ describe("saved passwords between PCs", () => {
     const home = new Vault(dir, protector(), async () => "refused");
     sync(home, shared, "Home PC");
     const laptop = pc("laptop");
-    shared.apply([laptop.joinRequest("Laptop").change!]);
+    shared.apply(laptop.joinRequest("Laptop").changes);
     const id = sync(home, shared, "Home PC").requests[0].pcId;
     shared.apply(home.answer(id, shared.files, "Home PC"));
     shared.apply((await laptop.joinStep(shared.files, true)).changes);
@@ -351,5 +351,130 @@ describe("saved passwords between PCs", () => {
     expect(fs.existsSync(path.join(dir, "browser-passwords.json.bak"))).toBe(true);
     await v.setLock("hello");
     expect(fs.existsSync(path.join(dir, "browser-passwords.json.bak"))).toBe(false);
+  });
+
+  it("a request swapped after this PC answered (to grind the same code) is never the one let in", async () => {
+    const shared = folder();
+    const home = pc("sam");
+    await home.save("https://a.example", "me", "pw", true);
+    sync(home, shared, "Home PC");
+    const laptop = pc("sam-laptop");
+    const ask = laptop.joinRequest("Laptop");
+    shared.apply(ask.changes);
+    const id = ask.changes[0].path.slice(9, -5);
+    shared.apply(home.answer(id, shared.files, "Home PC"));
+    shared.apply((await laptop.joinStep(shared.files, true)).changes);
+    const code = sync(home, shared, "Home PC").requests[0].code!;
+    // The attacker swaps in their own key and commitment, with the answer re-pointed at it, and reveals.
+    const ans = shared.files[`answers/${id}.json`] as Record<string, unknown>;
+    const evilPub = x25519();
+    const evilNonce = "evil-nonce";
+    shared.files[`requests/${id}.json`] = { name: "Laptop", pub: evilPub, commit: createHash("sha256").update(`conversations pairing commit|${evilPub}|${evilNonce}`).digest("hex"), at: new Date().toISOString() };
+    shared.files[`answers/${id}.json`] = { ...ans, for: evilPub };
+    shared.files[`reveals/${id}.json`] = { nonce: evilNonce, for: evilPub, at: new Date().toISOString() };
+    // Home PC shows no code for it, and approving with the code the user saw is refused.
+    const seen = home.merge(shared.files, "Home PC").status.requests[0];
+    expect(seen.code).toBeNull();
+    await expect(home.approve(id, code, shared.files)).rejects.toThrow();
+  });
+
+  it("a request made again (the old one ran out) is answered again, and a lost reveal goes up again", async () => {
+    const shared = folder();
+    const home = pc("sam");
+    await home.save("https://a.example", "me", "pw", true);
+    sync(home, shared, "Home PC");
+    const laptop = pc("sam-laptop");
+    const first = laptop.joinRequest("Laptop");
+    shared.apply(first.changes);
+    const id = first.changes[0].path.slice(9, -5);
+    shared.apply(home.answer(id, shared.files, "Home PC"));
+    // Its request runs out: made again, and the old answer cleared with it.
+    const f = JSON.parse(fs.readFileSync(path.join((laptop as unknown as { dataDir: string }).dataDir, "browser-passwords.json"), "utf8"));
+    f.asking.created = new Date(Date.now() - 20 * 60_000).toISOString();
+    fs.writeFileSync(path.join((laptop as unknown as { dataDir: string }).dataDir, "browser-passwords.json"), JSON.stringify(f));
+    const again = laptop.joinRequest("Laptop");
+    shared.apply(again.changes);
+    expect(shared.files[`answers/${id}.json`]).toBeUndefined();
+    const seen = sync(home, shared, "Home PC").requests[0];
+    expect(seen).toMatchObject({ answered: false, answeredElsewhere: false });
+    shared.apply(home.answer(id, shared.files, "Home PC"));
+    // The reveal's upload is lost: the next step sends it again.
+    const step = await laptop.joinStep(shared.files, true);
+    expect(step.changes.some((c) => c.path === `reveals/${id}.json`)).toBe(true);
+    const again2 = await laptop.joinStep(shared.files, true);
+    expect(again2.changes.some((c) => c.path === `reveals/${id}.json`)).toBe(true);
+    shared.apply(again2.changes);
+    const code = sync(home, shared, "Home PC").requests[0].code!;
+    expect(code).toBe(again2.state!.code);
+    laptop.confirmJoin(code);
+    shared.apply(await home.approve(id, code, shared.files));
+    expect((await laptop.joinStep(shared.files, true)).joined).toBe(true);
+  });
+
+  it("a password saved while Windows Hello asks (to approve a PC) isn't lost", async () => {
+    const shared = folder();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vault-slow-"));
+    let during: (() => Promise<void>) | null = null;
+    const slowHello: HelloSigner = async (challenge, reason) => {
+      if (during && reason.startsWith("Let a PC")) {
+        const d = during;
+        during = null;
+        await d();
+      }
+      return hello("sam")(challenge, reason);
+    };
+    const home = new Vault(dir, protector(), slowHello);
+    await home.save("https://a.example", "me", "pw", true);
+    sync(home, shared, "Home PC");
+    const laptop = pc("sam-laptop");
+    shared.apply(laptop.joinRequest("Laptop").changes);
+    const id = sync(home, shared, "Home PC").requests[0].pcId;
+    shared.apply(home.answer(id, shared.files, "Home PC"));
+    shared.apply((await laptop.joinStep(shared.files, true)).changes);
+    const code = sync(home, shared, "Home PC").requests[0].code!;
+    during = async () => {
+      await new Vault(dir, protector(), hello("sam")).save("https://b.example", "me", "pw-b", true);
+    };
+    shared.apply(await home.approve(id, code, shared.files));
+    expect(home.list().logins.map((l) => l.origin).sort()).toEqual(["https://a.example", "https://b.example"]);
+  });
+
+  it("a 'never' entry copied under another name, or a recovery phrase with its salt swapped, isn't taken", async () => {
+    const shared = folder();
+    const home = pc("sam");
+    const laptop = pc("sam-laptop");
+    await home.save("https://a.example", "me", "pw", true);
+    sync(home, shared, "Home PC");
+    await pair(home, laptop, shared);
+    home.setNever("https://bank.example", true);
+    sync(home, shared, "Home PC");
+    const [p, v] = Object.entries(shared.files).find(([k]) => k.startsWith("never/"))!;
+    shared.files["never/copiedcopied1.json"] = v;
+    home.setNever("https://bank.example", false);
+    sync(home, shared, "Home PC");
+    sync(laptop, shared, "Laptop");
+    expect(p).not.toBe("never/copiedcopied1.json");
+    expect(laptop.never("https://bank.example")).toBe(false);
+
+    const rec = await home.newRecovery(shared.files, "Home PC");
+    shared.apply([rec.change]);
+    expect(home.recoveryOk(shared.files)).toBe(true);
+    const r = shared.files["recovery.json"] as Record<string, unknown>;
+    expect(home.recoveryOk({ ...shared.files, "recovery.json": { ...r, salt: randomBytes(16).toString("base64") } })).toBe(false);
+  }, 60_000);
+
+  it("after its keys were replaced, a PC can put its own back and carry on", async () => {
+    const shared = folder();
+    const home = pc("sam");
+    await home.save("https://a.example", "me", "pw", true);
+    sync(home, shared, "Home PC");
+    sync(home, shared, "Home PC");
+    const mine = shared.files["keys.json"];
+    shared.files["keys.json"] = { ...(mine as object), id: "someoneelse1" };
+    expect(sync(home, shared, "Home PC")).toMatchObject({ tampered: true });
+    shared.apply(home.republishKeys());
+    expect(shared.files["keys.json"]).toEqual(mine);
+    expect(sync(home, shared, "Home PC").tampered).toBeUndefined();
+    expect(pc("fresh").republishKeys()).toEqual([]);
   });
 });

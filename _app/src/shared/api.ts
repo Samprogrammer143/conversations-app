@@ -178,6 +178,8 @@ export interface ConversationsApi {
     passwordJoinConfirm(workspaceId: string, code: string): Promise<PasswordSyncStatus>;
     /** This PC answers a PC that asks (its card opened): both show a code soon after. */
     passwordAnswer(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
+    /** Someone replaced the workspace's keys in the repository: this PC's go back. */
+    passwordRepublish(workspaceId: string): Promise<PasswordSyncStatus>;
     passwordApprove(workspaceId: string, pcId: string, code: string): Promise<PasswordSyncStatus>;
     passwordDecline(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
     passwordRecoveryNew(workspaceId: string): Promise<string[]>;
@@ -336,6 +338,7 @@ export const CHANNELS = [
   "browser:passwordJoin",
   "browser:passwordJoinConfirm",
   "browser:passwordAnswer",
+  "browser:passwordRepublish",
   "browser:passwordApprove",
   "browser:passwordDecline",
   "browser:passwordRecoveryNew",
@@ -399,7 +402,7 @@ export interface PasswordSyncStatus {
   othersHave: boolean;
   pcs: string[];
   /** A PC asking: its code once both PCs' numbers are in (null: this PC hasn't answered yet, or still waiting). */
-  requests: { pcId: string; name: string; code: string | null; answeredElsewhere: boolean }[];
+  requests: { pcId: string; name: string; code: string | null; answered: boolean; answeredElsewhere: boolean }[];
   recovery: string | null;
   /** The recovery phrase in the repository was made by one of the workspace's PCs (false: someone else's; null: none, or this PC can't tell). */
   recoveryOk?: boolean | null;

@@ -124,7 +124,15 @@ export class PasswordSync extends EventEmitter {
   /** This PC asks to be let in (B13): its request goes up; the code shows once a PC with the passwords answers. */
   async join(): Promise<PasswordStatus> {
     const ask = this.vault().joinRequest(this.pcName());
-    if (ask.change && !(await this.write([ask.change], "a PC asks for the saved passwords"))) throw new Error("Can't reach this workspace's repository right now.");
+    if (ask.changes.length && !(await this.write(ask.changes, "a PC asks for the saved passwords"))) throw new Error("Can't reach this workspace's repository right now.");
+    return this.sync();
+  }
+
+  /** Someone replaced the workspace's keys in the repository: this PC's go back (Settings, on the warning). */
+  async republish(): Promise<PasswordStatus> {
+    const changes = this.vault().republishKeys();
+    if (!changes.length) throw new Error("This PC has no keys of its own to put back.");
+    if (!(await this.write(changes, "this workspace's password keys put back"))) throw new Error("Can't reach this workspace's repository right now.");
     return this.sync();
   }
 

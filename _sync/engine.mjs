@@ -2079,6 +2079,16 @@ export function writeBrowserFiles(changes, message) {
   return withLock(() => {
     const rf = refreshRepo();
     if (!rf.ok) return { ok: false, offline: !rf.code, code: rf.code, err: rf.err };
+    // A folder on the way that is a link (it could point anywhere on this PC): nothing is written.
+    for (const c of changes) {
+      let dir = REPO_DIR;
+      for (const part of ["_browser", ...c.path.split("/").slice(0, -1)]) {
+        dir = path.join(dir, part);
+        try {
+          if (fs.lstatSync(dir).isSymbolicLink()) return { ok: false, err: `_browser/${c.path} goes through a link` };
+        } catch {}
+      }
+    }
     const rels = [];
     const skipped = [];
     for (const c of changes) {

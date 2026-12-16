@@ -102,12 +102,18 @@ interface Asking {
   /** You said the other PC shows the same code: only then is its grant taken. */
   confirmed?: boolean;
 }
-/** A PC answering one that asks, as it keeps it. */
+/**
+ * A PC answering one that asks, as it keeps it: with the request it answered (its key and
+ * commitment), so a request changed in the repository afterwards is never the one let in.
+ */
 interface Answering {
   priv: string;
   pub: string;
   nonce: string;
   created: string;
+  reqPub: string;
+  reqCommit: string;
+  reqName: string;
 }
 interface Local {
   v: 4;
@@ -133,7 +139,7 @@ export interface SyncStatus {
   othersHave: boolean;
   pcs: string[];
   /** PCs asking to be let in, as this PC sees them: its code once there is one (null: still being made). */
-  requests: { pcId: string; name: string; code: string | null; answeredElsewhere: boolean }[];
+  requests: { pcId: string; name: string; code: string | null; answered: boolean; answeredElsewhere: boolean }[];
   recovery: string | null;
   waiting: number;
   /** The keys in the repository aren't the ones this PC has: someone changed them. Nothing is synced until reset. */
@@ -396,12 +402,6 @@ export class Vault {
     return { id, meta: sealedMeta, secret, updated, mac: this.sign(L, "login", id, sealedMeta, secret, updated) };
   }
 
-  private resign(L: Buffer, login: SharedLogin): SharedLogin {
-    login.updated = new Date().toISOString();
-    login.mac = this.sign(L, "login", login.id, login.meta, login.secret, login.updated);
-    return login;
-  }
-
   private openSecret(priv: Buffer, secret: string): string {
     const raw = Buffer.from(secret, "base64");
     const messageKey = privateDecrypt({ key: priv, format: "der", type: "pkcs8", padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, raw.subarray(0, RSA_BYTES));
@@ -467,6 +467,10 @@ export class Vault {
     this.write(fresh, { backup: false });
   }
 
+  /**
+   * When it was last used: signed again but kept at the same `updated`, so a fill never outranks a
+   * removal made elsewhere (two PCs' copies at the same moment settle on the larger signature).
+   */
   markUsed(id: string) {
     const f = this.vault();
     const login = f?.logins[id];
@@ -476,7 +480,7 @@ export class Vault {
     if (!m) return;
     m.used = new Date().toISOString();
     login.meta = sealAes(L, Buffer.from(JSON.stringify(m)));
-    this.resign(L, login);
+    login.mac = this.sign(L, "login", login.id, login.meta, login.secret, login.updated);
     this.write(f);
   }
 
@@ -494,10 +498,11 @@ export class Vault {
   private neverId(L: Buffer, origin: string) {
     return createHmac("sha256", L).update(origin).digest("hex").slice(0, 32);
   }
+  /** Signed with its file's name, so a copy under another name is never taken. */
   private neverEntry(L: Buffer, origin: string, on: boolean): NeverEntry {
     const meta = sealAes(L, Buffer.from(origin));
     const updated = new Date().toISOString();
-    return { meta, on, updated, mac: this.sign(L, "never", meta, String(on), updated) };
+    return { meta, on, updated, mac: this.sign(L, "never", this.neverId(L, origin), meta, String(on), updated) };
   }
 
   setNever(origin: string, on: boolean) {
@@ -588,7 +593,7 @@ export class Vault {
     for (const [p, v] of Object.entries(files)) {
       const m = /^never\/(.+)\.json$/.exec(p);
       if (!m || !idOk(m[1]) || !isObj(v) || !str(v.meta, 2000) || typeof v.on !== "boolean" || !str(v.updated, 40)) continue;
-      if (!this.signed(L, v.mac, "never", v.meta as string, String(v.on), v.updated as string)) continue;
+      if (!this.signed(L, v.mac, "never", m[1], v.meta as string, String(v.on), v.updated as string)) continue;
       const mine = f.never[m[1]];
       if (!mine || (v.updated as string) > mine.updated) f.never[m[1]] = { meta: v.meta as string, on: v.on, updated: v.updated as string, mac: v.mac as string };
     }
@@ -598,27 +603,36 @@ export class Vault {
     }
     if (!isObj(files[`pcs/${f.pcId}.json`])) changes.push({ path: `pcs/${f.pcId}.json`, value: { name: nameOf(pcName), added: new Date().toISOString() } });
     // Answers this PC started for requests now gone or old: forgotten.
-    for (const [id, a] of Object.entries(f.answering ?? {})) if (!fresh(a.created) || !isObj(files[`requests/${id}.json`])) delete f.answering![id];
+    for (const [id, a] of Object.entries(f.answering ?? {})) {
+      const req = files[`requests/${id}.json`];
+      if (!fresh(a.created) || !isObj(req) || req.pub !== a.reqPub) delete f.answering![id];
+    }
     this.write(f);
     const requests: SyncStatus["requests"] = [];
     for (const [p, v] of Object.entries(files)) {
       const m = /^requests\/(.+)\.json$/.exec(p);
       if (!m || !idOk(m[1]) || m[1] === f.pcId || !isObj(v) || !str(v.pub, 200) || !str(v.commit, 100) || !fresh(v.at)) continue;
       const answer = files[`answers/${m[1]}.json`];
-      const mine = isObj(answer) && answer.by === f.pcId ? (f.answering ?? {})[m[1]] : undefined;
-      requests.push({ pcId: m[1], name: nameOf(v.name), code: mine ? this.answerCode(m[1], files, mine) : null, answeredElsewhere: isObj(answer) && answer.by !== f.pcId });
+      // An answer to an older request from the same PC (it asked again) counts as none.
+      const current = isObj(answer) && answer.for === v.pub;
+      const mine = (f.answering ?? {})[m[1]];
+      const answered = !!mine && current && answer.by === f.pcId && answer.pub === mine.pub;
+      requests.push({ pcId: m[1], name: nameOf(v.name), code: answered ? this.answerCode(m[1], files, mine) : null, answered, answeredElsewhere: current && answer.by !== f.pcId });
     }
     return { changes, status: status({ joined: true, pcs: pcs.includes(nameOf(pcName)) ? pcs : [...pcs, nameOf(pcName)], requests }) };
   }
 
   // ---- a PC asking to be let in (the new PC)
 
-  /** This PC's request: its own key and a commitment to its number (made again once it's old). */
-  joinRequest(pcName: string): { change: Change | null; state: JoinState } {
+  /**
+   * This PC's request: its own key and a commitment to its number (made again once it's old, and
+   * then whatever was said about the old one is cleared, so the other PC answers the new one).
+   */
+  joinRequest(pcName: string): { changes: Change[]; state: JoinState } {
     if (!this.protector.available()) throw new VaultUnavailable("This PC can't keep passwords encrypted for you right now.");
     const holder = this.read() ?? this.blank();
     let a = holder.asking;
-    let change: Change | null = null;
+    const changes: Change[] = [];
     if (!a || !fresh(a.created, JOIN_VALID_MS - 60_000)) {
       const { publicKey, privateKey } = generateKeyPairSync("x25519");
       const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
@@ -633,9 +647,12 @@ export class Vault {
       };
       holder.asking = a;
       this.write(holder);
-      change = { path: `requests/${holder.pcId}.json`, value: { name: nameOf(pcName), pub, commit: commitment(pub, nonce), at: a.created } };
+      changes.push(
+        { path: `requests/${holder.pcId}.json`, value: { name: nameOf(pcName), pub, commit: commitment(pub, nonce), at: a.created } },
+        ...["answers", "reveals", "grants"].map((d) => ({ path: `${d}/${holder.pcId}.json`, value: null })),
+      );
     }
-    return { change, state: this.joinState(holder) };
+    return { changes, state: this.joinState(holder) };
   }
 
   private joinState(f: Local): JoinState {
@@ -661,8 +678,12 @@ export class Vault {
       // The other PC's number is in: this PC's own goes up now (it was committed to before).
       a.answer = { by: nameOf(answer.name), pub: answer.pub as string, nonce: answer.nonce as string };
       this.write(f);
-      changes.push({ path: `reveals/${f.pcId}.json`, value: { nonce: this.protector.decrypt(Buffer.from(a.nonce, "base64")), for: a.pub, at: new Date().toISOString() } });
     }
+    // This PC's number goes up (again, if the last upload didn't make it).
+    const nonce = this.protector.decrypt(Buffer.from(a.nonce, "base64"));
+    const rev = files[`reveals/${f.pcId}.json`];
+    if (a.answer && (!isObj(rev) || rev.nonce !== nonce || rev.for !== a.pub))
+      changes.push({ path: `reveals/${f.pcId}.json`, value: { nonce, for: a.pub, at: new Date().toISOString() } });
     const grant = files[`grants/${f.pcId}.json`];
     if (a.answer && a.confirmed && isObj(grant) && str(grant.box)) {
       const got = this.openGrant(f, a, grant.box as string);
@@ -709,25 +730,29 @@ export class Vault {
   answer(pcId: string, files: Files, byName: string): Change[] {
     const f = this.vault();
     const req = files[`requests/${pcId}.json`];
-    if (!f || !this.sameKeys(f, files["keys.json"]) || !idOk(pcId) || !isObj(req) || !str(req.pub, 200) || !fresh(req.at)) return [];
+    if (!f || !this.sameKeys(f, files["keys.json"]) || !idOk(pcId) || !isObj(req) || !str(req.pub, 200) || !str(req.commit, 100) || !fresh(req.at)) return [];
+    // Already answered (for this request): by this PC, or another of yours.
     const existing = files[`answers/${pcId}.json`];
-    if (isObj(existing)) return [];
+    if (isObj(existing) && existing.for === req.pub) return [];
     const { publicKey, privateKey } = generateKeyPairSync("x25519");
     const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
     const nonce = randomBytes(16).toString("base64");
-    f.answering = { ...(f.answering ?? {}), [pcId]: { priv: this.protector.encrypt(privateKey.export({ type: "pkcs8", format: "der" }).toString("base64")).toString("base64"), pub, nonce, created: new Date().toISOString() } };
+    const priv = this.protector.encrypt(privateKey.export({ type: "pkcs8", format: "der" }).toString("base64")).toString("base64");
+    f.answering = { ...(f.answering ?? {}), [pcId]: { priv, pub, nonce, created: new Date().toISOString(), reqPub: req.pub as string, reqCommit: req.commit as string, reqName: nameOf(req.name) } };
     this.write(f);
     return [{ path: `answers/${pcId}.json`, value: { by: f.pcId, name: nameOf(byName), pub, nonce, for: req.pub, at: new Date().toISOString() } }];
   }
 
-  /** The code this PC shows for a request it answered: once the asking PC's number is in, and matches what it committed to. */
+  /**
+   * The code this PC shows for a request it answered: once the asking PC's number is in and
+   * matches what it committed to when this PC answered. Only the request kept then counts, never
+   * the repository's copy now (someone could change it after seeing this PC's number).
+   */
   private answerCode(pcId: string, files: Files, mine: Answering): string | null {
-    const req = files[`requests/${pcId}.json`];
     const rev = files[`reveals/${pcId}.json`];
-    const ans = files[`answers/${pcId}.json`];
-    if (!isObj(req) || !isObj(rev) || !isObj(ans) || !str(req.pub, 200) || !str(rev.nonce, 100) || rev.for !== req.pub || ans.pub !== mine.pub || ans.for !== req.pub) return null;
-    if (!eq(commitment(req.pub as string, rev.nonce as string), String(req.commit))) return null;
-    return pairingCode(req.pub as string, mine.pub, rev.nonce as string, mine.nonce);
+    if (!isObj(rev) || !str(rev.nonce, 100) || rev.for !== mine.reqPub) return null;
+    if (!eq(commitment(mine.reqPub, rev.nonce as string), mine.reqCommit)) return null;
+    return pairingCode(mine.reqPub, mine.pub, rev.nonce as string, mine.nonce);
   }
 
   /** Lets a PC in that shows the same code (B14): Windows Hello asks first; W and L go sealed to what both PCs said. */
@@ -735,19 +760,21 @@ export class Vault {
     const f = this.vault();
     if (!f || !this.sameKeys(f, files["keys.json"])) throw new VaultUnavailable("This PC doesn't have this workspace's passwords to share.");
     const mine = (f.answering ?? {})[pcId];
-    const req = files[`requests/${pcId}.json`];
-    const rev = files[`reveals/${pcId}.json`];
-    if (!mine || !isObj(req) || !isObj(rev) || !fresh(req.at)) throw new Error("That request has expired. Ask the other PC to show its code again.");
+    if (!mine || !fresh(mine.created)) throw new Error("That request has expired. Ask the other PC to show its code again.");
     const shown = this.answerCode(pcId, files, mine);
     if (!shown || shown !== code) throw new Error("The code changed. Check it again on both PCs.");
-    const { W } = await this.unlock(f, `Let a PC named ${nameOf(req.name)} have this workspace's passwords`);
-    const L = this.listKey(f);
+    const revNonce = (files[`reveals/${pcId}.json`] as { nonce: string }).nonce;
+    const { W } = await this.unlock(f, `Let a PC named ${mine.reqName} have this workspace's passwords`);
+    // Read again after Windows Hello: anything saved meanwhile is kept.
+    const now = this.vault();
+    if (!now || now.keys.id !== f.keys.id || now.answering?.[pcId]?.pub !== mine.pub) throw new Error("The saved passwords changed meanwhile. Try again.");
+    const L = this.listKey(now);
     const myPriv = createPrivateKey({ key: Buffer.from(this.protector.decrypt(Buffer.from(mine.priv, "base64")), "base64"), format: "der", type: "pkcs8" });
-    const theirs = createPublicKey({ key: Buffer.from(req.pub as string, "base64"), format: "der", type: "spki" });
-    const k = grantKey(diffieHellman({ privateKey: myPriv, publicKey: theirs }), req.pub as string, mine.pub, rev.nonce as string, mine.nonce);
+    const theirs = createPublicKey({ key: Buffer.from(mine.reqPub, "base64"), format: "der", type: "spki" });
+    const k = grantKey(diffieHellman({ privateKey: myPriv, publicKey: theirs }), mine.reqPub, mine.pub, revNonce, mine.nonce);
     const box = sealAes(k, Buffer.from(JSON.stringify({ w: W.toString("base64"), l: L.toString("base64") })));
-    delete f.answering![pcId];
-    this.write(f);
+    delete now.answering![pcId];
+    this.write(now);
     return [
       { path: `grants/${pcId}.json`, value: { box, at: new Date().toISOString() } },
       { path: `requests/${pcId}.json`, value: null },
@@ -786,21 +813,26 @@ export class Vault {
     const own: { meta: Meta; password: string; id: string }[] = [];
     let lockKey: Buffer;
     let lockFields: Pick<Local, "lock" | "lockData"> = { lock: f.lock, lockData: f.lockData };
+    let opened: Awaited<ReturnType<Vault["unlock"]>> | null = null;
     if (f.w) {
-      const opened = await this.unlock(f, "Add this PC to the workspace's saved passwords");
+      opened = await this.unlock(f, "Add this PC to the workspace's saved passwords");
       lockKey = opened.lockKey;
-      if (f.keys.id !== keys.id) {
-        const oldL = this.listKey(f);
-        for (const l of Object.values(f.logins)) {
-          const m = this.meta(oldL, l);
-          if (m) own.push({ meta: m, password: this.openSecret(opened.priv, l.secret), id: l.id });
-        }
-      }
     } else {
       const made = await this.newLock(preferHello, "Lock this workspace's saved passwords on this PC");
       lockKey = made.key;
       lockFields = { lock: made.lock, lockData: made.lockData };
     }
+    // Read again after Windows Hello: a password saved meanwhile comes along too.
+    const cur = this.read() ?? f;
+    if ((cur.w || "") !== (f.w || "") || cur.pcId !== f.pcId) throw new Error("The saved passwords changed meanwhile. Try again.");
+    if (opened && cur.keys.id !== keys.id) {
+      const oldL = this.listKey(cur);
+      for (const l of Object.values(cur.logins)) {
+        const m = this.meta(oldL, l);
+        if (m) own.push({ meta: m, password: this.openSecret(opened.priv, l.secret), id: l.id });
+      }
+    }
+    f = cur;
     const next: Local = { ...f, listKey: this.protector.encrypt(L.toString("base64")).toString("base64"), ...lockFields, w: sealAes(lockKey, W), keys, shared: true, logins: {}, removed: {}, never: {}, asking: null, answering: {}, tries: null };
     for (const o of own) next.logins[o.id] = this.sealLogin(next, L, o.id, o.meta, o.password);
     this.write(next, { backup: false });
@@ -819,7 +851,7 @@ export class Vault {
     const key = await phraseKey(words, salt);
     const wrapped = sealAes(key, Buffer.from(JSON.stringify({ w: W.toString("base64"), l: L.toString("base64"), keys: f.keys.id })));
     const set = new Date().toISOString();
-    return { words, change: { path: "recovery.json", value: { v: 1, salt: salt.toString("base64"), wrapped, keys: f.keys.id, set, by: nameOf(byName), mac: this.sign(L, "recovery", wrapped, set) } } };
+    return { words, change: { path: "recovery.json", value: { v: 1, salt: salt.toString("base64"), wrapped, keys: f.keys.id, set, by: nameOf(byName), mac: this.sign(L, "recovery", salt.toString("base64"), wrapped, f.keys.id, set) } } };
   }
 
   /** Whether the recovery phrase in the repository is one of the workspace's own (signed): one someone else put there would let nobody in. */
@@ -827,7 +859,17 @@ export class Vault {
     const f = this.vault();
     const rec = files["recovery.json"];
     if (!f || !isObj(rec)) return null;
-    return str(rec.wrapped) && str(rec.set, 40) && this.signed(this.listKey(f), rec.mac, "recovery", rec.wrapped as string, rec.set as string);
+    return str(rec.salt, 100) && str(rec.wrapped) && str(rec.keys, 80) && str(rec.set, 40) && this.signed(this.listKey(f), rec.mac, "recovery", rec.salt as string, rec.wrapped as string, rec.keys as string, rec.set as string);
+  }
+
+  /**
+   * After someone replaced the workspace's keys in the repository (`tampered`): this PC's own go
+   * back up, so its PCs carry on syncing. Their files, not signed with these keys, are ignored.
+   */
+  republishKeys(): Change[] {
+    const f = this.vault();
+    if (!f?.shared) return [];
+    return [{ path: "keys.json", value: f.keys }];
   }
 
   async useRecovery(text: string, files: Files, preferHello: boolean): Promise<Change[]> {

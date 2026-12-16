@@ -575,6 +575,11 @@ function registerBrowser() {
     if (!s || !codeOk(code)) throw new Error("Open this workspace's window to bring its passwords here.");
     return s.confirmJoin(code);
   });
+  ipcMain.handle("browser:passwordRepublish", async (event, id: unknown) => {
+    const s = syncFor(event, id);
+    if (!s) throw new Error("Open this workspace's window to put its keys back.");
+    return s.republish();
+  });
   ipcMain.handle("browser:passwordAnswer", async (event, id: unknown, pcId: unknown) => {
     const s = syncFor(event, id);
     if (!s || !pcIdOk(pcId)) throw new Error("Open this workspace's window to answer another PC.");

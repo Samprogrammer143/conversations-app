@@ -124,6 +124,7 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       passwordJoin: (workspaceId) => invoke("browser:passwordJoin", workspaceId),
       passwordJoinConfirm: (workspaceId, code) => invoke("browser:passwordJoinConfirm", workspaceId, code),
       passwordAnswer: (workspaceId, pcId) => invoke("browser:passwordAnswer", workspaceId, pcId),
+      passwordRepublish: (workspaceId) => invoke("browser:passwordRepublish", workspaceId),
       passwordApprove: (workspaceId, pcId, code) => invoke("browser:passwordApprove", workspaceId, pcId, code),
       passwordDecline: (workspaceId, pcId) => invoke("browser:passwordDecline", workspaceId, pcId),
       passwordRecoveryNew: (workspaceId) => invoke("browser:passwordRecoveryNew", workspaceId),

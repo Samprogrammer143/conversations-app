@@ -329,6 +329,7 @@ function JoinCard({ workspace, status, setStatus }: { workspace: WorkspaceInfo; 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
+  const statusLine = useRef<HTMLDivElement>(null);
   const join = status.join ?? null;
   const ask = () => void api.browser.passwordJoin(workspace.id).then((s) => (setStatus(s), setError(null)), (e) => setError(errorText(e)));
   useEffect(() => {
@@ -346,7 +347,14 @@ function JoinCard({ workspace, status, setStatus }: { workspace: WorkspaceInfo; 
     if (!join?.code) return;
     setBusy(true);
     setError(null);
-    void api.browser.passwordJoinConfirm(workspace.id, join.code).then(setStatus, (e) => setError(errorText(e))).finally(() => setBusy(false));
+    void api.browser
+      .passwordJoinConfirm(workspace.id, join.code)
+      .then(setStatus, (e) => setError(errorText(e)))
+      .finally(() => {
+        setBusy(false);
+        // The button goes: the keyboard stays on the card.
+        statusLine.current?.focus();
+      });
   };
   const stage = !join?.code ? "waiting" : join.confirmed ? "confirmed" : "check";
   return (
@@ -361,8 +369,13 @@ function JoinCard({ workspace, status, setStatus }: { workspace: WorkspaceInfo; 
                 : `Now approve this PC on ${join!.answeredBy ?? "the other PC"}. The passwords arrive a few seconds after.`}
           </div>
           <div className="s-code" aria-label={join?.code ? `Code ${join.code.replace(/\s/g, "").split("").join(" ")}` : "No code yet"}>{join?.code ?? "··· ···"}</div>
-          <div className="s-detail" role="status">
-            {error ?? (stage === "waiting" ? `Waiting for ${others}…` : stage === "check" ? "Not the same code? Don't approve it there: someone else may be asking." : "Waiting for the approval…")}
+          <div className="s-detail" role="status" ref={statusLine} tabIndex={-1}>
+            {error ??
+              (stage === "waiting"
+                ? `Waiting for ${others}…`
+                : stage === "check"
+                  ? `The code is ${join!.code}. Not the same there? Don't approve it: someone else may be asking.`
+                  : "Waiting for the approval…")}
           </div>
           {join && <div className="s-detail">{`This request ends in ${minutes(join.expires - now)}; a new one starts then.`}</div>}
           {stage === "check" && (
@@ -384,12 +397,20 @@ function RequestCard({ workspace, request, onDone }: { workspace: WorkspaceInfo;
   const act = (f: () => Promise<PasswordSyncStatus>) => {
     setBusy(true);
     setError(null);
-    void f().then(onDone, (e) => setError(errorText(e))).finally(() => setBusy(false));
+    void f()
+      .then(onDone, (e) => setError(errorText(e)))
+      .finally(() => {
+        setBusy(false);
+        statusLine.current?.focus();
+      });
   };
   // Seen here: this PC answers it (only the PC you're at does, so the code you compare is this one's).
+  // Asked again (a new request from the same PC): answered again.
+  const needsAnswer = !request.answered && !request.answeredElsewhere;
   useEffect(() => {
-    if (!request.code && !request.answeredElsewhere) act(() => api.browser.passwordAnswer(workspace.id, request.pcId));
-  }, [request.pcId]);
+    if (needsAnswer) act(() => api.browser.passwordAnswer(workspace.id, request.pcId));
+  }, [request.pcId, needsAnswer]);
+  const statusLine = useRef<HTMLDivElement>(null);
   return (
     <Group title={`${request.name} wants this workspace's passwords`}>
       <div className="s-row s-pairing">
@@ -402,7 +423,11 @@ function RequestCard({ workspace, request, onDone }: { workspace: WorkspaceInfo;
           {!request.answeredElsewhere && (
             <div className="s-code" aria-label={request.code ? `Code ${request.code.replace(/\s/g, "").split("").join(" ")}` : "No code yet"}>{request.code ?? "··· ···"}</div>
           )}
-          {!request.code && !request.answeredElsewhere && <div className="s-detail" role="status">{`Waiting for ${request.name} to show its code…`}</div>}
+          {!request.answeredElsewhere && (
+            <div className="s-detail" role="status" ref={statusLine} tabIndex={-1}>
+              {request.code ? `The code is ${request.code}.` : `Waiting for ${request.name} to show its code…`}
+            </div>
+          )}
           {error && <div className="s-detail" role="alert">{error}</div>}
           <div className="s-actions-row">
             <Button disabled={busy} onClick={() => act(() => api.browser.passwordDecline(workspace.id, request.pcId))}>Not me</Button>
@@ -533,6 +558,7 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
   const [resetting, setResetting] = useState(false);
   const [lockError, setLockError] = useState<string | null>(null);
   const [sync, setSync] = useState<PasswordSyncStatus | null>(null);
+  const [republishing, setRepublishing] = useState(false);
   const [view, setView] = useState<"main" | "recovery-new" | "recovery-use">("main");
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -577,7 +603,14 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
       {sync?.elsewhere && <div className="s-detail">Open this workspace's window to sync its passwords with its other PCs.</div>}
       {sync?.tampered && (
         <Group title="These passwords aren't syncing">
-          <Row label="Someone changed this workspace's password keys on GitHub" detail="Your PCs never made that change, so this PC ignores it and keeps its own passwords. If you didn't reset passwords on another PC, something with access to the repository did. Reset passwords here to start over with the new keys." />
+          <Row label="Someone changed this workspace's password keys on GitHub" detail="Your PCs never made that change, so this PC ignores it and keeps its own passwords. Put this PC's keys back to carry on syncing. Only if you reset passwords on another PC yourself, reset them here instead and let this PC in again from that one.">
+            <Button disabled={republishing} onClick={() => {
+                setRepublishing(true);
+                void api.browser.passwordRepublish(workspace.id).then(setSync, () => {}).finally(() => setRepublishing(false));
+              }}>
+              Put this PC's keys back
+            </Button>
+          </Row>
         </Group>
       )}
       {sync && !sync.elsewhere && !sync.joined && (
