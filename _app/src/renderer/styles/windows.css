@@ -473,3 +473,23 @@ body[data-window="flyout"] {
 .s-dialog-note {
   color: var(--label-tertiary);
 }
+/* Add a key (Figma K2): a label over its field, with a line under it. */
+.s-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.s-field .s-label {
+  font-weight: 600;
+}
+.s-field input {
+  padding: 6px 10px;
+  border: 1px solid var(--separator-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-content);
+  color: var(--label-primary);
+  font: 400 13px/18px var(--font-ui);
+}
+.s-field input[aria-invalid="true"] {
+  border-color: var(--status-danger);
+}

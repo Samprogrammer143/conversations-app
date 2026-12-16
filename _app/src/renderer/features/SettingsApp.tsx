@@ -10,7 +10,7 @@ import { pcWord } from "../lib/platform";
 import { ISSUES_URL, reportProblemUrl } from "../../shared/links";
 import { SignInSheet, signInWorkspace } from "./Workspaces";
 
-type Section = "general" | "accounts" | "appearance" | "sync" | "folders" | "chats" | "browser" | "shortcuts";
+type Section = "general" | "accounts" | "appearance" | "sync" | "folders" | "chats" | "browser" | "keys" | "shortcuts";
 const SECTIONS: { id: Section; label: string; icon: string }[] = [
   { id: "general", label: "General", icon: "settings" },
   { id: "accounts", label: "Accounts", icon: "circle-user-round" },
@@ -19,6 +19,7 @@ const SECTIONS: { id: Section; label: string; icon: string }[] = [
   { id: "folders", label: "Folders", icon: "folder" },
   { id: "chats", label: "Chats", icon: "message-square" },
   { id: "browser", label: "Browser", icon: "globe" },
+  { id: "keys", label: "Keys", icon: "lock" },
   { id: "shortcuts", label: "Shortcuts", icon: "keyboard" },
 ];
 // Links from before the Claude Code page became Chats.
@@ -1080,7 +1081,244 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
   );
 }
 
-function BrowserWorkspaces() {
+const KEY_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+/** Add a key (Figma K2): a name, the value (never shown again), and whether chats get it. */
+function AddKeySheet({ workspace, close }: { workspace: WorkspaceInfo; close: (saved?: string) => void }) {
+  const [name, setName] = useState("");
+  const [value, setValue] = useState("");
+  const [chats, setChats] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => field.current?.focus(), []);
+  // Tab stays inside the dialog (it's modal); Escape cancels.
+  const box = useRef<HTMLFormElement>(null);
+  const trap = (e: React.KeyboardEvent) => {
+    if (e.key !== "Tab" || !box.current) return;
+    const items = [...box.current.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)")];
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && close();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy]);
+  const trimmed = name.trim();
+  const nameOk = KEY_NAME.test(trimmed);
+  const save = () => {
+    if (!nameOk || !value.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    void api.keys
+      .save(workspace.id, { name: trimmed, value, chats })
+      .then((k) => close(`${k.name} saved${k.chats ? ", for chats too" : ", for you only"}.`), (e) => setError(errorText(e)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && !busy && close()}>
+      <form className="s-dialog" role="dialog" aria-modal="true" aria-labelledby="key-title" ref={box} onKeyDown={trap} onSubmit={(e) => (e.preventDefault(), save())}>
+        <h2 id="key-title">Add a key</h2>
+        <p className="s-detail">{`Into ${workspace.name}. Encrypted the moment you save it.`}</p>
+        <label className="s-field">
+          <span className="s-label">Name</span>
+          <input ref={field} value={name} spellCheck={false} autoComplete="off" placeholder="OPENAI_API_KEY" aria-describedby="key-name-how" aria-invalid={!!trimmed && !nameOk} onChange={(e) => setName(e.target.value)} />
+          <span className="s-detail" id="key-name-how">
+            {trimmed && !nameOk ? "Letters, digits and _ only, not starting with a digit." : "The name chats see it by: letters, digits and _ (like OPENAI_API_KEY)."}
+          </span>
+        </label>
+        <label className="s-field">
+          <span className="s-label">Key</span>
+          <input type="password" value={value} spellCheck={false} autoComplete="off" onChange={(e) => setValue(e.target.value)} />
+        </label>
+        <div className="s-dialog-option">
+          <div className="s-text">
+            <div className="s-label">Give it to chats</div>
+            <div className="s-detail">For Claude, Codex and their MCP servers. Off: only you.</div>
+          </div>
+          <Toggle label="Give it to chats" checked={chats} disabled={busy} onChange={setChats} />
+        </div>
+        <p className="s-detail s-dialog-note">Then on your other PCs in this workspace (never another one). GitHub only holds the scrambled file.</p>
+        {error && <p className="s-detail" role="alert">{error}</p>}
+        <div className="s-actions-row">
+          <Button type="button" kind="plain" disabled={busy} onClick={() => close()}>Cancel</Button>
+          <Button type="submit" kind="primary" disabled={busy || !nameOk || !value.trim()}>Save key</Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/** Settings > Keys > <workspace> (Figma K1): the switches, every saved key, adding and importing. */
+function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () => void }) {
+  const [preferences, setPreferences] = useState<BrowserPreferences | null>(null);
+  const [data, setData] = useState<Awaited<ReturnType<typeof api.keys.list>> | null>(null);
+  const [sync, setSync] = useState<PasswordSyncStatus | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const addRow = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), []);
+  const load = () => void api.keys.list(workspace.id).then(setData, () => setData({ available: true, keys: [], error: "The saved keys couldn't be read." }));
+  useEffect(() => {
+    let current = true;
+    void api.browser.preferences(workspace.id).then((p) => current && setPreferences(p), () => current && setError("Could not load the key settings."));
+    void api.browser.passwordSync(workspace.id).then((s) => current && setSync(s), () => {});
+    load();
+    return () => {
+      current = false;
+    };
+  }, [workspace.id]);
+  const fail = (e: unknown) => setError(errorText(e));
+  const set = (setting: "keysToChats" | "helloToCopyKeys", value: boolean) => {
+    setSaving(true);
+    setError(null);
+    void api.browser
+      .configure(workspace.id, { setting, value })
+      .then(setPreferences, fail)
+      .finally(() => setSaving(false));
+  };
+  const act = (run: () => Promise<unknown>, done?: string) => {
+    setError(null);
+    setSaid(null);
+    void run().then(() => (done && setSaid(done), load()), fail);
+  };
+  const keys = data?.keys ?? [];
+  const mode = (k: (typeof keys)[number]) => (k.chats ? "Chats and MCP servers" : preferences?.helloToCopyKeys && !isMac() ? "Only you: copy with Windows Hello" : "Only you");
+  return (
+    <>
+      <div className="s-browser-heading">
+        <Button kind="plain" icon="chevron-left" aria-label="Back to key workspaces" onClick={back} />
+        <h2 ref={heading} tabIndex={-1}>{`${workspace.name}  ·  Keys`}</h2>
+      </div>
+      {sync?.elsewhere && <div className="s-detail">Open this workspace's window to sync its keys with its other PCs.</div>}
+      {preferences && (
+        <>
+          <Group>
+            <Row label="Give keys to chats" detail="As environment variables, for Claude, Codex and their MCP servers.">
+              <Toggle label="Give keys to chats" checked={preferences.keysToChats} disabled={saving} onChange={(value) => set("keysToChats", value)} />
+            </Row>
+            {!isMac() && (
+              <Row label="Ask for Windows Hello to copy" detail="Copying a key's value from here needs your PIN, fingerprint or face.">
+                <Toggle label="Ask for Windows Hello to copy" checked={preferences.helloToCopyKeys} disabled={saving} onChange={(value) => set("helloToCopyKeys", value)} />
+              </Row>
+            )}
+          </Group>
+          <div className="s-detail">A model can read a key that chats get, by running a command. Keep keys it shouldn't use as Only you.</div>
+        </>
+      )}
+      {error && <div className="s-detail" role="alert">{error}</div>}
+      {data && !data.available && <div className="s-detail" role="alert">This {pcWord()} can't keep keys encrypted right now, so none are saved.</div>}
+      {data?.error && <div className="s-detail" role="alert">{data.error}</div>}
+      <Group title={`Saved · ${keys.length}`}>
+        {keys.map((k) => (
+          <Disclosure key={k.id} label={k.name} detail={`${k.hint}  ·  ${mode(k)}  ·  ${when(k.created)}`} value="">
+            <div className="s-text">
+              <div className="s-detail">
+                {k.reserved
+                  ? "The app, Claude Code or Codex needs this name as it is, so chats can't get it."
+                  : k.chats
+                    ? "Chats started from now on get it as an environment variable."
+                    : "Chats don't get it. Copy it when you need it."}
+              </div>
+            </div>
+            {removing === k.id ? (
+              <>
+                <Button kind="plain" onClick={() => setRemoving(null)}>Keep it</Button>
+                <Button kind="danger" aria-label={`Remove ${k.name} for good`} onClick={() => (setRemoving(null), act(() => api.keys.remove(workspace.id, k.id), `${k.name} removed.`))}>
+                  Remove for good
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button aria-label={`Copy ${k.name}`} onClick={() => act(() => api.keys.copy(workspace.id, k.id), `${k.name} copied. It leaves the clipboard in a minute.`)}>Copy</Button>
+                <Segmented
+                  label={`Who gets ${k.name}`}
+                  value={k.chats ? "chats" : "you"}
+                  options={[{ value: "you", label: "Only you" }, ...(k.reserved ? [] : [{ value: "chats", label: "Chats" }])]}
+                  onChange={(v) => (v === "chats") !== k.chats && act(() => api.keys.setChats(workspace.id, k.id, v === "chats"))}
+                />
+                <Button kind="danger" aria-label={`Remove ${k.name}`} onClick={() => setRemoving(k.id)}>Remove</Button>
+              </>
+            )}
+          </Disclosure>
+        ))}
+        {data && !keys.length && <Row label="No keys saved yet" detail="Add an API key once, and every chat in this workspace can use it." />}
+      </Group>
+      {data?.available !== false && (
+        <Group title="Add">
+          <button type="button" className="s-row s-link" ref={addRow} onClick={() => (setSaid(null), setAdding(true))}>
+            <div className="s-text">
+              <div className="s-label">Add a key…</div>
+              <div className="s-detail">Encrypted at once. Models never see it unless chats get it.</div>
+            </div>
+            <Value>{""}</Value>
+          </button>
+          <button
+            type="button"
+            className="s-row s-link"
+            onClick={() =>
+              act(async () => {
+                const r = await api.keys.importEnv(workspace.id);
+                if (r) setSaid(`${plural(r.saved, "key")} from ${r.fileName}.${r.onlyYou ? ` ${r.onlyYou} ${r.onlyYou === 1 ? "has a name" : "have names"} the app needs as it is, so ${r.onlyYou === 1 ? "it's" : "they're"} Only you.` : ""}`);
+              })
+            }
+          >
+            <div className="s-text">
+              <div className="s-label">Import a .env file…</div>
+              <div className="s-detail">Each NAME=value line becomes a key.</div>
+            </div>
+            <Value>{""}</Value>
+          </button>
+        </Group>
+      )}
+      {/* Mounted from the start, so what happened is announced. */}
+      <div className="s-detail" role="status">{said ?? ""}</div>
+      {keys.length > 0 && (
+        <Group title="Between your PCs">
+          <Row
+            label="Synced between your PCs"
+            detail={
+              sync?.joined
+                ? `Same encryption as saved passwords: GitHub holds only scrambled files. ${sync.pcs.join(", ") || pcWord()}.`
+                : "Not yet: let this PC in under Browser > Passwords, and its keys go to your other PCs the same way."
+            }
+          >
+            {sync?.joined && <Value chevron={null}>{plural(Math.max(1, sync.pcs.length), "PC")}</Value>}
+          </Row>
+        </Group>
+      )}
+      {adding && (
+        <AddKeySheet
+          workspace={workspace}
+          close={(done) => {
+            setAdding(false);
+            requestAnimationFrame(() => addRow.current?.focus());
+            if (done) {
+              setSaid(done);
+              load();
+            }
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/** The workspaces, each opening its own page (Browser or Keys). */
+function WorkspacePages({ kind }: { kind: "browser" | "keys" }) {
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [list, setList] = useState<Awaited<ReturnType<typeof api.workspace.list>> | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -1107,7 +1345,7 @@ function BrowserWorkspaces() {
     setWorkspace(null);
     requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-browser-workspace="${from}"]`)?.focus());
   };
-  if (workspace) return <WorkspaceBrowserSettings key={workspace.id} workspace={workspace} back={back} />;
+  if (workspace) return kind === "keys" ? <KeySettings key={workspace.id} workspace={workspace} back={back} /> : <WorkspaceBrowserSettings key={workspace.id} workspace={workspace} back={back} />;
   if (unavailable) return <div className="s-detail" role="alert">Could not load workspaces.</div>;
   if (!list) return <div className="s-detail" role="status">Loading workspaces</div>;
 
@@ -1285,7 +1523,8 @@ export function SettingsApp() {
             </Group>
           )}
           {section === "accounts" && <Accounts info={info} settings={settings} set={set} />}
-          {section === "browser" && <BrowserWorkspaces />}
+          {section === "browser" && <WorkspacePages key="browser" kind="browser" />}
+          {section === "keys" && <WorkspacePages key="keys" kind="keys" />}
           {section === "chats" && (
             <>
             <Group>
