@@ -17,6 +17,10 @@ let threads = 0;
 let turns = 0;
 const waiting = new Map();
 const active = new Map();
+// Turns Codex has started and not yet completed (a steer is only taken by one of these).
+const live = new Set();
+// A Stop that arrived before the turn got going: it ends as soon as it does.
+const stopAsked = new Set();
 const ask = (method, params) =>
   new Promise((resolve) => {
     const id = nextServerId++;
@@ -48,12 +52,14 @@ async function runTurn(threadId, turnId, text) {
     await sleep(50);
     process.exit(3);
   } else if (text === "slow") {
-    await new Promise((r) => active.set(turnId, r));
+    if (!stopAsked.has(turnId)) await new Promise((r) => active.set(turnId, r));
+    live.delete(turnId);
     note("turn/completed", { threadId, turn: { id: turnId, status: "interrupted" } });
     return;
   }
   note("item/agentMessage/delta", { threadId, turnId, itemId: "m", delta: "echo" });
   item({ type: "agentMessage", id: `msg-${turnId}`, text: `echo: ${text}` });
+  live.delete(turnId);
   note("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
 }
 
@@ -82,13 +88,30 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       return reply({});
     case "turn/start": {
       const turnId = `turn-${++turns}`;
+      live.add(turnId);
       reply({ turn: { id: turnId, status: "inProgress" } });
       void runTurn(p.threadId, turnId, p.input?.[0]?.text ?? "");
       return;
     }
+    case "turn/steer":
+      // A message added to the turn that is running (only that turn).
+      if (!live.has(p.expectedTurnId)) return send({ id: m.id, error: { code: -32600, message: "no active turn" } });
+      reply({ turnId: p.expectedTurnId });
+      // Codex takes it in a moment later (its userMessage item); "ignored" ones never are.
+      const said = p.input?.[0]?.text ?? "";
+      // "silent": Codex reads it and replies, but never reports taking it in.
+      if (said.startsWith("silent")) setTimeout(() => {
+        const item = { type: "agentMessage", id: "a-" + (nextServerId++), text: "noted" };
+        note("item/started", { threadId: p.threadId, turnId: p.expectedTurnId, item });
+        note("item/completed", { threadId: p.threadId, turnId: p.expectedTurnId, item });
+      }, 20);
+      if (!said.startsWith("ignored") && !said.startsWith("silent")) setTimeout(() => note("item/completed", { threadId: p.threadId, turnId: p.expectedTurnId, item: { type: "userMessage", id: "u-" + (nextServerId++), clientId: p.clientUserMessageId ?? null, content: p.input } }), 30);
+      return;
     case "turn/interrupt":
       reply({});
-      active.get(p.turnId)?.();
+      if (p.turnId === "finish") return;
+      if (active.has(p.turnId)) active.get(p.turnId)();
+      else stopAsked.add(p.turnId);
       return;
     case "model/list":
       return reply({ data: [{ model: "gpt-6-luna", displayName: "GPT-6-Luna", description: "Fast" }] });
