@@ -1103,7 +1103,7 @@ function Composer({
         <ChoiceMenu
           items={[
             { value: "folder", label: "This folder", icon: "folder", hint: `Changes go straight into ${placeName}` },
-            { value: "copy", label: "Its own copy", icon: "git-branch", hint: copyOk?.ok ? "A separate branch you merge later" : (copyOk?.err ?? "Not available here"), disabled: !copyOk?.ok },
+            { value: "copy", label: "Its own copy", icon: "git-branch", hint: copyOk?.ok ? "A separate branch you merge later. Your .env files come along; it installs packages itself." : (copyOk?.err ?? "Not available here"), disabled: !copyOk?.ok },
           ]}
           value={ownCopy ? "copy" : "folder"}
           anchor={menu.at}

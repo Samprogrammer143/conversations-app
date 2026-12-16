@@ -36,22 +36,77 @@ export function claudeConfigFile(env: NodeJS.ProcessEnv = process.env): string {
   return env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path.join(os.homedir(), ".claude.json");
 }
 
+/** Thrown for a ${VAR} that isn't set here and has no default: Claude Code would refuse it too. */
+class MissingVar extends Error {}
+
+/** ${VAR} and ${VAR:-default}, as Claude Code expands them in its MCP config (Codex doesn't). */
+export function expandVars(v: string, env: NodeJS.ProcessEnv = process.env): string {
+  return v.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (_, name: string, fallback: string | undefined) => {
+    const got = env[name];
+    if (got !== undefined && got !== "") return got;
+    if (fallback !== undefined) return fallback;
+    throw new MissingVar(name);
+  });
+}
+
+const expandAll = (m: Record<string, string>, env: NodeJS.ProcessEnv) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, expandVars(v, env)]));
+
+/**
+ * On Windows a command like npx is a .cmd file, which Codex can't start by name: it goes
+ * through cmd /c, as Claude Code does. Real programs (.exe, or a full path) start directly.
+ */
+export function windowsCommand(command: string, args: string[], env: NodeJS.ProcessEnv = process.env, platform = process.platform, exists: (p: string) => boolean = fs.existsSync): { command: string; args: string[] } {
+  if (platform !== "win32") return { command, args };
+  if (/\.(exe|com)$/i.test(command)) return { command, args };
+  if (path.isAbsolute(command) && !/\.(cmd|bat)$/i.test(command)) return { command, args };
+  const dirs = (env.PATH ?? env.Path ?? "").split(";").filter(Boolean);
+  if (!/\.(cmd|bat)$/i.test(command) && dirs.some((d) => exists(path.join(d, `${command}.exe`)))) return { command, args };
+  return { command: "cmd", args: ["/c", command, ...args] };
+}
+
 /** One server in Codex's shape; null for what Codex can't use (an SSE server, a claude.ai connector). */
-export function toCodexServer(c: ClaudeServer): CodexServer | null {
+export function toCodexServer(c: ClaudeServer, env: NodeJS.ProcessEnv = process.env, platform = process.platform): CodexServer | null {
   const type = c.type ?? (c.url ? "http" : "stdio");
   if (type === "stdio" && typeof c.command === "string") {
-    const out: CodexServer = { command: c.command, args: strings(c.args) };
-    const env = stringMap(c.env);
-    if (Object.keys(env).length) out.env = env;
+    const run = windowsCommand(expandVars(c.command, env), strings(c.args).map((a) => expandVars(a, env)), env, platform);
+    const out: CodexServer = { command: run.command, args: run.args };
+    const vars = expandAll(stringMap(c.env), env);
+    if (Object.keys(vars).length) out.env = vars;
     return out;
   }
   if (type === "http" && typeof c.url === "string") {
-    const out: CodexServer = { url: c.url };
-    const headers = stringMap(c.headers);
+    const out: CodexServer = { url: expandVars(c.url, env) };
+    const headers = expandAll(stringMap(c.headers), env);
     if (Object.keys(headers).length) out.http_headers = headers;
     return out;
   }
   return null;
+}
+
+/**
+ * The project's own folder for a folder inside it: a copy (git worktree) counts as its
+ * project, whose settings and approvals are kept under the project's path.
+ */
+export function projectRoot(cwd: string): string {
+  let dir = path.resolve(cwd);
+  for (let i = 0; i < 40; i++) {
+    const dotgit = path.join(dir, ".git");
+    try {
+      if (fs.statSync(dotgit).isFile()) {
+        const m = fs.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
+        if (m) {
+          const gitdir = path.resolve(dir, m[1]);
+          const common = fs.readFileSync(path.join(gitdir, "commondir"), "utf8").trim();
+          return path.dirname(path.resolve(gitdir, common));
+        }
+      }
+      return dir;
+    } catch {}
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return path.resolve(cwd);
 }
 
 export interface SharedServers {
@@ -70,27 +125,45 @@ const sameFolder = (a: string, b: string) => {
  * The servers a Claude Code chat in `cwd` would have: yours (user), this project's (local, in
  * ~/.claude.json), and the project's .mcp.json ones you approved, later scopes winning on a name.
  */
-export function sharedServers(cwd: string, configFile = claudeConfigFile()): SharedServers {
-  let cfg: { mcpServers?: Record<string, ClaudeServer>; projects?: Record<string, { mcpServers?: Record<string, ClaudeServer>; enabledMcpjsonServers?: string[]; disabledMcpjsonServers?: string[]; enableAllProjectMcpServers?: boolean }> } = {};
+export function sharedServers(cwd: string, configFile = claudeConfigFile(), env: NodeJS.ProcessEnv = process.env): SharedServers {
+  type Approvals = { enabledMcpjsonServers?: string[]; disabledMcpjsonServers?: string[]; enableAllProjectMcpServers?: boolean };
+  let cfg: { mcpServers?: Record<string, ClaudeServer>; projects?: Record<string, Approvals & { mcpServers?: Record<string, ClaudeServer>; disabledMcpServers?: string[] }> } = {};
   try {
     cfg = JSON.parse(fs.readFileSync(configFile, "utf8"));
   } catch {}
-  const project = Object.entries(cfg.projects ?? {}).find(([k]) => sameFolder(k, cwd))?.[1];
-  let projectFile: Record<string, ClaudeServer> = {};
-  try {
-    projectFile = JSON.parse(fs.readFileSync(path.join(cwd, ".mcp.json"), "utf8")).mcpServers ?? {};
-  } catch {}
+  // In its own copy, the project's settings are the project's.
+  const root = projectRoot(cwd);
+  const project = Object.entries(cfg.projects ?? {}).find(([k]) => sameFolder(k, root) || sameFolder(k, cwd))?.[1];
+  const readJson = (file: string) => {
+    try {
+      return JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const projectFile: Record<string, ClaudeServer> = readJson(path.join(cwd, ".mcp.json"))?.mcpServers ?? readJson(path.join(root, ".mcp.json"))?.mcpServers ?? {};
+  // Approvals can also live in the project's .claude/settings(.local).json.
+  const settings: Approvals[] = [path.join(root, ".claude", "settings.json"), path.join(root, ".claude", "settings.local.json")].map(readJson).filter(Boolean);
+  const all3: Approvals[] = [project ?? {}, ...settings];
+  const allowAll = all3.some((a) => a.enableAllProjectMcpServers === true);
+  const enabled = new Set(all3.flatMap((a) => a.enabledMcpjsonServers ?? []));
+  const disabled = new Set(all3.flatMap((a) => a.disabledMcpjsonServers ?? []));
   // A project's .mcp.json servers count once you have approved them, as in Claude Code.
-  const approved = Object.fromEntries(
-    Object.entries(projectFile).filter(([n]) => !project?.disabledMcpjsonServers?.includes(n) && (project?.enableAllProjectMcpServers || project?.enabledMcpjsonServers?.includes(n))),
-  );
+  const approved = Object.fromEntries(Object.entries(projectFile).filter(([n]) => !disabled.has(n) && (allowAll || enabled.has(n))));
   const all: Record<string, ClaudeServer> = { ...(cfg.mcpServers ?? {}), ...approved, ...(project?.mcpServers ?? {}) };
+  // Turned off for this project in Claude Code's /mcp: off for Codex too.
+  const off = new Set(project?.disabledMcpServers ?? []);
   const out: SharedServers = { servers: {}, claudeOnly: [] };
   for (const [name, c] of Object.entries(all)) {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) continue;
-    const s = toCodexServer(c ?? {});
-    if (s) out.servers[name] = s;
-    else out.claudeOnly.push({ name, why: (c?.type ?? "") === "sse" ? "uses SSE, which Codex doesn't support" : "isn't a kind Codex can start" });
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(name) || off.has(name)) continue;
+    try {
+      const s = toCodexServer(c ?? {}, env);
+      if (s) out.servers[name] = s;
+      else out.claudeOnly.push({ name, why: (c?.type ?? "") === "sse" ? "uses SSE, which Codex doesn't support" : "isn't a kind Codex can start" });
+    } catch (e) {
+      if (!(e instanceof MissingVar)) throw e;
+      out.claudeOnly.push({ name, why: `needs \${${e.message}}, which isn't set for the app` });
+    }
   }
   return out;
 }
@@ -110,6 +183,21 @@ export function withShared(rows: McpServerInfo[], shared: SharedServers | null):
     .filter((c) => !have.has(c.name))
     .map((c): McpServerInfo => ({ name: c.name, status: "disabled", scope: "claude", toolCount: 0, error: `Claude only: it ${c.why}`, transport: null, tools: [] }));
   return [...rows, ...later, ...claudeOnly];
+}
+
+/** The servers Codex's own config.toml sets up: those win over a shared one of the same name. */
+export function codexOwnServers(codexHome: string): Set<string> {
+  try {
+    const toml = fs.readFileSync(path.join(codexHome, "config.toml"), "utf8");
+    return new Set([...toml.matchAll(/^\s*\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]/gm)].map((m) => m[1] ?? m[2]));
+  } catch {
+    return new Set();
+  }
+}
+
+/** The shared servers, less those Codex has its own of. */
+export function withoutOwn(servers: Record<string, CodexServer>, own: Set<string>): Record<string, CodexServer> {
+  return Object.fromEntries(Object.entries(servers).filter(([n]) => !own.has(n)));
 }
 
 /** Codex's status list → the /mcp panel's rows. */

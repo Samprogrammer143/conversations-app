@@ -427,6 +427,8 @@ export class ChatSession extends EventEmitter {
         this.msgTokens = 0;
         this.mergeable = this.quietResults;
         this.stopped = false;
+        // A new turn: a plan limit seen in the last one doesn't carry over.
+        this.planLimit = null;
         this.set({ state: "thinking", activity: null, error: null, turnTokens: null, queued: this.queuedLabels() });
       } else this.set({ queued: this.queuedLabels() });
     } else if (m.state === "completed" || m.state === "cancelled") {

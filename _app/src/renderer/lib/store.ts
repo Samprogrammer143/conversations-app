@@ -27,6 +27,9 @@ interface State {
   /** The Automations view is open (instead of a list of conversations). */
   automations: boolean;
   setAutomations(open: boolean): void;
+  /** The automation open in the Automations view. */
+  automationId: string | null;
+  selectAutomation(id: string | null): void;
   filter: ListFilter;
   list: ListResult | null;
   selectedId: string | null;
@@ -147,6 +150,7 @@ export const useStore = create<State>((set, get) => ({
   sidebar: null,
   scope: { kind: "all" },
   automations: false,
+  automationId: null,
   filter: "all",
   list: null,
   selectedId: null,
@@ -369,6 +373,10 @@ export const useStore = create<State>((set, get) => ({
 
   setAutomations(open) {
     set({ automations: open, sidebarOpen: false });
+  },
+
+  selectAutomation(id) {
+    set({ automationId: id });
   },
 
   setScope(scope) {

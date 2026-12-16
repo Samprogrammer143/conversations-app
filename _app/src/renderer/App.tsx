@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Sidebar, UsageMeters } from "./features/Sidebar";
 import { ConversationList } from "./features/ConversationList";
 import { Detail } from "./features/Detail";
+import { AutomationDetail, AutomationList } from "./features/Automations";
 import { ContextMenu, SearchResults, ShortcutOverlay, SyncPopover, Toasts, Welcome, copyResumeCommand } from "./features/Overlays";
 import { AddWorkspaceSheet, DisconnectWorkspaceSheet, RenameWorkspaceSheet, SignInSheet, SwitchingOverlay, switchWorkspace } from "./features/Workspaces";
 import { useStore } from "./lib/store";
@@ -25,6 +26,7 @@ export function App() {
   const init = useStore((s) => s.init);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const focus = useStore((s) => s.focus);
+  const automations = useStore((s) => s.automations);
   const usage = useStore((s) => s.usage);
   const settings = useStore((s) => s.settings);
   const [hidden, setHidden] = useState(false); // sidebar hidden by choice at full width
@@ -100,7 +102,7 @@ export function App() {
         const ws = s().workspaces;
         const w = ws?.workspaces.filter((x) => x.setUp && !x.disconnected)[Number(e.code.slice(5)) - 1];
         if (w && w.id !== ws?.current) void switchWorkspace(w);
-      } else if (mod(e) && ["1", "2", "3"].includes(e.key) && !s().focus) {
+      } else if (mod(e) && ["1", "2", "3"].includes(e.key) && !s().focus && !s().automations) {
         e.preventDefault();
         s().setFilter((["all", "updated", "live"] as const)[Number(e.key) - 1]);
       } else if (mod(e) && !e.shiftKey && key === "d" && id) {
@@ -183,8 +185,8 @@ export function App() {
       <div className={`app${sidebarInline && !focus ? "" : " collapsed"}${focus ? " focus" : ""}`}>
         {sidebarInline && !focus && <Sidebar />}
         <main className={`content${stacked || focus ? " stacked" : ""}`}>
-          {!focus && (!stacked || !showDetail) && <ConversationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} />}
-          {(focus || !stacked || showDetail) && <Detail narrow={!wide && !focus} onBack={stacked && !focus ? () => setShowDetail(false) : undefined} />}
+          {!focus && (!stacked || !showDetail) && (automations ? <AutomationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} /> : <ConversationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} />)}
+          {(focus || !stacked || showDetail) && (automations && !focus ? <AutomationDetail narrow={!wide} onBack={stacked ? () => setShowDetail(false) : undefined} /> : <Detail narrow={!wide && !focus} onBack={stacked && !focus ? () => setShowDetail(false) : undefined} />)}
         </main>
         {focus && (
           <div className="focus-usage">

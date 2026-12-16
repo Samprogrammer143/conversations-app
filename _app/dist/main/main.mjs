@@ -4666,6 +4666,7 @@ var ChatSession = class extends EventEmitter4 {
         this.msgTokens = 0;
         this.mergeable = this.quietResults;
         this.stopped = false;
+        this.planLimit = null;
         this.set({ state: "thinking", activity: null, error: null, turnTokens: null, queued: this.queuedLabels() });
       } else this.set({ queued: this.queuedLabels() });
     } else if (m.state === "completed" || m.state === "cancelled") {
@@ -5948,48 +5949,103 @@ var stringMap = (v) => v && typeof v === "object" && !Array.isArray(v) ? Object.
 function claudeConfigFile(env = process.env) {
   return env.CLAUDE_CONFIG_DIR ? path27.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path27.join(os17.homedir(), ".claude.json");
 }
-function toCodexServer(c) {
+var MissingVar = class extends Error {
+};
+function expandVars(v, env = process.env) {
+  return v.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (_, name, fallback) => {
+    const got = env[name];
+    if (got !== void 0 && got !== "") return got;
+    if (fallback !== void 0) return fallback;
+    throw new MissingVar(name);
+  });
+}
+var expandAll = (m, env) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, expandVars(v, env)]));
+function windowsCommand(command, args, env = process.env, platform = process.platform, exists2 = fs27.existsSync) {
+  if (platform !== "win32") return { command, args };
+  if (/\.(exe|com)$/i.test(command)) return { command, args };
+  if (path27.isAbsolute(command) && !/\.(cmd|bat)$/i.test(command)) return { command, args };
+  const dirs = (env.PATH ?? env.Path ?? "").split(";").filter(Boolean);
+  if (!/\.(cmd|bat)$/i.test(command) && dirs.some((d) => exists2(path27.join(d, `${command}.exe`)))) return { command, args };
+  return { command: "cmd", args: ["/c", command, ...args] };
+}
+function toCodexServer(c, env = process.env, platform = process.platform) {
   const type = c.type ?? (c.url ? "http" : "stdio");
   if (type === "stdio" && typeof c.command === "string") {
-    const out = { command: c.command, args: strings2(c.args) };
-    const env = stringMap(c.env);
-    if (Object.keys(env).length) out.env = env;
+    const run3 = windowsCommand(expandVars(c.command, env), strings2(c.args).map((a) => expandVars(a, env)), env, platform);
+    const out = { command: run3.command, args: run3.args };
+    const vars = expandAll(stringMap(c.env), env);
+    if (Object.keys(vars).length) out.env = vars;
     return out;
   }
   if (type === "http" && typeof c.url === "string") {
-    const out = { url: c.url };
-    const headers = stringMap(c.headers);
+    const out = { url: expandVars(c.url, env) };
+    const headers = expandAll(stringMap(c.headers), env);
     if (Object.keys(headers).length) out.http_headers = headers;
     return out;
   }
   return null;
 }
+function projectRoot(cwd) {
+  let dir = path27.resolve(cwd);
+  for (let i = 0; i < 40; i++) {
+    const dotgit = path27.join(dir, ".git");
+    try {
+      if (fs27.statSync(dotgit).isFile()) {
+        const m = fs27.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
+        if (m) {
+          const gitdir = path27.resolve(dir, m[1]);
+          const common = fs27.readFileSync(path27.join(gitdir, "commondir"), "utf8").trim();
+          return path27.dirname(path27.resolve(gitdir, common));
+        }
+      }
+      return dir;
+    } catch {
+    }
+    const up = path27.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return path27.resolve(cwd);
+}
 var sameFolder = (a, b) => {
   const n = (p) => path27.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
   return process.platform === "win32" ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
 };
-function sharedServers(cwd, configFile = claudeConfigFile()) {
+function sharedServers(cwd, configFile = claudeConfigFile(), env = process.env) {
   let cfg = {};
   try {
     cfg = JSON.parse(fs27.readFileSync(configFile, "utf8"));
   } catch {
   }
-  const project = Object.entries(cfg.projects ?? {}).find(([k]) => sameFolder(k, cwd))?.[1];
-  let projectFile = {};
-  try {
-    projectFile = JSON.parse(fs27.readFileSync(path27.join(cwd, ".mcp.json"), "utf8")).mcpServers ?? {};
-  } catch {
-  }
-  const approved = Object.fromEntries(
-    Object.entries(projectFile).filter(([n]) => !project?.disabledMcpjsonServers?.includes(n) && (project?.enableAllProjectMcpServers || project?.enabledMcpjsonServers?.includes(n)))
-  );
+  const root = projectRoot(cwd);
+  const project = Object.entries(cfg.projects ?? {}).find(([k]) => sameFolder(k, root) || sameFolder(k, cwd))?.[1];
+  const readJson3 = (file4) => {
+    try {
+      return JSON.parse(fs27.readFileSync(file4, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const projectFile = readJson3(path27.join(cwd, ".mcp.json"))?.mcpServers ?? readJson3(path27.join(root, ".mcp.json"))?.mcpServers ?? {};
+  const settings2 = [path27.join(root, ".claude", "settings.json"), path27.join(root, ".claude", "settings.local.json")].map(readJson3).filter(Boolean);
+  const all3 = [project ?? {}, ...settings2];
+  const allowAll = all3.some((a) => a.enableAllProjectMcpServers === true);
+  const enabled = new Set(all3.flatMap((a) => a.enabledMcpjsonServers ?? []));
+  const disabled = new Set(all3.flatMap((a) => a.disabledMcpjsonServers ?? []));
+  const approved = Object.fromEntries(Object.entries(projectFile).filter(([n]) => !disabled.has(n) && (allowAll || enabled.has(n))));
   const all = { ...cfg.mcpServers ?? {}, ...approved, ...project?.mcpServers ?? {} };
+  const off = new Set(project?.disabledMcpServers ?? []);
   const out = { servers: {}, claudeOnly: [] };
   for (const [name, c] of Object.entries(all)) {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) continue;
-    const s = toCodexServer(c ?? {});
-    if (s) out.servers[name] = s;
-    else out.claudeOnly.push({ name, why: (c?.type ?? "") === "sse" ? "uses SSE, which Codex doesn't support" : "isn't a kind Codex can start" });
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(name) || off.has(name)) continue;
+    try {
+      const s = toCodexServer(c ?? {}, env);
+      if (s) out.servers[name] = s;
+      else out.claudeOnly.push({ name, why: (c?.type ?? "") === "sse" ? "uses SSE, which Codex doesn't support" : "isn't a kind Codex can start" });
+    } catch (e) {
+      if (!(e instanceof MissingVar)) throw e;
+      out.claudeOnly.push({ name, why: `needs \${${e.message}}, which isn't set for the app` });
+    }
   }
   return out;
 }
@@ -5999,6 +6055,17 @@ function withShared(rows, shared) {
   const later = Object.entries(shared.servers).filter(([n]) => !have.has(n)).map(([name, s]) => ({ name, status: "pending", scope: "claude", toolCount: 0, error: "Connects with this chat's next message", transport: s.url ? "http" : "stdio", tools: [] }));
   const claudeOnly = shared.claudeOnly.filter((c) => !have.has(c.name)).map((c) => ({ name: c.name, status: "disabled", scope: "claude", toolCount: 0, error: `Claude only: it ${c.why}`, transport: null, tools: [] }));
   return [...rows, ...later, ...claudeOnly];
+}
+function codexOwnServers(codexHome) {
+  try {
+    const toml = fs27.readFileSync(path27.join(codexHome, "config.toml"), "utf8");
+    return new Set([...toml.matchAll(/^\s*\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]/gm)].map((m) => m[1] ?? m[2]));
+  } catch {
+    return /* @__PURE__ */ new Set();
+  }
+}
+function withoutOwn(servers, own) {
+  return Object.fromEntries(Object.entries(servers).filter(([n]) => !own.has(n)));
 }
 function toPanelRows(list) {
   return list.filter((s) => typeof s.name === "string").map((s) => {
@@ -6205,7 +6272,7 @@ ${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "ima
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
       developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
-      config: threadConfig(this.effort, codexSharing.tools ? sharedServers(this.cwd).servers : {})
+      config: threadConfig(this.effort, codexSharing.tools ? withoutOwn(sharedServers(this.cwd).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path28.join(os18.homedir(), ".codex"))) : {})
     };
     if (link) {
       try {
@@ -7737,6 +7804,7 @@ function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "npm", ti
 
 // src/main/chat/own-copy.ts
 import { execFile as execFile3 } from "node:child_process";
+import { randomUUID as randomUUID4 } from "node:crypto";
 import fs33 from "node:fs";
 import os20 from "node:os";
 import path34 from "node:path";
@@ -7833,10 +7901,34 @@ async function createCopy(cwd, firstWords, root = path34.join(appDataDir(), "cop
     fs33.rmSync(holder, { recursive: true, force: true });
     throw new Error(`Couldn't make its own copy: ${e.message}`);
   }
+  copyEnvFiles(repo, dir);
   return { repo, path: dir, branch, base, baseCommit, createdAt: (/* @__PURE__ */ new Date()).toISOString(), state: "open" };
 }
-async function snapshot2(copy) {
-  const index2 = path34.join(os20.tmpdir(), `conversations-copy-${process.pid}-${Date.now()}.index`);
+function copyEnvFiles(repo, dir) {
+  try {
+    for (const name of fs33.readdirSync(repo)) {
+      if (!/^\.env(\..+)?$/.test(name) || fs33.existsSync(path34.join(dir, name))) continue;
+      const from = path34.join(repo, name);
+      if (fs33.statSync(from).isFile()) fs33.copyFileSync(from, path34.join(dir, name));
+    }
+  } catch (e) {
+    log("copy", `couldn't copy the .env files: ${e.message}`);
+  }
+}
+var snapshots = /* @__PURE__ */ new Map();
+function snapshot2(copy, fresh = false) {
+  const hit = snapshots.get(copy.path);
+  if (!fresh && hit && (hit.done === null || Date.now() - hit.done < 1e3)) return hit.tip;
+  const entry = { done: null, tip: takeSnapshot(copy) };
+  snapshots.set(copy.path, entry);
+  entry.tip.then(
+    () => entry.done = Date.now(),
+    () => snapshots.get(copy.path) === entry && snapshots.delete(copy.path)
+  );
+  return entry.tip;
+}
+async function takeSnapshot(copy) {
+  const index2 = path34.join(os20.tmpdir(), `conversations-copy-${randomUUID4()}.index`);
   const env = { ...process.env, GIT_INDEX_FILE: index2 };
   try {
     await git(copy.path, ["read-tree", "HEAD"], { env });
@@ -7849,6 +7941,14 @@ async function snapshot2(copy) {
     fs33.rmSync(index2, { force: true });
   }
 }
+async function withName(step) {
+  try {
+    return await step(process.env);
+  } catch (e) {
+    if (!/identity|user\.name|user\.email|empty ident|tell me who you are/i.test(e.message)) throw e;
+    return step(withIdentity(process.env));
+  }
+}
 function withIdentity(env) {
   return { GIT_AUTHOR_NAME: "Conversations", GIT_AUTHOR_EMAIL: "conversations@localhost", GIT_COMMITTER_NAME: "Conversations", GIT_COMMITTER_EMAIL: "conversations@localhost", ...env };
 }
@@ -7859,16 +7959,16 @@ function parseNumstat(out) {
     return a === "-" ? { file: file4, added: 0, removed: 0, binary: true } : { file: file4, added: Number(a) || 0, removed: Number(r) || 0 };
   }).filter((f) => f.file);
 }
-async function copyChanges(copy) {
-  const tip = await snapshot2(copy);
+async function copyChanges(copy, fresh = false) {
+  const tip = await snapshot2(copy, fresh);
   return parseNumstat(await git(copy.path, ["diff", "--numstat", "--no-renames", copy.baseCommit, tip]));
 }
 async function copyFileDiff(copy, file4) {
   const tip = await snapshot2(copy);
   return git(copy.path, ["diff", "--no-renames", copy.baseCommit, tip, "--", file4]);
 }
-async function checkMerge(copy) {
-  const tip = await snapshot2(copy);
+async function checkMerge(copy, fresh = false) {
+  const tip = await snapshot2(copy, fresh);
   const target = (await git(copy.repo, ["rev-parse", copy.base])).trim();
   try {
     await git(copy.repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages", target, tip]);
@@ -7882,32 +7982,41 @@ async function checkMerge(copy) {
 async function mergeCopy(copy, title) {
   const on = (await git(copy.repo, ["symbolic-ref", "-q", "--short", "HEAD"]).catch(() => "")).trim();
   if (on !== copy.base) return { ok: false, err: `${path34.basename(copy.repo)} is on ${on || "no branch"} now, not ${copy.base}. Switch it back to ${copy.base} to merge.` };
-  const files2 = (await copyChanges(copy)).length;
+  const files2 = (await copyChanges(copy, true)).length;
   if (!files2) return { ok: false, err: "Its own copy has no changes to merge." };
   if ((await git(copy.path, ["status", "--porcelain"])).trim()) {
     await git(copy.path, ["add", "-A"], { timeoutMs: 12e4 });
     const msg = `${title.trim().slice(0, 72) || "Changes from its own copy"}`;
-    await git(copy.path, ["commit", "-q", "-m", msg]).catch(async (e) => {
-      if (!/identity|user\.name|user\.email|empty ident/i.test(e.message)) throw e;
-      await git(copy.path, ["commit", "-q", "-m", msg], { env: withIdentity(process.env) });
-    });
+    try {
+      await withName((env) => git(copy.path, ["commit", "-q", "-m", msg], { env, timeoutMs: 10 * 6e4 }));
+    } catch (e) {
+      return { ok: false, err: `The project's commit checks stopped the commit in its own copy: ${e.message || "they took too long"}. Nothing has been merged.` };
+    }
   }
-  const check = await checkMerge(copy);
+  const check = await checkMerge(copy, true);
   if (check.clean === false) return { ok: false, err: `Can't merge by itself: ${check.conflicts.join(", ") || "some files"} changed on ${copy.base} too.`, conflicts: check.conflicts };
   try {
-    await git(copy.repo, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${copy.branch} (its own copy)`, copy.branch], { timeoutMs: 18e4 });
+    await withName((env) => git(copy.repo, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${copy.branch} (its own copy)`, copy.branch], { env, timeoutMs: 10 * 6e4 }));
   } catch (e) {
-    if (fs33.existsSync(path34.join(copy.repo, ".git", "MERGE_HEAD"))) await git(copy.repo, ["merge", "--abort"]).catch(() => {
+    const mergeHead = (await git(copy.repo, ["rev-parse", "--git-path", "MERGE_HEAD"]).catch(() => "")).trim();
+    if (mergeHead && fs33.existsSync(path34.resolve(copy.repo, mergeHead))) await git(copy.repo, ["merge", "--abort"]).catch(() => {
     });
     const msg = e.message;
     if (/CONFLICT/.test(msg)) return { ok: false, err: `Can't merge by itself: files changed on ${copy.base} too. Nothing has been merged.`, conflicts: [] };
     if (/would be overwritten|commit your changes or stash/i.test(msg)) return { ok: false, err: `${path34.basename(copy.repo)} has changes not yet committed in the same files. Commit or set them aside, then merge.` };
     return { ok: false, err: `Couldn't merge: ${msg}` };
   }
-  await removeCopy(copy, false);
+  await removeCopy(copy, "merged");
   return { ok: true, files: files2 };
 }
-async function removeCopy(copy, discard) {
+async function discardCopy(copy) {
+  if (fs33.existsSync(copy.path)) {
+    const tip = await snapshot2(copy, true).catch(() => null);
+    if (tip) await git(copy.repo, ["update-ref", `refs/heads/${copy.branch}`, tip]).catch((e) => log("copy", `couldn't keep ${copy.branch}'s last changes: ${e.message}`));
+  }
+  await removeCopy(copy, "keep");
+}
+async function removeCopy(copy, branch) {
   for (let i = 0; ; i++) {
     try {
       await git(copy.repo, ["worktree", "remove", "--force", copy.path], { timeoutMs: 12e4 });
@@ -7928,10 +8037,10 @@ async function removeCopy(copy, discard) {
     fs33.rmdirSync(path34.dirname(copy.path));
   } catch {
   }
-  await git(copy.repo, ["branch", discard ? "-D" : "-d", copy.branch]).catch((e) => log("copy", `branch ${copy.branch} kept: ${e.message}`));
+  if (branch !== "keep") await git(copy.repo, ["branch", branch === "delete" ? "-D" : "-d", copy.branch]).catch((e) => log("copy", `branch ${copy.branch} kept: ${e.message}`));
 }
 async function tidyCopies() {
-  for (const c of Object.values(readCopies())) if (c.state !== "open" && fs33.existsSync(c.path)) await removeCopy(c, c.state === "discarded").catch(() => {
+  for (const c of Object.values(readCopies())) if (c.state !== "open" && fs33.existsSync(c.path)) await removeCopy(c, c.state === "discarded" ? "keep" : "merged").catch(() => {
   });
 }
 
@@ -8058,7 +8167,7 @@ var LimitSwitcher = class {
 // src/main/automations/runner.ts
 import fs34 from "node:fs";
 import path35 from "node:path";
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 
 // src/shared/schedule.ts
 var HOUR_STEPS = [1, 2, 3, 4, 6, 8, 12];
@@ -8164,7 +8273,7 @@ var AutomationRunner = class {
     return this.data.automations.find((a) => a.id === id) ?? null;
   }
   create(a) {
-    const made = { ...a, id: randomUUID4(), machine: a.machine ?? this.d.machine(), createdAt: this.now().toISOString(), lastAt: null };
+    const made = { ...a, id: randomUUID5(), machine: a.machine ?? this.d.machine(), createdAt: this.now().toISOString(), lastAt: null };
     this.data.automations.push(made);
     this.save();
     return made;
@@ -8215,7 +8324,7 @@ var AutomationRunner = class {
       if (!due) continue;
       a.lastAt = due.toISOString();
       if (now.getTime() - due.getTime() > LATE_OK_MS) {
-        this.data.runs.push({ id: randomUUID4(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
+        this.data.runs.push({ id: randomUUID5(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
         this.d.log(`${a.name}: the ${due.toISOString()} run was missed (the app was closed)`);
         this.save();
       } else void this.run(a, due);
@@ -8224,7 +8333,7 @@ var AutomationRunner = class {
   /** Starts a run now (Run now, Test run, or its time came). */
   async run(a, at = this.now()) {
     if (this.data.runs.some((r2) => r2.automationId === a.id && (r2.state === "running" || r2.state === "waiting"))) return { err: "It is running already." };
-    const run3 = { id: randomUUID4(), automationId: a.id, at: at.toISOString(), endedAt: null, conversationId: null, state: "running", summary: null, files: null, durationMs: null, switchedTo: null, reviewed: false };
+    const run3 = { id: randomUUID5(), automationId: a.id, at: at.toISOString(), endedAt: null, conversationId: null, state: "running", summary: null, files: null, durationMs: null, switchedTo: null, reviewed: false };
     this.data.runs.push(run3);
     this.save();
     const r = await this.d.start(a).catch((e) => ({ ok: false, err: e.message, conversationId: void 0 }));
@@ -9537,7 +9646,7 @@ var limits = new LimitSwitcher({
   status: (id) => chat.status(id),
   chosenModel: (id) => composer.get().prefs[id]?.model,
   saveModel: (id, model) => composer.save({ prefs: { [id]: { ...composer.get().prefs[id] ?? {}, model } } }),
-  send: (a) => chat.send({ ...a, permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default" }),
+  send: async (a) => copyBusy.has(a.id) ? { ok: false, err: COPY_BUSY } : chat.send({ ...a, permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default" }),
   modelSwitched: (id, model) => {
     broadcast("model-switched", { conversationId: id, model });
     automations.runner.switched(id, model);
@@ -9553,6 +9662,17 @@ function withOwnCopy(d) {
   return { ...d, row: { ...d.row, ownCopy: true }, subtitle: parts.join("  \xB7  "), folder: c.path, canContinue: true };
 }
 var WORKING2 = /* @__PURE__ */ new Set(["starting", "thinking", "running-tool", "writing", "waiting-approval"]);
+var copyBusy = /* @__PURE__ */ new Set();
+var COPY_BUSY = "Its own copy is being merged or discarded. Send again in a moment.";
+async function withCopyHeld(id, busy, step) {
+  if (copyBusy.has(id)) return busy;
+  copyBusy.add(id);
+  try {
+    return await step();
+  } finally {
+    copyBusy.delete(id);
+  }
+}
 function moveTranscriptHome(id, c) {
   const from = path38.join(projectsDir(), encodeCwd(c.path));
   const to = path38.join(projectsDir(), encodeCwd(c.repo));
@@ -9600,8 +9720,9 @@ function registerOwnCopy() {
     if (!c || typeof file4 !== "string" || !file4 || file4.length > 1e3) return "";
     return (await copyFileDiff(c, file4).catch(() => "")).slice(0, 2e6);
   });
-  handle("copy:merge", async (id) => {
-    const c = isUuid(id) ? openCopy(id) : null;
+  handle("copy:merge", (id) => isUuid(id) ? withCopyHeld(id, { ok: false, err: COPY_BUSY }, () => mergeHeld(id)) : { ok: false, err: BAD_ID });
+  const mergeHeld = async (id) => {
+    const c = openCopy(id);
     if (!c) return { ok: false, err: "This chat has no copy to merge." };
     const busy = await freeCopy(id);
     if (busy) return { ok: false, err: busy };
@@ -9620,20 +9741,21 @@ function registerOwnCopy() {
     broadcast("copy-changed", id);
     broadcast("index-changed", [id]);
     return r;
-  });
-  handle("copy:discard", async (id) => {
-    const c = isUuid(id) ? openCopy(id) : null;
+  };
+  handle("copy:discard", (id) => isUuid(id) ? withCopyHeld(id, { ok: false, err: COPY_BUSY }, () => discardHeld(id)) : { ok: true });
+  const discardHeld = async (id) => {
+    const c = openCopy(id);
     if (!c) return { ok: true };
     const busy = await freeCopy(id);
     if (busy) return { ok: false, err: busy };
-    await removeCopy(c, true);
+    await discardCopy(c);
     saveCopy(id, { ...c, state: "discarded", endedAt: (/* @__PURE__ */ new Date()).toISOString() });
     moveTranscriptHome(id, c);
-    log("copy", `${c.branch} discarded`);
+    log("copy", `${c.branch} discarded (its branch is kept)`);
     broadcast("copy-changed", id);
     broadcast("index-changed", [id]);
     return { ok: true };
-  });
+  };
 }
 async function startAutomation(a) {
   let cwd = a.folder && isUsableFolder(a.folder) ? a.folder : a.projectId ? folders2()[a.projectId] ?? null : null;
@@ -9660,7 +9782,7 @@ async function startAutomation(a) {
     if (r.ok && r.conversationId) {
       saveCopy(r.conversationId, copy);
       broadcast("copy-changed", r.conversationId);
-    } else await removeCopy(copy, true).catch(() => {
+    } else await removeCopy(copy, "delete").catch(() => {
     });
   }
   return r;
@@ -10474,7 +10596,7 @@ function registerIpc() {
   handle("chat:send", async (rawId, text, opts) => {
     if (rawId !== null && !isUuid(rawId)) return { ok: false, err: BAD_ID };
     const id = rawId;
-    if (id) limits.sent(id);
+    if (id && copyBusy.has(id)) return { ok: false, err: COPY_BUSY };
     const value = String(text ?? "").trim();
     const attachments = validAttachments(opts?.attachments);
     if (attachments === null) return { ok: false, err: "Only PNG, JPEG, GIF or WebP images can be attached, at most 10 at a time" };
@@ -10534,12 +10656,13 @@ function registerIpc() {
     } catch (e) {
       log("chat", `chat links: ${e.message}`);
     }
+    if (id) limits.sent(id);
     const sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
     if (copy) {
       if (sent.ok && sent.conversationId) {
         saveCopy(sent.conversationId, copy);
         broadcast("copy-changed", sent.conversationId);
-      } else await removeCopy(copy, true).catch(() => {
+      } else await removeCopy(copy, "delete").catch(() => {
       });
     }
     return sent;

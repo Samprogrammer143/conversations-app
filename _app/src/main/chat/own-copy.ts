@@ -7,6 +7,7 @@
 // the project's own name and its chats group with the project even once it is gone.
 
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -170,14 +171,46 @@ export async function createCopy(cwd: string, firstWords: string, root = path.jo
     fs.rmSync(holder, { recursive: true, force: true });
     throw new Error(`Couldn't make its own copy: ${(e as Error).message}`);
   }
+  copyEnvFiles(repo, dir);
   return { repo, path: dir, branch, base, baseCommit, createdAt: new Date().toISOString(), state: "open" };
+}
+
+/**
+ * The project's .env files that git doesn't keep (.env, .env.local…), so builds and tests run in
+ * the copy too. Other ignored files (node_modules) aren't copied: the chat installs them.
+ */
+export function copyEnvFiles(repo: string, dir: string) {
+  try {
+    for (const name of fs.readdirSync(repo)) {
+      if (!/^\.env(\..+)?$/.test(name) || fs.existsSync(path.join(dir, name))) continue;
+      const from = path.join(repo, name);
+      if (fs.statSync(from).isFile()) fs.copyFileSync(from, path.join(dir, name));
+    }
+  } catch (e) {
+    log("copy", `couldn't copy the .env files: ${(e as Error).message}`);
+  }
 }
 
 // ------------------------------------------------------------------ what it changed
 
-/** Its changes, committed or not, as one tree (in a throwaway index: the copy's own is left alone). */
-async function snapshot(copy: OwnCopy): Promise<string> {
-  const index = path.join(os.tmpdir(), `conversations-copy-${process.pid}-${Date.now()}.index`);
+/** A snapshot being made, or made in the last second, is shared (the bar and the review ask at once). */
+const snapshots = new Map<string, { done: number | null; tip: Promise<string> }>();
+
+/** Its changes, committed or not, as one commit (in a throwaway index: the copy's own is left alone). */
+function snapshot(copy: OwnCopy, fresh = false): Promise<string> {
+  const hit = snapshots.get(copy.path);
+  if (!fresh && hit && (hit.done === null || Date.now() - hit.done < 1000)) return hit.tip;
+  const entry: { done: number | null; tip: Promise<string> } = { done: null, tip: takeSnapshot(copy) };
+  snapshots.set(copy.path, entry);
+  entry.tip.then(
+    () => (entry.done = Date.now()),
+    () => snapshots.get(copy.path) === entry && snapshots.delete(copy.path),
+  );
+  return entry.tip;
+}
+
+async function takeSnapshot(copy: OwnCopy): Promise<string> {
+  const index = path.join(os.tmpdir(), `conversations-copy-${randomUUID()}.index`);
   const env = { ...process.env, GIT_INDEX_FILE: index };
   try {
     await git(copy.path, ["read-tree", "HEAD"], { env });
@@ -188,6 +221,16 @@ async function snapshot(copy: OwnCopy): Promise<string> {
     return (await git(copy.path, ["commit-tree", tree, "-p", head, "-m", "Conversations: changes not yet committed"], { env: withIdentity(env) })).trim();
   } finally {
     fs.rmSync(index, { force: true });
+  }
+}
+
+/** Runs a git step that writes a commit: with the project's own name, or the app's when git has none. */
+async function withName<T>(step: (env: NodeJS.ProcessEnv) => Promise<T>): Promise<T> {
+  try {
+    return await step(process.env);
+  } catch (e) {
+    if (!/identity|user\.name|user\.email|empty ident|tell me who you are/i.test((e as Error).message)) throw e;
+    return step(withIdentity(process.env));
   }
 }
 
@@ -209,8 +252,8 @@ export function parseNumstat(out: string): CopyFile[] {
 }
 
 /** Every file it changed since it started, with lines added and removed. */
-export async function copyChanges(copy: OwnCopy): Promise<CopyFile[]> {
-  const tip = await snapshot(copy);
+export async function copyChanges(copy: OwnCopy, fresh = false): Promise<CopyFile[]> {
+  const tip = await snapshot(copy, fresh);
   return parseNumstat(await git(copy.path, ["diff", "--numstat", "--no-renames", copy.baseCommit, tip]));
 }
 
@@ -221,8 +264,8 @@ export async function copyFileDiff(copy: OwnCopy, file: string): Promise<string>
 }
 
 /** Would it merge into its branch as it is now, or does the branch have changes to the same lines? */
-export async function checkMerge(copy: OwnCopy): Promise<MergeCheck> {
-  const tip = await snapshot(copy);
+export async function checkMerge(copy: OwnCopy, fresh = false): Promise<MergeCheck> {
+  const tip = await snapshot(copy, fresh);
   const target = (await git(copy.repo, ["rev-parse", copy.base])).trim();
   try {
     await git(copy.repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages", target, tip]);
@@ -247,35 +290,53 @@ export type MergeResult = { ok: true; files: number } | { ok: false; err: string
 export async function mergeCopy(copy: OwnCopy, title: string): Promise<MergeResult> {
   const on = (await git(copy.repo, ["symbolic-ref", "-q", "--short", "HEAD"]).catch(() => "")).trim();
   if (on !== copy.base) return { ok: false, err: `${path.basename(copy.repo)} is on ${on || "no branch"} now, not ${copy.base}. Switch it back to ${copy.base} to merge.` };
-  const files = (await copyChanges(copy)).length;
+  const files = (await copyChanges(copy, true)).length;
   if (!files) return { ok: false, err: "Its own copy has no changes to merge." };
   if ((await git(copy.path, ["status", "--porcelain"])).trim()) {
     await git(copy.path, ["add", "-A"], { timeoutMs: 120_000 });
     const msg = `${title.trim().slice(0, 72) || "Changes from its own copy"}`;
-    await git(copy.path, ["commit", "-q", "-m", msg]).catch(async (e: GitError) => {
-      // No name set in git: the app's.
-      if (!/identity|user\.name|user\.email|empty ident/i.test(e.message)) throw e;
-      await git(copy.path, ["commit", "-q", "-m", msg], { env: withIdentity(process.env) });
-    });
+    try {
+      await withName((env) => git(copy.path, ["commit", "-q", "-m", msg], { env, timeoutMs: 10 * 60_000 }));
+    } catch (e) {
+      // The project's own commit hooks (lint, tests) said no, or took too long.
+      return { ok: false, err: `The project's commit checks stopped the commit in its own copy: ${(e as Error).message || "they took too long"}. Nothing has been merged.` };
+    }
   }
-  const check = await checkMerge(copy);
+  const check = await checkMerge(copy, true);
   if (check.clean === false) return { ok: false, err: `Can't merge by itself: ${check.conflicts.join(", ") || "some files"} changed on ${copy.base} too.`, conflicts: check.conflicts };
   try {
-    await git(copy.repo, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${copy.branch} (its own copy)`, copy.branch], { timeoutMs: 180_000 });
+    await withName((env) => git(copy.repo, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${copy.branch} (its own copy)`, copy.branch], { env, timeoutMs: 10 * 60_000 }));
   } catch (e) {
     // Leave the project as it was.
-    if (fs.existsSync(path.join(copy.repo, ".git", "MERGE_HEAD"))) await git(copy.repo, ["merge", "--abort"]).catch(() => {});
+    const mergeHead = (await git(copy.repo, ["rev-parse", "--git-path", "MERGE_HEAD"]).catch(() => "")).trim();
+    if (mergeHead && fs.existsSync(path.resolve(copy.repo, mergeHead))) await git(copy.repo, ["merge", "--abort"]).catch(() => {});
     const msg = (e as Error).message;
     if (/CONFLICT/.test(msg)) return { ok: false, err: `Can't merge by itself: files changed on ${copy.base} too. Nothing has been merged.`, conflicts: [] };
     if (/would be overwritten|commit your changes or stash/i.test(msg)) return { ok: false, err: `${path.basename(copy.repo)} has changes not yet committed in the same files. Commit or set them aside, then merge.` };
     return { ok: false, err: `Couldn't merge: ${msg}` };
   }
-  await removeCopy(copy, false);
+  await removeCopy(copy, "merged");
   return { ok: true, files };
 }
 
 /** The copy's folder and branch removed (merged: its branch is in the project now; discarded: gone). */
-export async function removeCopy(copy: OwnCopy, discard: boolean): Promise<void> {
+/**
+ * Discarded: its work, committed or not, is kept on its branch (a rescue, nothing else changes);
+ * only the folder goes.
+ */
+export async function discardCopy(copy: OwnCopy): Promise<void> {
+  if (fs.existsSync(copy.path)) {
+    const tip = await snapshot(copy, true).catch(() => null);
+    if (tip) await git(copy.repo, ["update-ref", `refs/heads/${copy.branch}`, tip]).catch((e: Error) => log("copy", `couldn't keep ${copy.branch}'s last changes: ${e.message}`));
+  }
+  await removeCopy(copy, "keep");
+}
+
+/**
+ * The copy's folder removed, and its branch: "merged" (it is in the project now), "keep"
+ * (discarded: kept as a rescue), or "delete" (a copy made for a chat that never started).
+ */
+export async function removeCopy(copy: OwnCopy, branch: "merged" | "keep" | "delete"): Promise<void> {
   // A session that just stopped can hold the folder for a moment on Windows: a few tries.
   for (let i = 0; ; i++) {
     try {
@@ -297,10 +358,10 @@ export async function removeCopy(copy: OwnCopy, discard: boolean): Promise<void>
   try {
     fs.rmdirSync(path.dirname(copy.path));
   } catch {}
-  await git(copy.repo, ["branch", discard ? "-D" : "-d", copy.branch]).catch((e: Error) => log("copy", `branch ${copy.branch} kept: ${e.message}`));
+  if (branch !== "keep") await git(copy.repo, ["branch", branch === "delete" ? "-D" : "-d", copy.branch]).catch((e: Error) => log("copy", `branch ${copy.branch} kept: ${e.message}`));
 }
 
 /** Copies merged or discarded whose folder couldn't be removed then (it was in use): removed now. */
 export async function tidyCopies() {
-  for (const c of Object.values(readCopies())) if (c.state !== "open" && fs.existsSync(c.path)) await removeCopy(c, c.state === "discarded").catch(() => {});
+  for (const c of Object.values(readCopies())) if (c.state !== "open" && fs.existsSync(c.path)) await removeCopy(c, c.state === "discarded" ? "keep" : "merged").catch(() => {});
 }

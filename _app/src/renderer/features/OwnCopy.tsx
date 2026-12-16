@@ -37,7 +37,7 @@ export function copyMark(copy: OwnCopyState | null): { key: string; at: string; 
   const words =
     copy.state === "merged"
       ? [`Merged into ${copy.base}`, copy.fileCount != null ? plural(copy.fileCount, "file") : null, "own copy removed", time24(copy.endedAt)]
-      : ["Own copy discarded", `nothing reached ${copy.base}`, time24(copy.endedAt)];
+      : ["Own copy discarded", `nothing reached ${copy.base}`, `its work is kept on ${copy.branch}`, time24(copy.endedAt)];
   return {
     key: `copy-${copy.state}`,
     at: copy.endedAt,

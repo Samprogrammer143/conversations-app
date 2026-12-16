@@ -129,6 +129,8 @@ try {
   check("it answers", st.state === "idle", JSON.stringify(st.error ?? st.state));
   c = await getCopy(id2);
   copies.push(c?.branch);
+  check("the second copy has its change", (c?.files ?? []).some((f) => f.file === "notes.txt"), JSON.stringify(c?.files));
+  if (!(c?.files ?? []).length) throw new Error("the model didn't make the change, so there is nothing to merge");
   fs.writeFileSync(path.join(scratch, "notes.txt"), "line one\nline two from main\n");
   git("commit", "-qam", "main changed the same line");
   await win.evaluate((id) => window.conversations.copy.get(id), id2);
@@ -155,7 +157,9 @@ try {
   await win.locator(".copy-bar .btn", { hasText: "Discard" }).click();
   await win.waitForTimeout(11_500);
   c = await getCopy(id2);
-  check("after 10 seconds the copy is gone, branch too", c?.state === "discarded" && git("branch", "--list", "claude/*").trim() === "", JSON.stringify(c));
+  check("after 10 seconds its folder is gone, its work kept on its branch", c?.state === "discarded" && git("worktree", "list").trim().split("\n").length === 1 && /line two from the copy/.test(git("show", `${c?.branch}:notes.txt`)), JSON.stringify(c));
+  const gone = await win.locator(".copy-line").textContent().catch(() => "");
+  check("the chat says so, naming the branch", /Own copy discarded/.test(gone) && gone.includes(c?.branch ?? "?"), gone);
   check("main still has its own line", /line two from main/.test(fs.readFileSync(path.join(scratch, "notes.txt"), "utf8")));
 
   // 6. A new chat's "Works in" chip.
@@ -168,6 +172,7 @@ try {
     await win.waitForSelector(".menu.choice");
     const items = await win.locator(".menu.choice .menu-item").allTextContents();
     check("it offers this folder or its own copy", items.some((t) => /This folder/.test(t)) && items.some((t) => /Its own copy/.test(t)), items.join(" | "));
+    check("its own copy says the .env files come along", items.some((t) => /\.env files come along/.test(t)), items.join(" | "));
     await win.screenshot({ path: path.join(shots, "own-copy-chip.png") });
     await win.keyboard.press("Escape");
   }

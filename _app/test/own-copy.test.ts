@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 process.env.CONVERSATIONS_DATA_DIR = path.join(os.tmpdir(), `conversations-test-copy-${process.pid}`);
 
-const { branchSlug, cannotCopy, checkMerge, copyChanges, copyFileDiff, createCopy, mergeCopy, parseNumstat, removeCopy } = await import("../src/main/chat/own-copy");
+const { branchSlug, cannotCopy, checkMerge, copyChanges, copyFileDiff, createCopy, discardCopy, mergeCopy, parseNumstat, removeCopy } = await import("../src/main/chat/own-copy");
 const { projectIdForCwd } = await import("../src/main/sync/repo-read");
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true });
@@ -126,13 +126,60 @@ describe("its own copy", () => {
     expect(fs.readFileSync(path.join(dir, "readme.md"), "utf8")).toBe("local edit\n");
   });
 
-  it("discarding removes the folder and the branch", async () => {
+  it("discarding removes the folder but keeps its work on its branch, in case", async () => {
     const { dir, root } = repo();
     const c = await createCopy(dir, "throwaway", root);
-    fs.writeFileSync(path.join(c.path, "readme.md"), "nope\n");
-    await removeCopy(c, true);
+    fs.writeFileSync(path.join(c.path, "readme.md"), "kept for rescue\n");
+    await discardCopy(c);
     expect(fs.existsSync(c.path)).toBe(false);
-    expect(sh(dir, "branch", "--list", c.branch).trim()).toBe("");
     expect(sh(dir, "worktree", "list").split("\n").filter(Boolean)).toHaveLength(1);
+    expect(sh(dir, "show", `${c.branch}:readme.md`)).toBe("kept for rescue\n");
+    // The project itself is untouched.
+    expect(fs.readFileSync(path.join(dir, "readme.md"), "utf8")).toBe("# site\n");
+  });
+
+  it("a copy made for a chat that never started goes, branch and all", async () => {
+    const { dir, root } = repo();
+    const c = await createCopy(dir, "never", root);
+    await removeCopy(c, "delete");
+    expect(sh(dir, "branch", "--list", c.branch).trim()).toBe("");
+  });
+
+  it("the bar and the review asking at once share one snapshot", async () => {
+    const { dir, root } = repo();
+    const c = await createCopy(dir, "both", root);
+    fs.writeFileSync(path.join(c.path, "a.txt"), "a\n");
+    const [files, check, again] = await Promise.all([copyChanges(c), checkMerge(c), copyChanges(c, true)]);
+    expect(files).toEqual([{ file: "a.txt", added: 1, removed: 0 }]);
+    expect(again).toEqual(files);
+    expect(check.clean).toBe(true);
+  });
+
+  it("merges on a PC where git has no name set", async () => {
+    const { dir, root } = repo();
+    sh(dir, "config", "--unset", "user.name");
+    sh(dir, "config", "--unset", "user.email");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "nohome-"));
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL };
+    Object.assign(process.env, { HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(home, "none") });
+    try {
+      const c = await createCopy(dir, "anon", root);
+      fs.writeFileSync(path.join(c.path, "readme.md"), "anon\n");
+      expect(await mergeCopy(c, "anon")).toEqual({ ok: true, files: 1 });
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  it("copies the project's .env files git doesn't keep", async () => {
+    const { dir, root } = repo();
+    fs.writeFileSync(path.join(dir, ".env.local"), "KEY=1\n");
+    fs.writeFileSync(path.join(dir, ".gitignore"), ".env*\n");
+    sh(dir, "add", ".gitignore");
+    sh(dir, "commit", "-qm", "ignore");
+    const c = await createCopy(dir, "env", root);
+    expect(fs.readFileSync(path.join(c.path, ".env.local"), "utf8")).toBe("KEY=1\n");
+    expect(await copyChanges(c)).toEqual([]);
   });
 });

@@ -50,7 +50,7 @@ import { cancelChatGptSignIn, chatGptSignOut, codexAccount, codexUsage, installC
 import { forgetCodexModels } from "./codex/models";
 import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
-import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy, mergeCopy, openCopy, readCopies, removeCopy, saveCopy, tidyCopies, type OwnCopy } from "./chat/own-copy";
+import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy, discardCopy, mergeCopy, openCopy, readCopies, removeCopy, saveCopy, tidyCopies, type OwnCopy } from "./chat/own-copy";
 import { LimitSwitcher } from "./chat/limit-switch";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -321,7 +321,7 @@ const limits = new LimitSwitcher({
   status: (id) => chat.status(id),
   chosenModel: (id) => composer.get().prefs[id]?.model,
   saveModel: (id, model) => composer.save({ prefs: { [id]: { ...(composer.get().prefs[id] ?? {}), model } } }),
-  send: (a) => chat.send({ ...a, permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default" }),
+  send: async (a) => (copyBusy.has(a.id) ? { ok: false, err: COPY_BUSY } : chat.send({ ...a, permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default" })),
   modelSwitched: (id, model) => {
     broadcast("model-switched", { conversationId: id, model });
     automations.runner.switched(id, model);
@@ -342,6 +342,21 @@ function withOwnCopy(d: ConversationDetail | null): ConversationDetail | null {
 }
 
 const WORKING = new Set(["starting", "thinking", "running-tool", "writing", "waiting-approval"]);
+
+/** Chats whose copy is being merged or discarded: nothing is sent to them meanwhile. */
+const copyBusy = new Set<string>();
+const COPY_BUSY = "Its own copy is being merged or discarded. Send again in a moment.";
+
+/** One merge or discard at a time per chat, with sending held off while it runs. */
+async function withCopyHeld<T>(id: string, busy: T, step: () => Promise<T>): Promise<T> {
+  if (copyBusy.has(id)) return busy;
+  copyBusy.add(id);
+  try {
+    return await step();
+  } finally {
+    copyBusy.delete(id);
+  }
+}
 
 /**
  * The chat's transcript lives in Claude Code's folder for the copy: when the copy goes, it moves
@@ -397,8 +412,9 @@ function registerOwnCopy() {
     if (!c || typeof file !== "string" || !file || file.length > 1000) return "";
     return (await copyFileDiff(c, file).catch(() => "")).slice(0, 2_000_000);
   });
-  handle("copy:merge", async (id: unknown) => {
-    const c = isUuid(id) ? openCopy(id) : null;
+  handle("copy:merge", (id: unknown) => (isUuid(id) ? withCopyHeld(id, { ok: false, err: COPY_BUSY }, () => mergeHeld(id)) : { ok: false, err: BAD_ID }));
+  const mergeHeld = async (id: string) => {
+    const c = openCopy(id);
     if (!c) return { ok: false, err: "This chat has no copy to merge." };
     const busy = await freeCopy(id as string);
     if (busy) return { ok: false, err: busy };
@@ -417,20 +433,21 @@ function registerOwnCopy() {
     broadcast("copy-changed", id);
     broadcast("index-changed", [id]);
     return r;
-  });
-  handle("copy:discard", async (id: unknown) => {
-    const c = isUuid(id) ? openCopy(id) : null;
+  };
+  handle("copy:discard", (id: unknown) => (isUuid(id) ? withCopyHeld(id, { ok: false, err: COPY_BUSY }, () => discardHeld(id)) : { ok: true }));
+  const discardHeld = async (id: string) => {
+    const c = openCopy(id);
     if (!c) return { ok: true };
     const busy = await freeCopy(id as string);
     if (busy) return { ok: false, err: busy };
-    await removeCopy(c, true);
+    await discardCopy(c);
     saveCopy(id as string, { ...c, state: "discarded", endedAt: new Date().toISOString() });
     moveTranscriptHome(id as string, c);
-    log("copy", `${c.branch} discarded`);
+    log("copy", `${c.branch} discarded (its branch is kept)`);
     broadcast("copy-changed", id);
     broadcast("index-changed", [id]);
     return { ok: true };
-  });
+  };
 }
 
 // ------------------------------------------------------------------ automations
@@ -461,7 +478,7 @@ async function startAutomation(a: Automation): Promise<{ ok: boolean; conversati
     if (r.ok && r.conversationId) {
       saveCopy(r.conversationId, copy);
       broadcast("copy-changed", r.conversationId);
-    } else await removeCopy(copy, true).catch(() => {});
+    } else await removeCopy(copy, "delete").catch(() => {});
   }
   return r;
 }
@@ -1424,8 +1441,7 @@ function registerIpc() {
   handle("chat:send", async (rawId: unknown, text: unknown, opts?: { projectId?: unknown; folder?: unknown; asBranch?: unknown; model?: unknown; permissionMode?: unknown; effort?: unknown; attachments?: unknown; shell?: unknown; draftKey?: unknown }) => {
     if (rawId !== null && !isUuid(rawId)) return { ok: false, err: BAD_ID };
     const id = rawId as string | null;
-    // You sent something: the app may move this chat at a limit again.
-    if (id) limits.sent(id);
+    if (id && copyBusy.has(id)) return { ok: false, err: COPY_BUSY };
     const value = String(text ?? "").trim();
     const attachments = validAttachments(opts?.attachments);
     if (attachments === null) return { ok: false, err: "Only PNG, JPEG, GIF or WebP images can be attached, at most 10 at a time" };
@@ -1494,12 +1510,14 @@ function registerIpc() {
     } catch (e) {
       log("chat", `chat links: ${(e as Error).message}`);
     }
+    // You sent something: the app may move this chat at a limit again.
+    if (id) limits.sent(id);
     const sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
     if (copy) {
       if (sent.ok && sent.conversationId) {
         saveCopy(sent.conversationId, copy);
         broadcast("copy-changed", sent.conversationId);
-      } else await removeCopy(copy, true).catch(() => {});
+      } else await removeCopy(copy, "delete").catch(() => {});
     }
     return sent;
   });

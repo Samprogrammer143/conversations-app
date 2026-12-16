@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { sharedServers, toCodexServer, toPanelRows, withShared } from "../src/main/codex/mcp";
+import { codexOwnServers, expandVars, projectRoot, sharedServers, toCodexServer, toPanelRows, windowsCommand, withoutOwn, withShared } from "../src/main/codex/mcp";
 import { threadConfig } from "../src/main/codex/session";
 
 function project(cfg: object, mcpJson?: object) {
@@ -18,8 +18,8 @@ function project(cfg: object, mcpJson?: object) {
 
 describe("a Claude Code server in Codex's shape", () => {
   it("programs keep their command, arguments and environment", () => {
-    expect(toCodexServer({ command: "node", args: ["s.js", 3], env: { A: "1", B: 2 } })).toEqual({ command: "node", args: ["s.js"], env: { A: "1" } });
-    expect(toCodexServer({ type: "stdio", command: "x" })).toEqual({ command: "x", args: [] });
+    expect(toCodexServer({ command: "node", args: ["s.js", 3], env: { A: "1", B: 2 } }, {}, "linux")).toEqual({ command: "node", args: ["s.js"], env: { A: "1" } });
+    expect(toCodexServer({ type: "stdio", command: "x" }, {}, "linux")).toEqual({ command: "x", args: [] });
   });
   it("http servers keep their address and headers", () => {
     expect(toCodexServer({ type: "http", url: "https://a/mcp", headers: { Authorization: "Bearer t" } })).toEqual({ url: "https://a/mcp", http_headers: { Authorization: "Bearer t" } });
@@ -31,7 +31,49 @@ describe("a Claude Code server in Codex's shape", () => {
   });
 });
 
+describe("as Claude Code reads its config", () => {
+  it("expands ${VAR} and ${VAR:-default}; an unset one with no default can't go", () => {
+    const env = { TOKEN: "abc", EMPTY: "" };
+    expect(expandVars("Bearer ${TOKEN}", env)).toBe("Bearer abc");
+    expect(expandVars("${PORT:-8080}/${EMPTY:-x}", env)).toBe("8080/x");
+    expect(() => expandVars("${NOPE}", env)).toThrow();
+    expect(toCodexServer({ type: "http", url: "https://h/${TOKEN}", headers: { Authorization: "Bearer ${TOKEN}" } }, env)).toEqual({ url: "https://h/abc", http_headers: { Authorization: "Bearer abc" } });
+  });
+  it("on Windows, npx and other .cmd shims go through cmd /c; real programs start directly", () => {
+    const env = { PATH: "C:\\bin;C:\\node" };
+    const has = (p: string) => p === path.join("C:\\node", "node.exe");
+    expect(windowsCommand("npx", ["-y", "srv"], env, "win32", has)).toEqual({ command: "cmd", args: ["/c", "npx", "-y", "srv"] });
+    expect(windowsCommand("node", ["s.js"], env, "win32", has)).toEqual({ command: "node", args: ["s.js"] });
+    expect(windowsCommand("C:\\tools\\srv.exe", [], env, "win32", has)).toEqual({ command: "C:\\tools\\srv.exe", args: [] });
+    expect(windowsCommand("npx", ["x"], env, "linux", has)).toEqual({ command: "npx", args: ["x"] });
+  });
+});
+
 describe("the servers a chat in a folder has", () => {
+  it("in its own copy (a worktree), the project's own settings", () => {
+    const { cwd, file } = project((c: string) => ({ projects: { [c]: { mcpServers: { local: { command: "l" } } } } }));
+    // A worktree: .git is a file pointing into the project's .git/worktrees/<n>.
+    const gitdir = path.join(cwd, ".git", "worktrees", "w1");
+    fs.mkdirSync(gitdir, { recursive: true });
+    fs.writeFileSync(path.join(gitdir, "commondir"), "../..");
+    const copy = fs.mkdtempSync(path.join(os.tmpdir(), "copy-"));
+    fs.writeFileSync(path.join(copy, ".git"), `gitdir: ${gitdir}\n`);
+    expect(path.resolve(projectRoot(copy))).toBe(path.resolve(cwd));
+    expect(Object.keys(sharedServers(copy, file).servers)).toEqual(["local"]);
+  });
+  it("leaves out servers turned off in Claude Code, and lists unset ${VAR} ones as Claude only", () => {
+    const { cwd, file } = project((c: string) => ({ mcpServers: { a: { command: "a" }, b: { command: "b" }, gh: { type: "http", url: "https://gh", headers: { Authorization: "Bearer ${GH_TOKEN_UNSET_X}" } } }, projects: { [c]: { disabledMcpServers: ["b"] } } }));
+    const r = sharedServers(cwd, file, {});
+    expect(Object.keys(r.servers)).toEqual(["a"]);
+    expect(r.claudeOnly).toEqual([{ name: "gh", why: "needs ${GH_TOKEN_UNSET_X}, which isn't set for the app" }]);
+  });
+  it("approvals in the project's .claude/settings.local.json count", () => {
+    const { cwd, file } = project({}, { mcpServers: { ok: { url: "https://ok/mcp" } } });
+    fs.mkdirSync(path.join(cwd, ".claude"));
+    fs.writeFileSync(path.join(cwd, ".claude", "settings.local.json"), JSON.stringify({ enabledMcpjsonServers: ["ok"] }));
+    expect(Object.keys(sharedServers(cwd, file, {}).servers)).toEqual(["ok"]);
+  });
+
   it("yours, the project's and the approved .mcp.json ones; later scopes win a name", () => {
     const { cwd, file } = project(
       (c: string) => ({
@@ -42,7 +84,7 @@ describe("the servers a chat in a folder has", () => {
     );
     const r = sharedServers(cwd, file);
     expect(Object.keys(r.servers).sort()).toEqual(["both", "mine", "ok"]);
-    expect(r.servers.both).toEqual({ command: "local", args: [] });
+    expect(r.servers.both).toEqual(toCodexServer({ command: "local" }));
     expect(r.claudeOnly).toEqual([{ name: "old", why: "uses SSE, which Codex doesn't support" }]);
   });
   it("all of .mcp.json when you allowed them all, except those you turned off", () => {
@@ -53,6 +95,17 @@ describe("the servers a chat in a folder has", () => {
     const { cwd, file } = project({ mcpServers: { "bad name": { command: "a" }, "x.y": { command: "b" } } });
     expect(sharedServers(cwd, file).servers).toEqual({});
     expect(sharedServers(cwd, path.join(cwd, "missing.json"))).toEqual({ servers: {}, claudeOnly: [] });
+  });
+});
+
+describe("Codex's own servers", () => {
+  it("win over a shared one of the same name", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "codexhome-"));
+    fs.writeFileSync(path.join(home, "config.toml"), 'model = "x"\n[mcp_servers.github]\ncommand = "gh"\n[mcp_servers."my-db"]\nurl = "u"\n');
+    const own = codexOwnServers(home);
+    expect([...own].sort()).toEqual(["github", "my-db"]);
+    expect(Object.keys(withoutOwn({ github: { command: "a" }, figma: { url: "f" } }, own))).toEqual(["figma"]);
+    expect(codexOwnServers(path.join(home, "missing")).size).toBe(0);
   });
 });
 
