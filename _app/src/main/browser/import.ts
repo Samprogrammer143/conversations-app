@@ -48,7 +48,7 @@ export function parseCsv(text: string): string[][] {
       field = "";
       if (row.some((v) => v !== "")) rows.push(row);
       row = [];
-      if (rows.length > MAX_ROWS) break;
+      if (rows.length > MAX_ROWS + 1) break;
     } else field += c;
   }
   row.push(field);
@@ -73,10 +73,10 @@ export function originOf(url: string): string | null {
 
 /** Reads an exported password file. Throws when it isn't one (no columns for a site and a password). */
 export function readExport(text: string): ParsedImport {
-  if (text.charCodeAt(0) === 0xfffd || text.includes("\u0000")) throw new Error("That file isn't saved as UTF-8 text (it may have been re-saved from Excel). Export the passwords from the browser again and choose that file.");
+  if (text.includes("\ufffd") || text.includes("\u0000")) throw new Error("That file isn't saved as UTF-8 text (it may have been re-saved from Excel). Export the passwords from the browser again and choose that file.");
   const rows = parseCsv(text);
   if (rows.length < 1) throw new Error("That file is empty.");
-  if (rows.length > MAX_ROWS) throw new Error(`That file has more than ${MAX_ROWS.toLocaleString("en-GB")} rows: too many to import at once.`);
+  if (rows.length > MAX_ROWS + 1) throw new Error(`That file has more than ${MAX_ROWS.toLocaleString("en-GB")} rows: too many to import at once.`);
   const head = rows[0].map((h) => h.trim().toLowerCase());
   const col = (...names: string[]) => names.map((n) => head.indexOf(n)).find((i) => i >= 0) ?? -1;
   let source: ParsedImport["source"] = "a password file";

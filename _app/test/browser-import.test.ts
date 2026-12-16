@@ -73,7 +73,8 @@ describe("Google accounts in the built-in browser", () => {
       { email: "sam@saltandlateen.com", name: "Sam" },
       { email: "samsozen@gmail.com", name: "Sam S" },
     ]);
-    expect(parseAccountList("<html>")).toEqual([]);
+    expect(parseAccountList("<html>")).toBeNull();
+    expect(parseAccountList("[\"something else\"]")).toBeNull();
   });
 });
 

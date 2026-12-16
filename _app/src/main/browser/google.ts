@@ -10,7 +10,7 @@ export interface GoogleAccount {
   name: string;
 }
 
-const LIST_URL = "https://accounts.google.com/ListAccounts?gpsia=1&source=ChromiumBrowser&json=standard";
+const LIST_URL = "https://accounts.google.com/ListAccounts?json=standard";
 export const GOOGLE_ADD_URL = "https://accounts.google.com/AddSession?continue=https%3A%2F%2Fmyaccount.google.com%2F";
 const EMAIL = /^[^\s@"]{1,200}@[^\s@"]{1,200}\.[^\s@"]{2,40}$/;
 
@@ -39,13 +39,15 @@ export async function googleAccounts(workspaceId: string): Promise<GoogleAccount
   }
 }
 
-export function parseAccountList(text: string): GoogleAccount[] {
+/** The accounts in Google's answer, or null when it isn't the shape this reads (Google changed it). */
+export function parseAccountList(text: string): GoogleAccount[] | null {
   let data: unknown;
   try {
     data = JSON.parse(text);
   } catch {
-    return [];
+    return null;
   }
+  if (!Array.isArray(data) || data[0] !== "gaia.l.a.r") return null;
   const out: GoogleAccount[] = [];
   const walk = (v: unknown, depth: number) => {
     if (!Array.isArray(v) || depth > 4) return;
@@ -61,9 +63,15 @@ export function parseAccountList(text: string): GoogleAccount[] {
   return out;
 }
 
-/** Signs this profile out of Google (every account: Google keeps them together). Other sites' sign-ins stay. */
+/**
+ * Removes Google's sign-in from this profile (every account: Google keeps them together): Google
+ * is told first (its own sign-out page), then its cookies and site data here are cleared. Other
+ * sites' sign-ins stay.
+ */
 export async function googleSignOut(workspaceId: string): Promise<void> {
   const ses = browserSession(workspaceId);
+  await ses.fetch("https://accounts.google.com/Logout", { credentials: "include", signal: AbortSignal.timeout(10_000) }).then((r) => r.body?.cancel(), () => {});
+  for (const origin of ["https://accounts.google.com", "https://www.google.com", "https://myaccount.google.com", "https://www.youtube.com"]) await ses.clearStorageData({ origin }).catch(() => {});
   // Google's own sites, in every country (google.com, google.co.uk, …), and YouTube, which shares the sign-in.
   const google = /(^|\.)(google\.[a-z]{2,3}(\.[a-z]{2})?|youtube\.com)$/;
   for (const c of await ses.cookies.get({})) {

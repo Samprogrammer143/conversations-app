@@ -571,9 +571,15 @@ function GoogleAccounts({ workspace }: { workspace: WorkspaceInfo }) {
   const load = () => void api.browser.googleAccounts(workspace.id).then(setList, (e) => setList({ accounts: [], error: errorText(e) }));
   useEffect(() => {
     load();
-    // Back from signing in, in the main window: the list catches up.
-    window.addEventListener("focus", load);
-    return () => window.removeEventListener("focus", load);
+    // Back from signing in, in the main window: the list catches up (Google asked at most once a minute).
+    let last = Date.now();
+    const again = () => {
+      if (Date.now() - last < 60_000) return;
+      last = Date.now();
+      load();
+    };
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
   }, [workspace.id]);
   const accounts = list?.accounts ?? [];
   return (
@@ -584,7 +590,7 @@ function GoogleAccounts({ workspace }: { workspace: WorkspaceInfo }) {
       <button type="button" className="s-row s-link" onClick={() => void api.browser.googleAdd(workspace.id).then(() => setError(null), (e) => setError(errorText(e)))}>
         <div className="s-text">
           <div className="s-label">Add Google account…</div>
-          <div className="s-detail">Sign in once on Google's own page in the built-in browser; sites offering Sign in with Google then need no password. The app never sees it.</div>
+          <div className="s-detail">Sign in once on Google's own page in the built-in browser; sites offering Sign in with Google then need no password, for you and for models on sites you've allowed. The app never sees it.</div>
         </div>
         <Value>{""}</Value>
       </button>
@@ -593,7 +599,7 @@ function GoogleAccounts({ workspace }: { workspace: WorkspaceInfo }) {
           {confirming ? (
             <>
               <Button kind="plain" onClick={() => setConfirming(false)}>Cancel</Button>
-              <Button kind="danger" onClick={() => void api.browser.googleSignOut(workspace.id).then(() => (setConfirming(false), load()))}>Sign out</Button>
+              <Button kind="danger" onClick={() => void api.browser.googleSignOut(workspace.id).then(() => (setConfirming(false), load()), (e) => (setConfirming(false), setError(errorText(e))))}>Sign out</Button>
             </>
           ) : (
             <Button kind="danger" onClick={() => setConfirming(true)}>Sign out…</Button>

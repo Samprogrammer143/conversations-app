@@ -576,7 +576,7 @@ function registerBrowser() {
     const token = randomUUID();
     dropImports();
     pendingImports.set(token, { workspaceId: workspace.id, file, logins: parsed.logins, timer: setTimeout(() => pendingImports.delete(token), 10 * 60_000) });
-    settingsWin?.once("closed", dropImports);
+    if (settingsWin && !settingsWin.listeners("closed").includes(dropImports)) settingsWin.once("closed", dropImports);
     const preview = vault.importPreview(parsed.logins);
     return { token, fileName: path.basename(file), folder: path.basename(path.dirname(file)), source: parsed.source, total: preview.total, already: preview.already, unreadable: parsed.unreadable };
   });
