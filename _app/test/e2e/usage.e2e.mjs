@@ -30,7 +30,7 @@ for (const scheme of ["light", "dark"]) {
     let pill = null;
     for (let i = 0; i < 30 && !pill; i++) {
       pill = await win.evaluate(() => {
-        const p = document.querySelector(".usage-pill");
+        const p = document.querySelector(".usage-pill[aria-label^=\"Claude\"]");
         return p ? { label: p.getAttribute("aria-label"), bars: [...p.querySelectorAll(".usage-fill")].map((f) => f.style.width), logo: !!p.querySelector(".logo-claude") } : null;
       });
       if (!pill) await win.waitForTimeout(1000);
@@ -48,7 +48,7 @@ for (const scheme of ["light", "dark"]) {
         return { usageBottom: a.bottom, syncTop: b.top, inside: a.left >= s.left && a.right <= s.right + 0.5, height: Math.round(a.height) };
       });
       check("sits above the sync status, inside the sidebar, and stays small", box.usageBottom <= box.syncTop + 1 && box.inside && box.height <= 64, JSON.stringify(box));
-      await win.hover(".usage-pill");
+      await win.hover(".usage-pill[aria-label^=\"Claude\"]");
       await win.waitForSelector(".usage-card");
       const card = await win.evaluate(() => [...document.querySelectorAll(".usage-card > div")].map((d) => d.textContent));
       console.log(JSON.stringify(card));
@@ -58,14 +58,14 @@ for (const scheme of ["light", "dark"]) {
       await win.mouse.move(700, 300);
       await win.waitForTimeout(400);
       check("the card goes when the pointer leaves", (await win.locator(".usage-card").count()) === 0);
-      await win.locator(".usage-pill").focus();
+      await win.locator(".usage-pill[aria-label^=\"Claude\"]").focus();
       await win.waitForTimeout(150);
-      check("focusing the pill shows the card too, linked for screen readers", (await win.locator(".usage-card").count()) === 1 && (await win.locator(".usage-pill").getAttribute("aria-describedby")) === "usage-card");
+      check("focusing the pill shows the card too, linked for screen readers", (await win.locator(".usage-card").count()) === 1 && (await win.locator(".usage-pill[aria-label^=\"Claude\"]").getAttribute("aria-describedby")) === "usage-card");
       await win.keyboard.press("Escape");
       await win.waitForTimeout(150);
       check("Esc hides it", (await win.locator(".usage-card").count()) === 0);
       await win.locator(".row").first().click();
-      await win.hover(".usage-pill");
+      await win.hover(".usage-pill[aria-label^=\"Claude\"]");
       await win.waitForSelector(".usage-card");
       await win.keyboard.press("Escape");
       await win.waitForTimeout(150);

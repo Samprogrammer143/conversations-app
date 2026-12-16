@@ -52,7 +52,21 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
     window.addEventListener("keydown", esc);
     return () => window.removeEventListener("keydown", esc);
   }, [cardOpen]);
-  const pills: PlanPill[] = usage?.meters.length ? [{ name: "Claude", logo: "logo-claude", usage }] : [];
+  // ChatGPT's (Codex's) plan too, when Codex is here and has said; alphabetical, so neither leads.
+  const [openai, setOpenai] = useState<PlanUsage | null>(null);
+  useEffect(() => {
+    void api.codex.usage().then(setOpenai);
+    const off = api.on("codex-usage", (u) => u && setOpenai(u));
+    const t = window.setInterval(() => void api.codex.usage().then((u) => u && setOpenai(u)), 5 * 60_000);
+    return () => {
+      off();
+      window.clearInterval(t);
+    };
+  }, []);
+  const pills: PlanPill[] = [
+    ...(openai?.meters.length ? [{ name: "ChatGPT", logo: "logo-openai", usage: openai }] : []),
+    ...(usage?.meters.length ? [{ name: "Claude", logo: "logo-claude", usage }] : []),
+  ];
   if (!pills.length) return null;
   const tone = (p: number) => (p >= 90 ? " hot" : p >= 70 ? " warm" : "");
   // A window whose reset has passed since the reading starts again from nothing.
