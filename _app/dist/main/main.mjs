@@ -720,7 +720,7 @@ var AlertWatcher = class {
 };
 
 // src/main/main.ts
-import { app as app4, BrowserWindow as BrowserWindow2, clipboard, dialog as dialog3, ipcMain, Menu as Menu2, nativeImage, nativeTheme as nativeTheme2, Notification as Notification2, powerMonitor, powerSaveBlocker, session as electronSession, shell as shell2, Tray } from "electron";
+import { app as app4, BrowserWindow as BrowserWindow3, clipboard, dialog as dialog3, ipcMain, Menu as Menu2, nativeImage, nativeTheme as nativeTheme2, Notification as Notification2, powerMonitor, powerSaveBlocker, session as electronSession2, shell as shell2, Tray } from "electron";
 
 // src/main/index/service.ts
 import fs8 from "node:fs";
@@ -8193,6 +8193,173 @@ var LimitSwitcher = class {
   }
 };
 
+// src/main/browser/pane.ts
+import { WebContentsView, session as electronSession } from "electron";
+import { EventEmitter as EventEmitter9 } from "node:events";
+
+// src/main/browser/address.ts
+var isWebUrl = (u) => {
+  try {
+    return ["http:", "https:"].includes(new URL(u).protocol);
+  } catch {
+    return false;
+  }
+};
+function addressFor(typed) {
+  const t = typed.trim();
+  if (!t) return null;
+  if (isWebUrl(t)) return t;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(t) && !/^localhost:\d/i.test(t) && !/^[\w.-]+:\d+(\/|$)/.test(t)) return null;
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/.*)?$/i.test(t)) return `http://${t}`;
+  if (/^[^\s/]+\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(t)) return `https://${t}`;
+  return `https://www.google.com/search?q=${encodeURIComponent(t)}`;
+}
+
+// src/main/browser/pane.ts
+var BrowserPane = class extends EventEmitter9 {
+  constructor(win, workspaceId) {
+    super();
+    this.win = win;
+    this.session = electronSession.fromPartition(`persist:browser-${workspaceId}`);
+    this.session.setPermissionRequestHandler((_wc, _p, done) => done(false));
+    this.session.setPermissionCheckHandler(() => false);
+    this.session.on("will-download", (e) => e.preventDefault());
+  }
+  win;
+  tabs = /* @__PURE__ */ new Map();
+  order = [];
+  activeId = null;
+  bounds = null;
+  shown = false;
+  session;
+  get partition() {
+    return this.session;
+  }
+  state() {
+    const active = this.activeId != null ? this.tabs.get(this.activeId) : void 0;
+    const h = active?.view.webContents.navigationHistory;
+    return {
+      open: this.tabs.size > 0,
+      shown: this.shown && this.tabs.size > 0,
+      tabs: this.order.map((id) => ({ ...this.tabs.get(id).tab })),
+      activeId: this.activeId,
+      canGoBack: !!h?.canGoBack(),
+      canGoForward: !!h?.canGoForward()
+    };
+  }
+  changed() {
+    this.emit("state", this.state());
+  }
+  /** A new tab with this address, made the active one, and the pane shown. */
+  open(url, opts = {}) {
+    if (!isWebUrl(url)) return null;
+    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
+    view.setBorderRadius?.(0);
+    const wc = view.webContents;
+    const id = wc.id;
+    const tab = { id, url, title: url, loading: true };
+    this.tabs.set(id, { view, tab });
+    this.order.push(id);
+    this.guard(wc);
+    wc.on("page-title-updated", (_e, title) => (tab.title = title, this.changed()));
+    wc.on("did-start-loading", () => (tab.loading = true, this.changed()));
+    wc.on("did-stop-loading", () => (tab.loading = false, this.changed()));
+    wc.on("did-navigate", (_e, u) => (tab.url = u, this.changed()));
+    wc.on("did-navigate-in-page", (_e, u) => (tab.url = u, this.changed()));
+    void wc.loadURL(url).catch(() => {
+    });
+    this.select(id);
+    if (opts.show !== false) this.setShown(true);
+    return id;
+  }
+  /** What a page may not do: open windows of its own (they open as tabs here), or leave the web. */
+  guard(wc) {
+    wc.setWindowOpenHandler(({ url }) => {
+      if (isWebUrl(url)) setImmediate(() => this.open(url));
+      return { action: "deny" };
+    });
+    wc.on("will-navigate", (e, url) => {
+      if (!isWebUrl(url)) e.preventDefault();
+    });
+    wc.on("will-redirect", (e, url) => {
+      if (!isWebUrl(url)) e.preventDefault();
+    });
+    wc.on("will-attach-webview", (e) => e.preventDefault());
+  }
+  select(id) {
+    if (!this.tabs.has(id)) return;
+    this.activeId = id;
+    this.place();
+    this.changed();
+  }
+  close(id) {
+    const t = this.tabs.get(id);
+    if (!t) return;
+    this.win()?.contentView.removeChildView(t.view);
+    t.view.webContents.close();
+    this.tabs.delete(id);
+    this.order = this.order.filter((x) => x !== id);
+    if (this.activeId === id) this.activeId = this.order[this.order.length - 1] ?? null;
+    if (!this.tabs.size) this.shown = false;
+    this.place();
+    this.changed();
+  }
+  navigate(typed) {
+    const url = addressFor(typed);
+    if (!url) return false;
+    const t = this.activeId != null ? this.tabs.get(this.activeId) : void 0;
+    if (!t) return this.open(url) != null;
+    void t.view.webContents.loadURL(url).catch(() => {
+    });
+    return true;
+  }
+  back() {
+    this.active()?.navigationHistory.goBack();
+  }
+  forward() {
+    this.active()?.navigationHistory.goForward();
+  }
+  reload() {
+    this.active()?.reload();
+  }
+  active() {
+    return this.activeId != null ? this.tabs.get(this.activeId)?.view.webContents ?? null : null;
+  }
+  /** Beside the chat, or collapsed to the chip. */
+  setShown(shown2) {
+    this.shown = shown2 && this.tabs.size > 0;
+    this.place();
+    this.changed();
+  }
+  /** Where the window's placeholder is (CSS px); null: nowhere to show it right now. */
+  setBounds(b) {
+    this.bounds = b && b.width > 0 && b.height > 0 ? b : null;
+    this.place();
+  }
+  /** The active tab where the placeholder is; every other tab out of the window. */
+  place() {
+    const win = this.win();
+    if (!win || win.isDestroyed()) return;
+    const zoom = win.webContents.getZoomFactor();
+    for (const [id, { view }] of this.tabs) {
+      const on = id === this.activeId && this.shown && !!this.bounds;
+      if (on) {
+        if (!win.contentView.children.includes(view)) win.contentView.addChildView(view);
+        const b = this.bounds;
+        view.setBounds({ x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.round(b.width * zoom), height: Math.round(b.height * zoom) });
+        view.setVisible(true);
+      } else if (win.contentView.children.includes(view)) {
+        view.setVisible(false);
+        win.contentView.removeChildView(view);
+      }
+    }
+  }
+  /** The window closed: every tab goes. */
+  dispose() {
+    for (const id of [...this.order]) this.close(id);
+  }
+};
+
 // src/main/chat/finish-signin.ts
 function expectedCallback(authorizationUrl) {
   try {
@@ -9748,7 +9915,7 @@ function liveConversationIds() {
   return [...ids];
 }
 function broadcast(event, payload) {
-  for (const w of BrowserWindow2.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(`event:${event}`, payload);
+  for (const w of BrowserWindow3.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(`event:${event}`, payload);
   phoneLink?.broadcast(event, payload);
 }
 var limits = new LimitSwitcher({
@@ -9892,6 +10059,33 @@ function registerOwnCopy() {
     broadcast("index-changed", [id]);
     return { ok: true };
   };
+}
+var browserPane = null;
+function browser() {
+  if (!browserPane) {
+    browserPane = new BrowserPane(() => mainWin && !mainWin.isDestroyed() ? mainWin : null, currentWorkspace().id);
+    browserPane.on("state", (s) => {
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-state", s);
+    });
+  }
+  return browserPane;
+}
+function registerBrowser() {
+  handle("browser:state", () => browser().state());
+  handle("browser:open", (url) => typeof url === "string" && url.length <= 8e3 && isWebUrl(url) && browser().open(url) != null);
+  handle("browser:navigate", (typed) => typeof typed === "string" && typed.length <= 8e3 && browser().navigate(typed));
+  handle("browser:back", () => browser().back());
+  handle("browser:forward", () => browser().forward());
+  handle("browser:reload", () => browser().reload());
+  handle("browser:select", (id) => typeof id === "number" ? browser().select(id) : void 0);
+  handle("browser:close", (id) => typeof id === "number" ? browser().close(id) : void 0);
+  handle("browser:setShown", (shown2) => browser().setShown(shown2 === true));
+  ipcMain.on("browser:bounds", (e, b) => {
+    if (!mainWin || e.sender !== mainWin.webContents) return;
+    const ok = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 2e4;
+    const r = b;
+    browser().setBounds(r && ok(r.x) && ok(r.y) && ok(r.width) && ok(r.height) ? { x: r.x, y: r.y, width: r.width, height: r.height } : null);
+  });
 }
 async function startAutomation(a) {
   let cwd = a.folder && isUsableFolder(a.folder) ? a.folder : a.projectId ? folders2()[a.projectId] ?? null : null;
@@ -10608,7 +10802,7 @@ function registerIpc() {
     if (w && w.remote) void shareWorkspace({ id: w.id, name: w.name, remote: w.remote });
   });
   handle("app:pickFolder", async () => {
-    const win = BrowserWindow2.getFocusedWindow() ?? mainWin;
+    const win = BrowserWindow3.getFocusedWindow() ?? mainWin;
     const opts = { title: "New chat in which folder?", buttonLabel: "Chat here", properties: ["openDirectory"] };
     await showPointer();
     const r = win ? await dialog3.showOpenDialog(win, opts) : await dialog3.showOpenDialog(opts);
@@ -10616,7 +10810,7 @@ function registerIpc() {
     return p && isUsableFolder(p) ? p : null;
   });
   handle("app:pickFiles", async () => {
-    const win = BrowserWindow2.getFocusedWindow() ?? mainWin;
+    const win = BrowserWindow3.getFocusedWindow() ?? mainWin;
     const opts = { title: "Attach", properties: ["openFile", "multiSelections"] };
     const r = win ? await dialog3.showOpenDialog(win, opts) : await dialog3.showOpenDialog(opts);
     const images = [];
@@ -10814,6 +11008,7 @@ function registerIpc() {
   });
   registerOwnCopy();
   registerAutomations();
+  registerBrowser();
   handle("chat:stop", (id) => isUuid(id) ? chat.stop(id) : void 0);
   handle("chat:stopShell", (key) => isComposerKey(key) ? chat.stopDraftShell(key) : void 0);
   handle("chat:answer", (requestId, answers) => {
@@ -10924,17 +11119,17 @@ function registerIpc() {
     if (rejected.length) log("settings", `refused from the window: ${rejected.join(", ")}`);
     return Object.keys(clean).length ? settings.set(clean) : settings.get();
   });
-  ipcMain.on("window:minimize", (e) => BrowserWindow2.fromWebContents(e.sender)?.minimize());
+  ipcMain.on("window:minimize", (e) => BrowserWindow3.fromWebContents(e.sender)?.minimize());
   ipcMain.on("window:toggleMaximize", (e) => {
-    const w = BrowserWindow2.fromWebContents(e.sender);
+    const w = BrowserWindow3.fromWebContents(e.sender);
     if (w) w.isMaximized() ? w.unmaximize() : w.maximize();
   });
-  ipcMain.on("window:close", (e) => BrowserWindow2.fromWebContents(e.sender)?.close());
+  ipcMain.on("window:close", (e) => BrowserWindow3.fromWebContents(e.sender)?.close());
   ipcMain.on("window:flyoutHeight", (_e, height) => {
     if (flyout && tray && Number.isFinite(height)) placeFlyout(flyout, tray.getBounds(), Math.max(160, Math.min(640, Math.round(height))));
   });
   ipcMain.on("window:titleBarColors", (e, colors) => {
-    const w = BrowserWindow2.fromWebContents(e.sender);
+    const w = BrowserWindow3.fromWebContents(e.sender);
     if (w) setTitleBarColors(w, colors);
   });
 }
@@ -10945,7 +11140,7 @@ function takeKeyboardWhenIdle(w, minimized) {
   const t0 = Date.now();
   if (minimized) w.flashFrame(true);
   keyboardWait = setInterval(() => {
-    const gone = w.isDestroyed() || !w.isVisible() || w.isMinimized() && !minimized || !!BrowserWindow2.getFocusedWindow() && !w.isFocused();
+    const gone = w.isDestroyed() || !w.isVisible() || w.isMinimized() && !minimized || !!BrowserWindow3.getFocusedWindow() && !w.isFocused();
     const over = gone || w.isFocused() || Date.now() - t0 > 15e3;
     if (!over && powerMonitor.getSystemIdleTime() < 2) return;
     clearInterval(keyboardWait);
@@ -11038,7 +11233,7 @@ function alertChat(id, why, again = false) {
         w.setAlwaysOnTop(false);
       }
       w.webContents.send("event:alert", { id, raised: true, text, why });
-      if (!BrowserWindow2.getFocusedWindow()) takeKeyboardWhenIdle(w, minimized);
+      if (!BrowserWindow3.getFocusedWindow()) takeKeyboardWhenIdle(w, minimized);
     },
     minimized ? 0 : DRAW_FIRST_MS
   );
@@ -11142,8 +11337,8 @@ void app4.whenReady().then(async () => {
       }
     }
   }
-  electronSession.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
-  electronSession.defaultSession.setPermissionCheckHandler(() => false);
+  electronSession2.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
+  electronSession2.defaultSession.setPermissionCheckHandler(() => false);
   void refreshClaude();
   registerIpc();
   log("app", `starting ${APP_VERSION} on ${thisMachine()}; data in ${appDataDir()}`);

@@ -381,6 +381,10 @@ body.solid .sidebar,
 .app.collapsed .content {
   box-shadow: none;
 }
+/* The browser beside the chat takes the list's room: one column. */
+.content.no-list {
+  grid-template-columns: minmax(0, 1fr);
+}
 .content.stacked {
   grid-template-columns: minmax(0, 1fr);
 }

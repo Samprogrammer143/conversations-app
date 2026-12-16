@@ -13,6 +13,7 @@ import { pcWord } from "../lib/platform";
 import { Transcript } from "./Transcript";
 import { McpPanel } from "./McpPanel";
 import { copyMark, OwnCopyBar, useOwnCopy } from "./OwnCopy";
+import { BrowserChip, BrowserPane } from "./Browser";
 import { signInWorkspace } from "./Workspaces";
 import { slots } from "../lib/slots";
 import { allMenu, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, parseModel, shortMenu, type Company } from "../lib/models";
@@ -1232,6 +1233,8 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
 
 export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
   const detail = useStore((s) => s.detail);
+  const browserState = useStore((s) => s.browser);
+  const browserShown = !!browserState?.shown;
   const draft = useStore((s) => s.draft);
   const toast = useStore((s) => s.toast);
   const openMenu = useStore((s) => s.openMenu);
@@ -1320,7 +1323,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
   const seeEnded = () => markAgentsSeen(agents.filter((a) => a.status !== "running").map(agentKey));
 
   return (
-    <section className={`detail${agentsOpen ? (roomBeside ? " agents-beside" : " agents-over") : ""}`} aria-label={row.title} ref={section}>
+    <section className={`detail${agentsOpen ? (roomBeside ? " agents-beside" : " agents-over") : ""}${browserShown ? " browser-beside" : ""}`} aria-label={row.title} ref={section}>
       <div className={`detail-toolbar drag${onBack ? " with-back" : ""}`}>
         {onBack && <IconButton icon="arrow-left" label={`Back (${keyLabel("Alt+Left")})`} onClick={onBack} />}
         <div className="detail-title">
@@ -1340,6 +1343,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
             {rest ? `${SEP}${rest}` : ""}
           </span>
         </div>
+        {browserState?.open && !browserShown && <BrowserChip state={browserState} />}
         {narrow ? (
           <GlassCircle icon="terminal" label={`Open in CLI (${keyLabel("Ctrl+Shift+O")})`} onClick={openCli} />
         ) : (
@@ -1356,6 +1360,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
           }}
         />
       </div>
+      {browserShown && browserState && <BrowserPane state={browserState} />}
       <div className={`scroll-fade${scroll.scrolled ? " on" : ""}`} />
       <div className={`scroll-edge${scrollEdge ? " on" : ""}`} />
       <Transcript

@@ -52,6 +52,7 @@ import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
 import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy, discardCopy, mergeCopy, openCopy, readCopies, removeCopy, saveCopy, tidyCopies, type OwnCopy } from "./chat/own-copy";
 import { LimitSwitcher } from "./chat/limit-switch";
+import { BrowserPane, isWebUrl } from "./browser/pane";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -475,6 +476,37 @@ function registerOwnCopy() {
     broadcast("index-changed", [id]);
     return { ok: true };
   };
+}
+
+// ------------------------------------------------------------------ the built-in browser
+
+/** The main window's browser: this workspace's own profile (persist:browser-<workspace>). */
+let browserPane: BrowserPane | null = null;
+function browser(): BrowserPane {
+  if (!browserPane) {
+    browserPane = new BrowserPane(() => (mainWin && !mainWin.isDestroyed() ? mainWin : null), currentWorkspace().id);
+    browserPane.on("state", (s) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-state", s); });
+  }
+  return browserPane;
+}
+
+function registerBrowser() {
+  handle("browser:state", () => browser().state());
+  handle("browser:open", (url: unknown) => typeof url === "string" && url.length <= 8000 && isWebUrl(url) && browser().open(url) != null);
+  handle("browser:navigate", (typed: unknown) => typeof typed === "string" && typed.length <= 8000 && browser().navigate(typed));
+  handle("browser:back", () => browser().back());
+  handle("browser:forward", () => browser().forward());
+  handle("browser:reload", () => browser().reload());
+  handle("browser:select", (id: unknown) => (typeof id === "number" ? browser().select(id) : undefined));
+  handle("browser:close", (id: unknown) => (typeof id === "number" ? browser().close(id) : undefined));
+  handle("browser:setShown", (shown: unknown) => browser().setShown(shown === true));
+  // Only the main window places the page (never another window's renderer).
+  ipcMain.on("browser:bounds", (e, b: unknown) => {
+    if (!mainWin || e.sender !== mainWin.webContents) return;
+    const ok = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 20000;
+    const r = b as { x?: unknown; y?: unknown; width?: unknown; height?: unknown } | null;
+    browser().setBounds(r && ok(r.x) && ok(r.y) && ok(r.width) && ok(r.height) ? { x: r.x, y: r.y, width: r.width, height: r.height } : null);
+  });
 }
 
 // ------------------------------------------------------------------ automations
@@ -1560,6 +1592,7 @@ function registerIpc() {
   });
   registerOwnCopy();
   registerAutomations();
+  registerBrowser();
   handle("chat:stop", (id: unknown) => (isUuid(id) ? chat.stop(id) : undefined));
   // A "!" command in a new chat has no conversation id yet: it is stopped by the composer's key.
   handle("chat:stopShell", (key: unknown) => (isComposerKey(key) ? chat.stopDraftShell(key) : undefined));

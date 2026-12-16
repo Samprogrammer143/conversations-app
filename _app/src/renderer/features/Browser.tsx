@@ -1,0 +1,160 @@
+// The built-in browser beside the chat (Figma: "Browser (for review)" B1-B12): tabs, the address
+// bar, the page (drawn by the main process over a placeholder here), and the chip it collapses
+// to. The page is a native view: it draws above anything here, so while a menu, sheet or toast
+// is open over its spot it is hidden (no bounds), and it comes back when they close.
+
+import { useEffect, useRef, useState } from "react";
+import type { BrowserState } from "../../shared/api";
+import { Icon } from "../components/Icon";
+import { IconButton } from "../components/controls";
+import { api } from "../lib/api";
+import { useStore } from "../lib/store";
+
+/** Elements that draw over the page's spot: while one is open, the page hides. */
+const OVERLAYS = ".scrim, .menu, .sheet, .palette, .toast, .usage-card, .context-menu";
+
+/** The browser's tabs and what they show, kept fresh. */
+export function useBrowser(): BrowserState | null {
+  const state = useStore((s) => s.browser);
+  return state;
+}
+
+/** Bounds of an element in CSS px, or null when it isn't laid out. */
+const rectOf = (el: HTMLElement | null) => {
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 ? { x: r.left, y: r.top, width: r.width, height: r.height } : null;
+};
+
+const SIZES = [
+  { key: "phone", icon: "smartphone", label: "Phone size", width: 390 },
+  { key: "tablet", icon: "laptop", label: "Tablet size", width: 768 },
+  { key: "desktop", icon: "monitor", label: "Full width", width: 0 },
+] as const;
+
+const isLocal = (u: string) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(u);
+
+export function BrowserPane({ state }: { state: BrowserState }) {
+  const spot = useRef<HTMLDivElement>(null);
+  const active = state.tabs.find((t) => t.id === state.activeId) ?? null;
+  const [typed, setTyped] = useState(active?.url ?? "");
+  const [editing, setEditing] = useState(false);
+  const [size, setSize] = useState<(typeof SIZES)[number]["key"]>("desktop");
+  const local = !!active && isLocal(active.url);
+  useEffect(() => {
+    if (!editing) setTyped(active?.url ?? "");
+  }, [active?.url, active?.id, editing]);
+  // Previews of your own app start at phone size; other sites at full width.
+  useEffect(() => setSize(local ? "phone" : "desktop"), [active?.id, local]);
+  // Tell the main process where the page goes; nowhere while something is over its spot.
+  useEffect(() => {
+    let frame = 0;
+    const report = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const covered = !!document.querySelector(OVERLAYS);
+        api.browser.setBounds(covered ? null : rectOf(spot.current));
+      });
+    };
+    report();
+    const ro = new ResizeObserver(report);
+    if (spot.current) ro.observe(spot.current);
+    const mo = new MutationObserver(report);
+    mo.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("resize", report);
+    return () => {
+      cancelAnimationFrame(frame);
+      ro.disconnect();
+      mo.disconnect();
+      window.removeEventListener("resize", report);
+      api.browser.setBounds(null);
+    };
+  }, [size, active?.id]);
+  const width = SIZES.find((s) => s.key === size)!.width;
+  return (
+    <section className="browser-pane" aria-label="Browser">
+      <div className="browser-tabs drag" role="tablist" aria-label="Browser tabs">
+        {state.tabs.map((t) => (
+          <div key={t.id} role="tab" aria-selected={t.id === state.activeId} className={`browser-tab no-drag${t.id === state.activeId ? " active" : ""}`} onMouseDown={(e) => e.button === 1 && void api.browser.close(t.id)} onClick={() => void api.browser.select(t.id)} title={t.title}>
+            <Icon name={t.loading ? "loader-circle" : "globe"} size={14} className={t.loading ? "spinner" : undefined} />
+            <span className="ellipsis">{t.title || t.url}</span>
+            <IconButton
+              icon="x"
+              label="Close tab"
+              size={12}
+              onClick={(e) => {
+                e.stopPropagation();
+                void api.browser.close(t.id);
+              }}
+            />
+          </div>
+        ))}
+        <IconButton icon="plus" label="New tab" size={14} className="no-drag" onClick={() => void api.browser.open("https://www.google.com/")} />
+        <span className="spacer" />
+        <IconButton icon="panel-right" label="Collapse the browser (Ctrl+Shift+B)" size={16} className="no-drag" onClick={() => void api.browser.setShown(false)} />
+      </div>
+      <div className="browser-bar">
+        <IconButton icon="arrow-left" label="Back" size={16} disabled={!state.canGoBack} onClick={() => void api.browser.back()} />
+        <IconButton icon="arrow-right" label="Forward" size={16} disabled={!state.canGoForward} onClick={() => void api.browser.forward()} />
+        <IconButton icon="refresh-cw" label="Reload" size={16} onClick={() => void api.browser.reload()} />
+        <form
+          className="browser-address"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setEditing(false);
+            void api.browser.navigate(typed);
+            (document.activeElement as HTMLElement | null)?.blur();
+          }}
+        >
+          <Icon name="lock" size={12} />
+          <input
+            aria-label="Address"
+            value={typed}
+            spellCheck={false}
+            onFocus={(e) => {
+              setEditing(true);
+              e.currentTarget.select();
+            }}
+            onBlur={() => setEditing(false)}
+            onChange={(e) => setTyped(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setTyped(active?.url ?? "");
+                e.currentTarget.blur();
+              }
+            }}
+          />
+        </form>
+        {local && (
+          <div className="browser-sizes" role="radiogroup" aria-label="Preview size">
+            {SIZES.map((s) => (
+              <button key={s.key} type="button" role="radio" aria-checked={size === s.key} aria-label={s.label} title={s.label} className={size === s.key ? "on" : ""} onClick={() => setSize(s.key)}>
+                <Icon name={s.icon} size={14} />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className={`browser-page${width ? " sized" : ""}`}>
+        <div ref={spot} className="browser-spot" style={width ? { width } : undefined} />
+      </div>
+    </section>
+  );
+}
+
+/** Collapsed: a chip in the chat's top bar with the site, which opens the browser again. */
+export function BrowserChip({ state }: { state: BrowserState }) {
+  const active = state.tabs.find((t) => t.id === state.activeId) ?? state.tabs[0];
+  if (!active) return null;
+  let host = active.url;
+  try {
+    host = new URL(active.url).host;
+  } catch {}
+  return (
+    <button type="button" className="glass browser-chip no-drag" title="Show the browser (Ctrl+Shift+B)" aria-label={`Show the browser: ${host}`} onClick={() => void api.browser.setShown(true)}>
+      <Icon name="globe" size={14} />
+      <span className="ellipsis">{host}</span>
+      <Icon name="panel-right" size={14} />
+    </button>
+  );
+}

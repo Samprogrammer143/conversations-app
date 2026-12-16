@@ -161,6 +161,22 @@ export interface ConversationsApi {
     /** Your Claude Code MCP servers Codex can't use (Settings > Chats > Claude only), with why. */
     claudeOnly(): Promise<{ name: string; why: string }[]>;
   };
+  /** The built-in browser (Figma "Browser (for review)"): pages beside the chat, one profile per workspace. */
+  browser: {
+    state(): Promise<BrowserState>;
+    open(url: string): Promise<boolean>;
+    /** What was typed in the address bar: an address, or a search. */
+    navigate(typed: string): Promise<boolean>;
+    back(): Promise<void>;
+    forward(): Promise<void>;
+    reload(): Promise<void>;
+    select(tabId: number): Promise<void>;
+    close(tabId: number): Promise<void>;
+    /** Beside the chat (true), or collapsed to the chip. */
+    setShown(shown: boolean): Promise<void>;
+    /** Where the page goes in the window (CSS px); null: nowhere right now. */
+    setBounds(bounds: { x: number; y: number; width: number; height: number } | null): void;
+  };
   /** "Its own copy": a chat's git worktree, its changes, merging and discarding. */
   copy: {
     /** Can a new chat in this project or folder have its own copy? */
@@ -196,6 +212,8 @@ export interface ConversationsApi {
   on(event: "codex-usage", cb: (u: PlanUsage | null) => void): () => void;
   /** A chat's own copy was made, merged or discarded. */
   on(event: "copy-changed", cb: (id: string) => void): () => void;
+  /** The browser's tabs or what they show changed. */
+  on(event: "browser-state", cb: (s: BrowserState) => void): () => void;
   /** An automation or one of its runs changed. */
   on(event: "automations-changed", cb: () => void): () => void;
   /** The app moved a chat to another model (its plan's usage limit was reached). */
@@ -278,6 +296,15 @@ export const CHANNELS = [
   "codex:install",
   "codex:usage",
   "codex:claudeOnly",
+  "browser:state",
+  "browser:open",
+  "browser:navigate",
+  "browser:back",
+  "browser:forward",
+  "browser:reload",
+  "browser:select",
+  "browser:close",
+  "browser:setShown",
   "copy:can",
   "copy:get",
   "copy:diff",
@@ -297,7 +324,17 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage", "model-switched", "copy-changed", "automations-changed"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage", "model-switched", "copy-changed", "automations-changed", "browser-state"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;
+
+/** The browser's tabs, for its toolbar (main/browser/pane.ts). */
+export interface BrowserState {
+  open: boolean;
+  shown: boolean;
+  tabs: { id: number; url: string; title: string; loading: boolean }[];
+  activeId: number | null;
+  canGoBack: boolean;
+  canGoForward: boolean;
+}

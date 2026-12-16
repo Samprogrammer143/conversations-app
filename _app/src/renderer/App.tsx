@@ -27,6 +27,8 @@ export function App() {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const focus = useStore((s) => s.focus);
   const automations = useStore((s) => s.automations);
+  // The browser beside the chat takes the list's room (Figma B1); collapsed, the list comes back.
+  const browserShown = useStore((s) => !!s.browser?.shown);
   const usage = useStore((s) => s.usage);
   const settings = useStore((s) => s.settings);
   const [hidden, setHidden] = useState(false); // sidebar hidden by choice at full width
@@ -89,7 +91,7 @@ export function App() {
       } else if (mod(e) && !e.shiftKey && key === "n") {
         e.preventDefault();
         s().startDraft(s().detail?.row.projectId ?? null);
-      } else if (mod(e) && key === "b") {
+      } else if (mod(e) && !e.shiftKey && key === "b") {
         e.preventDefault();
         if (s().focus) {
           useStore.setState({ focus: false, sidebarOpen: !wide });
@@ -111,6 +113,12 @@ export function App() {
       } else if (mod(e) && !e.shiftKey && key === "e" && id) {
         e.preventDefault();
         void s().archive(id, true);
+      } else if (mod(e) && e.shiftKey && key === "b") {
+        // The browser: beside the chat, or collapsed to the chip (a first one opens on Google).
+        e.preventDefault();
+        const b = s().browser;
+        if (!b?.open) void api.browser.open("https://www.google.com/");
+        else void api.browser.setShown(!b.shown);
       } else if (mod(e) && e.shiftKey && key === "o" && id) {
         e.preventDefault();
         void api.cli.open(id).then((r) => s().toast({ text: r.message, icon: r.ok ? "terminal" : "alert" }));
@@ -184,8 +192,8 @@ export function App() {
     <>
       <div className={`app${sidebarInline && !focus ? "" : " collapsed"}${focus ? " focus" : ""}`}>
         {sidebarInline && !focus && <Sidebar />}
-        <main className={`content${stacked || focus ? " stacked" : ""}`}>
-          {!focus && (!stacked || !showDetail) && (automations ? <AutomationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} /> : <ConversationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} />)}
+        <main className={`content${stacked || focus ? " stacked" : ""}${browserShown && !stacked && !focus && !automations ? " no-list" : ""}`}>
+          {!focus && !(browserShown && !stacked && !automations) && (!stacked || !showDetail) && (automations ? <AutomationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} /> : <ConversationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} />)}
           {(focus || !stacked || showDetail) && (automations && !focus ? <AutomationDetail narrow={!wide} onBack={stacked ? () => setShowDetail(false) : undefined} /> : <Detail narrow={!wide && !focus} onBack={stacked && !focus ? () => setShowDetail(false) : undefined} />)}
         </main>
         {focus && (

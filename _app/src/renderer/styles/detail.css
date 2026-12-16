@@ -2057,3 +2057,166 @@
 .auto-rows:focus-within .row[aria-current="true"] :is(.row-time, .row-preview, .row-meta, .row-where .dot, .row-where .icon, .live) {
   color: var(--label-on-accent);
 }
+
+/* The built-in browser beside the chat (Figma "Browser (for review)" B1): from the top of the
+   window down, so its tabs line up with the window's controls; the chat keeps the rest. */
+.detail.browser-beside {
+  --browser-pane: max(420px, 56%);
+}
+.detail.browser-beside .transcript {
+  margin-right: var(--browser-pane);
+}
+.detail.browser-beside .composer-wrap,
+.detail.browser-beside .scroll-fade,
+.detail.browser-beside .detail-toolbar {
+  right: var(--browser-pane);
+}
+.detail.browser-beside .detail-toolbar {
+  padding-right: 16px;
+}
+.browser-pane {
+  position: absolute;
+  z-index: 11;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  width: var(--browser-pane);
+  border-left: 1px solid var(--separator-opaque);
+  background: var(--bg-window);
+}
+.browser-tabs {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 2px;
+  height: var(--toolbar);
+  padding: 0 calc(var(--caption-buttons) + 8px) 0 8px;
+}
+.browser-tabs .spacer {
+  flex: 1;
+}
+.browser-tabs > .icon-btn {
+  margin-bottom: 4px;
+}
+.browser-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 200px;
+  min-width: 80px;
+  flex: 0 1 200px;
+  height: 34px;
+  padding: 0 6px 0 12px;
+  border-radius: 8px 8px 0 0;
+  font: 500 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+  cursor: default;
+}
+.browser-tab.active {
+  background: var(--bg-content);
+  color: var(--label-primary);
+}
+.browser-tab > .ellipsis {
+  flex: 1;
+  min-width: 0;
+}
+.browser-tab .icon {
+  flex: none;
+  color: var(--icon-secondary);
+}
+.browser-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  background: var(--bg-content);
+  border-bottom: 1px solid var(--separator-default);
+}
+.browser-address {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 15px;
+  background: var(--fill-quaternary);
+  color: var(--label-tertiary);
+}
+.browser-address input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.browser-address:focus-within {
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+.browser-address:focus-within input {
+  color: var(--label-primary);
+}
+.browser-sizes {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--fill-quaternary);
+}
+.browser-sizes button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--icon-secondary);
+}
+.browser-sizes button.on {
+  background: var(--bg-content);
+  color: var(--label-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.browser-page {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  justify-content: center;
+  background: #ffffff;
+}
+.browser-page.sized {
+  padding: 16px 0;
+  background: var(--fill-quaternary);
+}
+.browser-spot {
+  flex: 1;
+  min-width: 0;
+}
+.browser-page.sized .browser-spot {
+  flex: none;
+  max-width: 100%;
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  background: #ffffff;
+}
+/* Collapsed: the chip in the chat's top bar. */
+.browser-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 220px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 18px;
+  font: 500 12px/16px var(--font-ui);
+  color: var(--label-primary);
+}
+.browser-chip .icon {
+  flex: none;
+  color: var(--icon-secondary);
+}

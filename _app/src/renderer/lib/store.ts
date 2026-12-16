@@ -1,6 +1,7 @@
 // The window's state. Everything here is a view over the local index, so each
 // action shows its result immediately; sync happens behind it.
 
+import type { BrowserState } from "../../shared/api";
 import { create } from "zustand";
 import type { Attachment, WorkspaceInfo } from "../../shared/types";
 import type { AppInfo, ComposerPrefs, ComposerState, ConversationDetail, ConversationRow, ListFilter, ListQuery, ListResult, PlanUsage, SearchResult, Settings, SidebarData, SyncStatus } from "../../shared/types";
@@ -37,6 +38,8 @@ interface State {
   sync: SyncStatus | null;
   /** The plan usage meters under the sidebar. */
   usage: PlanUsage | null;
+  /** The built-in browser's tabs (null until known). */
+  browser: BrowserState | null;
   /**
    * Until when Enter and Esc do nothing, and no card takes the keyboard: alert mode has just
    * brought a chat forward and you may still be typing what you meant for another program.
@@ -157,6 +160,7 @@ export const useStore = create<State>((set, get) => ({
   detail: null,
   sync: null,
   usage: null,
+  browser: null,
   composer: { drafts: {}, prefs: {} },
   workspaces: null,
   addWorkspace: null,
@@ -313,6 +317,8 @@ export const useStore = create<State>((set, get) => ({
     window.addEventListener("online", networkChanged);
     window.addEventListener("offline", networkChanged);
     api.on("usage", (u) => set({ usage: u }));
+    void api.browser.state().then((b) => set({ browser: b }));
+    api.on("browser-state", (b) => set({ browser: b }));
     void api.chat.usage().then((u) => {
       if (u && (!get().usage || u.at > get().usage!.at)) set({ usage: u });
     });
