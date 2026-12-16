@@ -54,7 +54,8 @@ import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy,
 import { LimitSwitcher } from "./chat/limit-switch";
 import { BrowserPane, isWebUrl } from "./browser/pane";
 import { startToolServer } from "./browser/tools";
-import { browserHooks, ownerOf, registerChat, setToolServer } from "./browser/owners";
+import { browserHooks, ownerOf, registerChat, setBrowserPreferences, setToolServer } from "./browser/owners";
+import { readBrowserPreferences, updateBrowserPreferences } from "./browser/preferences";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -486,7 +487,8 @@ function registerOwnCopy() {
 let browserPane: BrowserPane | null = null;
 function browser(): BrowserPane {
   if (!browserPane) {
-    browserPane = new BrowserPane(() => (mainWin && !mainWin.isDestroyed() ? mainWin : null), currentWorkspace().id);
+    const workspace = currentWorkspace();
+    browserPane = new BrowserPane(() => (mainWin && !mainWin.isDestroyed() ? mainWin : null), workspace.id, () => readBrowserPreferences(workspace.dataDir));
     browserPane.on("state", (s) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-state", s); });
     // A shortcut pressed while a page had the keyboard: the window handles it as its own.
     browserPane.on("shortcut", (k) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-shortcut", k); });
@@ -495,6 +497,18 @@ function browser(): BrowserPane {
 }
 
 function registerBrowser() {
+  setBrowserPreferences(() => readBrowserPreferences(currentWorkspace().dataDir));
+  const settingsWorkspace = (event: IpcMainInvokeEvent, id: unknown) => {
+    if (event.sender !== settingsWin?.webContents || event.senderFrame !== settingsWin.webContents.mainFrame)
+      throw new Error("Open Settings to change browser preferences.");
+    if (!isWorkspaceId(id)) throw new Error("Invalid workspace.");
+    const workspace = listWorkspaces().workspaces.find((entry) => entry.id === id && !entry.disconnected);
+    if (!workspace) throw new Error("Workspace is unavailable.");
+    return workspace;
+  };
+  ipcMain.handle("browser:preferences", (event, id: unknown) => readBrowserPreferences(settingsWorkspace(event, id).dataDir));
+  ipcMain.handle("browser:configure", (event, id: unknown, change: unknown) => updateBrowserPreferences(settingsWorkspace(event, id).dataDir, change));
+
   const browserHandle = (channel: string, fn: (...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event, ...args) => {
       if (event.sender !== mainWin?.webContents || event.senderFrame !== mainWin.webContents.mainFrame)

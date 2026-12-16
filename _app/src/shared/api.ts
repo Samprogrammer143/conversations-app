@@ -164,6 +164,8 @@ export interface ConversationsApi {
   /** The built-in browser (Figma "Browser (for review)"): pages beside the chat, one profile per workspace. */
   browser: {
     state(): Promise<BrowserState>;
+    preferences(workspaceId: string): Promise<BrowserPreferences>;
+    configure(workspaceId: string, change: BrowserPreferenceChange): Promise<BrowserPreferences>;
     open(url: string): Promise<boolean>;
     /** What was typed in the address bar: an address, or a search. */
     navigate(typed: string): Promise<boolean>;
@@ -304,6 +306,8 @@ export const CHANNELS = [
   "codex:usage",
   "codex:claudeOnly",
   "browser:state",
+  "browser:preferences",
+  "browser:configure",
   "browser:open",
   "browser:navigate",
   "browser:back",
@@ -340,6 +344,17 @@ export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-retu
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;
 
 /** The browser's tabs, for its toolbar (main/browser/pane.ts). */
+export interface BrowserPreferences {
+  enabled: boolean;
+  showForModels: boolean;
+  chromeForClaude: boolean;
+  sites: { origin: string; access: "allow" | "block" }[];
+}
+
+export type BrowserPreferenceChange =
+  | { setting: "enabled" | "showForModels" | "chromeForClaude"; value: boolean }
+  | { site: string; access: "allow" | "block" | null };
+
 export interface BrowserState {
   open: boolean;
   shown: boolean;

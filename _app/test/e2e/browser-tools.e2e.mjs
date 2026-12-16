@@ -36,7 +36,17 @@ const pages = {
   "/opener": `<!doctype html><title>Opener</title>`,
   "/popup": `<!doctype html><title>Totally your bank</title><h1>Popup</h1>`,
 };
+let redirectVisits = 0;
 const server = http.createServer((req, res) => {
+  if (req.url === "/redirect-to-other-site") {
+    res.writeHead(302, { Location: "http://127.0.0.1:" + server.address().port + "/redirect-target" });
+    return res.end();
+  }
+  if (req.url === "/redirect-target") {
+    redirectVisits++;
+    res.writeHead(200, { "content-type": "text/html" });
+    return res.end("<title>Other site</title>");
+  }
   const body = pages[req.url.split("?")[0]];
   res.writeHead(body ? 200 : 404, { "content-type": "text/html" });
   res.end(body ?? "nope");
@@ -118,7 +128,7 @@ try {
   const value = await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`document.getElementById("name").value`), t1wc);
   check("browser_type types into a field", value === "Ada", value);
   const clicked = await call(claudeUrl, "browser_click", { ref: goRef });
-  check("browser_click clicks (a real click the page sees)", /Clicked Ada/.test(textOf(clicked)), textOf(clicked));
+  check("browser_click activates the approved button", /Clicked Ada/.test(textOf(clicked)), textOf(clicked));
 
   // 4. Passwords: never typed by a model, however it gets there
   const pwType = await call(claudeUrl, "browser_type", { ref: pwRef, text: "hunter2" });
@@ -180,6 +190,7 @@ try {
 
   // 8. A sign-in popup says which site it really is, whatever its page calls itself
   await call(claudeUrl, "browser_open", { url: `${base}/opener` });
+  await win.evaluate((id) => window.conversations.browser.takeOver(id), t1wc);
   await app.evaluate(({ webContents }, [id, u]) => webContents.fromId(id).executeJavaScript(`window.open("${u}", "signin", "popup,width=400,height=500"); null`, true), [t1wc, `${base}/popup`]);
   const popupTitle = await until(() => app.evaluate(({ BrowserWindow }, base) => {
     const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().startsWith(`${base}/popup`) && !x.webContents.isLoading());
@@ -192,6 +203,8 @@ try {
     return new Promise((r) => setTimeout(() => { const t = w.getTitle(); w.close(); r(t); }, 400));
   }, base);
   check("…even when the page changes its title", popupOwnTitle === new URL(base).host, popupOwnTitle);
+
+  await win.evaluate((id) => window.conversations.browser.handBack(id), t1wc);
 
   // 9. Muted while the window is away (hidden to the tray)
   await (await app.browserWindow(win)).evaluate((w) => w.hide());
@@ -268,6 +281,35 @@ try {
   check("a button something covers isn't clicked through the cover", covered?.isError === true && /covering/.test(textOf(covered)) && coverTitle === "Cover", `${textOf(covered)} / ${coverTitle}`);
   const space = await call(claudeUrl, "browser_press", { key: "Space" });
   check("Space with no field focused works", !space?.isError, textOf(space));
+
+  const checkout = await call(claudeUrl, "browser_open", { url: base + "/checkout" });
+  check("model access to a checkout page is refused before navigation", checkout?.isError === true && /blocked for models/.test(textOf(checkout)));
+  await call(claudeUrl, "browser_open", { url: base + "/redirect-to-other-site" });
+  check("an approved URL cannot redirect a model tab to an unapproved origin", redirectVisits === 0);
+  const otherSite = "http://127.0.0.1:" + server.address().port + "/redirect-target";
+  const explicit = await call(claudeUrl, "browser_open", { url: otherSite });
+  check("opening that origin explicitly uses the approval flow and loads it", !explicit?.isError && redirectVisits === 1 && /Other site/.test(textOf(explicit)));
+  await call(claudeUrl, "browser_open", { url: base + "/cover" });
+
+  // A workspace is selected before its site settings are shown.
+  const nextWindow = app.waitForEvent("window");
+  await win.evaluate(() => window.conversations.app.showSettings("browser"));
+  const settings = await nextWindow;
+  await settings.locator(".s-browser-workspace").first().waitFor();
+  check("Browser settings open on the workspace list", await settings.getByRole("heading").count() === 0);
+  await settings.locator(".s-browser-workspace").first().click();
+  await settings.getByRole("textbox", { name: "Site address" }).fill(base);
+  await settings.getByRole("button", { name: "Block", exact: true }).click();
+  await settings.getByText("Blocked for models", { exact: true }).waitFor();
+  check("a workspace site block takes effect in a model's existing tab", (await call(claudeUrl, "browser_read"))?.isError === true);
+  check("the same workspace can still open that site manually", await win.evaluate((url) => window.conversations.browser.open(url), base + "/two"));
+  const manualId = (await state()).activeId;
+  await win.evaluate((id) => window.conversations.browser.close(id), manualId);
+  await settings.getByRole("button", { name: "Ask again", exact: true }).click();
+  await settings.getByText("Blocked for models", { exact: true }).waitFor({ state: "detached" });
+  await settings.getByRole("button", { name: "Back to browser workspaces" }).click();
+  await settings.locator(".s-browser-workspace").first().waitFor();
+  await (await app.browserWindow(settings)).evaluate((window) => window.close());
 
   // 13. Your tab stays yours: a model's new tab opens behind it
   await win.evaluate(() => window.conversations.browser.setShown(true));

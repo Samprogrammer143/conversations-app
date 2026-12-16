@@ -325,7 +325,7 @@ export class ChatSession extends EventEmitter {
         // The built-in browser (Settings > Browser), and the same Claude in Chrome integration a
         // terminal session has (`claude --chrome`) unless you turned that off.
         ...(browserTools ? { mcpServers: { [BROWSER_SERVER]: { type: "http" as const, url: browserTools } } } : {}),
-        ...(!browserTools || browserForModels.chromeForClaude ? { extraArgs: { chrome: null } } : {}),
+        ...(!browserTools || browserForModels().chromeForClaude ? { extraArgs: { chrome: null } } : {}),
         env,
         canUseTool: (toolName, input, o) => this.askPermission(toolName, input, o),
         stderr: (data: string) => log("claude", data.trim().slice(0, 400)),

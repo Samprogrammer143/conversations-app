@@ -1,10 +1,16 @@
 // Each running conversation receives a browser key and a lease for the current turn.
 import { randomUUID } from "node:crypto";
 import type { AgentOwner } from "./pane";
+import type { BrowserPreferences } from "../../shared/api";
+import { DEFAULT_BROWSER_PREFERENCES } from "./preferences";
 
 const owners = new Map<string, () => AgentOwner | null>();
 let urlFor: ((key: string) => string) | null = null;
-export const browserForModels = { enabled: true, chromeForClaude: true };
+let preferences: () => BrowserPreferences = () => DEFAULT_BROWSER_PREFERENCES;
+export const browserForModels = () => preferences();
+export function setBrowserPreferences(read: () => BrowserPreferences) {
+  preferences = read;
+}
 export const BROWSER_SERVER = "conversations_browser";
 export const browserHooks = { released: (_key: string) => {} };
 
@@ -14,7 +20,7 @@ export function setToolServer(fn: ((key: string) => string) | null) {
 
 export function registerChat(who: () => Omit<AgentOwner, "signal"> | null) {
   const key = randomUUID();
-  const url = browserForModels.enabled && urlFor ? urlFor(key) : null;
+  const url = preferences().enabled && urlFor ? urlFor(key) : null;
   let turn = new AbortController();
   if (url) owners.set(key, () => {
     const owner = who();
@@ -35,5 +41,5 @@ export function registerChat(who: () => Omit<AgentOwner, "signal"> | null) {
 }
 
 export function ownerOf(key: string): AgentOwner | null {
-  return browserForModels.enabled ? owners.get(key)?.() ?? null : null;
+  return preferences().enabled ? owners.get(key)?.() ?? null : null;
 }

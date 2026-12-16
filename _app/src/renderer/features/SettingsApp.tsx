@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { AppInfo, CodexAccount, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
+import type { BrowserPreferenceChange, BrowserPreferences } from "../../shared/api";
 import { Icon } from "../components/Icon";
 import { Button, Segmented, Toggle } from "../components/controls";
 import { api } from "../lib/api";
@@ -9,7 +10,7 @@ import { pcWord } from "../lib/platform";
 import { ISSUES_URL, reportProblemUrl } from "../../shared/links";
 import { SignInSheet, signInWorkspace } from "./Workspaces";
 
-type Section = "general" | "accounts" | "appearance" | "sync" | "folders" | "chats" | "shortcuts";
+type Section = "general" | "accounts" | "appearance" | "sync" | "folders" | "chats" | "browser" | "shortcuts";
 const SECTIONS: { id: Section; label: string; icon: string }[] = [
   { id: "general", label: "General", icon: "settings" },
   { id: "accounts", label: "Accounts", icon: "circle-user-round" },
@@ -17,6 +18,7 @@ const SECTIONS: { id: Section; label: string; icon: string }[] = [
   { id: "sync", label: "Sync", icon: "refresh-cw" },
   { id: "folders", label: "Folders", icon: "folder" },
   { id: "chats", label: "Chats", icon: "message-square" },
+  { id: "browser", label: "Browser", icon: "globe" },
   { id: "shortcuts", label: "Shortcuts", icon: "keyboard" },
 ];
 // Links from before the Claude Code page became Chats.
@@ -310,6 +312,122 @@ function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; 
   );
 }
 
+function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInfo; back: () => void }) {
+  const [preferences, setPreferences] = useState<BrowserPreferences | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [address, setAddress] = useState("");
+  useEffect(() => {
+    let current = true;
+    void api.browser.preferences(workspace.id).then(
+      (saved) => { if (current) setPreferences(saved); },
+      () => { if (current) setError("Could not load browser settings."); },
+    );
+    return () => { current = false; };
+  }, [workspace.id]);
+
+  const save = async (change: BrowserPreferenceChange) => {
+    setSaving(true);
+    setError(null);
+    try {
+      setPreferences(await api.browser.configure(workspace.id, change));
+      return true;
+    } catch (exception) {
+      setError((exception as Error).message.replace(/^Error invoking remote method '[^']+': Error: /, ""));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+  const setSite = (access: "allow" | "block") => {
+    const site = address.trim();
+    void save({ site: site.includes("://") ? site : "https://" + site, access }).then((ok) => {
+      if (ok) setAddress("");
+    });
+  };
+
+  return (
+    <>
+      <div className="s-browser-heading">
+        <Button kind="plain" icon="chevron-left" aria-label="Back to browser workspaces" onClick={back} />
+        <h2>{workspace.name}</h2>
+      </div>
+      {error && <div className="s-detail" role="alert">{error}</div>}
+      {preferences ? (
+        <>
+          <Group>
+            <Row label="Let models use the built-in browser">
+              <Toggle label="Let models use the built-in browser" checked={preferences.enabled} disabled={saving} onChange={(value) => void save({ setting: "enabled", value })} />
+            </Row>
+            <Row label="When a model starts browsing">
+              <Segmented label="When a model starts browsing"
+                value={preferences.showForModels ? "open" : "collapsed"}
+                options={[{ value: "collapsed", label: "Stay collapsed" }, { value: "open", label: "Open beside chat" }]}
+                onChange={(value) => { if (!saving) void save({ setting: "showForModels", value: value === "open" }); }} />
+            </Row>
+            <Row label="Claude in Chrome" detail="Available to new Claude chats in this workspace.">
+              <Toggle label="Claude in Chrome" checked={preferences.chromeForClaude} disabled={saving} onChange={(value) => void save({ setting: "chromeForClaude", value })} />
+            </Row>
+          </Group>
+          <Group title="Site permissions">
+            {preferences.sites.map((site) => (
+              <Row key={site.origin} label={site.origin} detail={site.access === "allow" ? "Always allowed" : "Blocked for models"}>
+                <Button kind="plain" disabled={saving} onClick={() => void save({ site: site.origin, access: null })}>Ask again</Button>
+              </Row>
+            ))}
+            <form className="s-row s-browser-site" onSubmit={(event) => {
+              event.preventDefault();
+              if (address.trim() && !saving) setSite("allow");
+            }}>
+              <input aria-label="Site address" placeholder="example.com" value={address} onChange={(event) => setAddress(event.target.value)} />
+              <Button type="submit" disabled={saving || !address.trim()}>Allow</Button>
+              <Button type="button" disabled={saving || !address.trim()} onClick={() => setSite("block")}>Block</Button>
+            </form>
+          </Group>
+          <div className="s-detail">Models ask before visiting a new site.</div>
+        </>
+      ) : !error && <div className="s-detail" role="status">Loading browser settings</div>}
+    </>
+  );
+}
+
+function BrowserWorkspaces() {
+  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const [list, setList] = useState<Awaited<ReturnType<typeof api.workspace.list>> | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  useEffect(() => {
+    let generation = 0;
+    const load = () => {
+      const request = ++generation;
+      void api.workspace.list().then(
+        (next) => { if (request === generation) { setList(next); setUnavailable(false); } },
+        () => { if (request === generation) setUnavailable(true); },
+      );
+    };
+    load();
+    const off = api.on("workspaces-changed", load);
+    return () => { generation++; off(); };
+  }, []);
+  if (workspace) return <WorkspaceBrowserSettings key={workspace.id} workspace={workspace} back={() => setWorkspace(null)} />;
+  if (unavailable) return <div className="s-detail" role="alert">Could not load workspaces.</div>;
+  if (!list) return <div className="s-detail" role="status">Loading workspaces</div>;
+
+  return (
+    <Group title="Workspaces">
+      {list.workspaces.filter((entry) => !entry.disconnected).map((entry) => (
+        <button key={entry.id} className="s-row s-link s-browser-workspace" type="button" onClick={() => setWorkspace(entry)}>
+          <span className="app-icon ws-badge" aria-hidden="true">{entry.name.trim().charAt(0).toUpperCase() || "?"}</span>
+          <span className="s-text">
+            <span className="s-label">{entry.name}</span>
+            {entry.id === list.current && <span className="s-detail">This window</span>}
+          </span>
+          <Value>{""}</Value>
+        </button>
+      ))}
+    </Group>
+  );
+}
+
 export function SettingsApp() {
   const asked = location.hash.split("/")[2] ?? "";
   const initial = (OLD_SECTIONS[asked] ?? asked) as Section;
@@ -468,6 +586,7 @@ export function SettingsApp() {
             </Group>
           )}
           {section === "accounts" && <Accounts info={info} settings={settings} set={set} />}
+          {section === "browser" && <BrowserWorkspaces />}
           {section === "chats" && (
             <>
             <Group>

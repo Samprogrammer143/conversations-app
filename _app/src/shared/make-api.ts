@@ -115,6 +115,8 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
     },
     browser: {
       state: () => invoke("browser:state"),
+      preferences: (workspaceId) => invoke("browser:preferences", workspaceId),
+      configure: (workspaceId, change) => invoke("browser:configure", workspaceId, change),
       open: (url) => invoke("browser:open", url),
       navigate: (typed) => invoke("browser:navigate", typed),
       back: () => invoke("browser:back"),
