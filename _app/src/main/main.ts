@@ -321,7 +321,16 @@ const limits = new LimitSwitcher({
   status: (id) => chat.status(id),
   chosenModel: (id) => composer.get().prefs[id]?.model,
   saveModel: (id, model) => composer.save({ prefs: { [id]: { ...(composer.get().prefs[id] ?? {}), model } } }),
-  send: async (a) => (copyBusy.has(a.id) ? { ok: false, err: COPY_BUSY } : chat.send({ ...a, permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default" })),
+  send: async (a) => {
+    if (copyBusy.has(a.id)) return { ok: false, err: COPY_BUSY };
+    // Held like a message of yours: a merge waits for it.
+    copySending.add(a.id);
+    try {
+      return await chat.send({ ...a, permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default" });
+    } finally {
+      copySending.delete(a.id);
+    }
+  },
   modelSwitched: (id, model) => {
     broadcast("model-switched", { conversationId: id, model });
     automations.runner.switched(id, model);
@@ -408,6 +417,13 @@ function registerOwnCopy() {
       log("copy", `couldn't read ${c.branch}: ${(e as Error).message}`);
       return { ...base, files: null, mergesCleanly: null, conflicts: [] };
     }
+  });
+  // The relay carries at most 1 MB a message: the phone gets a diff cut short, saying so.
+  handle("copy:diff#phone", async (id: unknown, file: unknown) => {
+    const c = isUuid(id) ? openCopy(id) : null;
+    if (!c || typeof file !== "string" || !file || file.length > 1000) return "";
+    const d = await copyFileDiff(c, file).catch(() => "");
+    return d.length > 300_000 ? `${d.slice(0, 300_000)}\n@@ The rest of this file's changes are too long for the phone: see them on the PC. @@` : d;
   });
   handle("copy:diff", async (id: unknown, file: unknown) => {
     const c = isUuid(id) ? openCopy(id) : null;
@@ -1594,13 +1610,18 @@ function registerIpc() {
   // From the phone: the sign-in page opens there, not on this PC; it finishes by pasting its last address.
   handle("chat:mcpAction#phone", async (rawId: unknown, name: unknown, action: unknown, opts?: { model?: unknown; effort?: unknown; permissionMode?: unknown; url?: unknown }) => {
     const r = await mcpAction(rawId, name, action, opts);
-    return action === "signin" && r.ok && "url" in r && r.url ? { ...r, opened: false, onPhone: true } : r;
+    const page = (r as { url?: string | null }).url;
+    // Only a secure page (or the PC's own) opens on the phone by itself, as on the PC.
+    if (action === "signin" && r.ok && page) return openableSignIn(page) ? { ...r, opened: false, onPhone: true } : { ...r, opened: false };
+    return r;
   });
   handle("chat:mcpAction", async (rawId: unknown, name: unknown, action: unknown, opts?: { model?: unknown; effort?: unknown; permissionMode?: unknown; url?: unknown }) => {
     const r = await mcpAction(rawId, name, action, opts);
+    if (!r.ok) return r;
+    const signInUrl = (r as { url?: string | null }).url;
     // The provider's sign-in page opens in the browser: a secure page, or one on this PC (a local server's own).
-    if (action === "signin" && r.ok && "url" in r && r.url) {
-      const page = openableSignIn(r.url);
+    if (action === "signin" && signInUrl) {
+      const page = openableSignIn(signInUrl);
       if (page) void shell.openExternal(page).catch(() => {});
       return { ...r, opened: !!page };
     }
@@ -1619,7 +1640,26 @@ function registerIpc() {
       effort: isEffort(opts?.effort) ? opts.effort : null,
       permissionMode: isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode,
     };
-    return chat.mcpAction(rawId, name, action as McpAction, chatFolder(rawId, null, null).cwd, startWith, url);
+    const r = await chat.mcpAction(rawId, name, action as McpAction, chatFolder(rawId, null, null).cwd, startWith, url);
+    // A session that can't take the address itself (Codex listens on this PC for it): the PC opens
+    // that address here, where the sign-in waits, which finishes it.
+    if (action === "callback" && !r.ok && url && /no address to finish/i.test(r.err ?? "")) return finishOnThisPc(url);
+    return r;
+  }
+  async function finishOnThisPc(url: string): Promise<{ ok: boolean; err?: string }> {
+    let u: URL;
+    try {
+      u = new URL(url);
+    } catch {
+      return { ok: false, err: "That isn't the address the browser ended on" };
+    }
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname) || u.protocol !== "http:") return { ok: false, err: "Paste the address the browser ended on: it starts with http://localhost" };
+    try {
+      const res = await fetch(u, { signal: AbortSignal.timeout(15_000), redirect: "manual" });
+      return res.status < 500 ? { ok: true } : { ok: false, err: `The sign-in on this ${PC} answered ${res.status}` };
+    } catch (e) {
+      return { ok: false, err: `Nothing on this ${PC} was waiting for that sign-in any more (${(e as Error).message}). Try Sign in again.` };
+    }
   }
   handle("chat:setPermissionMode", (id: unknown, mode: unknown) => (isUuid(id) && isPermissionMode(mode) ? chat.setPermissionMode(id, mode) : undefined));
   handle("chat:status", (id: unknown) => (isUuid(id) ? chat.status(id) : null));

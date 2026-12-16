@@ -6063,8 +6063,21 @@ function codexOwnServers(codexHome) {
     const toml = fs27.readFileSync(path27.join(codexHome, "config.toml"), "utf8");
     const names = /* @__PURE__ */ new Set();
     for (const m of toml.matchAll(/^\s*\[?\s*mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))[\].]/gm)) names.add(m[1] ?? m[2]);
-    const inline = toml.match(/^\s*mcp_servers\s*=\s*\{([\s\S]*?)\}\s*\}?\s*$/m);
-    if (inline) for (const m of inline[1].matchAll(/(?:^|,|\{)\s*(?:"([^"]+)"|([A-Za-z0-9_-]+))\s*=\s*\{/g)) names.add(m[1] ?? m[2]);
+    const at = toml.search(/^\s*mcp_servers\s*=\s*\{/m);
+    if (at >= 0) {
+      let depth = 0;
+      let key = "";
+      for (let i = toml.indexOf("{", at); i < toml.length; i++) {
+        const ch = toml[i];
+        if (ch === "{") {
+          if (depth === 1 && key.trim()) names.add(key.trim().replace(/\s*=$/, "").trim().replace(/^"|"$/g, ""));
+          depth++;
+          key = "";
+        } else if (ch === "}") {
+          if (--depth === 0) break;
+        } else if (depth === 1) key = ch === "," ? "" : key + ch;
+      }
+    }
     return names;
   } catch {
     return /* @__PURE__ */ new Set();
@@ -8387,8 +8400,8 @@ var AutomationRunner = class {
   /** A run's chat stopped at a usage limit and may move to the other company: the run waits for that. */
   switchPending(conversationId, done) {
     if (!this.runFor(conversationId)) return;
-    const p = done.catch(() => {
-    }).finally(() => this.switching.delete(conversationId));
+    const p = Promise.race([done.catch(() => {
+    }), new Promise((ok) => setTimeout(ok, 6e4).unref?.())]).finally(() => this.switching.delete(conversationId));
     this.switching.set(conversationId, p);
   }
   /** The run's chat moved to the other company at a usage limit. */
@@ -9716,7 +9729,15 @@ var limits = new LimitSwitcher({
   status: (id) => chat.status(id),
   chosenModel: (id) => composer.get().prefs[id]?.model,
   saveModel: (id, model) => composer.save({ prefs: { [id]: { ...composer.get().prefs[id] ?? {}, model } } }),
-  send: async (a) => copyBusy.has(a.id) ? { ok: false, err: COPY_BUSY } : chat.send({ ...a, permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default" }),
+  send: async (a) => {
+    if (copyBusy.has(a.id)) return { ok: false, err: COPY_BUSY };
+    copySending.add(a.id);
+    try {
+      return await chat.send({ ...a, permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default" });
+    } finally {
+      copySending.delete(a.id);
+    }
+  },
   modelSwitched: (id, model) => {
     broadcast("model-switched", { conversationId: id, model });
     automations.runner.switched(id, model);
@@ -9785,6 +9806,13 @@ function registerOwnCopy() {
       log("copy", `couldn't read ${c.branch}: ${e.message}`);
       return { ...base, files: null, mergesCleanly: null, conflicts: [] };
     }
+  });
+  handle("copy:diff#phone", async (id, file4) => {
+    const c = isUuid(id) ? openCopy(id) : null;
+    if (!c || typeof file4 !== "string" || !file4 || file4.length > 1e3) return "";
+    const d = await copyFileDiff(c, file4).catch(() => "");
+    return d.length > 3e5 ? `${d.slice(0, 3e5)}
+@@ The rest of this file's changes are too long for the phone: see them on the PC. @@` : d;
   });
   handle("copy:diff", async (id, file4) => {
     const c = isUuid(id) ? openCopy(id) : null;
@@ -10800,12 +10828,16 @@ function registerIpc() {
   });
   handle("chat:mcpAction#phone", async (rawId, name, action, opts) => {
     const r = await mcpAction(rawId, name, action, opts);
-    return action === "signin" && r.ok && "url" in r && r.url ? { ...r, opened: false, onPhone: true } : r;
+    const page = r.url;
+    if (action === "signin" && r.ok && page) return openableSignIn(page) ? { ...r, opened: false, onPhone: true } : { ...r, opened: false };
+    return r;
   });
   handle("chat:mcpAction", async (rawId, name, action, opts) => {
     const r = await mcpAction(rawId, name, action, opts);
-    if (action === "signin" && r.ok && "url" in r && r.url) {
-      const page = openableSignIn(r.url);
+    if (!r.ok) return r;
+    const signInUrl = r.url;
+    if (action === "signin" && signInUrl) {
+      const page = openableSignIn(signInUrl);
       if (page) void shell2.openExternal(page).catch(() => {
       });
       return { ...r, opened: !!page };
@@ -10823,7 +10855,24 @@ function registerIpc() {
       effort: isEffort(opts?.effort) ? opts.effort : null,
       permissionMode: isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode
     };
-    return chat.mcpAction(rawId, name, action, chatFolder(rawId, null, null).cwd, startWith, url);
+    const r = await chat.mcpAction(rawId, name, action, chatFolder(rawId, null, null).cwd, startWith, url);
+    if (action === "callback" && !r.ok && url && /no address to finish/i.test(r.err ?? "")) return finishOnThisPc(url);
+    return r;
+  }
+  async function finishOnThisPc(url) {
+    let u;
+    try {
+      u = new URL(url);
+    } catch {
+      return { ok: false, err: "That isn't the address the browser ended on" };
+    }
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname) || u.protocol !== "http:") return { ok: false, err: "Paste the address the browser ended on: it starts with http://localhost" };
+    try {
+      const res = await fetch(u, { signal: AbortSignal.timeout(15e3), redirect: "manual" });
+      return res.status < 500 ? { ok: true } : { ok: false, err: `The sign-in on this ${PC} answered ${res.status}` };
+    } catch (e) {
+      return { ok: false, err: `Nothing on this ${PC} was waiting for that sign-in any more (${e.message}). Try Sign in again.` };
+    }
   }
   handle("chat:setPermissionMode", (id, mode) => isUuid(id) && isPermissionMode(mode) ? chat.setPermissionMode(id, mode) : void 0);
   handle("chat:status", (id) => isUuid(id) ? chat.status(id) : null);

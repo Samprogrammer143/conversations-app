@@ -203,7 +203,8 @@ export class AutomationRunner {
   /** A run's chat stopped at a usage limit and may move to the other company: the run waits for that. */
   switchPending(conversationId: string, done: Promise<unknown>) {
     if (!this.runFor(conversationId)) return;
-    const p = done.catch(() => {}).finally(() => this.switching.delete(conversationId));
+    // At most a minute: a move that never ends doesn't leave the run going forever.
+    const p = Promise.race([done.catch(() => {}), new Promise((ok) => setTimeout(ok, 60_000).unref?.())]).finally(() => this.switching.delete(conversationId));
     this.switching.set(conversationId, p);
   }
 

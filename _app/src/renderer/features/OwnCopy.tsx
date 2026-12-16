@@ -56,6 +56,14 @@ export function OwnCopyBar({ id, copy, status, modelLabel, model, onChanged }: {
   const [clash, setClash] = useState<{ files: string[]; text: string } | null>(null);
   const [review, setReview] = useState(false);
   const [discarding, setDiscarding] = useState(false);
+  // On the phone a tap can land by mistake: Merge asks once more there.
+  const [confirmMerge, setConfirmMerge] = useState(false);
+  const onPhone = document.body.dataset.platform === "android";
+  useEffect(() => {
+    if (!confirmMerge) return;
+    const t = window.setTimeout(() => setConfirmMerge(false), 5000);
+    return () => window.clearTimeout(t);
+  }, [confirmMerge]);
   useEffect(() => {
     setClash(null);
     setReview(false);
@@ -141,8 +149,8 @@ export function OwnCopyBar({ id, copy, status, modelLabel, model, onChanged }: {
           <Button kind="secondary" onClick={() => setReview(true)}>
             Review changes
           </Button>
-          <Button kind="primary" disabled={doing === "merge"} onClick={() => void merge()}>
-            {doing === "merge" ? "Merging…" : `Merge into ${copy.base}`}
+          <Button kind="primary" disabled={doing === "merge"} onClick={() => (onPhone && !confirmMerge ? setConfirmMerge(true) : (setConfirmMerge(false), void merge()))}>
+            {doing === "merge" ? "Merging…" : confirmMerge ? `Tap again to merge into ${copy.base}` : `Merge into ${copy.base}`}
           </Button>
         </div>
       )}

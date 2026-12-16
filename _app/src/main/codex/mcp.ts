@@ -197,8 +197,22 @@ export function codexOwnServers(codexHome: string): Set<string> {
     // [mcp_servers.x] tables, and dotted keys (mcp_servers.x.command = …).
     for (const m of toml.matchAll(/^\s*\[?\s*mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))[\].]/gm)) names.add(m[1] ?? m[2]);
     // An inline table: mcp_servers = { x = { … }, "y" = { … } }.
-    const inline = toml.match(/^\s*mcp_servers\s*=\s*\{([\s\S]*?)\}\s*\}?\s*$/m);
-    if (inline) for (const m of inline[1].matchAll(/(?:^|,|\{)\s*(?:"([^"]+)"|([A-Za-z0-9_-]+))\s*=\s*\{/g)) names.add(m[1] ?? m[2]);
+    // An inline table: mcp_servers = { x = { … }, "y" = { … } }; only its own keys, not nested ones.
+    const at = toml.search(/^\s*mcp_servers\s*=\s*\{/m);
+    if (at >= 0) {
+      let depth = 0;
+      let key = "";
+      for (let i = toml.indexOf("{", at); i < toml.length; i++) {
+        const ch = toml[i];
+        if (ch === "{") {
+          if (depth === 1 && key.trim()) names.add(key.trim().replace(/\s*=$/, "").trim().replace(/^"|"$/g, ""));
+          depth++;
+          key = "";
+        } else if (ch === "}") {
+          if (--depth === 0) break;
+        } else if (depth === 1) key = ch === "," ? "" : key + ch;
+      }
+    }
     return names;
   } catch {
     return new Set();

@@ -117,6 +117,9 @@ describe("Codex's own servers", () => {
     expect(codexOwnServers(path.join(home, "missing")).size).toBe(0);
     fs.writeFileSync(path.join(home, "config.toml"), 'mcp_servers.dotted.command = "d"\nmcp_servers = { inl = { command = "i" }, "q-x" = { url = "u" } }\n');
     expect([...codexOwnServers(home)].sort()).toEqual(["dotted", "inl", "q-x"]);
+    // Keys inside a server (env = { … }) aren't servers.
+    fs.writeFileSync(path.join(home, "config.toml"), 'mcp_servers = { a = { command = "x", env = { K = "v" } }, b = { url = "u" } }\n');
+    expect([...codexOwnServers(home)].sort()).toEqual(["a", "b"]);
   });
 });
 
