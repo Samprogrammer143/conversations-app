@@ -179,6 +179,9 @@ describe("Codex's settings, answers and names", () => {
   it("says when ChatGPT's usage limit is reached", () => {
     expect(limitError("You've hit your usage limit. Try again later.")).toMatchObject({ kind: "limit" });
     expect(limitError("network error")).toBeNull();
+    // A passing "too many requests" Codex retries itself isn't the plan's limit.
+    expect(limitError("429 Too Many Requests")).toBeNull();
+    expect(limitError("rate limit exceeded, retrying")).toBeNull();
   });
   it("hands Codex the CLAUDE.md instructions, yours and the project's", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));

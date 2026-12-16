@@ -27,6 +27,7 @@ export function cleanPrefs(v: unknown): ComposerPrefs | null {
   if (isEffort(o.effort)) out.effort = o.effort;
   if (isPermissionMode(o.mode)) out.mode = o.mode;
   if (o.alert === true) out.alert = true;
+  if (o.ownCopy === true) out.ownCopy = true;
   return Object.keys(out).length ? out : null;
 }
 

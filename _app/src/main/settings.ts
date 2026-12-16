@@ -19,6 +19,8 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultModel: null,
   defaultPermissionMode: "default",
   switchOnLimit: true,
+  shareInstructions: true,
+  shareTools: true,
   folders: {},
   welcomed: false,
   termsAcceptedAt: null,
@@ -48,6 +50,8 @@ const CHECKS: { [K in keyof Settings]: (v: unknown) => boolean } = {
   defaultModel: (v) => v === null || isModelName(v),
   defaultPermissionMode: isPermissionMode,
   switchOnLimit: isBool,
+  shareInstructions: isBool,
+  shareTools: isBool,
   folders: isFolders,
   welcomed: isBool,
   // Set by the welcome screen's "I accept" (app:finishWelcome); kept as a date.

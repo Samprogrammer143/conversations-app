@@ -326,6 +326,7 @@ export function Transcript({
   settled = true,
   tail = null,
   tailKey = null,
+  marks = [],
 }: {
   id: string;
   bottomPad: number;
@@ -339,6 +340,8 @@ export function Transcript({
   /** Shown after the last turn: the approval card Claude is waiting on. */
   tail?: ReactNode;
   tailKey?: string | null;
+  /** Quiet lines at a moment in the chat ("Merged into main"): before the first message sent after it. */
+  marks?: { key: string; at: string; node: ReactNode }[];
 }) {
   const [items, setItems] = useState<TranscriptItem[]>([]);
   const [firstSeq, setFirstSeq] = useState(0);
@@ -477,6 +480,16 @@ export function Transcript({
   const blocks = toBlocks(items);
   const lastClaude = blocks.map((b) => b.kind).lastIndexOf("claude");
   const switches = companySwitches(blocks);
+  // Each mark goes before the first message of yours sent after it; the rest after the last turn.
+  const markAt = new Map<number, ReactNode[]>();
+  const marksLeft: ReactNode[] = [];
+  for (const m of marks) {
+    const t = Date.parse(m.at);
+    const i = blocks.findIndex((b) => b.kind === "you" && !!b.item.ts && Date.parse(b.item.ts) > t);
+    const node = <Fragment key={m.key}>{m.node}</Fragment>;
+    if (i < 0) marksLeft.push(node);
+    else markAt.set(i, [...(markAt.get(i) ?? []), node]);
+  }
   return (
     <div
       ref={ref}
@@ -495,6 +508,7 @@ export function Transcript({
           if (b.kind === "you")
             return (
               <Fragment key={`u${b.item.seq}`}>
+                {markAt.get(i)}
                 {switches.has(i) && <AgentSwitch model={switches.get(i)!.model} ts={switches.get(i)!.ts} />}
                 <div className="you">
                   <UserImages images={b.item.images} />
@@ -505,6 +519,7 @@ export function Transcript({
           if (b.kind === "claude") return <ClaudeTurn key={`c${b.items[0].seq}`} items={b.items} last={i === lastClaude} running={running} />;
           return <Other key={`o${b.item.seq}`} item={b.item} />;
         })}
+        {marksLeft}
         {sent.map((t, i) => (
           <div className="you sent" key={`sent-${i}`}>
             {t.startsWith("! ") ? (

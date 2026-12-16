@@ -250,6 +250,12 @@ export class ChatSession extends EventEmitter {
     return this.agentRuns.running > 0;
   }
 
+  /**
+   * Claude Code said the plan's usage limit refused this turn (rate_limit_event "rejected", with
+   * no extra usage to fall back on): the turn's error is then the plan's limit, not a passing 429.
+   */
+  private planLimit: { resetsAt: number | null } | null = null;
+
   private set(patch: Partial<ChatStatus>) {
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
     this.touch();
@@ -447,6 +453,7 @@ export class ChatSession extends EventEmitter {
     this.turnDone = 0;
     this.msgTokens = 0;
     this.mergeable = this.quietResults;
+    this.planLimit = null;
     this.set({ state: "thinking", activity: null, error: null, turnTokens: null, queued: this.queuedLabels() });
     this.input.push(msg);
   }
@@ -562,7 +569,13 @@ export class ChatSession extends EventEmitter {
         this.clearStream();
         if (this.status.streamingText) this.set({ streamingText: "" });
         if (m.context_usage?.percentage != null) this.set({ contextPercent: Math.round(m.context_usage.percentage) });
-        if (m.error) this.set({ error: { title: assistantErrorTitle(m.error), body: assistantErrorBody(m.error), ...(m.error === "authentication_failed" ? { kind: "auth" as const } : {}) } });
+        if (m.error)
+          this.set({
+            error:
+              m.error === "rate_limit" && this.planLimit
+                ? limitCard(this.planLimit.resetsAt)
+                : { title: assistantErrorTitle(m.error), body: assistantErrorBody(m.error), ...(m.error === "authentication_failed" ? { kind: "auth" as const } : {}) },
+          });
         const blocks = (m.message?.content ?? []) as { type: string; name?: string; input?: Record<string, unknown> }[];
         const tool = [...blocks].reverse().find((b) => b.type === "tool_use");
         if (tool?.name) this.set({ state: "running-tool", activity: describeActivity(tool.name, tool.input ?? {}) });
@@ -589,7 +602,13 @@ export class ChatSession extends EventEmitter {
         if (this.agentRuns.turnEnded()) this.set({ agents: this.agentRuns.list() });
         const stopped = this.stopped && m.subtype === "error_during_execution" && Date.now() - this.stoppedAt < STOP_RESULT_MS;
         this.stopped = false;
-        if (m.subtype === "success" || stopped) this.set({ state: "idle", activity: null, streamingText: "" });
+        // A turn can end "successfully" on an API error (is_error): the plan's limit, say.
+        const apiError = m.subtype === "success" && (m as { is_error?: boolean }).is_error === true;
+        if (apiError) {
+          const text = String((m as { result?: unknown }).result ?? "");
+          const said = this.status.error;
+          this.set({ state: "error", activity: null, streamingText: "", error: this.planLimit ? limitCard(this.planLimit.resetsAt) : said?.kind === "auth" ? said : errorFor(text) });
+        } else if (m.subtype === "success" || stopped) this.set({ state: "idle", activity: null, streamingText: "" });
         else {
           const errors = "errors" in m && Array.isArray(m.errors) ? m.errors.map((x) => stripDiagnostics(String(x))).filter(Boolean).join(" ") : "";
           // The reason Claude gave on its way out (a sign-in that expired) says more than the turn's end does.
@@ -602,6 +621,11 @@ export class ChatSession extends EventEmitter {
         return;
       }
       default:
+        if ((m as { type: string }).type === "rate_limit_event") {
+          const info = (m as unknown as { rate_limit_info?: { status?: string; resetsAt?: number; overageStatus?: string } }).rate_limit_info;
+          // Refused, with no extra usage to carry on with: the plan's limit.
+          if (info?.status === "rejected" && info.overageStatus !== "allowed" && info.overageStatus !== "allowed_warning") this.planLimit = { resetsAt: typeof info.resetsAt === "number" ? info.resetsAt : null };
+        }
         return;
     }
   }
@@ -984,8 +1008,15 @@ export const isAuthError = (msg: string) =>
   !/\bmcp\b/i.test(msg) && /failed to authenticate|oauth (session|token)[^.]*(expired|revoked|invalid)|\bnot logged in\b|please run \/login|authentication_failed|invalid api key|\b401\b/i.test(msg);
 
 /** A turn that ended badly, as the card shows it. */
-/** Claude's plan has reached a usage limit (its session or weekly window). */
-export const isLimitError = (msg: string) => /usage limit|limit reached|limit will reset|out of (extra )?usage|hit your limit/i.test(msg);
+/** Claude's plan has reached a usage limit (its session or weekly window): Claude Code's own wording only. */
+export const isLimitError = (msg: string) => /usage limit reached|hit your (usage )?limit|out of extra usage|usage limit will reset|limit will reset at/i.test(msg);
+
+/** The card for Claude's plan limit, with when it comes back (seconds since 1970). */
+function limitCard(resetsAt: number | null): { title: string; body: string; kind: "limit" } {
+  const at = resetsAt ? new Date(resetsAt * 1000) : null;
+  const when = at ? ` It resets at ${at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false })}${at.toDateString() === new Date().toDateString() ? "" : ` on ${at.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}`}.` : "";
+  return { title: "Claude's usage limit is reached", body: `The conversation is saved up to here.${when}`, kind: "limit" };
+}
 
 function errorFor(msg: string): { title: string; body: string; kind?: "auth" | "limit" } {
   if (isLimitError(msg)) return { title: "Claude's usage limit is reached", body: plainError(msg), kind: "limit" };

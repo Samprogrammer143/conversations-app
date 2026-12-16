@@ -57,9 +57,12 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
   useEffect(() => {
     void api.codex.usage().then(setOpenai);
     const off = api.on("codex-usage", (u) => u && setOpenai(u));
+    // Signed out (or in): what the pill shows follows.
+    const offAccount = api.on("codex-account", () => void api.codex.account().then((a) => (a.signedIn ? void api.codex.usage().then(setOpenai) : setOpenai(null))));
     const t = window.setInterval(() => void api.codex.usage().then((u) => u && setOpenai(u)), 5 * 60_000);
     return () => {
       off();
+      offAccount();
       window.clearInterval(t);
     };
   }, []);
@@ -163,6 +166,25 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
 }
 const sameScope = (a: Scope, b: Scope) => JSON.stringify(a) === JSON.stringify(b);
 
+/** Library > Automations (Figma A1): the count is how many there are. */
+function AutomationsItem() {
+  const open = useStore((s) => s.automations);
+  const setAutomations = useStore((s) => s.setAutomations);
+  const [count, setCount] = useState<number | null>(null);
+  useEffect(() => {
+    const load = () => void api.automations.list().then((r) => setCount(r.automations.length));
+    load();
+    return api.on("automations-changed", load);
+  }, []);
+  return (
+    <button type="button" className="sb-item" aria-current={open} onClick={() => setAutomations(true)}>
+      <Icon name="clock" className="lead-glyph" />
+      <span className="sb-label ellipsis">Automations</span>
+      {!!count && <span className="sb-trail">{count}</span>}
+    </button>
+  );
+}
+
 function Item({
   scope,
   label,
@@ -181,7 +203,7 @@ function Item({
   /** Shown instead of the label (renaming a tag). */
   editor?: React.ReactNode;
 }) {
-  const current = useStore((s) => sameScope(s.scope, scope));
+  const current = useStore((s) => !s.automations && sameScope(s.scope, scope));
   const setScope = useStore((s) => s.setScope);
   // Renaming: a text box, so not inside a button.
   if (editor)
@@ -293,6 +315,7 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
         <div className="sb-header">Library</div>
         <Item scope={{ kind: "all" }} label="All Conversations" lead={<Icon name="message-square" className="lead-glyph" />} trail={sidebar?.total ?? ""} />
         <Item scope={{ kind: "pinned" }} label="Pinned" lead={<Icon name="pin" className="lead-glyph" />} trail={sidebar?.pinned || ""} />
+        <AutomationsItem />
         {!!sidebar?.archived && <Item scope={{ kind: "archived" }} label="Archived" lead={<Icon name="archive" className="lead-glyph" />} trail={sidebar.archived} />}
 
         <div className="sb-header with-action">

@@ -28,6 +28,8 @@ import { codexHub, linkFor, saveLink } from "./server";
 import type { AppServer } from "./rpc";
 import { codexInstall } from "./locate";
 import { codexModels } from "./models";
+import { sharedServers, toPanelRows, withShared } from "./mcp";
+import type { McpServerInfo } from "../../shared/types";
 import { log } from "../log";
 import { projectsDir } from "../paths";
 import { encodeCwd } from "../resume-folder";
@@ -80,6 +82,9 @@ function readInstructions(file: string, home: string): string {
     })
     .join("\n");
 }
+
+/** What Codex is given of your Claude Code setup (Settings > Chats > Shared with every model). */
+export const codexSharing = { instructions: true, tools: true };
 
 /** Your and the project's Claude Code instructions (CLAUDE.md), for Codex too. Codex reads AGENTS.md itself. */
 export function sharedInstructions(cwd: string, home = os.homedir()): string {
@@ -135,7 +140,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   private writer: EntryWriter | null = null;
   private ended = false;
   private created = false;
-  private queue: { text: string; attachments: Attachment[] }[] = [];
+  private queue: { text: string; attachments: Attachment[]; context?: string }[] = [];
   private pending: Pending[] = [];
   /** The files each file change in progress touches (from item/started), to judge its approval by. */
   private changes = new Map<string, string[]>();
@@ -167,22 +172,22 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     this.emit("status", this.status);
   }
 
-  start(first: string, attachments: Attachment[] = []) {
-    this.send(first, attachments);
+  start(first: string, attachments: Attachment[] = [], context?: string) {
+    this.send(first, attachments, context);
   }
 
-  send(text: string, attachments: Attachment[] = []) {
+  send(text: string, attachments: Attachment[] = [], context?: string) {
     if (this.ended) return;
     if (this.busy) {
-      this.queue.push({ text, attachments });
+      this.queue.push({ text, attachments, context });
       this.set({ queued: this.queue.map((q) => q.text) });
       return;
     }
-    void this.runTurn(text, attachments);
+    void this.runTurn(text, attachments, context);
   }
 
   /** One message: Codex brought up to date, your message written to the transcript, the turn started. */
-  private async runTurn(text: string, attachments: Attachment[]) {
+  private async runTurn(text: string, attachments: Attachment[], context?: string) {
     const token: TurnToken = { cancelled: false };
     this.starting = token;
     this.used = true;
@@ -219,7 +224,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         this.created = true;
         this.emit("created", this.id);
       }
-      const input: unknown[] = [{ type: "text", text, text_elements: [] }, ...attachments.map((a) => ({ type: "image", url: `data:${a.mediaType};base64,${a.data}` }))];
+      // The app's note (why the chat moved here, linked chats) goes with it, but isn't written as yours.
+      const input: unknown[] = [{ type: "text", text: context ? `${text}\n\n${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "image", url: `data:${a.mediaType};base64,${a.data}` }))];
       this.set({ state: "thinking", activity: null });
       const r = await server.request<{ turn?: { id?: string } }>("turn/start", { threadId: this.threadId, input, model: this.model || undefined, effort: this.effort ?? undefined, ...this.policy() });
       const turnId = r.turn?.id ?? null;
@@ -242,7 +248,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     const next = this.queue.shift();
     if (next) {
       this.set({ queued: this.queue.map((q) => q.text) });
-      void this.runTurn(next.text, next.attachments);
+      void this.runTurn(next.text, next.attachments, next.context);
     }
   }
 
@@ -271,8 +277,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       approvalPolicy: p.approvalPolicy,
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
-      developerInstructions: [CODEX_NOTE, sharedInstructions(this.cwd)].filter(Boolean).join("\n\n"),
-      config: this.effort ? { model_reasoning_effort: this.effort } : undefined,
+      developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
+      config: threadConfig(this.effort, codexSharing.tools ? sharedServers(this.cwd).servers : {}),
     };
     if (link) {
       try {
@@ -384,7 +390,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     const next = this.queue.shift();
     if (next) {
       this.set({ queued: this.queue.map((q) => q.text) });
-      void this.runTurn(next.text, next.attachments);
+      void this.runTurn(next.text, next.attachments, next.context);
     }
   }
 
@@ -568,6 +574,39 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   async settle() {}
 
+  // ------------------------------------------------------------ the /mcp panel
+
+  async mcpStatus(): Promise<McpServerInfo[]> {
+    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    const list: Parameters<typeof toPanelRows>[0] = [];
+    let cursor: string | null = null;
+    // Page by page (at most 20 pages, so a server that keeps answering can't hold the panel).
+    for (let page = 0; page < 20; page++) {
+      const r: { data?: Parameters<typeof toPanelRows>[0]; nextCursor?: string | null } = await s.request("mcpServerStatus/list", { threadId: this.threadId ?? undefined, cursor }, 30_000);
+      list.push(...(r.data ?? []));
+      cursor = r.nextCursor ?? null;
+      if (!cursor) break;
+    }
+    return withShared(toPanelRows(list), codexSharing.tools ? sharedServers(this.cwd) : null);
+  }
+
+  /** Codex's own sign-in to a server (it keeps it): the page to open in the browser. */
+  async mcpSignIn(name: string): Promise<{ url: string | null; callbackExpected: boolean }> {
+    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    const r = await s.request<{ authorizationUrl?: string }>("mcpServer/oauth/login", { name, threadId: this.threadId ?? undefined }, 30_000);
+    return { url: r.authorizationUrl ?? null, callbackExpected: false };
+  }
+
+  /** Codex has no switch per server: they are turned off where they are set up. */
+  async mcpToggle(name: string, _on: boolean): Promise<void> {
+    throw new Error(`Codex can't turn ${name} on or off for one chat. Change it where it is set up (Claude Code's settings, or Codex's config.toml), or turn off Settings > Chats > Connected tools.`);
+  }
+
+  async mcpReconnect(_name: string): Promise<void> {
+    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    await s.request("config/mcpServer/reload", {}, 30_000);
+  }
+
   close() {
     if (this.ended) return;
     this.ended = true;
@@ -624,6 +663,14 @@ export function insideFolder(file: string, folder: string): boolean {
   return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
+/** A thread's extra settings: the reasoning effort, and the MCP servers handed over from Claude Code. */
+export function threadConfig(effort: EffortLevel | null, servers: Record<string, unknown>): Record<string, unknown> | undefined {
+  const c: Record<string, unknown> = {};
+  if (effort) c.model_reasoning_effort = effort;
+  if (Object.keys(servers).length) c.mcp_servers = servers;
+  return Object.keys(c).length ? c : undefined;
+}
+
 class NotSignedIn extends Error {
   constructor() {
     super("Codex isn't signed in to ChatGPT");
@@ -645,7 +692,8 @@ export function labelFor(model: string): string {
 
 /** A usage limit, said the way the app says Claude's. */
 export function limitError(message: string): { title: string; body: string; kind?: "limit" } | null {
-  if (!/usage limit|rate limit|quota|too many requests|limit reached/i.test(message)) return null;
+  // The plan's usage limit (Codex's wording), not a passing "too many requests" it retries itself.
+  if (!/usage limit|hit your (usage )?limit|purchase more credits|limit resets/i.test(message)) return null;
   return { title: "ChatGPT's usage limit is reached", body: message, kind: "limit" };
 }
 

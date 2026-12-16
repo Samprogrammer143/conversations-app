@@ -3,7 +3,7 @@
 
 import { spawn } from "node:child_process";
 import type { CodexAccount, PlanUsage, UsageMeter } from "../../shared/types";
-import { codexHub } from "./server";
+import { codexHub, readLinks } from "./server";
 import { codexInstall } from "./locate";
 import { forgetCodexModels } from "./models";
 import { log } from "../log";
@@ -131,6 +131,8 @@ codexHub.on("rateLimits", (snap) => {
 /** The last reading (from a turn, or asked now when there is none or it's old). */
 export async function codexUsage(fresh = false): Promise<PlanUsage | null> {
   if (!codexInstall().path) return null;
+  // Codex isn't started just to read its usage unless you have used it here (a Codex chat).
+  if (!codexHub.current() && !Object.keys(readLinks()).length) return lastCodexUsage;
   if (!fresh && lastCodexUsage && Date.now() - lastCodexUsage.at < 5 * 60_000) return lastCodexUsage;
   try {
     const s = await codexHub.get();

@@ -211,6 +211,48 @@ describe("an expired sign-in", () => {
   });
 });
 
+describe("Claude's plan limit", () => {
+  const rejected = (overageStatus = "rejected") => ({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1797400000, overageStatus } });
+
+  it("shows the limit card (kind limit, with the reset time) when the turn then ends", () => {
+    const { s, x } = session();
+    s.send("hi");
+    x.handle(rejected());
+    x.handle({ type: "assistant", error: "rate_limit", message: { content: [{ type: "text", text: "You've hit your limit" }] } });
+    expect(s.status.error).toMatchObject({ kind: "limit", title: "Claude's usage limit is reached" });
+    x.handle({ type: "result", subtype: "success", is_error: true, result: "You've hit your limit" });
+    expect(s.status.state).toBe("error");
+    expect(s.status.error?.kind).toBe("limit");
+    expect(s.status.error?.body).toMatch(/resets at/);
+  });
+
+  it("a plain 429 with extra usage to fall back on isn't the plan's limit", () => {
+    const { s, x } = session();
+    s.send("hi");
+    x.handle(rejected("allowed"));
+    x.handle({ type: "assistant", error: "rate_limit", message: { content: [] } });
+    expect(s.status.error?.kind).not.toBe("limit");
+  });
+
+  it("is forgotten by the next message", () => {
+    const { s, x } = session();
+    s.send("hi");
+    x.handle(rejected());
+    x.handle({ type: "result", subtype: "success", is_error: true, result: "x" });
+    s.send("again");
+    x.handle({ type: "result", subtype: "success", is_error: true, result: "API Error: 500 overloaded" });
+    expect(s.status.error?.kind).not.toBe("limit");
+  });
+
+  it("an ordinary success still ends idle", () => {
+    const { s, x } = session();
+    s.send("hi");
+    x.handle({ type: "result", subtype: "success", is_error: false, result: "done" });
+    expect(s.status.state).toBe("idle");
+    expect(s.status.error).toBeNull();
+  });
+});
+
 describe("what counts as Claude Code's own sign-in failing", () => {
   it("not an MCP server's sign-in, nor a stray 401 in a number", async () => {
     const { isAuthError } = await import("../src/main/chat/session");

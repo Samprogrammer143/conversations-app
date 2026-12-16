@@ -82,6 +82,29 @@ function MachineName({ name }: { name: string }) {
   );
 }
 
+/** What can't go to Codex (Figma C7): servers it can't start, claude.ai connectors and hooks. */
+function ClaudeOnly() {
+  const [list, setList] = useState<{ name: string; why: string }[] | null>(null);
+  useEffect(() => void api.codex.claudeOnly().then(setList, () => setList([])), []);
+  const names = list?.map((s) => s.name) ?? [];
+  return (
+    <Disclosure
+      label="Claude only"
+      value={list ? names.length : "…"}
+      detail={names.length ? `${names.slice(0, 3).join(", ")}${names.length > 3 ? " and more" : ""}, claude.ai connectors and hooks can't be passed to Codex.` : "claude.ai connectors and hooks can't be passed to Codex."}
+    >
+      <div className="s-text">
+        {list?.map((s) => (
+          <div key={s.name} className="s-detail">
+            {s.name}: it {s.why}.
+          </div>
+        ))}
+        <div className="s-detail">Connectors you added on claude.ai, and Claude Code's hooks, work in Claude's turns only.</div>
+      </div>
+    </Disclosure>
+  );
+}
+
 /**
  * Settings > Accounts (Figma: "Codex (for review)" C1): each workspace's sign-ins, then what is
  * installed on this PC. Signing in uses the same sheet as the workspace switcher.
@@ -96,6 +119,8 @@ function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; 
   const [codexBusy, setCodexBusy] = useState<"signin" | "signout" | "install" | null>(null);
   const [codexError, setCodexError] = useState<string | null>(null);
   const [confirmInstall, setConfirmInstall] = useState(false);
+  // ChatGPT's Sign out asks first too: Codex's own app and terminal on this PC share the sign-in.
+  const [confirmChatGpt, setConfirmChatGpt] = useState(false);
   useEffect(() => {
     // Only the newest answer counts: one asked before a sign-out may arrive after it.
     let asked = 0;
@@ -126,6 +151,7 @@ function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; 
   const codexAction = async (what: "signin" | "signout" | "install") => {
     setCodexError(null);
     setConfirmInstall(false);
+    setConfirmChatGpt(false);
     setCodexBusy(what);
     const r = what === "signin" ? await api.codex.signIn() : what === "signout" ? await api.codex.signOut() : await api.codex.install();
     // A sign-in finishes in the browser ("codex-account" says when); the others are done now.
@@ -165,9 +191,11 @@ function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; 
               <div className="s-row">
                 <Icon name="logo-openai" size={20} className="s-logo logo-openai" />
                 <div className="s-text">
-                  <div className="s-label">ChatGPT</div>
-                  <div className="s-detail">
-                    {w.id !== current
+                  <div className="s-label">{confirmChatGpt && w.id === current ? "Sign out of ChatGPT?" : "ChatGPT"}</div>
+                  <div className={`s-detail${confirmChatGpt && w.id === current ? " s-warn" : ""}`} role={confirmChatGpt && w.id === current ? "alert" : undefined}>
+                    {confirmChatGpt && w.id === current
+                      ? `Chats in ${w.name} can't use OpenAI's models until you sign in again.${w.id === "main" ? ` This also signs out Codex's own app and terminal on this ${pcWord()}.` : ""}`
+                      : w.id !== current
                       ? `Open ${w.name} to sign in to ChatGPT there.`
                       : codexError
                         ? codexError
@@ -183,8 +211,17 @@ function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; 
                     <Button kind="plain" onClick={() => setCodexBusy(null)}>
                       Cancel
                     </Button>
+                  ) : codex.signedIn && confirmChatGpt ? (
+                    <>
+                      <Button kind="plain" autoFocus onClick={() => setConfirmChatGpt(false)} onKeyDown={(e) => e.key === "Escape" && setConfirmChatGpt(false)}>
+                        Cancel
+                      </Button>
+                      <Button kind="danger" onClick={() => void codexAction("signout")} onKeyDown={(e) => e.key === "Escape" && setConfirmChatGpt(false)}>
+                        Sign out
+                      </Button>
+                    </>
                   ) : codex.signedIn ? (
-                    <Button kind="plain" disabled={codexBusy === "signout"} onClick={() => void codexAction("signout")}>
+                    <Button kind="plain" disabled={codexBusy === "signout"} onClick={() => setConfirmChatGpt(true)}>
                       {codexBusy === "signout" ? "Signing out…" : "Sign out"}
                     </Button>
                   ) : (
@@ -225,7 +262,7 @@ function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; 
         );
       })}
       <Group title="Usage limits">
-        <Row label="When a limit is reached, switch to the matching model" detail="For example Opus 5.5 moves to GPT-6 Sol, and the other way round. It gets the whole chat.">
+        <Row label="When a limit is reached, switch to the matching model" detail="The chat carries on with the other company's model of the same ability, which gets the whole chat. Once per message of yours, so it never goes back and forth.">
           <Toggle label="When a limit is reached, switch to the matching model" checked={settings.switchOnLimit} onChange={(v) => set({ switchOnLimit: v })} />
         </Row>
       </Group>
@@ -432,6 +469,7 @@ export function SettingsApp() {
           )}
           {section === "accounts" && <Accounts info={info} settings={settings} set={set} />}
           {section === "chats" && (
+            <>
             <Group>
               <Row label="Ask before tools run" detail="New chats start in this mode, on any model. Bypassing permissions is not offered.">
                 <Segmented
@@ -453,6 +491,16 @@ export function SettingsApp() {
                 </Row>
               )}
             </Group>
+            <Group title="Shared with every model">
+              <Row label="Project instructions" detail="Codex also follows your CLAUDE.md files, yours and each project's.">
+                <Toggle label="Share project instructions with every model" checked={settings.shareInstructions} onChange={(v) => set({ shareInstructions: v })} />
+              </Row>
+              <Row label="Connected tools" detail="Both models use the MCP servers you set up for Claude Code. A server you signed in to asks once more, for Codex.">
+                <Toggle label="Share connected tools with every model" checked={settings.shareTools} onChange={(v) => set({ shareTools: v })} />
+              </Row>
+              <ClaudeOnly />
+            </Group>
+            </>
           )}
           {section === "shortcuts" && (
             <Group>

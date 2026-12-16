@@ -24,6 +24,9 @@ interface State {
   settings: Settings | null;
   sidebar: SidebarData | null;
   scope: Scope;
+  /** The Automations view is open (instead of a list of conversations). */
+  automations: boolean;
+  setAutomations(open: boolean): void;
   filter: ListFilter;
   list: ListResult | null;
   selectedId: string | null;
@@ -143,6 +146,7 @@ export const useStore = create<State>((set, get) => ({
   settings: null,
   sidebar: null,
   scope: { kind: "all" },
+  automations: false,
   filter: "all",
   list: null,
   selectedId: null,
@@ -363,8 +367,12 @@ export const useStore = create<State>((set, get) => ({
     if (get().search.open && get().search.text) get().setSearchText(get().search.text);
   },
 
+  setAutomations(open) {
+    set({ automations: open, sidebarOpen: false });
+  },
+
   setScope(scope) {
-    set({ scope, sidebarOpen: false });
+    set({ scope, sidebarOpen: false, automations: false });
     void api.list.conversations({ scope, filter: get().filter }).then((list) => {
       set({ list });
       const sel = get().selectedId;

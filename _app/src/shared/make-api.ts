@@ -103,6 +103,22 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       signOut: () => invoke("codex:signOut"),
       install: () => invoke("codex:install"),
       usage: () => invoke("codex:usage"),
+      claudeOnly: () => invoke("codex:claudeOnly"),
+    },
+    automations: {
+      list: () => invoke("auto:list"),
+      create: (a) => invoke("auto:create", a),
+      update: (id, patch) => invoke("auto:update", id, patch),
+      remove: (id) => invoke("auto:remove", id),
+      run: (id) => invoke("auto:run", id),
+      reviewed: (runId) => invoke("auto:reviewed", runId),
+    },
+    copy: {
+      can: (projectId, folder) => invoke("copy:can", projectId, folder),
+      get: (id) => invoke("copy:get", id),
+      diff: (id, file) => invoke("copy:diff", id, file),
+      merge: (id) => invoke("copy:merge", id),
+      discard: (id) => invoke("copy:discard", id),
     },
     composer: {
       load: () => invoke("composer:load"),

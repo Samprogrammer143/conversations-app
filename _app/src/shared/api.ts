@@ -3,7 +3,10 @@
 
 import type {
   AgentDetail,
+  Automation,
+  AutomationRun,
   CodexAccount,
+  OwnCopyState,
   Attachment,
   Effort,
   SlashCommandInfo,
@@ -92,7 +95,7 @@ export interface ConversationsApi {
     newChat(projectId: string | null): Promise<{ ok: boolean; message: string }>;
   };
   chat: {
-    send(id: string | null, text: string, opts: { projectId?: string | null; folder?: string | null; asBranch?: boolean; model?: string | null; permissionMode?: string; effort?: Effort | null; attachments?: Attachment[]; /** The text is a "!" shell command. */ shell?: boolean; /** A new chat's composer key, to stop its command by. */ draftKey?: string }): Promise<{ ok: boolean; conversationId?: string; err?: string; /** A "!" command ran: never offer it to run again. */ ran?: boolean }>;
+    send(id: string | null, text: string, opts: { projectId?: string | null; folder?: string | null; /** A new chat works in its own copy (a git worktree on a new branch). */ asBranch?: boolean; model?: string | null; permissionMode?: string; effort?: Effort | null; attachments?: Attachment[]; /** The text is a "!" shell command. */ shell?: boolean; /** A new chat's composer key, to stop its command by. */ draftKey?: string }): Promise<{ ok: boolean; conversationId?: string; err?: string; /** A "!" command ran: never offer it to run again. */ ran?: boolean }>;
     /** Stops a "!" command running in a new chat (by its composer key). */
     stopShell(key: string): Promise<void>;
     /** /mcp: the chat's MCP servers (from its running session when there is one). */
@@ -155,6 +158,27 @@ export interface ConversationsApi {
     /** Installs Codex from npm (only after the window has said what it downloads). */
     install(): Promise<{ ok: boolean; err?: string }>;
     usage(): Promise<PlanUsage | null>;
+    /** Your Claude Code MCP servers Codex can't use (Settings > Chats > Claude only), with why. */
+    claudeOnly(): Promise<{ name: string; why: string }[]>;
+  };
+  /** "Its own copy": a chat's git worktree, its changes, merging and discarding. */
+  copy: {
+    /** Can a new chat in this project or folder have its own copy? */
+    can(projectId: string | null, folder: string | null): Promise<{ ok: boolean; err?: string }>;
+    get(id: string): Promise<OwnCopyState | null>;
+    diff(id: string, file: string): Promise<string>;
+    merge(id: string): Promise<{ ok: boolean; err?: string; conflicts?: string[] }>;
+    discard(id: string): Promise<{ ok: boolean; err?: string }>;
+  };
+  /** Automations (Figma A1/A2): prompts that run on a schedule on one PC. */
+  automations: {
+    list(): Promise<{ automations: Automation[]; runs: AutomationRun[]; next: Record<string, string | null>; machine: string }>;
+    create(a: AutomationInput): Promise<{ ok: boolean; err?: string; automation?: Automation }>;
+    update(id: string, patch: Partial<AutomationInput>): Promise<{ ok: boolean; err?: string; automation?: Automation }>;
+    remove(id: string): Promise<{ ok: boolean }>;
+    /** Run now (or a test run). */
+    run(id: string): Promise<{ ok: boolean; err?: string; run?: AutomationRun }>;
+    reviewed(runId: string): Promise<{ ok: boolean }>;
   };
   /** Unsent messages and per-chat model, effort and mode, kept by the app. */
   composer: {
@@ -170,6 +194,10 @@ export interface ConversationsApi {
   /** Codex's ChatGPT sign-in changed (signed in, out, or a sign-in ended). */
   on(event: "codex-account", cb: (r: { ok: boolean; err?: string | null }) => void): () => void;
   on(event: "codex-usage", cb: (u: PlanUsage | null) => void): () => void;
+  /** A chat's own copy was made, merged or discarded. */
+  on(event: "copy-changed", cb: (id: string) => void): () => void;
+  /** An automation or one of its runs changed. */
+  on(event: "automations-changed", cb: () => void): () => void;
   /** The app moved a chat to another model (its plan's usage limit was reached). */
   on(event: "model-switched", cb: (r: { conversationId: string; model: string }) => void): () => void;
   /** A sign-in ended in the browser, without a code from the window. */
@@ -249,6 +277,18 @@ export const CHANNELS = [
   "codex:signOut",
   "codex:install",
   "codex:usage",
+  "codex:claudeOnly",
+  "copy:can",
+  "copy:get",
+  "copy:diff",
+  "copy:merge",
+  "copy:discard",
+  "auto:list",
+  "auto:create",
+  "auto:update",
+  "auto:remove",
+  "auto:run",
+  "auto:reviewed",
   "workspace:disconnect",
   "workspace:reconnect",
   "composer:load",
@@ -257,4 +297,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage", "model-switched"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage", "model-switched", "copy-changed", "automations-changed"] as const;
+
+/** What you set for an automation (the app adds its id, PC and times). */
+export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;

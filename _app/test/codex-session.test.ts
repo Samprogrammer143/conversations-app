@@ -263,5 +263,9 @@ describe("usage limits", async () => {
     expect(isLimitError("You've hit your limit · resets 6pm")).toBe(true);
     expect(isLimitError("Your limit will reset at 4:40am")).toBe(true);
     expect(isLimitError("ECONNRESET")).toBe(false);
+    // Not the plan's limit: the context window, a passing rate limit, tool output.
+    expect(isLimitError("Context limit reached")).toBe(false);
+    expect(isLimitError("API Error: 429 rate limit exceeded")).toBe(false);
+    expect(isLimitError("the limit reached 40 rows")).toBe(false);
   });
 });

@@ -125,6 +125,11 @@ describe("the matching model at the other company", async () => {
     expect(matchingModel("gpt-6-sol", all)?.value).toBe("opus");
     expect(matchingModel("gpt-6-luna", all)?.value).toBe("haiku");
   });
+  it("reads a full id it hasn't listed, and Default as Opus", () => {
+    expect(matchingModel("claude-opus-5-5", all)?.value).toBe("gpt-6-sol");
+    expect(matchingModel("claude-haiku-5-5", all)?.value).toBe("gpt-6-luna");
+    expect(matchingModel("default", all)?.value).toBe("gpt-6-sol");
+  });
   it("falls back to the nearest tier, stronger first, and is null with nobody to go to", () => {
     const onlyLuna = [...CLAUDE, m("gpt-6-luna", "GPT-6 Luna")].map((x) => ({ ...x, company: (x.value.startsWith("gpt") ? "OpenAI" : "Anthropic") as "OpenAI" | "Anthropic" }));
     expect(matchingModel("opus", onlyLuna)?.value).toBe("gpt-6-luna");

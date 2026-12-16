@@ -77,7 +77,7 @@ const Row = memo(function Row({ row, selected, last, renaming }: { row: Conversa
             <Icon name={/laptop/i.test(pc) ? "laptop" : "monitor"} size={14} />
             <span>{pc}</span>
             <span className="dot">·</span>
-            <span className="ellipsis">{row.projectLabel}</span>
+            <span className="ellipsis">{row.ownCopy ? `${row.projectLabel} · own copy` : row.projectLabel}</span>
           </span>
           <TagChips row={row} />
           {row.live || row.runningHere ? <span className="live">Live</span> : row.pinned ? <Icon name="pin" size={12} className="pin" label="Pinned" /> : null}

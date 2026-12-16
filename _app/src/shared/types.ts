@@ -40,6 +40,8 @@ export interface ConversationRow {
   projectLabel: string;
   /** The folder name it was filed under on GitHub (e.g. a worktree folder). */
   folderLabel: string | null;
+  /** Works in its own copy of the project (open). */
+  ownCopy?: boolean;
   lastAt: string | null; // newest entry
   startedAt: string | null;
   lastPc: string | null;
@@ -181,6 +183,65 @@ export type TranscriptItem =
   | { kind: "parts"; seq: number; ts: string | null; label: string }
   | { kind: "part"; seq: number; ts: string | null; label: string };
 
+/** An automation (Figma A1/A2): a prompt that runs on a schedule, on one PC. */
+export interface Automation {
+  id: string;
+  name: string;
+  prompt: string;
+  schedule: import("./schedule").Schedule;
+  model: string;
+  projectId: string | null;
+  folder: string | null;
+  /** Each run works in its own copy (a git worktree) until you merge it. */
+  ownCopy: boolean;
+  /** At its plan's usage limit, the run carries on with the other company's matching model. */
+  switchOnLimit: boolean;
+  permissionMode: "default" | "acceptEdits" | "plan" | "auto";
+  /** "needs": only when it needs you (an OK, or it stopped); "always": every run too; "never". */
+  tellMe: "always" | "needs" | "never";
+  paused: boolean;
+  /** The PC it runs on. */
+  machine: string;
+  createdAt: string;
+  /** The last time it was due (run or skipped). */
+  lastAt: string | null;
+}
+
+export interface AutomationRun {
+  id: string;
+  automationId: string;
+  at: string;
+  endedAt: string | null;
+  conversationId: string | null;
+  state: "running" | "waiting" | "done" | "failed" | "skipped";
+  /** "Fixed 2 failing tests", "Skipped: Home PC was off". */
+  summary: string | null;
+  files: number | null;
+  durationMs: number | null;
+  /** The model it moved to at a usage limit. */
+  switchedTo: string | null;
+  /** You opened it (runs to review). */
+  reviewed: boolean;
+}
+
+/** A chat's own copy (Figma W1/W2): its merge bar, header and review. */
+export interface OwnCopyState {
+  state: "open" | "merged" | "discarded";
+  branch: string;
+  /** The branch it started from and merges into. */
+  base: string;
+  /** The project's folder name. */
+  project: string;
+  /** What it changed (open copies). */
+  files: { file: string; added: number; removed: number; binary?: boolean }[] | null;
+  /** Would it merge by itself now? null: can't tell. */
+  mergesCleanly: boolean | null;
+  conflicts: string[];
+  endedAt: string | null;
+  /** Files merged (merged copies). */
+  fileCount: number | null;
+}
+
 export interface ConversationDetail {
   row: ConversationRow;
   /** "Last on Uni PC · website-home · 2 prompts" */
@@ -292,6 +353,10 @@ export interface Settings {
   defaultPermissionMode: "default" | "acceptEdits" | "plan" | "auto";
   /** When a plan's usage limit is reached, the chat carries on with the other company's matching model. */
   switchOnLimit: boolean;
+  /** Codex also follows your CLAUDE.md instructions (Settings > Chats). */
+  shareInstructions: boolean;
+  /** Codex also gets your Claude Code MCP servers (Settings > Chats). */
+  shareTools: boolean;
   folders: Record<string, string>;
   welcomed: boolean;
   /** When the licence and the Claude plan's terms were accepted on the welcome screen (null: not yet). */
@@ -452,6 +517,8 @@ export interface ComposerPrefs {
   mode?: "default" | "acceptEdits" | "plan" | "auto";
   /** Alert mode: this chat comes to the front of the screen when it finishes or needs you (on this PC). */
   alert?: boolean;
+  /** A new chat works in its own copy (a git worktree on a new branch). */
+  ownCopy?: boolean;
 }
 
 /** What the composer keeps per chat (conversation id, or "new:<folder or project>"). */

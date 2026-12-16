@@ -670,9 +670,10 @@ function writeLauncher(w) {
 }
 
 // src/main/main.ts
-import fs30 from "node:fs";
-import { execFile as execFile3, spawn as spawn11 } from "node:child_process";
-import path32 from "node:path";
+import fs38 from "node:fs";
+import { execFile as execFile4, spawn as spawn13 } from "node:child_process";
+import os22 from "node:os";
+import path38 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/main/alert.ts
@@ -719,7 +720,7 @@ var AlertWatcher = class {
 };
 
 // src/main/main.ts
-import { app as app4, BrowserWindow as BrowserWindow2, clipboard, dialog as dialog3, ipcMain, Menu as Menu2, nativeImage, nativeTheme as nativeTheme2, powerMonitor, powerSaveBlocker, session as electronSession, shell as shell2, Tray } from "electron";
+import { app as app4, BrowserWindow as BrowserWindow2, clipboard, dialog as dialog3, ipcMain, Menu as Menu2, nativeImage, nativeTheme as nativeTheme2, Notification as Notification2, powerMonitor, powerSaveBlocker, session as electronSession, shell as shell2, Tray } from "electron";
 
 // src/main/index/service.ts
 import fs8 from "node:fs";
@@ -1505,9 +1506,9 @@ function chatForRef(db, id, ctx2, limit = 4e3) {
   const r = db.prepare(`${BASE2} AND c.id = ?`).get(id);
   if (!r || (ctx2.pending.get(id)?.deleted ?? r.e_deleted === 1)) return null;
   const rows = db.prepare("SELECT json FROM items WHERE conversation_id = ? ORDER BY seq DESC LIMIT ?").all(id, limit + 1);
-  const cut = rows.length > limit;
+  const cut2 = rows.length > limit;
   const items = rows.slice(0, limit).reverse().map((x) => JSON.parse(x.json));
-  return { title: toRow(r, ctx2).title, items, cut };
+  return { title: toRow(r, ctx2).title, items, cut: cut2 };
 }
 var stmts = /* @__PURE__ */ new WeakMap();
 function storedEdits(db, id) {
@@ -1604,6 +1605,9 @@ var DEFAULT_SETTINGS = {
   showArchived: false,
   defaultModel: null,
   defaultPermissionMode: "default",
+  switchOnLimit: true,
+  shareInstructions: true,
+  shareTools: true,
   folders: {},
   welcomed: false,
   termsAcceptedAt: null
@@ -1627,6 +1631,9 @@ var CHECKS = {
   showArchived: isBool,
   defaultModel: (v) => v === null || isModelName(v),
   defaultPermissionMode: isPermissionMode,
+  switchOnLimit: isBool,
+  shareInstructions: isBool,
+  shareTools: isBool,
   folders: isFolders,
   welcomed: isBool,
   // Set by the welcome screen's "I accept" (app:finishWelcome); kept as a date.
@@ -2544,19 +2551,19 @@ function showPointer(timeoutMs = 800, platform = process.platform, run3 = spawn5
   if (platform !== "win32") return Promise.resolve();
   return new Promise((resolve) => {
     let done = false;
-    const finish = () => {
+    const finish2 = () => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       resolve();
     };
-    const timer = setTimeout(finish, timeoutMs);
+    const timer = setTimeout(finish2, timeoutMs);
     try {
       const child = run3(powershell(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(NUDGE)], { windowsHide: true, stdio: "ignore" });
-      child.on("error", finish);
-      child.on("exit", finish);
+      child.on("error", finish2);
+      child.on("exit", finish2);
     } catch {
-      finish();
+      finish2();
     }
   });
 }
@@ -2949,9 +2956,9 @@ async function newChatInCli(folder) {
 }
 
 // src/main/chat/manager.ts
-import path25 from "node:path";
-import { EventEmitter as EventEmitter5 } from "node:events";
-import fs24 from "node:fs";
+import path29 from "node:path";
+import { EventEmitter as EventEmitter8 } from "node:events";
+import fs29 from "node:fs";
 
 // src/main/chat/mcp.ts
 import os11 from "node:os";
@@ -3059,6 +3066,7 @@ function toChoices(list) {
     label: m.displayName,
     hint: m.description ?? "",
     current: !m.value.startsWith("claude-"),
+    company: "Anthropic",
     efforts: m.supportsEffort ? m.supportedEffortLevels ?? [] : []
   }));
 }
@@ -4258,7 +4266,7 @@ function refsIn(text, self) {
 }
 var cleanTitle = (t) => t.replace(/[<>]/g, "").replace(/\s+/g, " ").trim() || "Untitled chat";
 var time = (ts) => ts ? ts.slice(0, 16).replace("T", " ") : null;
-function chatAsText(id, title, items, cut = false) {
+function chatAsText(id, title, items, cut2 = false) {
   const head = [`# ${cleanTitle(title)}`, "", `Chat ${id}, saved as text by the Conversations app. Tool output is left out; each tool step is one line.`];
   const out = [];
   for (const it of items) {
@@ -4300,9 +4308,9 @@ function chatAsText(id, title, items, cut = false) {
   if (body.length > MAX_CHARS) {
     body = body.slice(body.length - MAX_CHARS);
     body = body.slice(body.indexOf("\n") + 1);
-    cut = true;
+    cut2 = true;
   }
-  if (cut) head.push("The chat is long: only its latest part is here.");
+  if (cut2) head.push("The chat is long: only its latest part is here.");
   return `${head.join("\n")}
 
 ${body}`;
@@ -4504,6 +4512,11 @@ var ChatSession = class extends EventEmitter4 {
   get agentsRunning() {
     return this.agentRuns.running > 0;
   }
+  /**
+   * Claude Code said the plan's usage limit refused this turn (rate_limit_event "rejected", with
+   * no extra usage to fall back on): the turn's error is then the plan's limit, not a passing 429.
+   */
+  planLimit = null;
   set(patch) {
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
     this.touch();
@@ -4676,6 +4689,7 @@ var ChatSession = class extends EventEmitter4 {
     this.turnDone = 0;
     this.msgTokens = 0;
     this.mergeable = this.quietResults;
+    this.planLimit = null;
     this.set({ state: "thinking", activity: null, error: null, turnTokens: null, queued: this.queuedLabels() });
     this.input.push(msg);
   }
@@ -4782,7 +4796,10 @@ var ChatSession = class extends EventEmitter4 {
         this.clearStream();
         if (this.status.streamingText) this.set({ streamingText: "" });
         if (m.context_usage?.percentage != null) this.set({ contextPercent: Math.round(m.context_usage.percentage) });
-        if (m.error) this.set({ error: { title: assistantErrorTitle(m.error), body: assistantErrorBody(m.error), ...m.error === "authentication_failed" ? { kind: "auth" } : {} } });
+        if (m.error)
+          this.set({
+            error: m.error === "rate_limit" && this.planLimit ? limitCard(this.planLimit.resetsAt) : { title: assistantErrorTitle(m.error), body: assistantErrorBody(m.error), ...m.error === "authentication_failed" ? { kind: "auth" } : {} }
+          });
         const blocks = m.message?.content ?? [];
         const tool = [...blocks].reverse().find((b) => b.type === "tool_use");
         if (tool?.name) this.set({ state: "running-tool", activity: describeActivity(tool.name, tool.input ?? {}) });
@@ -4804,7 +4821,12 @@ var ChatSession = class extends EventEmitter4 {
         if (this.agentRuns.turnEnded()) this.set({ agents: this.agentRuns.list() });
         const stopped = this.stopped && m.subtype === "error_during_execution" && Date.now() - this.stoppedAt < STOP_RESULT_MS;
         this.stopped = false;
-        if (m.subtype === "success" || stopped) this.set({ state: "idle", activity: null, streamingText: "" });
+        const apiError = m.subtype === "success" && m.is_error === true;
+        if (apiError) {
+          const text = String(m.result ?? "");
+          const said = this.status.error;
+          this.set({ state: "error", activity: null, streamingText: "", error: this.planLimit ? limitCard(this.planLimit.resetsAt) : said?.kind === "auth" ? said : errorFor(text) });
+        } else if (m.subtype === "success" || stopped) this.set({ state: "idle", activity: null, streamingText: "" });
         else {
           const errors = "errors" in m && Array.isArray(m.errors) ? m.errors.map((x) => stripDiagnostics(String(x))).filter(Boolean).join(" ") : "";
           const said = this.status.error;
@@ -4815,6 +4837,10 @@ var ChatSession = class extends EventEmitter4 {
         return;
       }
       default:
+        if (m.type === "rate_limit_event") {
+          const info = m.rate_limit_info;
+          if (info?.status === "rejected" && info.overageStatus !== "allowed" && info.overageStatus !== "allowed_warning") this.planLimit = { resetsAt: typeof info.resetsAt === "number" ? info.resetsAt : null };
+        }
         return;
     }
   }
@@ -5148,7 +5174,14 @@ var isAuthError = (msg) => (
   // An MCP server's own sign-in is a different thing (the /mcp panel signs those in).
   !/\bmcp\b/i.test(msg) && /failed to authenticate|oauth (session|token)[^.]*(expired|revoked|invalid)|\bnot logged in\b|please run \/login|authentication_failed|invalid api key|\b401\b/i.test(msg)
 );
+var isLimitError = (msg) => /usage limit reached|hit your (usage )?limit|out of extra usage|usage limit will reset|limit will reset at/i.test(msg);
+function limitCard(resetsAt) {
+  const at = resetsAt ? new Date(resetsAt * 1e3) : null;
+  const when = at ? ` It resets at ${at.toLocaleTimeString(void 0, { hour: "2-digit", minute: "2-digit", hour12: false })}${at.toDateString() === (/* @__PURE__ */ new Date()).toDateString() ? "" : ` on ${at.toLocaleDateString(void 0, { weekday: "short", day: "numeric", month: "short" })}`}.` : "";
+  return { title: "Claude's usage limit is reached", body: `The conversation is saved up to here.${when}`, kind: "limit" };
+}
 function errorFor(msg) {
+  if (isLimitError(msg)) return { title: "Claude's usage limit is reached", body: plainError(msg), kind: "limit" };
   if (isAuthError(msg)) return { title: "Claude Code's sign-in has expired", body: "Sign in again (or type /login), then press Retry. The conversation is saved up to here.", kind: "auth" };
   return { title: "Claude stopped before finishing", body: plainError(msg) };
 }
@@ -5316,7 +5349,7 @@ function runShell(command, cwd, opts = {}) {
   };
   const timer = setTimeout(() => end("timeout"), opts.timeoutMs ?? TIME_LIMIT_MS);
   const done = new Promise((resolve) => {
-    const finish = (code, extraErr = "") => {
+    const finish2 = (code, extraErr = "") => {
       if (settledFlag) return;
       settledFlag = true;
       clearTimeout(timer);
@@ -5328,10 +5361,10 @@ function runShell(command, cwd, opts = {}) {
     finishNow = () => {
       child.stdout?.destroy();
       child.stderr?.destroy();
-      finish(child.exitCode);
+      finish2(child.exitCode);
     };
-    child.on("error", (e) => finish(null, e.message));
-    child.on("close", (code) => finish(code));
+    child.on("error", (e) => finish2(null, e.message));
+    child.on("close", (code) => finish2(code));
     child.on("exit", () => setTimeout(() => finishNow?.(), 1500).unref?.());
   });
   return { done, stop: () => settledFlag ? void 0 : end("you") };
@@ -5350,6 +5383,1198 @@ function sweepPidFiles(dir = os14.tmpdir(), olderThanMs = 6e4) {
   }
 }
 
+// src/main/codex/session.ts
+import fs28 from "node:fs";
+import os18 from "node:os";
+import path28 from "node:path";
+import { EventEmitter as EventEmitter7 } from "node:events";
+import { randomUUID as randomUUID3 } from "node:crypto";
+
+// src/main/codex/history.ts
+import fs24 from "node:fs";
+import { randomUUID as randomUUID2 } from "node:crypto";
+function readEntries(file4) {
+  let text;
+  try {
+    text = fs24.readFileSync(file4, "utf8");
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      out.push(JSON.parse(line));
+    } catch {
+    }
+  }
+  return out;
+}
+function lastUuid(entries) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.uuid && !e.isSidechain && (e.type === "user" || e.type === "assistant" || e.type === "system")) return e.uuid;
+  }
+  return null;
+}
+var RESULT_MAX = 1500;
+var HISTORY_MAX = 4e5;
+var cut = (s, n) => s.length > n ? `${s.slice(0, n)}
+[\u2026 ${s.length - n} more characters]` : s;
+function resultText(c) {
+  if (typeof c === "string") return c;
+  if (Array.isArray(c)) return c.map((b) => b && typeof b === "object" && b.type === "text" ? String(b.text ?? "") : "[image]").join("\n");
+  return "";
+}
+var isAppNote = (t) => t.startsWith("<referenced-chats>") || t.startsWith("<system-reminder>") || t.startsWith("<local-command") || t.startsWith("<command-");
+function toTurns(entries) {
+  const turns = [];
+  const push = (role, text) => {
+    if (!text.trim()) return;
+    const last2 = turns[turns.length - 1];
+    if (last2 && last2.role === role) last2.text += `
+
+${text}`;
+    else turns.push({ role, text });
+  };
+  for (const e of entries) {
+    if (e.isSidechain || e.isMeta || e.type !== "user" && e.type !== "assistant") continue;
+    const c = e.message?.content;
+    if (e.type === "user") {
+      if (typeof c === "string") {
+        if (!isAppNote(c)) push("user", c);
+        continue;
+      }
+      for (const b of Array.isArray(c) ? c : []) {
+        if (b.type === "text" && typeof b.text === "string" && !isAppNote(b.text)) push("user", b.text);
+        else if (b.type === "image") push("user", "[an image]");
+        else if (b.type === "tool_result") push("assistant", `[Result${b.is_error ? ", failed" : ""}]
+${cut(resultText(b.content), RESULT_MAX)}`);
+      }
+    } else {
+      for (const b of Array.isArray(c) ? c : []) {
+        if (b.type === "text" && typeof b.text === "string") push("assistant", b.text);
+        else if (b.type === "tool_use") push("assistant", `[Used ${String(b.name)}]
+${cut(JSON.stringify(b.input ?? {}), RESULT_MAX)}`);
+      }
+    }
+  }
+  return turns;
+}
+function toResponseItems(turns, max = HISTORY_MAX) {
+  let total = 0;
+  let from = turns.length;
+  while (from > 0 && total + turns[from - 1].text.length <= max) total += turns[--from].text.length;
+  let kept = turns.slice(from);
+  if (!kept.length && turns.length) {
+    const last2 = turns[turns.length - 1];
+    from = turns.length - 1;
+    kept = [{ role: last2.role, text: `[\u2026 its start left out to fit]
+${last2.text.slice(-max)}` }];
+  }
+  const items = kept.map((t) => ({ type: "message", role: t.role, content: [{ type: t.role === "user" ? "input_text" : "output_text", text: t.text }] }));
+  if (from > 0) items.unshift({ type: "message", role: "user", content: [{ type: "input_text", text: `[Conversations app: the first ${from} turns of this chat are left out to fit; what follows is the rest of it.]` }] });
+  return items;
+}
+function historyFor(entries, seenUuid, threadId = null) {
+  let from = 0;
+  if (seenUuid) {
+    const i = entries.findIndex((e) => e.uuid === seenUuid);
+    if (i < 0) return toResponseItems(toTurns(entries));
+    from = i + 1;
+  }
+  return toResponseItems(toTurns(entries.slice(from).filter((e) => !threadId || e.codex?.threadId !== threadId)));
+}
+var EntryWriter = class {
+  constructor(ctx2, parent) {
+    this.ctx = ctx2;
+    this.parent = parent;
+  }
+  ctx;
+  parent;
+  get last() {
+    return this.parent;
+  }
+  setModel(model) {
+    this.ctx = { ...this.ctx, model };
+  }
+  base(type) {
+    const uuid = randomUUID2();
+    const e = {
+      parentUuid: this.parent,
+      isSidechain: false,
+      type,
+      uuid,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      userType: "external",
+      entrypoint: "conversations",
+      cwd: this.ctx.cwd,
+      sessionId: this.ctx.sessionId,
+      version: this.ctx.version,
+      codex: { threadId: this.ctx.threadId, model: this.ctx.model }
+    };
+    this.parent = uuid;
+    return e;
+  }
+  /** Your message, with its images, as Claude Code records one. Not marked as Codex's: it is part of the chat whoever answers. */
+  user(text, images = []) {
+    const { codex: _, ...e } = this.base("user");
+    const content = images.length ? [...images.map((a) => ({ type: "image", source: { type: "base64", media_type: a.mediaType, data: a.data } })), { type: "text", text }] : text;
+    return { ...e, message: { role: "user", content }, promptSource: "typed", origin: { kind: "human" } };
+  }
+  assistantText(text) {
+    return { ...this.base("assistant"), message: this.message([{ type: "text", text }], "end_turn") };
+  }
+  /** A step and its outcome: a tool_use, then the tool_result that answers it. */
+  step(name, input, result, isError, toolUseResult) {
+    const id = `toolu_codex_${randomUUID2().replace(/-/g, "").slice(0, 20)}`;
+    const use = { ...this.base("assistant"), message: this.message([{ type: "tool_use", id, name, input }], "tool_use") };
+    const res = {
+      ...this.base("user"),
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: cut(result, 2e4), ...isError ? { is_error: true } : {} }] },
+      ...toolUseResult ? { toolUseResult } : {}
+    };
+    return [use, res];
+  }
+  message(content, stop) {
+    return { model: this.ctx.model, id: `msg_codex_${randomUUID2().replace(/-/g, "")}`, type: "message", role: "assistant", content, stop_reason: stop, stop_sequence: null };
+  }
+};
+function appendEntries(file4, entries) {
+  if (!entries.length) return;
+  fs24.appendFileSync(file4, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+}
+function patchFromDiff(diff) {
+  const hunks = [];
+  let cur = null;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("@@")) {
+      cur = { lines: [] };
+      hunks.push(cur);
+    } else if (line.startsWith("---") || line.startsWith("+++") || line.startsWith("diff ") || line.startsWith("index ")) continue;
+    else if (/^[+\- ]/.test(line)) {
+      if (!cur) {
+        cur = { lines: [] };
+        hunks.push(cur);
+      }
+      cur.lines.push(line);
+    }
+  }
+  return hunks;
+}
+function stepsFor(w, item) {
+  switch (item.type) {
+    case "commandExecution": {
+      const status = String(item.status ?? "");
+      const declined = status === "declined";
+      const out = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : "";
+      const code = typeof item.exitCode === "number" ? item.exitCode : null;
+      const result = declined ? "The user declined this command." : `${out}${code !== null && code !== 0 ? `
+[exit code ${code}]` : ""}` || "(no output)";
+      return w.step("Bash", { command: unwrapShell(String(item.command ?? "")), description: "Ran by Codex" }, result, declined || code !== null && code !== 0);
+    }
+    case "fileChange": {
+      const status = String(item.status ?? "");
+      const failed = status === "failed" || status === "declined";
+      const out = [];
+      for (const c of Array.isArray(item.changes) ? item.changes : []) {
+        const patch = patchFromDiff(c.diff ?? "");
+        const name = c.kind?.type === "add" ? "Write" : "Edit";
+        const input = name === "Write" ? { file_path: c.path, content: patch.flatMap((h) => h.lines.filter((l) => l.startsWith("+")).map((l) => l.slice(1))).join("\n") } : { file_path: c.path, diff: cut(c.diff ?? "", 2e4) };
+        out.push(...w.step(name, input, failed ? `The change to ${c.path} was ${status}.` : `Changed ${c.path}`, failed, { type: c.kind?.type === "add" ? "create" : "update", filePath: c.path, structuredPatch: patch }));
+      }
+      return out;
+    }
+    case "mcpToolCall": {
+      const server = String(item.server ?? "mcp").replace(/[^A-Za-z0-9_-]/g, "_");
+      const tool = String(item.tool ?? "tool").replace(/[^A-Za-z0-9_-]/g, "_");
+      const res = item.result;
+      const err = item.error;
+      return w.step(`mcp__${server}__${tool}`, item.arguments ?? {}, err?.message ?? resultText(res?.content) ?? "", !!err);
+    }
+    case "webSearch":
+      return w.step("WebSearch", { query: String(item.query ?? "") }, "Searched the web.", false);
+    default:
+      return [];
+  }
+}
+function unwrapShell(command) {
+  const m = /^"?[^"]*?(?:powershell|pwsh|bash|zsh|sh|cmd)(?:\.exe)?"?\s+(?:-(?:Command|c|lc|NoProfile)\s+)+(?:'([\s\S]*)'|"([\s\S]*)"|([\s\S]*))$/i.exec(command.trim());
+  return m ? (m[1] ?? m[2] ?? m[3] ?? command).trim() : command;
+}
+
+// src/main/codex/server.ts
+import fs26 from "node:fs";
+import os16 from "node:os";
+import path26 from "node:path";
+import { EventEmitter as EventEmitter6 } from "node:events";
+
+// src/main/codex/rpc.ts
+import { spawn as spawn9 } from "node:child_process";
+import { EventEmitter as EventEmitter5 } from "node:events";
+import readline from "node:readline";
+var REQUEST_MS = 6e4;
+var CodexRpcError = class extends Error {
+  constructor(method, code, message) {
+    super(message);
+    this.method = method;
+    this.code = code;
+  }
+  method;
+  code;
+};
+var AppServer = class extends EventEmitter5 {
+  child;
+  nextId = 1;
+  pending = /* @__PURE__ */ new Map();
+  ended = false;
+  ready;
+  constructor(exe, env, cwd, args = ["app-server"]) {
+    super();
+    this.child = spawn9(exe, args, { env, cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const rl = readline.createInterface({ input: this.child.stdout });
+    rl.on("line", (line) => this.onLine(line));
+    this.child.stderr.on("data", (d) => {
+      const s = String(d).replace(/\x1b\[[0-9;]*m/g, "").trim();
+      if (s) log("codex", s.slice(0, 400));
+    });
+    this.child.on("error", (e) => this.end(e.message));
+    this.child.on("exit", (code) => this.end(`Codex ended (code ${code})`));
+    this.ready = this.request("initialize", { clientInfo: { name: "conversations", title: "Conversations", version: "1" }, capabilities: null }).then((r) => {
+      this.notify("initialized", {});
+      return r;
+    });
+    this.ready.catch(() => {
+    });
+  }
+  get alive() {
+    return !this.ended;
+  }
+  /** A request, answered with its result; rejected with CodexRpcError, or when Codex ends. */
+  request(method, params, timeoutMs = REQUEST_MS) {
+    if (this.ended) return Promise.reject(new Error("Codex isn't running"));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = timeoutMs ? setTimeout(() => this.fail(id, new Error(`Codex didn't answer ${method}`)), timeoutMs) : null;
+      this.pending.set(id, { resolve, reject, method, timer });
+      this.write({ id, method, params });
+    });
+  }
+  notify(method, params) {
+    if (!this.ended) this.write({ method, params });
+  }
+  /** The answer to one of Codex's own requests. */
+  respond(id, result) {
+    if (!this.ended) this.write({ id, result });
+  }
+  respondError(id, message) {
+    if (!this.ended) this.write({ id, error: { code: -32e3, message } });
+  }
+  close() {
+    if (this.ended) return;
+    try {
+      this.child.stdin.end();
+      this.child.kill();
+    } catch {
+    }
+    this.end("closed");
+  }
+  write(o) {
+    try {
+      this.child.stdin.write(JSON.stringify(o) + "\n");
+    } catch (e) {
+      this.end(e.message);
+    }
+  }
+  fail(id, e) {
+    const p = this.pending.get(id);
+    if (!p) return;
+    this.pending.delete(id);
+    if (p.timer) clearTimeout(p.timer);
+    p.reject(e);
+  }
+  onLine(line) {
+    let m;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (m.method && m.id != null) {
+      this.emit("request", m.id, m.method, m.params);
+      return;
+    }
+    if (m.method) {
+      this.emit("notification", m.method, m.params);
+      return;
+    }
+    if (typeof m.id !== "number") return;
+    const p = this.pending.get(m.id);
+    if (!p) return;
+    this.pending.delete(m.id);
+    if (p.timer) clearTimeout(p.timer);
+    if (m.error) p.reject(new CodexRpcError(p.method, m.error.code, m.error.message));
+    else p.resolve(m.result);
+  }
+  end(why) {
+    if (this.ended) return;
+    this.ended = true;
+    for (const [id, p] of this.pending) {
+      if (p.timer) clearTimeout(p.timer);
+      p.reject(new Error(why));
+      this.pending.delete(id);
+    }
+    this.emit("exit", why);
+  }
+};
+
+// src/main/codex/locate.ts
+import fs25 from "node:fs";
+import os15 from "node:os";
+import path25 from "node:path";
+import { execFileSync } from "node:child_process";
+var isWin = process.platform === "win32";
+var exeName = isWin ? "codex.exe" : "codex";
+function vendorDirs() {
+  const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
+  const pkg = process.platform === "win32" ? `codex-win32-${process.arch}` : process.platform === "darwin" ? `codex-darwin-${process.arch}` : `codex-linux-${process.arch}`;
+  const triple = process.platform === "win32" ? `${arch}-pc-windows-msvc` : process.platform === "darwin" ? `${arch}-apple-darwin` : `${arch}-unknown-linux-musl`;
+  return [pkg, triple].length ? [path25.join("node_modules", "@openai", pkg, "vendor", triple, "bin", exeName), path25.join("vendor", triple, "bin", exeName)] : [];
+}
+function packageFolders(env = process.env) {
+  const out = [];
+  const home = env.USERPROFILE ?? env.HOME ?? os15.homedir();
+  if (isWin) {
+    const appData = env.APPDATA ?? path25.join(home, "AppData", "Roaming");
+    const local = env.LOCALAPPDATA ?? path25.join(home, "AppData", "Local");
+    out.push(path25.join(appData, "npm", "node_modules", "@openai", "codex"));
+    out.push(path25.join(local, "Volta", "tools", "image", "packages", "@openai", "codex", "node_modules", "@openai", "codex"));
+  } else {
+    for (const prefix of ["/usr/local", "/opt/homebrew", path25.join(home, ".npm-global"), path25.join(home, ".volta", "tools", "image", "packages", "@openai", "codex")]) {
+      out.push(path25.join(prefix, "lib", "node_modules", "@openai", "codex"));
+    }
+  }
+  return out;
+}
+function programIn(folder) {
+  for (const rel of vendorDirs()) {
+    const p = path25.join(folder, rel);
+    if (fs25.existsSync(p)) return p;
+  }
+  return null;
+}
+function onPath2(env) {
+  for (const dir of (env.PATH ?? env.Path ?? "").split(path25.delimiter)) {
+    if (!dir) continue;
+    const p = path25.join(dir, exeName);
+    if (fs25.existsSync(p)) return p;
+  }
+  return null;
+}
+var cached2 = null;
+function codexInstall(fresh = false, env = process.env) {
+  if (!fresh && cached2 && Date.now() - cached2.at < 6e4) return cached2.install;
+  let found = env.CONVERSATIONS_CODEX && fs25.existsSync(env.CONVERSATIONS_CODEX) ? env.CONVERSATIONS_CODEX : null;
+  for (const f of found ? [] : packageFolders(env)) {
+    found = programIn(f);
+    if (found) break;
+  }
+  found ??= onPath2(env);
+  let version = null;
+  if (found) {
+    try {
+      const out = execFileSync(found, ["--version"], { encoding: "utf8", timeout: 1e4, windowsHide: true });
+      version = /(\d+\.\d+\.\d+)/.exec(out)?.[1] ?? null;
+    } catch {
+    }
+  }
+  const install = { path: found, version };
+  cached2 = { at: Date.now(), install };
+  return install;
+}
+function codexHomeFor(w) {
+  return w.id === "main" ? null : path25.join(w.dataDir, "codex");
+}
+
+// src/main/codex/server.ts
+var linksFile = () => path26.join(appDataDir(), "codex-threads.json");
+function readLinks() {
+  try {
+    const v = JSON.parse(fs26.readFileSync(linksFile(), "utf8"));
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+function linkFor(conversationId) {
+  const l = readLinks()[conversationId];
+  return l && typeof l.threadId === "string" ? l : null;
+}
+function saveLink(conversationId, link) {
+  const all = readLinks();
+  if (link) all[conversationId] = link;
+  else delete all[conversationId];
+  try {
+    fs26.mkdirSync(path26.dirname(linksFile()), { recursive: true });
+    fs26.writeFileSync(linksFile(), JSON.stringify(all));
+  } catch (e) {
+    log("codex", `couldn't save the thread links: ${e.message}`);
+  }
+}
+var CodexHub = class extends EventEmitter6 {
+  server = null;
+  starting = null;
+  threads = /* @__PURE__ */ new Map();
+  /** The environment Codex runs with (its folder for this workspace). Set when the app starts. */
+  env = process.env;
+  /** Tests run a scripted stand-in instead of Codex. */
+  command = null;
+  /** While Codex is being installed nothing may start it (Windows would lock its program). */
+  installing = false;
+  /** The running server, started when needed. Rejects when Codex isn't installed or won't start. */
+  get() {
+    if (this.installing) return Promise.reject(new Error("Codex is being installed"));
+    if (this.server?.alive) return Promise.resolve(this.server);
+    if (this.starting) return this.starting;
+    const exe = this.command?.exe ?? codexInstall().path;
+    if (!exe) return Promise.reject(new Error("Codex isn't installed on this PC"));
+    const env = { ...this.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const s = new AppServer(exe, env, os16.homedir(), this.command?.args);
+    s.on("notification", (method, params) => this.onNote(method, params ?? {}));
+    s.on("request", (id, method, params) => {
+      const t = typeof params?.threadId === "string" ? this.threads.get(params.threadId) : void 0;
+      if (t) t.onRequest(id, method, params);
+      else s.respondError(id, "Nobody is there to answer this request");
+    });
+    s.on("exit", (why) => {
+      log("codex", `app server ended: ${why}`);
+      if (this.server === s) this.server = null;
+      for (const t of this.threads.values()) t.onNote("app/exited", { why });
+    });
+    this.starting = s.ready.then(() => {
+      this.server = s;
+      return s;
+    }).finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+  onNote(method, params) {
+    if (method === "account/rateLimits/updated") this.emit("rateLimits", params.rateLimits);
+    if (method === "account/updated" || method === "account/login/completed") this.emit("account", params);
+    const id = typeof params.threadId === "string" ? params.threadId : typeof params.thread?.id === "string" ? params.thread.id : null;
+    if (id) this.threads.get(id)?.onNote(method, params);
+  }
+  /** The server running now, if any. */
+  current() {
+    return this.server?.alive ? this.server : null;
+  }
+  /** Threads chats have open (none while no Codex chat is working). */
+  get openThreads() {
+    return this.threads.size;
+  }
+  /** A chat listens to its thread's traffic. */
+  attach(threadId, handlers2) {
+    this.threads.set(threadId, handlers2);
+  }
+  detach(threadId) {
+    this.threads.delete(threadId);
+  }
+  /** Ends the server (the app is quitting, or the workspace changed). */
+  stop() {
+    this.server?.close();
+    this.server = null;
+  }
+};
+var codexHub = new CodexHub();
+
+// src/main/codex/models.ts
+var MAX_AGE_MS2 = 6 * 60 * 60 * 1e3;
+var cache2 = null;
+var asking = null;
+var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+function modelLabel(displayName, id) {
+  const m = /^gpt-([\d.]+)[-\s](\w+)$/i.exec(displayName.trim()) ?? /^gpt-([\d.]+)-(\w+)$/i.exec(id);
+  return m ? `GPT-${m[1]} ${m[2][0].toUpperCase()}${m[2].slice(1).toLowerCase()}` : displayName || id;
+}
+function toChoices2(list) {
+  return list.filter((m) => !m.hidden && (m.model || m.id)).map((m) => {
+    const value = m.model || m.id;
+    return {
+      value,
+      label: modelLabel(m.displayName ?? "", value),
+      hint: m.description ?? "",
+      current: true,
+      company: "OpenAI",
+      efforts: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort).filter((e) => EFFORTS.includes(e))
+    };
+  });
+}
+function knownCodexModels() {
+  if (codexInstall().path && (!cache2 || Date.now() - cache2.at > MAX_AGE_MS2)) void codexModels();
+  return cache2?.models ?? [];
+}
+function codexModels() {
+  if (cache2 && Date.now() - cache2.at < MAX_AGE_MS2) return Promise.resolve(cache2.models);
+  asking ??= (async () => {
+    try {
+      const s = await codexHub.get();
+      const r = await s.request("model/list", {});
+      const models = toChoices2(r.data ?? []);
+      if (models.length) cache2 = { at: Date.now(), models };
+      return models;
+    } catch (e) {
+      log("codex", `model list: ${e.message}`);
+      return cache2?.models ?? [];
+    } finally {
+      asking = null;
+    }
+  })();
+  return asking;
+}
+function forgetCodexModels() {
+  cache2 = null;
+}
+var isCodexModel = (model, known = cache2?.models ?? []) => !!model && (OPENAI_MODEL.test(model) || known.some((m) => m.value === model));
+var OPENAI_MODEL = /^(gpt-|o\d|codex)/i;
+
+// src/main/codex/mcp.ts
+import fs27 from "node:fs";
+import os17 from "node:os";
+import path27 from "node:path";
+var strings2 = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+var stringMap = (v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter((e) => typeof e[1] === "string")) : {};
+function claudeConfigFile(env = process.env) {
+  return env.CLAUDE_CONFIG_DIR ? path27.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path27.join(os17.homedir(), ".claude.json");
+}
+function toCodexServer(c) {
+  const type = c.type ?? (c.url ? "http" : "stdio");
+  if (type === "stdio" && typeof c.command === "string") {
+    const out = { command: c.command, args: strings2(c.args) };
+    const env = stringMap(c.env);
+    if (Object.keys(env).length) out.env = env;
+    return out;
+  }
+  if (type === "http" && typeof c.url === "string") {
+    const out = { url: c.url };
+    const headers = stringMap(c.headers);
+    if (Object.keys(headers).length) out.http_headers = headers;
+    return out;
+  }
+  return null;
+}
+var sameFolder = (a, b) => {
+  const n = (p) => path27.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
+};
+function sharedServers(cwd, configFile = claudeConfigFile()) {
+  let cfg = {};
+  try {
+    cfg = JSON.parse(fs27.readFileSync(configFile, "utf8"));
+  } catch {
+  }
+  const project = Object.entries(cfg.projects ?? {}).find(([k]) => sameFolder(k, cwd))?.[1];
+  let projectFile = {};
+  try {
+    projectFile = JSON.parse(fs27.readFileSync(path27.join(cwd, ".mcp.json"), "utf8")).mcpServers ?? {};
+  } catch {
+  }
+  const approved = Object.fromEntries(
+    Object.entries(projectFile).filter(([n]) => !project?.disabledMcpjsonServers?.includes(n) && (project?.enableAllProjectMcpServers || project?.enabledMcpjsonServers?.includes(n)))
+  );
+  const all = { ...cfg.mcpServers ?? {}, ...approved, ...project?.mcpServers ?? {} };
+  const out = { servers: {}, claudeOnly: [] };
+  for (const [name, c] of Object.entries(all)) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) continue;
+    const s = toCodexServer(c ?? {});
+    if (s) out.servers[name] = s;
+    else out.claudeOnly.push({ name, why: (c?.type ?? "") === "sse" ? "uses SSE, which Codex doesn't support" : "isn't a kind Codex can start" });
+  }
+  return out;
+}
+function withShared(rows, shared) {
+  if (!shared) return rows;
+  const have = new Set(rows.map((r) => r.name));
+  const later = Object.entries(shared.servers).filter(([n]) => !have.has(n)).map(([name, s]) => ({ name, status: "pending", scope: "claude", toolCount: 0, error: "Connects with this chat's next message", transport: s.url ? "http" : "stdio", tools: [] }));
+  const claudeOnly = shared.claudeOnly.filter((c) => !have.has(c.name)).map((c) => ({ name: c.name, status: "disabled", scope: "claude", toolCount: 0, error: `Claude only: it ${c.why}`, transport: null, tools: [] }));
+  return [...rows, ...later, ...claudeOnly];
+}
+function toPanelRows(list) {
+  return list.filter((s) => typeof s.name === "string").map((s) => {
+    const tools = Object.values(s.tools ?? {}).filter((t) => !!t).map((t) => ({ name: String(t.name ?? ""), description: t.description ?? null }));
+    const status = s.runtimeStatus === "authenticationRequired" || s.authStatus === "notLoggedIn" ? "needs-auth" : s.runtimeStatus === "failed" ? "failed" : s.runtimeStatus === "disabled" ? "disabled" : s.runtimeStatus === "starting" || s.runtimeStatus === "notStarted" ? "pending" : tools.length || s.runtimeStatus === "connected" ? "connected" : s.toolsError ? "failed" : "pending";
+    return { name: s.name, status, scope: s.pluginId ? "plugin" : "codex", toolCount: tools.length, error: s.toolsError ?? null, transport: s.httpUrl || s.httpOrigin ? "http" : "stdio", tools };
+  });
+}
+
+// src/main/codex/session.ts
+var CODEX_NOTE = [
+  "You are running inside Conversations, a desktop app for coding-agent chats, as one of the models the user can switch between in the same chat.",
+  "Earlier parts of this conversation may have been answered by Claude (Anthropic's model, through Claude Code); they are part of this chat's history, and you carry on from them.",
+  "The user talks to you in the app's chat window, not a terminal."
+].join("\n");
+function codexPolicy(mode) {
+  switch (mode) {
+    case "acceptEdits":
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user", autoAcceptEdits: true };
+    case "auto":
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "auto_review", autoAcceptEdits: false };
+    case "plan":
+      return { approvalPolicy: "untrusted", sandbox: "read-only", approvalsReviewer: "user", autoAcceptEdits: false };
+    default:
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user", autoAcceptEdits: false };
+  }
+}
+function readInstructions(file4, home) {
+  let text;
+  try {
+    text = fs28.readFileSync(file4, "utf8").trim();
+  } catch {
+    return "";
+  }
+  return text.split("\n").map((line) => {
+    const m = /^@(\S+)\s*$/.exec(line.trim());
+    if (!m) return line;
+    const target = m[1].startsWith("~") ? path28.join(home, m[1].slice(1)) : path28.resolve(path28.dirname(file4), m[1]);
+    try {
+      return fs28.readFileSync(target, "utf8").trim().slice(0, 2e4);
+    } catch {
+      return line;
+    }
+  }).join("\n");
+}
+var codexSharing = { instructions: true, tools: true };
+function sharedInstructions(cwd, home = os18.homedir()) {
+  const parts = [];
+  for (const [label, file4] of [
+    ["Your instructions for every project (~/.claude/CLAUDE.md)", path28.join(process.env.CLAUDE_CONFIG_DIR ?? path28.join(home, ".claude"), "CLAUDE.md")],
+    ["This project's instructions (CLAUDE.md)", path28.join(cwd, "CLAUDE.md")]
+  ]) {
+    const t = readInstructions(file4, home);
+    if (t) parts.push(`## ${label}
+${t.slice(0, 4e4)}`);
+  }
+  return parts.length ? `The user keeps these instructions for Claude Code; follow them too.
+
+${parts.join("\n\n")}` : "";
+}
+var CodexChatSession = class extends EventEmitter7 {
+  constructor(opts) {
+    super();
+    this.opts = opts;
+    this.id = opts.resume ?? null;
+    this.created = !!opts.resume;
+    this.cwd = opts.cwd;
+    this.model = opts.model ?? "";
+    this.mode = opts.permissionMode;
+    this.effort = opts.effort ?? null;
+    this.file = opts.transcript ?? "";
+    this.status = { conversationId: this.id ?? "", state: "idle", activity: null, model: this.model || null, permissionMode: this.mode, contextPercent: null, queued: [], error: null, permission: null, streamingText: "", turnTokens: null };
+  }
+  opts;
+  engine = "codex";
+  id;
+  cwd;
+  status;
+  lastActivity = Date.now();
+  lastWriteAt = 0;
+  used = false;
+  model;
+  mode;
+  effort;
+  threadId = null;
+  /** The server the thread is open on (a new one after a restart needs the thread opened again). */
+  threadServer = null;
+  turnId = null;
+  /** Turns that have ended, so a late turn/start answer doesn't bring one back. */
+  doneTurns = /* @__PURE__ */ new Set();
+  starting = null;
+  file;
+  writer = null;
+  ended = false;
+  created = false;
+  queue = [];
+  pending = [];
+  /** The files each file change in progress touches (from item/started), to judge its approval by. */
+  changes = /* @__PURE__ */ new Map();
+  streamText = "";
+  get alive() {
+    return !this.ended;
+  }
+  get busy() {
+    return !!this.starting || !!this.turnId || ["starting", "thinking", "running-tool", "writing", "waiting-approval"].includes(this.status.state);
+  }
+  set(patch) {
+    this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
+    this.lastActivity = Date.now();
+    this.emit("status", this.status);
+  }
+  start(first, attachments = [], context) {
+    this.send(first, attachments, context);
+  }
+  send(text, attachments = [], context) {
+    if (this.ended) return;
+    if (this.busy) {
+      this.queue.push({ text, attachments, context });
+      this.set({ queued: this.queue.map((q) => q.text) });
+      return;
+    }
+    void this.runTurn(text, attachments, context);
+  }
+  /** One message: Codex brought up to date, your message written to the transcript, the turn started. */
+  async runTurn(text, attachments, context) {
+    const token = { cancelled: false };
+    this.starting = token;
+    this.used = true;
+    this.streamText = "";
+    this.set({ state: "starting", activity: this.threadId ? null : "Starting Codex", error: null, streamingText: "", turnTokens: null });
+    try {
+      if (!this.id) {
+        this.id = randomUUID3();
+        this.file = path28.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+        fs28.mkdirSync(path28.dirname(this.file), { recursive: true });
+      } else if (!this.file) this.file = path28.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+      const server = await codexHub.get();
+      if (token.cancelled) return this.cancelledStart();
+      await this.checkSignedIn(server);
+      if (token.cancelled) return this.cancelledStart();
+      const before = readEntries(this.file);
+      let link = this.created ? linkFor(this.id) : null;
+      if (link && link.seenUuid && !before.some((e) => e.uuid === link.seenUuid)) link = null;
+      if (!link && this.threadId && this.threadServer === server) {
+        link = { threadId: this.threadId, seenUuid: this.writer?.last ?? null };
+      }
+      await this.openThread(server, link);
+      if (token.cancelled) return this.cancelledStart();
+      const history = historyFor(before, link && link.threadId === this.threadId ? link.seenUuid : null, this.threadId);
+      if (history.length) await server.request("thread/inject_items", { threadId: this.threadId, items: history }, 12e4);
+      if (token.cancelled) return this.cancelledStart();
+      this.writer = new EntryWriter({ sessionId: this.id, cwd: this.cwd, threadId: this.threadId, model: this.model, version: `codex ${codexInstall().version ?? ""}`.trim() }, lastUuid(before));
+      this.write([this.writer.user(text, attachments)]);
+      if (!this.created) {
+        this.created = true;
+        this.emit("created", this.id);
+      }
+      const input = [{ type: "text", text: context ? `${text}
+
+${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "image", url: `data:${a.mediaType};base64,${a.data}` }))];
+      this.set({ state: "thinking", activity: null });
+      const r = await server.request("turn/start", { threadId: this.threadId, input, model: this.model || void 0, effort: this.effort ?? void 0, ...this.policy() });
+      const turnId = r.turn?.id ?? null;
+      saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer.last });
+      if (turnId && !this.doneTurns.has(turnId)) this.turnId = turnId;
+      if (this.starting === token) this.starting = null;
+      if (token.cancelled && this.turnId) void this.interruptTurn();
+    } catch (e) {
+      if (this.starting === token) this.starting = null;
+      this.fail(e);
+    }
+  }
+  /** A start that Stop called off before anything was written: back to idle, nothing sent; a message sent since goes now. */
+  cancelledStart() {
+    this.starting = null;
+    this.set({ state: "idle", activity: null, permission: null, streamingText: "" });
+    const next = this.queue.shift();
+    if (next) {
+      this.set({ queued: this.queue.map((q) => q.text) });
+      void this.runTurn(next.text, next.attachments, next.context);
+    }
+  }
+  async checkSignedIn(server) {
+    if (signedIn2.get(server)) return;
+    const r = await server.request("account/read", {}, 15e3).catch(() => ({ account: void 0 }));
+    if (r.account === null) throw new NotSignedIn();
+    if (r.account) signedIn2.set(server, true);
+  }
+  /** This turn's approval and sandbox settings, from the permission mode chosen now. */
+  policy() {
+    const p = codexPolicy(this.mode);
+    const sandboxPolicy = p.sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+    return { approvalPolicy: p.approvalPolicy, approvalsReviewer: p.approvalsReviewer, sandboxPolicy };
+  }
+  /** The chat's thread on this server: resumed if it has one, otherwise a new one. */
+  async openThread(server, link) {
+    if (this.threadId && this.threadServer === server) return;
+    this.threadId = null;
+    const p = codexPolicy(this.mode);
+    const settings2 = {
+      model: this.model || void 0,
+      cwd: this.cwd,
+      approvalPolicy: p.approvalPolicy,
+      approvalsReviewer: p.approvalsReviewer,
+      sandbox: p.sandbox,
+      developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
+      config: threadConfig(this.effort, codexSharing.tools ? sharedServers(this.cwd).servers : {})
+    };
+    if (link) {
+      try {
+        const r = await server.request("thread/resume", { threadId: link.threadId, excludeTurns: true, ...settings2 });
+        this.threadId = r.thread?.id ?? link.threadId;
+      } catch (e) {
+        log("codex", `couldn't resume thread ${link.threadId}: ${e.message}; starting a new one`);
+      }
+    }
+    if (!this.threadId) {
+      const r = await server.request("thread/start", settings2);
+      if (!r.thread?.id) throw new Error("Codex didn't start a thread");
+      this.threadId = r.thread.id;
+      if (this.id && this.created) saveLink(this.id, null);
+    }
+    this.threadServer = server;
+    codexHub.attach(this.threadId, { onNote: (m, p2) => this.onNote(m, p2), onRequest: (id, m, p2) => this.onRequest(server, id, m, p2) });
+  }
+  write(entries) {
+    if (!entries.length) return;
+    try {
+      appendEntries(this.file, entries);
+      this.lastWriteAt = Date.now();
+    } catch (e) {
+      log("codex", `couldn't write to the transcript: ${e.message}`);
+    }
+  }
+  // ------------------------------------------------------------ what Codex says
+  onNote(method, params) {
+    this.lastActivity = Date.now();
+    const item = params.item ?? null;
+    switch (method) {
+      case "item/agentMessage/delta":
+        this.streamText += String(params.delta ?? "");
+        this.set({ state: "writing", activity: null, streamingText: this.streamText });
+        return;
+      case "item/started":
+        if (!item) return;
+        if (item.type === "commandExecution") this.set({ state: "running-tool", activity: describe(unwrapShell(String(item.command ?? ""))) });
+        else if (item.type === "fileChange") {
+          this.changes.set(String(item.id ?? ""), filesOf(item));
+          this.set({ state: "running-tool", activity: "Editing files" });
+        } else if (item.type === "mcpToolCall") this.set({ state: "running-tool", activity: `Using ${String(item.server ?? "a tool")}` });
+        else if (item.type === "webSearch") this.set({ state: "running-tool", activity: "Searching the web" });
+        else if (item.type === "reasoning") this.set({ state: "thinking", activity: null });
+        return;
+      case "item/completed": {
+        if (item?.type === "fileChange") this.changes.delete(String(item.id ?? ""));
+        if (!item || !this.writer) return;
+        if (item.type === "agentMessage") {
+          const text = String(item.text ?? "").trim();
+          if (text) this.write([this.writer.assistantText(text)]);
+          this.streamText = "";
+          this.set({ streamingText: "" });
+        } else this.write(stepsFor(this.writer, item));
+        return;
+      }
+      case "thread/tokenUsage/updated": {
+        const u = params.tokenUsage;
+        const win = u?.modelContextWindow;
+        if (u?.last?.inputTokens && win) this.set({ contextPercent: Math.min(100, Math.round(u.last.inputTokens / win * 100)) });
+        return;
+      }
+      case "turn/completed":
+        this.endTurn(params.turn ?? {});
+        return;
+      case "error": {
+        const err = params.error ?? {};
+        if (!params.willRetry) log("codex", `turn error: ${err.message ?? "unknown"}`);
+        return;
+      }
+      case "app/exited":
+        this.dropPending();
+        if (this.threadId) codexHub.detach(this.threadId);
+        this.threadId = null;
+        this.threadServer = null;
+        this.turnId = null;
+        if (this.busy || this.starting) {
+          this.starting = null;
+          this.fail(new Error("Codex stopped"));
+        }
+        return;
+    }
+  }
+  endTurn(turn) {
+    if (turn.id) this.doneTurns.add(turn.id);
+    this.answerPending("deny");
+    if (this.id && this.threadId) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer?.last ?? null });
+    this.turnId = null;
+    this.streamText = "";
+    if (turn.status === "failed") {
+      const msg = turn.error?.message ?? "Codex couldn't finish this reply";
+      const limit = limitError(msg);
+      this.set({ state: "error", activity: null, permission: null, streamingText: "", error: limit ?? { title: "Codex stopped", body: msg } });
+      if (limit) this.emit("limit", msg);
+      this.returnQueue();
+      return;
+    }
+    this.set({ state: "idle", activity: null, permission: null, streamingText: "", queued: this.queue.map((q) => q.text) });
+    const next = this.queue.shift();
+    if (next) {
+      this.set({ queued: this.queue.map((q) => q.text) });
+      void this.runTurn(next.text, next.attachments, next.context);
+    }
+  }
+  returnQueue() {
+    const returned = [...this.queue];
+    this.queue = [];
+    this.set({ queued: [] });
+    if (returned.length) this.emit("returned", returned);
+  }
+  fail(e) {
+    log("codex", `chat ${this.id} failed: ${e.message}`);
+    this.turnId = null;
+    this.dropPending();
+    const notSignedIn = e instanceof NotSignedIn;
+    const limit = limitError(e.message);
+    this.set({
+      state: "error",
+      activity: null,
+      permission: null,
+      streamingText: "",
+      error: notSignedIn ? { title: "Codex isn't signed in to ChatGPT", body: "Sign in under Settings > Accounts, then send your message again." } : limit ?? { title: /isn't installed/.test(e.message) ? "Codex isn't installed" : "Codex stopped", body: e.message }
+    });
+    if (limit) this.emit("limit", e.message);
+    this.returnQueue();
+    if (!this.created) {
+      this.ended = true;
+      this.emit("ended");
+    }
+  }
+  // ------------------------------------------------------------ approvals
+  onRequest(server, rpcId, method, params) {
+    const folder = path28.basename(this.cwd);
+    const who = this.model ? labelFor(this.model) : "Codex";
+    const policy = codexPolicy(this.mode);
+    let request = null;
+    const base = { requestId: `codex-${String(params.threadId ?? this.threadId)}-${String(rpcId)}`, conversationId: this.id ?? "", createdAt: (/* @__PURE__ */ new Date()).toISOString() };
+    if (method === "item/commandExecution/requestApproval") {
+      const raw = Array.isArray(params.command) ? params.command.map(String).join(" ") : String(params.command ?? "");
+      const command = unwrapShell(raw);
+      const v = classifyCommand(command, this.cwd);
+      const network = !!params.networkApprovalContext;
+      request = {
+        ...base,
+        toolName: "Bash",
+        title: v.deletesFiles ? "Allow a command that permanently deletes files?" : v.destructive ? "Allow a command that can't be undone?" : network ? `Let ${who} use the internet for this command?` : `Allow ${who} to run this command?`,
+        context: [who, "command", `in ${folder}`, this.opts.machine].join("  \xB7  "),
+        body: command || null,
+        consequence: v.consequence ?? (typeof params.reason === "string" ? params.reason : null),
+        destructive: v.destructive,
+        allowAlways: !v.destructive
+      };
+    } else if (method === "item/fileChange/requestApproval") {
+      const root = typeof params.grantRoot === "string" ? params.grantRoot : null;
+      const files2 = this.changes.get(String(params.itemId ?? "")) ?? [];
+      if (policy.autoAcceptEdits && !root && files2.length && files2.every((f) => insideFolder(f, this.cwd))) {
+        server.respond(rpcId, decisionFor(method, "allow", params));
+        return;
+      }
+      request = {
+        ...base,
+        toolName: "Edit",
+        title: root ? `Let ${who} change files outside this project?` : `Allow ${who} to change files?`,
+        context: [who, "edit", `in ${folder}`, this.opts.machine].join("  \xB7  "),
+        body: root ?? (files2.length ? files2.join("\n") : null),
+        consequence: typeof params.reason === "string" ? params.reason : null,
+        destructive: false,
+        // Writing outside the project is asked about each time.
+        allowAlways: !root
+      };
+    } else if (method === "item/permissions/requestApproval") {
+      const perms = params.permissions;
+      request = {
+        ...base,
+        toolName: "Sandbox",
+        title: perms?.network ? `Let ${who} use the internet?` : `Let ${who} work outside its sandbox?`,
+        context: [who, `in ${folder}`, this.opts.machine].join("  \xB7  "),
+        body: typeof params.reason === "string" ? params.reason : null,
+        consequence: "Codex works in a sandbox that blocks the internet and files outside the project unless you allow it.",
+        destructive: false,
+        allowAlways: false
+      };
+    } else {
+      server.respond(rpcId, denyFor(method));
+      return;
+    }
+    this.pending.push({ rpcId, method, params, request, server });
+    this.showNext();
+  }
+  showNext() {
+    const next = this.pending[0]?.request ?? null;
+    if (next) {
+      this.set({ state: "waiting-approval", permission: next });
+      this.emit("permission", next);
+    } else this.set({ state: this.turnId || this.starting ? "thinking" : this.status.state === "waiting-approval" ? "idle" : this.status.state, permission: null });
+  }
+  /** Answers every request still waiting, on the server that asked (if it is still there). */
+  answerPending(decision) {
+    for (const p of this.pending) if (p.server.alive) p.server.respond(p.rpcId, decisionFor(p.method, decision, p.params));
+    this.pending = [];
+  }
+  /** Forgets requests whose server has gone: never answered, never shown again. */
+  dropPending() {
+    this.pending = [];
+    if (this.status.permission) this.set({ permission: null });
+  }
+  pendingRequests() {
+    return this.pending.filter((p) => p.server.alive).map((p) => p.request);
+  }
+  respond(requestId, answer) {
+    const i = this.pending.findIndex((p2) => p2.request.requestId === requestId);
+    if (i < 0) return false;
+    const [p] = this.pending.splice(i, 1);
+    let decision = isDecision(answer) ? answer : "deny";
+    if (decision === "allow-always" && !p.request.allowAlways) decision = "deny";
+    if (p.server.alive) p.server.respond(p.rpcId, decisionFor(p.method, decision, p.params));
+    this.showNext();
+    return true;
+  }
+  // ------------------------------------------------------------ controls
+  async interrupt() {
+    if (this.starting) {
+      this.starting.cancelled = true;
+      this.set({ state: "idle", activity: null, permission: null, streamingText: "" });
+    }
+    this.returnQueue();
+    this.answerPending("deny");
+    if (!this.turnId) {
+      if (!this.starting && this.busy) this.set({ state: "idle", activity: null, permission: null, streamingText: "" });
+      return;
+    }
+    await this.interruptTurn();
+  }
+  async interruptTurn() {
+    if (!this.threadId || !this.turnId || !this.threadServer?.alive) return;
+    try {
+      await this.threadServer.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId });
+    } catch (e) {
+      log("codex", `interrupt failed: ${e.message}`);
+      this.set({ state: "idle", activity: null, permission: null, streamingText: "" });
+    }
+  }
+  async setModel(model) {
+    this.model = model;
+    this.writer?.setModel(model);
+    this.set({ model });
+  }
+  async setPermissionMode(mode) {
+    this.mode = mode;
+    this.set({ permissionMode: mode });
+  }
+  async setEffort(level) {
+    this.effort = level;
+  }
+  async models() {
+    return codexModels();
+  }
+  async settle() {
+  }
+  // ------------------------------------------------------------ the /mcp panel
+  async mcpStatus() {
+    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    const list = [];
+    let cursor = null;
+    for (let page = 0; page < 20; page++) {
+      const r = await s.request("mcpServerStatus/list", { threadId: this.threadId ?? void 0, cursor }, 3e4);
+      list.push(...r.data ?? []);
+      cursor = r.nextCursor ?? null;
+      if (!cursor) break;
+    }
+    return withShared(toPanelRows(list), codexSharing.tools ? sharedServers(this.cwd) : null);
+  }
+  /** Codex's own sign-in to a server (it keeps it): the page to open in the browser. */
+  async mcpSignIn(name) {
+    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    const r = await s.request("mcpServer/oauth/login", { name, threadId: this.threadId ?? void 0 }, 3e4);
+    return { url: r.authorizationUrl ?? null, callbackExpected: false };
+  }
+  /** Codex has no switch per server: they are turned off where they are set up. */
+  async mcpToggle(name, _on) {
+    throw new Error(`Codex can't turn ${name} on or off for one chat. Change it where it is set up (Claude Code's settings, or Codex's config.toml), or turn off Settings > Chats > Connected tools.`);
+  }
+  async mcpReconnect(_name) {
+    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    await s.request("config/mcpServer/reload", {}, 3e4);
+  }
+  close() {
+    if (this.ended) return;
+    this.ended = true;
+    if (this.starting) this.starting.cancelled = true;
+    this.answerPending("deny");
+    if (this.threadId) {
+      codexHub.detach(this.threadId);
+      if (this.threadServer?.alive) void this.threadServer.request("thread/unsubscribe", { threadId: this.threadId }).catch(() => {
+      });
+    }
+    if (this.id && this.threadId && this.writer) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer.last });
+    this.set({ state: this.status.state === "error" ? "error" : "idle", activity: null, permission: null, streamingText: "" });
+    this.emit("ended");
+  }
+};
+var signedIn2 = /* @__PURE__ */ new WeakMap();
+codexHub.on("account", () => {
+  for (const s of [codexHub.current()].filter((x) => !!x)) signedIn2.delete(s);
+});
+function filesOf(item) {
+  const out = [];
+  for (const c of Array.isArray(item.changes) ? item.changes : []) {
+    if (typeof c.path === "string") out.push(c.path);
+    if (typeof c.kind?.move_path === "string") out.push(c.kind.move_path);
+  }
+  return out;
+}
+function insideFolder(file4, folder) {
+  const real = (p) => {
+    let cur = p;
+    const rest = [];
+    for (; ; ) {
+      try {
+        return path28.join(fs28.realpathSync.native(cur), ...rest.reverse());
+      } catch {
+        const up = path28.dirname(cur);
+        if (up === cur) return p;
+        rest.push(path28.basename(cur));
+        cur = up;
+      }
+    }
+  };
+  const root = real(path28.resolve(folder));
+  const target = real(path28.resolve(folder, file4));
+  const rel = path28.relative(root, target);
+  return !!rel && !rel.startsWith("..") && !path28.isAbsolute(rel);
+}
+function threadConfig(effort, servers) {
+  const c = {};
+  if (effort) c.model_reasoning_effort = effort;
+  if (Object.keys(servers).length) c.mcp_servers = servers;
+  return Object.keys(c).length ? c : void 0;
+}
+var NotSignedIn = class extends Error {
+  constructor() {
+    super("Codex isn't signed in to ChatGPT");
+  }
+};
+function describe(command) {
+  const c = command.split("\n")[0];
+  return c.length <= 40 ? `Running ${c}` : "Running a command";
+}
+function labelFor(model) {
+  const m = /^gpt-([\d.]+)-(\w+)$/i.exec(model);
+  if (m) return `GPT-${m[1]} ${m[2][0].toUpperCase()}${m[2].slice(1)}`;
+  return model;
+}
+function limitError(message) {
+  if (!/usage limit|hit your (usage )?limit|purchase more credits|limit resets/i.test(message)) return null;
+  return { title: "ChatGPT's usage limit is reached", body: message, kind: "limit" };
+}
+function decisionFor(method, decision, params) {
+  const allow = decision !== "deny";
+  if (method === "item/permissions/requestApproval") return allow ? { permissions: params.permissions ?? {}, scope: decision === "allow-always" ? "session" : "turn" } : { permissions: {}, scope: "turn" };
+  return { decision: allow ? decision === "allow-always" ? "acceptForSession" : "accept" : "decline" };
+}
+function denyFor(method) {
+  if (method === "item/tool/requestUserInput") return { answers: {} };
+  if (method === "mcpServer/elicitation/request") return { action: "decline", content: null, _meta: null };
+  return decisionFor(method, "deny", {});
+}
+
 // src/main/chat/manager.ts
 var OPEN_IN_TERMINAL = `This conversation is open in a terminal on this ${PC}. Carry on there, or close it first.`;
 var STILL_STARTING = "Claude Code is still starting for this conversation. Send it again in a moment.";
@@ -5361,13 +6586,14 @@ var UNUSED_CLOSE_MS = 2 * 60 * 1e3;
 var NEW_CHAT_STARTING = "A new chat is already starting in this folder. Send it again in a moment.";
 var SHELL_BUSY = "A command is already running in this conversation. Stop it or wait for it to finish.";
 var SHELL_WHILE_WORKING = "Claude is working in this conversation. Run the command when it finishes, or press Stop first.";
+var SWITCH_WHILE_WORKING = "This chat is still answering on the other company's model. Wait for it to finish, or press Stop, then send to switch.";
 var SHELL_RUNNING = "A command is running in this conversation. Send your message when it finishes, or press Stop.";
 var draftShellKey = (draftKey) => `shell:${draftKey.toLowerCase()}`;
 var shellLabel = (command) => {
   const one = command.trim().split("\n")[0];
   return `! ${one.length > 60 ? `${one.slice(0, 59)}\u2026` : one}`;
 };
-var ChatManager = class extends EventEmitter5 {
+var ChatManager = class extends EventEmitter8 {
   constructor(deps) {
     super();
     this.deps = deps;
@@ -5620,13 +6846,15 @@ var ChatManager = class extends EventEmitter5 {
     const p = this.deps.localTranscript(id);
     if (!p) return false;
     try {
-      const mtime = fs24.statSync(p).mtimeMs;
-      const ours = this.sessions.get(id)?.lastWriteAt ?? 0;
+      const mtime = fs29.statSync(p).mtimeMs;
+      const ours = Math.max(this.sessions.get(id)?.lastWriteAt ?? 0, this.ownWrites.get(id) ?? 0);
       return Date.now() - mtime < LIVE_MS2 && mtime > ours + 3e3;
     } catch {
       return false;
     }
   }
+  /** When each conversation was last written by a session of this app that has since closed (a switch of engine). */
+  ownWrites = /* @__PURE__ */ new Map();
   async send(args) {
     const claudePath = this.deps.claudePath();
     if (!claudePath) return { ok: false, err: `Chat needs Claude Code on this ${PC}` };
@@ -5634,6 +6862,25 @@ var ChatManager = class extends EventEmitter5 {
     const id = args.id;
     if (this.shells.has(id)) return { ok: false, err: SHELL_RUNNING };
     if (this.starting.has(id)) return { ok: false, err: STILL_STARTING };
+    const live2 = this.sessions.get(id);
+    if (live2?.alive && args.model && engineOf(live2) !== engineFor(args.model)) {
+      if (live2.busy) return { ok: false, err: SWITCH_WHILE_WORKING };
+      await live2.settle?.();
+      this.ownWrites.set(id, live2.lastWriteAt);
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 1e4);
+        live2.once("ended", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        live2.close();
+      });
+      const file4 = this.deps.localTranscript(id);
+      if (file4) await waitQuiet(file4);
+      this.ownWrites.set(id, Math.max(this.ownWrites.get(id) ?? 0, live2.lastWriteAt, Date.now()));
+      if (this.sessions.get(id) === live2) this.sessions.delete(id);
+      log("chat", `${id} switches to ${engineFor(args.model) === "codex" ? "Codex" : "Claude Code"} (${args.model})`);
+    }
     if (this.sessions.get(id)?.alive) {
       if (await this.openInTerminal(id)) return { ok: false, err: OPEN_IN_TERMINAL };
       const s = this.sessions.get(id);
@@ -5739,10 +6986,16 @@ var ChatManager = class extends EventEmitter5 {
     return this.sessions.get(id) ?? this.drafts.get(id)?.session;
   }
   create(opts) {
-    return this.deps.createSession ? this.deps.createSession(opts) : new ChatSession(opts);
+    if (this.deps.createSession) return this.deps.createSession(opts);
+    if (engineFor(opts.model) === "codex") return new CodexChatSession({ ...opts, transcript: opts.resume ? this.deps.localTranscript(opts.resume) ?? path29.join(projectsDir(), encodeCwd(opts.cwd), `${opts.resume}.jsonl`) : void 0 });
+    return new ChatSession(opts);
   }
   attach(s) {
+    let limited = false;
     s.on("status", (st) => {
+      const atLimit = st.state === "error" && st.error?.kind === "limit";
+      if (atLimit && !limited && st.conversationId) this.emit("limit", st.conversationId, st.model, st.permissionMode, s.cwd);
+      limited = atLimit;
       const sh = st.conversationId ? this.shells.get(st.conversationId) : void 0;
       if (sh) {
         sh.status = { ...st, state: "running-tool", activity: sh.status.activity, error: null };
@@ -5833,7 +7086,7 @@ var ChatManager = class extends EventEmitter5 {
     const s = this.sessions.get(id) ?? this.closed.get(id);
     const parts = [];
     for (const x of [...s?.pastIds ?? [], id]) {
-      for (const t of [this.deps.localTranscript(x), s ? path25.join(projectsDir(), encodeCwd(s.cwd), `${x}.jsonl`) : null]) {
+      for (const t of [this.deps.localTranscript(x), s ? path29.join(projectsDir(), encodeCwd(s.cwd), `${x}.jsonl`) : null]) {
         const d2 = t ? await readAgentLog(agentLogFile(t, agentId)) : null;
         if (d2) {
           parts.push(d2);
@@ -5861,7 +7114,8 @@ var ChatManager = class extends EventEmitter5 {
     return false;
   }
   async setModel(id, model) {
-    await this.sessions.get(id)?.setModel(model);
+    const s = this.sessions.get(id);
+    if (s && engineOf(s) === engineFor(model)) await s.setModel(model);
   }
   async setEffort(id, level) {
     await this.sessions.get(id)?.setEffort?.(level);
@@ -5880,11 +7134,19 @@ var ChatManager = class extends EventEmitter5 {
   }
   /** A live session's list when there is one; otherwise the list kept on disk (refreshed in the background). */
   async models() {
+    let claude = [];
     for (const s of this.sessions.values()) {
+      if (engineOf(s) === "codex") continue;
       const list = await s.models();
-      if (list.length) return list;
+      if (list.length) {
+        claude = list;
+        break;
+      }
     }
-    return knownModels(this.deps.claudePath());
+    if (!claude.length) claude = knownModels(this.deps.claudePath());
+    const kept = knownCodexModels();
+    const codex = kept.length ? kept : await Promise.race([codexModels(), new Promise((r) => setTimeout(() => r([]), 4e3))]);
+    return [...claude.map((m) => ({ ...m, company: m.company ?? "Anthropic" })), ...codex];
   }
   closeAll() {
     clearInterval(this.reaper);
@@ -5899,12 +7161,37 @@ var ChatManager = class extends EventEmitter5 {
     this.drafts.clear();
   }
 };
+function engineFor(model) {
+  return isCodexModel(model) ? "codex" : "claude";
+}
+var engineOf = (s) => s.engine === "codex" ? "codex" : "claude";
+async function waitQuiet(file4, quietMs = 500, capMs = 1e4) {
+  const look = () => {
+    try {
+      const st = fs29.statSync(file4);
+      return `${st.size}:${st.mtimeMs}`;
+    } catch {
+      return "none";
+    }
+  };
+  const t0 = Date.now();
+  let last2 = look();
+  let since = Date.now();
+  while (Date.now() - t0 < capMs) {
+    await new Promise((r) => setTimeout(r, 100));
+    const now = look();
+    if (now !== last2) {
+      last2 = now;
+      since = Date.now();
+    } else if (Date.now() - since >= quietMs) return;
+  }
+}
 
 // src/main/chat/usage.ts
-import fs25 from "node:fs";
-import os15 from "node:os";
-import path26 from "node:path";
-var file3 = () => path26.join(appDataDir(), "usage.json");
+import fs30 from "node:fs";
+import os19 from "node:os";
+import path30 from "node:path";
+var file3 = () => path30.join(appDataDir(), "usage.json");
 var clamp = (n) => Math.max(0, Math.min(100, Math.round(n)));
 function meter(key, label, w) {
   if (!w || typeof w.utilization !== "number" || !Number.isFinite(w.utilization)) return null;
@@ -5934,7 +7221,7 @@ var lastAskAt = 0;
 function lastUsage() {
   if (last === void 0) {
     try {
-      const saved = JSON.parse(fs25.readFileSync(file3(), "utf8"));
+      const saved = JSON.parse(fs30.readFileSync(file3(), "utf8"));
       last = saved && Array.isArray(saved.meters) && typeof saved.at === "number" ? saved : null;
     } catch {
       last = null;
@@ -5953,7 +7240,7 @@ function refreshUsage(claudePath, minGapMs = 6e4) {
   inflight = (async () => {
     const env = { ...process.env, CLAUDE_SYNC_DISABLE: "1" };
     delete env.ELECTRON_RUN_AS_NODE;
-    const q = query({ prompt: nothing3(), options: { cwd: os15.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: [], env } });
+    const q = query({ prompt: nothing3(), options: { cwd: os19.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: [], env } });
     const timer = setTimeout(() => q.close(), 3e4);
     try {
       const qq = q;
@@ -5973,8 +7260,8 @@ function refreshUsage(claudePath, minGapMs = 6e4) {
       if (words(next) !== words(lastUsage())) log("chat", `usage: ${words(next)}`);
       last = next;
       try {
-        if (next) fs25.writeFileSync(file3(), JSON.stringify(next));
-        else fs25.rmSync(file3(), { force: true });
+        if (next) fs30.writeFileSync(file3(), JSON.stringify(next));
+        else fs30.rmSync(file3(), { force: true });
       } catch {
       }
       return next;
@@ -5992,8 +7279,8 @@ function refreshUsage(claudePath, minGapMs = 6e4) {
 }
 
 // src/main/composer-state.ts
-import fs26 from "node:fs";
-import path27 from "node:path";
+import fs31 from "node:fs";
+import path31 from "node:path";
 var MAX_KEYS = 400;
 var MAX_DRAFT = 1e5;
 var RESERVED = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
@@ -6006,6 +7293,7 @@ function cleanPrefs(v) {
   if (isEffort(o.effort)) out.effort = o.effort;
   if (isPermissionMode(o.mode)) out.mode = o.mode;
   if (o.alert === true) out.alert = true;
+  if (o.ownCopy === true) out.ownCopy = true;
   return Object.keys(out).length ? out : null;
 }
 function put(map, key, value) {
@@ -6017,7 +7305,7 @@ function put(map, key, value) {
   return next;
 }
 var ComposerStore = class {
-  constructor(file4 = path27.join(appDataDir(), "composer.json")) {
+  constructor(file4 = path31.join(appDataDir(), "composer.json")) {
     this.file = file4;
   }
   file;
@@ -6028,7 +7316,7 @@ var ComposerStore = class {
     if (!this.loaded) {
       this.loaded = true;
       try {
-        const raw = JSON.parse(fs26.readFileSync(this.file, "utf8"));
+        const raw = JSON.parse(fs31.readFileSync(this.file, "utf8"));
         let drafts = {};
         let prefs = {};
         for (const [k, v] of Object.entries(raw.drafts ?? {})) if (isComposerKey(k) && typeof v === "string" && v) drafts = put(drafts, k, v.slice(0, MAX_DRAFT));
@@ -6076,13 +7364,13 @@ var ComposerStore = class {
     if (!this.loaded) return;
     const tmp = `${this.file}.${process.pid}.tmp`;
     try {
-      fs26.mkdirSync(path27.dirname(this.file), { recursive: true });
-      fs26.writeFileSync(tmp, JSON.stringify(this.state));
-      fs26.renameSync(tmp, this.file);
+      fs31.mkdirSync(path31.dirname(this.file), { recursive: true });
+      fs31.writeFileSync(tmp, JSON.stringify(this.state));
+      fs31.renameSync(tmp, this.file);
     } catch (e) {
       log("app", `could not save the composer's drafts: ${e.message}`);
       try {
-        fs26.rmSync(tmp, { force: true });
+        fs31.rmSync(tmp, { force: true });
       } catch {
       }
     }
@@ -6090,13 +7378,13 @@ var ComposerStore = class {
 };
 
 // src/main/chat/notify.ts
-import path28 from "node:path";
+import path32 from "node:path";
 import { app as app3, Notification } from "electron";
 var PROTOCOL = "conversations";
 var xmlEscape = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function registerProtocol() {
   if (app3.isPackaged) app3.setAsDefaultProtocolClient(PROTOCOL);
-  else if (process.env.CONVERSATIONS_REGISTER_PROTOCOL === "1") app3.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [path28.resolve(process.argv[1] ?? ".")]);
+  else if (process.env.CONVERSATIONS_REGISTER_PROTOCOL === "1") app3.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [path32.resolve(process.argv[1] ?? ".")]);
 }
 function parseProtocolArgs(argv) {
   const url = argv.find((a) => a.startsWith(`${PROTOCOL}://`));
@@ -6109,9 +7397,9 @@ function notifyApproval(p, conversationTitle, onClick, workspace = "main", onDen
   if (shown.has(p.requestId) || !Notification.isSupported()) return;
   const id = `${encodeURIComponent(p.requestId)}?ws=${encodeURIComponent(workspace)}`;
   const what = p.body ? ` (${p.body.split("\n")[0].slice(0, 80)})` : "";
-  const asking = !!p.questions;
-  const heading = asking ? "Claude has a question" : "Claude needs your approval";
-  const body = asking ? `\u201C${conversationTitle}\u201D: ${p.body?.split("\n")[0].slice(0, 120) ?? "Claude is asking you something"}` : `\u201C${conversationTitle}\u201D is waiting for you${what}.`;
+  const asking2 = !!p.questions;
+  const heading = asking2 ? "Claude has a question" : "Claude needs your approval";
+  const body = asking2 ? `\u201C${conversationTitle}\u201D: ${p.body?.split("\n")[0].slice(0, 120) ?? "Claude is asking you something"}` : `\u201C${conversationTitle}\u201D is waiting for you${what}.`;
   const n = new Notification({
     title: heading,
     body,
@@ -6119,13 +7407,13 @@ function notifyApproval(p, conversationTitle, onClick, workspace = "main", onDen
     toastXml: process.platform === "win32" ? `<toast launch="${PROTOCOL}://review/${id}" activationType="protocol">
   <visual><binding template="ToastGeneric"><text>${heading}</text><text>${xmlEscape(body)}</text></binding></visual>
   <actions>
-    <action content="${asking ? "Answer" : "Review"}" activationType="protocol" arguments="${PROTOCOL}://review/${id}"/>
-    ${asking ? "" : `<action content="Deny" activationType="protocol" arguments="${PROTOCOL}://deny/${id}"/>`}
+    <action content="${asking2 ? "Answer" : "Review"}" activationType="protocol" arguments="${PROTOCOL}://review/${id}"/>
+    ${asking2 ? "" : `<action content="Deny" activationType="protocol" arguments="${PROTOCOL}://deny/${id}"/>`}
   </actions>
 </toast>` : void 0,
     // A Mac's buttons are the notification's own (it shows them as an alert: see
     // NSUserNotificationAlertStyle in package.json); a click on the rest opens the review.
-    ...process.platform === "darwin" && !asking && onDeny ? { actions: [{ type: "button", text: "Deny" }], closeButtonText: "Later" } : {}
+    ...process.platform === "darwin" && !asking2 && onDeny ? { actions: [{ type: "button", text: "Deny" }], closeButtonText: "Later" } : {}
   });
   n.on("click", onClick);
   n.on("action", () => onDeny?.());
@@ -6224,8 +7512,8 @@ var StartupQueue = class {
 };
 
 // src/shell/stages.ts
-import fs27 from "node:fs";
-import path29 from "node:path";
+import fs32 from "node:fs";
+import path33 from "node:path";
 var RUNNING_MARK = "running.json";
 var processAlive2 = (pid) => {
   try {
@@ -6237,24 +7525,24 @@ var processAlive2 = (pid) => {
 };
 var ownMark = (pid) => `running-${pid}.json`;
 function writeRunningMark(root, stage, pid = process.pid) {
-  fs27.mkdirSync(root, { recursive: true });
+  fs32.mkdirSync(root, { recursive: true });
   const body = JSON.stringify({ pid, stage, at: (/* @__PURE__ */ new Date()).toISOString() });
   for (const name of [ownMark(pid), RUNNING_MARK]) {
-    const tmp = path29.join(root, `${name}.${pid}.tmp`);
-    fs27.writeFileSync(tmp, body);
-    fs27.renameSync(tmp, path29.join(root, name));
+    const tmp = path33.join(root, `${name}.${pid}.tmp`);
+    fs32.writeFileSync(tmp, body);
+    fs32.renameSync(tmp, path33.join(root, name));
   }
 }
 var markerNames = (root) => {
   try {
-    return fs27.readdirSync(root).filter((f) => f === RUNNING_MARK || /^running-\d+\.json$/.test(f));
+    return fs32.readdirSync(root).filter((f) => f === RUNNING_MARK || /^running-\d+\.json$/.test(f));
   } catch {
     return [];
   }
 };
 var readMarker = (root, f) => {
   try {
-    const m = JSON.parse(fs27.readFileSync(path29.join(root, f), "utf8"));
+    const m = JSON.parse(fs32.readFileSync(path33.join(root, f), "utf8"));
     return typeof m?.pid === "number" && typeof m?.stage === "string" ? m : null;
   } catch {
     return null;
@@ -6267,9 +7555,9 @@ function readRunningMarks(root, alive = processAlive2) {
 function stagesToRemove(root, inUse, alive = processAlive2, keepAlso = []) {
   let names;
   try {
-    names = fs27.readdirSync(root).filter((d) => {
+    names = fs32.readdirSync(root).filter((d) => {
       try {
-        return fs27.statSync(path29.join(root, d)).isDirectory();
+        return fs32.statSync(path33.join(root, d)).isDirectory();
       } catch {
         return false;
       }
@@ -6277,21 +7565,21 @@ function stagesToRemove(root, inUse, alive = processAlive2, keepAlso = []) {
   } catch {
     return [];
   }
-  const keep = /* @__PURE__ */ new Set([path29.basename(inUse)]);
-  for (const mark of readRunningMarks(root, alive)) keep.add(path29.basename(mark.stage));
-  for (const k of keepAlso) keep.add(path29.basename(k));
-  const older = names.filter((d) => !keep.has(d) && !d.endsWith(".tmp")).map((d) => ({ d, t: fs27.statSync(path29.join(root, d)).mtimeMs })).sort((a, b) => b.t - a.t);
-  return older.slice(1).map((o) => path29.join(root, o.d));
+  const keep = /* @__PURE__ */ new Set([path33.basename(inUse)]);
+  for (const mark of readRunningMarks(root, alive)) keep.add(path33.basename(mark.stage));
+  for (const k of keepAlso) keep.add(path33.basename(k));
+  const older = names.filter((d) => !keep.has(d) && !d.endsWith(".tmp")).map((d) => ({ d, t: fs32.statSync(path33.join(root, d)).mtimeMs })).sort((a, b) => b.t - a.t);
+  return older.slice(1).map((o) => path33.join(root, o.d));
 }
 function cleanStages(root, inUse, alive = processAlive2, keepAlso = []) {
   const gone = [];
   for (const f of markerNames(root)) {
     const m = readMarker(root, f);
-    if (f !== RUNNING_MARK && (!m || !alive(m.pid))) fs27.rmSync(path29.join(root, f), { force: true });
+    if (f !== RUNNING_MARK && (!m || !alive(m.pid))) fs32.rmSync(path33.join(root, f), { force: true });
   }
   for (const p of stagesToRemove(root, inUse, alive, keepAlso)) {
     try {
-      fs27.rmSync(p, { recursive: true, force: true });
+      fs32.rmSync(p, { recursive: true, force: true });
       gone.push(p);
     } catch {
     }
@@ -6299,10 +7587,762 @@ function cleanStages(root, inUse, alive = processAlive2, keepAlso = []) {
   return gone;
 }
 
+// src/main/codex/account.ts
+import { spawn as spawn10 } from "node:child_process";
+function isChatGptSignInUrl(u) {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && /(^|\.)(openai\.com|chatgpt\.com)$/i.test(x.hostname);
+  } catch {
+    return false;
+  }
+}
+async function codexAccount() {
+  const inst = codexInstall();
+  if (!inst.path) return { installed: false, version: null, path: null, signedIn: false, email: null, plan: null };
+  try {
+    const s = await codexHub.get();
+    const r = await s.request("account/read", {}, 15e3);
+    const a = r.account ?? null;
+    return { installed: true, version: inst.version, path: inst.path, signedIn: !!a, email: a?.email ?? null, plan: a?.planType ?? null };
+  } catch (e) {
+    log("codex", `account: ${e.message}`);
+    return { installed: true, version: inst.version, path: inst.path, signedIn: false, email: null, plan: null, error: e.message };
+  }
+}
+var login = null;
+var SIGN_IN_MS = 10 * 6e4;
+async function cancelChatGptSignIn() {
+  const l = login;
+  login = null;
+  if (!l) return;
+  clearTimeout(l.timer);
+  const s = codexHub.current();
+  await s?.request("account/login/cancel", { loginId: l.id }, 1e4).catch(() => {
+  });
+}
+async function startChatGptSignIn(onTimeout) {
+  try {
+    await cancelChatGptSignIn();
+    const s = await codexHub.get();
+    const r = await s.request("account/login/start", { type: "chatgpt" });
+    if (!r.authUrl || !isChatGptSignInUrl(r.authUrl)) return { ok: false, err: "Codex didn't give a ChatGPT sign-in page" };
+    if (r.loginId) {
+      const id = r.loginId;
+      login = {
+        id,
+        timer: setTimeout(() => {
+          if (login?.id !== id) return;
+          void cancelChatGptSignIn();
+          onTimeout?.();
+        }, SIGN_IN_MS)
+      };
+    }
+    return { ok: true, url: r.authUrl };
+  } catch (e) {
+    return { ok: false, err: e.message };
+  }
+}
+codexHub.on("account", (p) => {
+  if (!login || !p || p.loginId !== login.id) return;
+  clearTimeout(login.timer);
+  login = null;
+});
+async function chatGptSignOut() {
+  try {
+    const s = await codexHub.get();
+    await s.request("account/logout", {});
+    forgetCodexModels();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, err: e.message };
+  }
+}
+function windowName(mins, fallback) {
+  if (!mins) return fallback;
+  if (mins <= 6 * 60) return "Session";
+  if (mins >= 6 * 24 * 60 && mins <= 8 * 24 * 60) return "Weekly";
+  if (mins >= 27 * 24 * 60) return "Monthly";
+  if (mins >= 24 * 60) return `${Math.round(mins / (24 * 60))}-day`;
+  return `${Math.round(mins / 60)}-hour`;
+}
+function toCodexUsage(snap, at = Date.now()) {
+  if (!snap) return null;
+  const windows = [snap.primary, snap.secondary].filter((w) => !!w && typeof w.usedPercent === "number");
+  windows.sort((a, b) => (a.windowDurationMins ?? 0) - (b.windowDurationMins ?? 0));
+  const meters = windows.map((w) => {
+    const name = windowName(w.windowDurationMins, "Weekly");
+    const key = name === "Session" ? "session" : name === "Weekly" ? "week" : `week:${name.toLowerCase()}`;
+    const label = name === "Session" ? "Current session" : name === "Weekly" ? "Weekly \xB7 All models" : name;
+    return { key, label, percent: Math.max(0, Math.min(100, Math.round(w.usedPercent ?? 0))), resetsAt: w.resetsAt ? new Date(w.resetsAt * 1e3).toISOString() : null };
+  });
+  return meters.length ? { at, plan: snap.planType ?? null, meters } : null;
+}
+var lastCodexUsage = null;
+codexHub.on("rateLimits", (snap) => {
+  const u = toCodexUsage(snap);
+  if (u) lastCodexUsage = u;
+});
+async function codexUsage(fresh = false) {
+  if (!codexInstall().path) return null;
+  if (!codexHub.current() && !Object.keys(readLinks()).length) return lastCodexUsage;
+  if (!fresh && lastCodexUsage && Date.now() - lastCodexUsage.at < 5 * 6e4) return lastCodexUsage;
+  try {
+    const s = await codexHub.get();
+    const r = await s.request("account/rateLimits/read", {}, 15e3);
+    lastCodexUsage = toCodexUsage(r.rateLimits) ?? lastCodexUsage;
+  } catch (e) {
+    log("codex", `usage: ${e.message}`);
+  }
+  return lastCodexUsage;
+}
+var installing = null;
+function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "npm", timeoutMs = 15 * 6e4) {
+  if (!installing && codexHub.openThreads > 0) return Promise.resolve({ ok: false, err: "Codex is answering in a chat. Install when it has finished." });
+  installing ??= new Promise((resolve) => {
+    let out = "";
+    codexHub.stop();
+    codexHub.installing = true;
+    try {
+      const child = spawn10(npm, ["install", "-g", "@openai/codex"], { shell: process.platform === "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      child.stdout.on("data", (d) => out += d);
+      child.stderr.on("data", (d) => out += d);
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+        }
+        resolve({ ok: false, err: "The install took too long and was stopped. Try again, or run npm install -g @openai/codex yourself." });
+      }, timeoutMs);
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        resolve({ ok: false, err: `npm couldn't run: ${e.message}` });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        const found = codexInstall(true).path;
+        if (code === 0 && found) resolve({ ok: true });
+        else if (/not recognized|command not found|ENOENT/i.test(out)) resolve({ ok: false, err: "Installing Codex needs Node.js (with npm) on this PC. Install it from nodejs.org, then try again." });
+        else resolve({ ok: false, err: out.trim().split("\n").slice(-3).join(" ").slice(0, 300) || `npm ended with code ${code}` });
+      });
+    } catch (e) {
+      resolve({ ok: false, err: e.message });
+    }
+  }).finally(() => {
+    installing = null;
+    codexHub.installing = false;
+  });
+  return installing;
+}
+
+// src/main/chat/own-copy.ts
+import { execFile as execFile3 } from "node:child_process";
+import fs33 from "node:fs";
+import os20 from "node:os";
+import path34 from "node:path";
+var GitError = class extends Error {
+  constructor(message, code, stdout) {
+    super(message);
+    this.code = code;
+    this.stdout = stdout;
+  }
+  code;
+  stdout;
+};
+function git(cwd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    execFile3("git", ["-C", cwd, ...args], { windowsHide: true, timeout: opts.timeoutMs ?? 6e4, maxBuffer: 32 * 1024 * 1024, env: opts.env ?? process.env }, (err, stdout, stderr) => {
+      if (err) {
+        const code = typeof err.code === "number" ? err.code : null;
+        reject(new GitError(String(stderr || err.message).trim().split(/\r?\n/).slice(0, 4).join(" "), code, String(stdout)));
+      } else resolve(String(stdout));
+    });
+  });
+}
+async function gitTop(cwd) {
+  try {
+    return path34.resolve((await git(cwd, ["rev-parse", "--show-toplevel"])).trim());
+  } catch {
+    return null;
+  }
+}
+var storeFile = () => path34.join(appDataDir(), "own-copies.json");
+function readCopies() {
+  try {
+    const v = JSON.parse(fs33.readFileSync(storeFile(), "utf8"));
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+function copyFor(conversationId) {
+  return readCopies()[conversationId] ?? null;
+}
+function openCopy(conversationId) {
+  const c = copyFor(conversationId);
+  return c?.state === "open" && fs33.existsSync(c.path) ? c : null;
+}
+function saveCopy(conversationId, copy) {
+  try {
+    const all = readCopies();
+    if (copy) all[conversationId] = copy;
+    else delete all[conversationId];
+    fs33.mkdirSync(path34.dirname(storeFile()), { recursive: true });
+    fs33.writeFileSync(storeFile(), JSON.stringify(all, null, 2));
+  } catch (e) {
+    log("copy", `couldn't save the own copies: ${e.message}`);
+  }
+}
+function branchSlug(text) {
+  const words = text.toLowerCase().normalize("NFKD").replace(/[^\w\s-]/g, " ").split(/[\s_]+/).filter((w) => w && !/^(the|a|an|to|of|and|please|can|you|could|i|me|my)$/.test(w));
+  return words.slice(0, 5).join("-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "chat";
+}
+async function cannotCopy(cwd) {
+  const top = await gitTop(cwd);
+  if (!top) return "This folder isn't a git project, so it can't have its own copy.";
+  try {
+    await git(top, ["rev-parse", "--verify", "HEAD"]);
+  } catch {
+    return "This project has no commits yet, so there is nothing to copy.";
+  }
+  try {
+    await git(top, ["symbolic-ref", "-q", "--short", "HEAD"]);
+  } catch {
+    return "This project isn't on a branch right now (a detached HEAD), so its copy would have nothing to merge back into.";
+  }
+  return null;
+}
+async function createCopy(cwd, firstWords, root = path34.join(appDataDir(), "copies")) {
+  const why = await cannotCopy(cwd);
+  if (why) throw new Error(why);
+  const repo = await gitTop(cwd);
+  const base = (await git(repo, ["symbolic-ref", "--short", "HEAD"])).trim();
+  const baseCommit = (await git(repo, ["rev-parse", "HEAD"])).trim();
+  const slug = branchSlug(firstWords);
+  const taken = new Set(
+    (await git(repo, ["branch", "--list", "--format=%(refname:short)", `claude/${slug}*`])).split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+  );
+  let branch = `claude/${slug}`;
+  for (let n = 2; taken.has(branch); n++) branch = `claude/${slug}-${n}`;
+  fs33.mkdirSync(root, { recursive: true });
+  const holder = fs33.mkdtempSync(path34.join(root, `${slug.slice(0, 20)}-`));
+  const dir = path34.join(holder, path34.basename(repo));
+  try {
+    await git(repo, ["worktree", "add", "-b", branch, dir, baseCommit], { timeoutMs: 18e4 });
+  } catch (e) {
+    fs33.rmSync(holder, { recursive: true, force: true });
+    throw new Error(`Couldn't make its own copy: ${e.message}`);
+  }
+  return { repo, path: dir, branch, base, baseCommit, createdAt: (/* @__PURE__ */ new Date()).toISOString(), state: "open" };
+}
+async function snapshot2(copy) {
+  const index2 = path34.join(os20.tmpdir(), `conversations-copy-${process.pid}-${Date.now()}.index`);
+  const env = { ...process.env, GIT_INDEX_FILE: index2 };
+  try {
+    await git(copy.path, ["read-tree", "HEAD"], { env });
+    await git(copy.path, ["add", "-A"], { env, timeoutMs: 12e4 });
+    const tree = (await git(copy.path, ["write-tree"], { env })).trim();
+    const head = (await git(copy.path, ["rev-parse", "HEAD"])).trim();
+    if ((await git(copy.path, ["rev-parse", "HEAD^{tree}"])).trim() === tree) return head;
+    return (await git(copy.path, ["commit-tree", tree, "-p", head, "-m", "Conversations: changes not yet committed"], { env: withIdentity(env) })).trim();
+  } finally {
+    fs33.rmSync(index2, { force: true });
+  }
+}
+function withIdentity(env) {
+  return { GIT_AUTHOR_NAME: "Conversations", GIT_AUTHOR_EMAIL: "conversations@localhost", GIT_COMMITTER_NAME: "Conversations", GIT_COMMITTER_EMAIL: "conversations@localhost", ...env };
+}
+function parseNumstat(out) {
+  return out.split(/\r?\n/).filter(Boolean).map((l) => {
+    const [a, r, ...rest] = l.split("	");
+    const file4 = rest.join("	");
+    return a === "-" ? { file: file4, added: 0, removed: 0, binary: true } : { file: file4, added: Number(a) || 0, removed: Number(r) || 0 };
+  }).filter((f) => f.file);
+}
+async function copyChanges(copy) {
+  const tip = await snapshot2(copy);
+  return parseNumstat(await git(copy.path, ["diff", "--numstat", "--no-renames", copy.baseCommit, tip]));
+}
+async function copyFileDiff(copy, file4) {
+  const tip = await snapshot2(copy);
+  return git(copy.path, ["diff", "--no-renames", copy.baseCommit, tip, "--", file4]);
+}
+async function checkMerge(copy) {
+  const tip = await snapshot2(copy);
+  const target = (await git(copy.repo, ["rev-parse", copy.base])).trim();
+  try {
+    await git(copy.repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages", target, tip]);
+    return { clean: true, conflicts: [] };
+  } catch (e) {
+    const err = e;
+    if (err.code === 1) return { clean: false, conflicts: err.stdout.split(/\r?\n/).slice(1).map((s) => s.trim()).filter(Boolean) };
+    return { clean: null, conflicts: [] };
+  }
+}
+async function mergeCopy(copy, title) {
+  const on = (await git(copy.repo, ["symbolic-ref", "-q", "--short", "HEAD"]).catch(() => "")).trim();
+  if (on !== copy.base) return { ok: false, err: `${path34.basename(copy.repo)} is on ${on || "no branch"} now, not ${copy.base}. Switch it back to ${copy.base} to merge.` };
+  const files2 = (await copyChanges(copy)).length;
+  if (!files2) return { ok: false, err: "Its own copy has no changes to merge." };
+  if ((await git(copy.path, ["status", "--porcelain"])).trim()) {
+    await git(copy.path, ["add", "-A"], { timeoutMs: 12e4 });
+    const msg = `${title.trim().slice(0, 72) || "Changes from its own copy"}`;
+    await git(copy.path, ["commit", "-q", "-m", msg]).catch(async (e) => {
+      if (!/identity|user\.name|user\.email|empty ident/i.test(e.message)) throw e;
+      await git(copy.path, ["commit", "-q", "-m", msg], { env: withIdentity(process.env) });
+    });
+  }
+  const check = await checkMerge(copy);
+  if (check.clean === false) return { ok: false, err: `Can't merge by itself: ${check.conflicts.join(", ") || "some files"} changed on ${copy.base} too.`, conflicts: check.conflicts };
+  try {
+    await git(copy.repo, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${copy.branch} (its own copy)`, copy.branch], { timeoutMs: 18e4 });
+  } catch (e) {
+    if (fs33.existsSync(path34.join(copy.repo, ".git", "MERGE_HEAD"))) await git(copy.repo, ["merge", "--abort"]).catch(() => {
+    });
+    const msg = e.message;
+    if (/CONFLICT/.test(msg)) return { ok: false, err: `Can't merge by itself: files changed on ${copy.base} too. Nothing has been merged.`, conflicts: [] };
+    if (/would be overwritten|commit your changes or stash/i.test(msg)) return { ok: false, err: `${path34.basename(copy.repo)} has changes not yet committed in the same files. Commit or set them aside, then merge.` };
+    return { ok: false, err: `Couldn't merge: ${msg}` };
+  }
+  await removeCopy(copy, false);
+  return { ok: true, files: files2 };
+}
+async function removeCopy(copy, discard) {
+  for (let i = 0; ; i++) {
+    try {
+      await git(copy.repo, ["worktree", "remove", "--force", copy.path], { timeoutMs: 12e4 });
+      break;
+    } catch (e) {
+      if (i < 4 && fs33.existsSync(copy.path) && !/is not a working tree/.test(e.message)) {
+        await new Promise((r) => setTimeout(r, 750));
+        continue;
+      }
+      if (!/is not a working tree/.test(e.message)) log("copy", `couldn't remove ${copy.path}: ${e.message}`);
+      fs33.rmSync(copy.path, { recursive: true, force: true, maxRetries: 3 });
+      await git(copy.repo, ["worktree", "prune"]).catch(() => {
+      });
+      break;
+    }
+  }
+  try {
+    fs33.rmdirSync(path34.dirname(copy.path));
+  } catch {
+  }
+  await git(copy.repo, ["branch", discard ? "-D" : "-d", copy.branch]).catch((e) => log("copy", `branch ${copy.branch} kept: ${e.message}`));
+}
+async function tidyCopies() {
+  for (const c of Object.values(readCopies())) if (c.state !== "open" && fs33.existsSync(c.path)) await removeCopy(c, c.state === "discarded").catch(() => {
+  });
+}
+
+// src/shared/models.ts
+var TIERS = ["Most capable", "Strong", "Balanced", "Fastest", "Other"];
+var FAMILY_TIER = {
+  fable: "Most capable",
+  astra: "Most capable",
+  opus: "Strong",
+  sol: "Strong",
+  sonnet: "Balanced",
+  terra: "Balanced",
+  haiku: "Fastest",
+  luna: "Fastest"
+};
+var DEFAULT_MODEL = "default";
+function parseModel(m) {
+  if (m.value === DEFAULT_MODEL) return null;
+  const label = m.label.trim();
+  const company = m.company ?? (/^gpt/i.test(m.value) || /^gpt/i.test(label) ? "OpenAI" : "Anthropic");
+  const openai = /^gpt[-\s]?([\d.]+)\s+([a-z]+)(.*)$/i.exec(label);
+  if (openai) return finish(m, company, openai[2], openai[1], openai[3]);
+  const named = /^([a-z]+)(?:\s+(\d+(?:\.\d+)*))?(.*)$/i.exec(label);
+  if (named && (named[2] || !named[3].trim())) return finish(m, company, named[1], named[2] ?? "", named[3]);
+  return { ...m, company, family: label.toLowerCase(), version: [], variant: "", tier: "Other" };
+}
+function finish(m, company, family, version, rest) {
+  const f = family.toLowerCase();
+  return { ...m, company, family: f, version: version ? version.split(".").map(Number) : [], variant: rest.trim(), tier: FAMILY_TIER[f] ?? "Other" };
+}
+function compareVersion(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (b[i] ?? 0) - (a[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+function sameModel(a, b) {
+  return !!a && !!b && a.company === b.company && a.family === b.family && a.variant === b.variant && !compareVersion(a.version, b.version);
+}
+var tierIndex = (t) => TIERS.indexOf(t);
+var aliasFirst = (a, b) => Number(a.value.startsWith("claude-")) - Number(b.value.startsWith("claude-"));
+var plainFirst = (a, b) => Number(!!a.variant) - Number(!!b.variant) || a.variant.localeCompare(b.variant);
+function ranked(models) {
+  const out = [];
+  for (const m of models.map(parseModel).filter((m2) => !!m2).sort((a, b) => a.family.localeCompare(b.family) || compareVersion(a.version, b.version) || plainFirst(a, b) || aliasFirst(a, b))) {
+    if (out.some((x) => sameModel(x, m))) continue;
+    out.push(m);
+  }
+  return out;
+}
+function matchingModel(model, models) {
+  const all = ranked(models);
+  const company = /^(gpt-|o\d|codex)/i.test(model) ? "OpenAI" : "Anthropic";
+  const fromId = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)/i.exec(model);
+  const label = model === DEFAULT_MODEL ? "Opus" : fromId ? `${fromId[1]} ${fromId[2]}${fromId[3] ? `.${fromId[3]}` : ""}` : model;
+  const own = all.find((m) => m.value === model) ?? parseModel({ value: model === DEFAULT_MODEL ? "opus" : model, label, hint: "", current: false, company });
+  if (!own) return null;
+  const other = all.filter((m) => m.company !== own.company && m.tier !== "Other");
+  if (!other.length) return null;
+  const at = tierIndex(own.tier === "Other" ? "Strong" : own.tier);
+  const order = [0, -1, 1, -2, 2, -3, 3].map((d) => at + d).filter((i) => i >= 0 && i < TIERS.length - 1);
+  for (const t of order) {
+    const inTier = other.filter((m) => tierIndex(m.tier) === t);
+    if (inTier.length) return inTier.sort((a, b) => compareVersion(a.version, b.version) || a.label.localeCompare(b.label))[0];
+  }
+  return null;
+}
+
+// src/main/chat/limit-switch.ts
+var isOpenAi = (model) => /^(gpt-|o\d|codex)/i.test(model);
+var LimitSwitcher = class {
+  constructor(d) {
+    this.d = d;
+  }
+  d;
+  // Order of events per chat (a counter, so two in the same millisecond still have an order).
+  seq = 0;
+  switchedAt = /* @__PURE__ */ new Map();
+  sentAt = /* @__PURE__ */ new Map();
+  /** You sent something to this chat: the next limit may move it again. */
+  sent(id) {
+    this.sentAt.set(id, ++this.seq);
+  }
+  /** The chat stopped at a usage limit on `model`. Resolves to the model it moved to, if it did. */
+  async atLimit(id, model, mode, cwd) {
+    if (!this.d.enabled(id) || !model) return null;
+    const from = isOpenAi(model) ? "ChatGPT" : "Claude";
+    if ((this.switchedAt.get(id) ?? 0) > (this.sentAt.get(id) ?? 0)) {
+      this.d.toast("Both plans are at their usage limit. The chat carries on when one resets.");
+      return null;
+    }
+    const chosen = this.d.chosenModel(id);
+    const to = matchingModel(model, await this.d.models());
+    if (!to) return null;
+    if (to.company === "OpenAI" && !await this.d.openAiSignedIn()) {
+      this.d.toast(`${from}'s usage limit is reached. Sign in to ChatGPT (Settings > Accounts) to carry on with ${to.label}.`);
+      return null;
+    }
+    const st = this.d.status(id);
+    if (st && st.state !== "error" && st.state !== "idle" || this.d.chosenModel(id) !== chosen) return null;
+    this.d.log(`${id} reached ${from}'s usage limit: carrying on with ${to.value}`);
+    this.switchedAt.set(id, ++this.seq);
+    const r = await this.d.send({
+      id,
+      cwd,
+      model: to.value,
+      permissionMode: mode,
+      text: "Carry on.",
+      context: `[Conversations app: ${from}'s usage limit was reached, so this chat has moved to you (${to.label}). Carry on from where it stopped.]`
+    });
+    if (!r.ok) {
+      this.d.log(`carrying on after the limit failed: ${r.err}`);
+      this.d.toast(`${from}'s usage limit is reached, and ${to.label} couldn't take over: ${r.err ?? "try again"}`);
+      return null;
+    }
+    this.d.saveModel(id, to.value);
+    this.d.modelSwitched(id, to.value);
+    this.d.toast(`${from}'s usage limit is reached: carrying on with ${to.label}`);
+    return to.value;
+  }
+};
+
+// src/main/automations/runner.ts
+import fs34 from "node:fs";
+import path35 from "node:path";
+import { randomUUID as randomUUID4 } from "node:crypto";
+
+// src/shared/schedule.ts
+var HOUR_STEPS = [1, 2, 3, 4, 6, 8, 12];
+var TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
+function isSchedule(v) {
+  if (!v || typeof v !== "object") return false;
+  const s = v;
+  const time2 = typeof s.time === "string" && TIME.test(s.time);
+  switch (s.kind) {
+    case "daily":
+    case "weekdays":
+      return time2;
+    case "weekly":
+      return time2 && Number.isInteger(s.day) && s.day >= 0 && s.day <= 6;
+    case "monthly":
+      return time2 && Number.isInteger(s.date) && s.date >= 1 && s.date <= 28;
+    case "hours":
+      return HOUR_STEPS.includes(s.every);
+    default:
+      return false;
+  }
+}
+var hm = (time2) => time2.split(":").map(Number);
+function runOn(s, d) {
+  const wd = d.getDay();
+  if (s.kind === "weekdays") return wd >= 1 && wd <= 5;
+  if (s.kind === "weekly") return wd === s.day;
+  if (s.kind === "monthly") return d.getDate() === s.date;
+  return true;
+}
+function nextRun(s, after) {
+  if (s.kind === "hours") {
+    const t = new Date(after);
+    t.setMinutes(0, 0, 0);
+    do
+      t.setHours(t.getHours() + 1);
+    while (t.getHours() % s.every !== 0);
+    return t;
+  }
+  const [h, m] = hm(s.time);
+  const d = new Date(after);
+  d.setHours(h, m, 0, 0);
+  if (d <= after) d.setDate(d.getDate() + 1);
+  for (let i = 0; i < 400 && !runOn(s, d); i++) d.setDate(d.getDate() + 1);
+  d.setHours(h, m, 0, 0);
+  return d;
+}
+function lastDue(s, since, now) {
+  let t = nextRun(s, new Date(since.getTime() - 1));
+  if (t > now) return null;
+  for (; ; ) {
+    const n = nextRun(s, t);
+    if (n > now) return t;
+    t = n;
+  }
+}
+
+// src/main/automations/runner.ts
+var LATE_OK_MS = 10 * 6e4;
+var KEEP_RUNS = 300;
+var BUSY = /* @__PURE__ */ new Set(["starting", "thinking", "running-tool", "writing", "waiting-approval"]);
+var AutomationRunner = class {
+  constructor(d) {
+    this.d = d;
+    this.data = this.load();
+  }
+  d;
+  data;
+  timer = null;
+  /** Runs whose chat has been seen working (an idle status before that is the start, not the end). */
+  seenBusy = /* @__PURE__ */ new Set();
+  /** Approvals already told about, by request id. */
+  told = /* @__PURE__ */ new Set();
+  finishing = /* @__PURE__ */ new Map();
+  now() {
+    return this.d.now?.() ?? /* @__PURE__ */ new Date();
+  }
+  load() {
+    try {
+      const v = JSON.parse(fs34.readFileSync(this.d.file, "utf8"));
+      return { automations: Array.isArray(v.automations) ? v.automations : [], runs: Array.isArray(v.runs) ? v.runs : [] };
+    } catch {
+      return { automations: [], runs: [] };
+    }
+  }
+  save() {
+    this.data.runs = this.data.runs.slice(-KEEP_RUNS);
+    try {
+      fs34.mkdirSync(path35.dirname(this.d.file), { recursive: true });
+      const tmp = `${this.d.file}.${process.pid}.tmp`;
+      fs34.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
+      fs34.renameSync(tmp, this.d.file);
+    } catch (e) {
+      this.d.log(`couldn't save the automations: ${e.message}`);
+    }
+    this.d.changed();
+  }
+  // ------------------------------------------------------------ the list
+  list() {
+    return { automations: this.data.automations, runs: this.data.runs };
+  }
+  get(id) {
+    return this.data.automations.find((a) => a.id === id) ?? null;
+  }
+  create(a) {
+    const made = { ...a, id: randomUUID4(), machine: a.machine ?? this.d.machine(), createdAt: this.now().toISOString(), lastAt: null };
+    this.data.automations.push(made);
+    this.save();
+    return made;
+  }
+  update(id, patch) {
+    const a = this.get(id);
+    if (!a) return null;
+    Object.assign(a, patch);
+    if (patch.schedule) a.lastAt = this.now().toISOString();
+    this.save();
+    return a;
+  }
+  remove(id) {
+    this.data.automations = this.data.automations.filter((a) => a.id !== id);
+    this.data.runs = this.data.runs.filter((r) => r.automationId !== id);
+    this.save();
+  }
+  markReviewed(runId) {
+    const r = this.data.runs.find((x) => x.id === runId);
+    if (r && !r.reviewed) {
+      r.reviewed = true;
+      this.save();
+    }
+  }
+  /** When it runs next on this PC (null: paused, or another PC's). */
+  next(a) {
+    if (a.paused || a.machine !== this.d.machine()) return null;
+    return nextRun(a.schedule, new Date(a.lastAt ?? a.createdAt));
+  }
+  // ------------------------------------------------------------ the clock
+  start(everyMs = 3e4) {
+    this.stop();
+    this.tick();
+    this.timer = setInterval(() => this.tick(), everyMs);
+    this.timer.unref?.();
+  }
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+  /** Runs what is due now; notes as skipped what was due while the app was closed. */
+  tick() {
+    const now = this.now();
+    for (const a of this.data.automations) {
+      if (a.paused || a.machine !== this.d.machine()) continue;
+      const since = new Date(a.lastAt ?? a.createdAt);
+      const due = lastDue(a.schedule, new Date(since.getTime() + 1), now);
+      if (!due) continue;
+      a.lastAt = due.toISOString();
+      if (now.getTime() - due.getTime() > LATE_OK_MS) {
+        this.data.runs.push({ id: randomUUID4(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
+        this.d.log(`${a.name}: the ${due.toISOString()} run was missed (the app was closed)`);
+        this.save();
+      } else void this.run(a, due);
+    }
+  }
+  /** Starts a run now (Run now, Test run, or its time came). */
+  async run(a, at = this.now()) {
+    if (this.data.runs.some((r2) => r2.automationId === a.id && (r2.state === "running" || r2.state === "waiting"))) return { err: "It is running already." };
+    const run3 = { id: randomUUID4(), automationId: a.id, at: at.toISOString(), endedAt: null, conversationId: null, state: "running", summary: null, files: null, durationMs: null, switchedTo: null, reviewed: false };
+    this.data.runs.push(run3);
+    this.save();
+    const r = await this.d.start(a).catch((e) => ({ ok: false, err: e.message, conversationId: void 0 }));
+    if (!r.ok || !r.conversationId) {
+      Object.assign(run3, { state: "failed", endedAt: this.now().toISOString(), summary: `Didn't start: ${r.err ?? "unknown"}` });
+      this.save();
+      if (a.tellMe !== "never") this.d.notify(`${a.name} didn't start`, r.err ?? "", null);
+      return run3;
+    }
+    run3.conversationId = r.conversationId;
+    this.d.log(`${a.name}: run started (${r.conversationId.slice(0, 8)})`);
+    this.save();
+    return run3;
+  }
+  runFor(conversationId) {
+    return this.data.runs.find((r) => r.conversationId === conversationId && (r.state === "running" || r.state === "waiting")) ?? null;
+  }
+  /** The run's chat moved to the other company at a usage limit. */
+  switched(conversationId, model) {
+    const r = this.runFor(conversationId);
+    if (!r) return;
+    r.switchedTo = model;
+    this.save();
+  }
+  /** Every chat's status: a run's chat working, waiting for you, or finished. */
+  onStatus(conversationId, s) {
+    const run3 = this.runFor(conversationId);
+    if (!run3) return;
+    const a = this.get(run3.automationId);
+    if (BUSY.has(s.state)) {
+      this.seenBusy.add(run3.id);
+      const t2 = this.finishing.get(run3.id);
+      if (t2) clearTimeout(t2);
+      this.finishing.delete(run3.id);
+    }
+    if (s.permission) {
+      if (run3.state !== "waiting") {
+        run3.state = "waiting";
+        this.save();
+      }
+      if (!this.told.has(s.permission.requestId)) {
+        this.told.add(s.permission.requestId);
+        if (a?.tellMe !== "never") this.d.notify(`${a?.name ?? "An automation"} needs your OK`, s.permission.title ?? "It is waiting for you to allow or deny something.", conversationId);
+      }
+      return;
+    }
+    if (run3.state === "waiting") {
+      run3.state = "running";
+      this.save();
+    }
+    if (!this.seenBusy.has(run3.id) || s.state !== "idle" && s.state !== "error") return;
+    const wait = s.state === "error" && s.error?.kind === "limit" ? 8e3 : 0;
+    const t = setTimeout(() => void this.finish(run3, conversationId), wait);
+    this.finishing.set(run3.id, t);
+  }
+  async finish(run3, conversationId) {
+    this.finishing.delete(run3.id);
+    const s = this.d.status(conversationId);
+    if (s && (BUSY.has(s.state) || s.permission)) return;
+    if (run3.state !== "running" && run3.state !== "waiting") return;
+    const a = this.get(run3.automationId);
+    const failed = s?.state === "error";
+    run3.state = failed ? "failed" : "done";
+    run3.endedAt = this.now().toISOString();
+    run3.durationMs = Date.parse(run3.endedAt) - Date.parse(run3.at);
+    run3.files = await this.d.files(conversationId).catch(() => null);
+    const said = this.d.summary(conversationId);
+    run3.summary = failed ? `Stopped: ${s?.error?.title ?? "an error"}` : said ? said.slice(0, 160) : "Done";
+    this.seenBusy.delete(run3.id);
+    this.save();
+    this.d.log(`${a?.name ?? run3.automationId}: run ${run3.state}`);
+    if (a && (a.tellMe === "always" || failed && a.tellMe !== "never")) this.d.notify(failed ? `${a.name} stopped` : `${a.name} is done`, run3.summary ?? "", conversationId);
+  }
+};
+
+// src/main/automations/last-reply.ts
+import fs35 from "node:fs";
+var TAIL = 256 * 1024;
+function lastReplyLine(file4) {
+  if (!file4) return null;
+  let text;
+  try {
+    const fd = fs35.openSync(file4, "r");
+    try {
+      const size = fs35.fstatSync(fd).size;
+      const start = Math.max(0, size - TAIL);
+      const buf = Buffer.alloc(size - start);
+      fs35.readSync(fd, buf, 0, buf.length, start);
+      text = buf.toString("utf8");
+    } finally {
+      fs35.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let e;
+    try {
+      e = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    if (e.type !== "assistant" || e.isSidechain) continue;
+    const content = Array.isArray(e.message?.content) ? e.message.content : [];
+    const said = content.filter((b) => b.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n");
+    const last2 = said.split(/\r?\n/).map((l) => l.replace(/^\s*(#+|[-*>]|\d+\.)\s+/, "").replace(/[*_`]/g, "").trim()).filter(Boolean).pop();
+    if (last2) return last2;
+  }
+  return null;
+}
+
 // src/main/auth.ts
-import { spawn as spawn9 } from "node:child_process";
-var cache2 = /* @__PURE__ */ new Map();
+import { spawn as spawn11 } from "node:child_process";
+var cache3 = /* @__PURE__ */ new Map();
 var inFlight = /* @__PURE__ */ new Map();
+var generation = /* @__PURE__ */ new Map();
+var genOf = (id) => generation.get(id) ?? 0;
 var TTL = 6e4;
 var TTL_UNKNOWN = 3e4;
 function authEnv(w) {
@@ -6321,41 +8361,44 @@ function parseAuthStatus(out) {
   }
 }
 function authStatus(w, claudePath, fresh = false, timeoutMs = 5e3) {
-  const hit = cache2.get(w.id);
+  const hit = cache3.get(w.id);
   if (!fresh && hit && Date.now() - hit.at < (hit.state ? TTL : TTL_UNKNOWN)) return Promise.resolve(hit.state);
   if (!claudePath) return Promise.resolve(null);
+  const gen = genOf(w.id);
   const running = inFlight.get(w.id);
-  if (running) return running;
+  if (running && running.gen === gen) return running.p;
   const p = new Promise((resolve) => {
     let out = "";
     let done = false;
-    const finish = (state) => {
+    const finish2 = (state) => {
       if (done) return;
       done = true;
-      cache2.set(w.id, { at: Date.now(), state });
-      inFlight.delete(w.id);
+      if (genOf(w.id) === gen) {
+        cache3.set(w.id, { at: Date.now(), state });
+        if (inFlight.get(w.id)?.gen === gen) inFlight.delete(w.id);
+      }
       resolve(state);
     };
     try {
-      const child = spawn9(claudePath, ["auth", "status", "--json"], { env: authEnv(w), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn11(claudePath, ["auth", "status", "--json"], { env: authEnv(w), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       const timer = setTimeout(() => {
         child.kill();
-        finish(null);
+        finish2(null);
       }, timeoutMs);
       child.stdout.on("data", (d) => out += d);
       child.on("error", () => {
         clearTimeout(timer);
-        finish(null);
+        finish2(null);
       });
       child.on("close", () => {
         clearTimeout(timer);
-        finish(parseAuthStatus(out));
+        finish2(parseAuthStatus(out));
       });
     } catch {
-      finish(null);
+      finish2(null);
     }
   });
-  inFlight.set(w.id, p);
+  inFlight.set(w.id, { gen, p });
   return p;
 }
 var logins = /* @__PURE__ */ new Map();
@@ -6374,7 +8417,7 @@ function startLogin(w, claudePath, argv = ["auth", "login", "--claudeai"]) {
   cancelLogin(w.id);
   let child;
   try {
-    child = spawn9(claudePath, argv, { env: authEnv(w), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    child = spawn11(claudePath, argv, { env: authEnv(w), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   } catch (e) {
     return Promise.resolve({ ok: false, err: e.message });
   }
@@ -6473,15 +8516,50 @@ function lastLine(out) {
   const lines = plain(out).replace(/https:\/\/\S+/g, "").split(/\r?\n|>/).map((l) => l.trim()).filter((l) => l && !/^Paste code|^Opening browser|^If the browser/i.test(l));
   return (lines.pop() ?? "").slice(0, 200);
 }
+function logout(w, claudePath, timeoutMs = 15e3, argv = ["auth", "logout"]) {
+  cancelLogin(w.id);
+  generation.set(w.id, genOf(w.id) + 1);
+  inFlight.delete(w.id);
+  return new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    const finish2 = (r) => {
+      if (done) return;
+      done = true;
+      cache3.delete(w.id);
+      generation.set(w.id, genOf(w.id) + 1);
+      resolve(r);
+    };
+    try {
+      const child = spawn11(claudePath, argv, { env: authEnv(w), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const timer = setTimeout(() => {
+        child.kill();
+        finish2({ ok: false, err: "Claude Code didn't answer: try again" });
+      }, timeoutMs);
+      child.stdout.on("data", (d) => out += d);
+      child.stderr.on("data", (d) => out += d);
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        finish2({ ok: false, err: e.message });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        finish2(code === 0 ? { ok: true } : { ok: false, err: lastLine(out) || `Claude Code ended with code ${code}` });
+      });
+    } catch (e) {
+      finish2({ ok: false, err: e.message });
+    }
+  });
+}
 
 // src/shared/login-path.ts
-import { spawn as spawn10 } from "node:child_process";
-import fs28 from "node:fs";
-import os16 from "node:os";
-import path30 from "node:path";
+import { spawn as spawn12 } from "node:child_process";
+import fs36 from "node:fs";
+import os21 from "node:os";
+import path36 from "node:path";
 var MARK = "__CONVERSATIONS_PATH__";
-function usualMacFolders(home = os16.homedir()) {
-  return ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", path30.posix.join(home, ".local", "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+function usualMacFolders(home = os21.homedir()) {
+  return ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", path36.posix.join(home, ".local", "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 }
 function parseShellPath(out) {
   const start = out.indexOf(MARK);
@@ -6494,13 +8572,13 @@ function mergePath(shellPath, current, usual) {
   const parts = [...(shellPath ?? "").split(":"), ...(current ?? "").split(":"), ...usual];
   return [...new Set(parts.map((p) => p.trim()).filter(Boolean))].join(":");
 }
-function readLoginShellPath(shell3 = process.env.SHELL && fs28.existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/zsh", timeoutMs = 1e4) {
+function readLoginShellPath(shell3 = process.env.SHELL && fs36.existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/zsh", timeoutMs = 1e4) {
   return new Promise((resolve) => {
     let out = "";
     let done = false;
     let child;
     try {
-      child = spawn10(shell3, ["-ilc", `printf '%s%s%s' '${MARK}' "$PATH" '${MARK}'`], {
+      child = spawn12(shell3, ["-ilc", `printf '%s%s%s' '${MARK}' "$PATH" '${MARK}'`], {
         stdio: ["ignore", "pipe", "ignore"],
         detached: true,
         env: { ...process.env, DISABLE_AUTO_UPDATE: "true", ZSH_DISABLE_COMPFIX: "true" }
@@ -6509,7 +8587,7 @@ function readLoginShellPath(shell3 = process.env.SHELL && fs28.existsSync(proces
       resolve(null);
       return;
     }
-    const finish = (value) => {
+    const finish2 = (value) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -6523,14 +8601,14 @@ function readLoginShellPath(shell3 = process.env.SHELL && fs28.existsSync(proces
       }
       resolve(value);
     };
-    const timer = setTimeout(() => finish(parseShellPath(out)), timeoutMs);
+    const timer = setTimeout(() => finish2(parseShellPath(out)), timeoutMs);
     child.stdout?.on("data", (d) => {
       out += d;
       const value = parseShellPath(out);
-      if (value) finish(value);
+      if (value) finish2(value);
     });
-    child.on("error", () => finish(null));
-    child.on("close", () => finish(parseShellPath(out)));
+    child.on("error", () => finish2(null));
+    child.on("close", () => finish2(parseShellPath(out)));
   });
 }
 function useLoginShellPath(cacheFile) {
@@ -6539,7 +8617,7 @@ function useLoginShellPath(cacheFile) {
   const given = process.env.PATH;
   let remembered = null;
   try {
-    if (cacheFile) remembered = JSON.parse(fs28.readFileSync(cacheFile, "utf8"))?.path ?? null;
+    if (cacheFile) remembered = JSON.parse(fs36.readFileSync(cacheFile, "utf8"))?.path ?? null;
   } catch {
   }
   process.env.PATH = mergePath(remembered, given, usualMacFolders());
@@ -6548,16 +8626,16 @@ function useLoginShellPath(cacheFile) {
     process.env.PATH = mergePath(fresh, given, usualMacFolders());
     if (!cacheFile) return;
     try {
-      fs28.mkdirSync(path30.dirname(cacheFile), { recursive: true });
-      fs28.writeFileSync(cacheFile, JSON.stringify({ path: fresh, at: (/* @__PURE__ */ new Date()).toISOString() }));
+      fs36.mkdirSync(path36.dirname(cacheFile), { recursive: true });
+      fs36.writeFileSync(cacheFile, JSON.stringify({ path: fresh, at: (/* @__PURE__ */ new Date()).toISOString() }));
     } catch {
     }
   });
 }
 
 // src/main/remote/phone-link.ts
-import fs29 from "node:fs";
-import path31 from "node:path";
+import fs37 from "node:fs";
+import path37 from "node:path";
 
 // src/shared/relay-crypto.ts
 var subtle = () => globalThis.crypto.subtle;
@@ -6631,8 +8709,8 @@ var ReplayGuard = class {
   fresh(n, ts) {
     if (typeof n !== "string" || this.seen.has(n)) return false;
     if (this.seen.size >= this.max) {
-      const cut = Date.now() - MAX_SKEW_MS;
-      for (const [k, t] of this.seen) if (t < cut) this.seen.delete(k);
+      const cut2 = Date.now() - MAX_SKEW_MS;
+      for (const [k, t] of this.seen) if (t < cut2) this.seen.delete(k);
       if (this.seen.size >= this.max) return false;
     }
     this.seen.set(n, ts);
@@ -6938,29 +9016,29 @@ function remoteRefusal(channel, args) {
   return null;
 }
 var REMOTE_EVENTS = /* @__PURE__ */ new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed"]);
-var settingsPath = () => path31.join(appDataDir(), "phone-link-settings.json");
+var settingsPath = () => path37.join(appDataDir(), "phone-link-settings.json");
 function readJson2(p) {
   try {
-    return JSON.parse(fs29.readFileSync(p, "utf8"));
+    return JSON.parse(fs37.readFileSync(p, "utf8"));
   } catch {
     return null;
   }
 }
 function thisPc() {
-  const c = readJson2(path31.join(syncDir(), "config.json")) ?? {};
+  const c = readJson2(path37.join(syncDir(), "config.json")) ?? {};
   return { name: c.machine || (process.env.COMPUTERNAME ?? "This PC"), slug: c.slug ?? null };
 }
-var devicesDir = () => path31.join(repoDir(), "_devices");
+var devicesDir = () => path37.join(repoDir(), "_devices");
 function readRelayConfig() {
-  const c = readJson2(path31.join(devicesDir(), "relay.json"));
+  const c = readJson2(path37.join(devicesDir(), "relay.json"));
   return c && typeof c.url === "string" && typeof c.room === "string" ? c : null;
 }
 function readPhones() {
-  const dir = path31.join(devicesDir(), "phones");
+  const dir = path37.join(devicesDir(), "phones");
   const out = [];
   try {
-    for (const f of fs29.readdirSync(dir)) {
-      const r = f.endsWith(".json") ? readJson2(path31.join(dir, f)) : null;
+    for (const f of fs37.readdirSync(dir)) {
+      const r = f.endsWith(".json") ? readJson2(path37.join(dir, f)) : null;
       if (r && typeof r.id === "string" && typeof r.key === "string" && f === `${r.id}.json`) out.push(r);
     }
   } catch {
@@ -6976,24 +9054,24 @@ async function readRequestFresh(id) {
   const r = await runEngineSerial(["devices-read", "--json", "--fresh", "--path", `requests/${id}.json`]);
   return r.json?.ok ? r.json.value ?? null : null;
 }
-var trustPath = () => path31.join(appDataDir(), "phone-link-trust.json");
+var trustPath = () => path37.join(appDataDir(), "phone-link-trust.json");
 function loadTrust() {
   const t = readJson2(trustPath());
   return { trusted: Array.isArray(t?.trusted) ? t.trusted : [], removed: Array.isArray(t?.removed) ? t.removed : [] };
 }
 function saveTrust(t) {
-  fs29.writeFileSync(trustPath(), JSON.stringify(t, null, 2));
+  fs37.writeFileSync(trustPath(), JSON.stringify(t, null, 2));
 }
 function cleanName(name) {
   const s = String(name ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
   return s || "Phone";
 }
 async function identity() {
-  const p = path31.join(appDataDir(), "phone-link-key.json");
+  const p = path37.join(appDataDir(), "phone-link-key.json");
   let s = readJson2(p);
   if (!s || s.v !== 1) {
     s = await newIdentity();
-    fs29.writeFileSync(p, JSON.stringify(s), { mode: 384 });
+    fs37.writeFileSync(p, JSON.stringify(s), { mode: 384 });
   }
   return loadIdentity(s);
 }
@@ -7044,7 +9122,7 @@ var PhoneLink = class {
   async request(id) {
     if ((this.noRequestUntil.get(id) ?? 0) > Date.now()) return null;
     let req;
-    if (Date.now() - this.lastRequestFetch < 15e3) req = readJson2(path31.join(devicesDir(), "requests", `${id}.json`));
+    if (Date.now() - this.lastRequestFetch < 15e3) req = readJson2(path37.join(devicesDir(), "requests", `${id}.json`));
     else {
       this.lastRequestFetch = Date.now();
       req = await readRequestFresh(id);
@@ -7075,7 +9153,7 @@ var PhoneLink = class {
   }
   setKeepAwake(on) {
     this.settings = { ...this.settings, keepAwake: on };
-    fs29.writeFileSync(settingsPath(), JSON.stringify(this.settings, null, 2));
+    fs37.writeFileSync(settingsPath(), JSON.stringify(this.settings, null, 2));
     this.o.onKeepAwake?.(on);
   }
   async start() {
@@ -7092,7 +9170,7 @@ var PhoneLink = class {
         writes.push({ path: "relay.json", value: cfg });
       }
       if (pc.slug) {
-        const mine = readJson2(path31.join(devicesDir(), "keys", `${pc.slug}.json`));
+        const mine = readJson2(path37.join(devicesDir(), "keys", `${pc.slug}.json`));
         if (mine?.key !== this.me.publicKey) writes.push({ path: `keys/${pc.slug}.json`, value: { name: pc.name, key: this.me.publicKey, device: this.me.id } });
       }
       if (writes.length) {
@@ -7266,29 +9344,29 @@ var PhoneLink = class {
 };
 
 // src/main/main.ts
-void useLoginShellPath(path32.join(appDataDir(), "login-path.json"));
+void useLoginShellPath(path38.join(appDataDir(), "login-path.json"));
 process.on("uncaughtException", (e) => log("app", `uncaught exception: ${e?.stack || e}`));
 process.on("unhandledRejection", (e) => log("app", `unhandled rejection: ${e?.stack || e}`));
-var HERE = path32.dirname(fileURLToPath(import.meta.url));
-var DIST = path32.resolve(HERE, "..");
+var HERE = path38.dirname(fileURLToPath(import.meta.url));
+var DIST = path38.resolve(HERE, "..");
 var files = {
-  preload: path32.join(DIST, "preload", "preload.cjs"),
-  page: process.env.CONVERSATIONS_DEV_URL || path32.join(DIST, "renderer", "index.html")
+  preload: path38.join(DIST, "preload", "preload.cjs"),
+  page: process.env.CONVERSATIONS_DEV_URL || path38.join(DIST, "renderer", "index.html")
 };
-var RESOURCES = app4.isPackaged ? process.resourcesPath : path32.resolve(DIST, "..", "resources");
+var RESOURCES = app4.isPackaged ? process.resourcesPath : path38.resolve(DIST, "..", "resources");
 var iconFile = (name) => {
-  const own = path32.join(DIST, "icons", name);
-  return !DIST.includes("app.asar") && fs30.existsSync(own) ? own : path32.join(RESOURCES, name);
+  const own = path38.join(DIST, "icons", name);
+  return !DIST.includes("app.asar") && fs38.existsSync(own) ? own : path38.join(RESOURCES, name);
 };
 files.icon = iconFile("icon.ico");
 var APP_VERSION = (() => {
   try {
-    return JSON.parse(fs30.readFileSync(path32.join(DIST, "app.json"), "utf8")).version || app4.getVersion();
+    return JSON.parse(fs38.readFileSync(path38.join(DIST, "app.json"), "utf8")).version || app4.getVersion();
   } catch {
     return app4.getVersion();
   }
 })();
-if (process.env.CONVERSATIONS_DATA_DIR || isMac2) app4.setPath("userData", path32.join(appDataDir(), "electron"));
+if (process.env.CONVERSATIONS_DATA_DIR || isMac2) app4.setPath("userData", path38.join(appDataDir(), "electron"));
 if (!app4.requestSingleInstanceLock()) {
   app4.quit();
   process.exit(0);
@@ -7299,6 +9377,16 @@ if (process.argv.includes("--restart-for-update")) {
 }
 var markingOpen = true;
 markOpen(currentWorkspace().id);
+{
+  const home = codexHomeFor(currentWorkspace());
+  if (home) {
+    try {
+      fs38.mkdirSync(home, { recursive: true });
+    } catch {
+    }
+  }
+  codexHub.env = { ...process.env, ...home ? { CODEX_HOME: home } : {} };
+}
 setInterval(() => markingOpen && markOpen(currentWorkspace().id), MARK_EVERY_MS).unref();
 function closeMark() {
   markingOpen = false;
@@ -7315,13 +9403,17 @@ var overlay = new EditsOverlay();
 var pending = overlay.pending;
 function localTranscript(id) {
   if (!index.ready) return null;
-  return index.db.prepare("SELECT local_path FROM conversations WHERE id = ?").get(id)?.local_path ?? null;
+  const p = index.db.prepare("SELECT local_path FROM conversations WHERE id = ?").get(id)?.local_path ?? null;
+  if (p && fs38.existsSync(p)) return p;
+  const c = copyFor(id);
+  const moved = c ? path38.join(projectsDir(), encodeCwd(c.repo), `${id}.jsonl`) : null;
+  return moved && fs38.existsSync(moved) ? moved : p;
 }
 function recordedCwdOnThisPc(id) {
   if (!index.ready) return null;
   const cwd = index.db.prepare("SELECT cwd FROM conversations WHERE id = ?").get(id)?.cwd ?? null;
   try {
-    return cwd && fs30.statSync(cwd).isDirectory() ? cwd : null;
+    return cwd && fs38.statSync(cwd).isDirectory() ? cwd : null;
   } catch {
     return null;
   }
@@ -7356,13 +9448,13 @@ var chat = new ChatManager({
   syncBeforeResume: prepareResume,
   terminalHas: (id) => isOpenInTerminal(id)
 });
-var ownedFile = () => path32.join(appDataDir(), "app-owned.json");
+var ownedFile = () => path38.join(appDataDir(), "app-owned.json");
 var ownedMarked = null;
 var ownedMarking = /* @__PURE__ */ new Set();
 async function markAppOwned(id) {
   if (!ownedMarked) {
     try {
-      const v = JSON.parse(fs30.readFileSync(ownedFile(), "utf8"));
+      const v = JSON.parse(fs38.readFileSync(ownedFile(), "utf8"));
       ownedMarked = new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
     } catch {
       ownedMarked = /* @__PURE__ */ new Set();
@@ -7376,8 +9468,8 @@ async function markAppOwned(id) {
     if (r.ok && !r.json?.nothing) {
       ownedMarked.add(id);
       const tmp = `${ownedFile()}.${process.pid}.tmp`;
-      fs30.writeFileSync(tmp, JSON.stringify([...ownedMarked]));
-      fs30.renameSync(tmp, ownedFile());
+      fs38.writeFileSync(tmp, JSON.stringify([...ownedMarked]));
+      fs38.renameSync(tmp, ownedFile());
     } else log("chat", `couldn't mark ${id.slice(0, 8)} as an app conversation: ${r.json?.nothing ? "the sync engine doesn't know the field yet" : r.stderr.split("\n")[0]}`);
   } catch (e) {
     log("chat", `marking ${id.slice(0, 8)} failed: ${e.message}`);
@@ -7415,7 +9507,7 @@ function inferredFolders() {
     for (const r of rows) {
       if (map[r.p]) continue;
       try {
-        if (fs30.statSync(r.cwd).isDirectory()) map[r.p] = r.cwd;
+        if (fs38.statSync(r.cwd).isDirectory()) map[r.p] = r.cwd;
       } catch {
       }
     }
@@ -7437,6 +9529,238 @@ function broadcast(event, payload) {
   for (const w of BrowserWindow2.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(`event:${event}`, payload);
   phoneLink?.broadcast(event, payload);
 }
+var limits = new LimitSwitcher({
+  // An automation's run follows its own switch; every other chat, Settings.
+  enabled: (id) => automations.forChat(id)?.switchOnLimit ?? settings.get().switchOnLimit,
+  models: () => chat.models(),
+  openAiSignedIn: async () => (await codexAccount()).signedIn,
+  status: (id) => chat.status(id),
+  chosenModel: (id) => composer.get().prefs[id]?.model,
+  saveModel: (id, model) => composer.save({ prefs: { [id]: { ...composer.get().prefs[id] ?? {}, model } } }),
+  send: (a) => chat.send({ ...a, permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default" }),
+  modelSwitched: (id, model) => {
+    broadcast("model-switched", { conversationId: id, model });
+    automations.runner.switched(id, model);
+  },
+  toast: (text) => broadcast("toast", { text }),
+  log: (text) => log("chat", text)
+});
+function withOwnCopy(d) {
+  const c = d ? openCopy(d.row.id) : null;
+  if (!d || !c) return d;
+  const parts = d.subtitle.split("  \xB7  ");
+  parts.splice(1, 1, `Own copy of ${path38.basename(c.repo)}`, `branch ${c.branch}`);
+  return { ...d, row: { ...d.row, ownCopy: true }, subtitle: parts.join("  \xB7  "), folder: c.path, canContinue: true };
+}
+var WORKING2 = /* @__PURE__ */ new Set(["starting", "thinking", "running-tool", "writing", "waiting-approval"]);
+function moveTranscriptHome(id, c) {
+  const from = path38.join(projectsDir(), encodeCwd(c.path));
+  const to = path38.join(projectsDir(), encodeCwd(c.repo));
+  try {
+    fs38.mkdirSync(to, { recursive: true });
+    for (const name of [`${id}.jsonl`, id]) {
+      const src = path38.join(from, name);
+      if (!fs38.existsSync(src) || fs38.existsSync(path38.join(to, name))) continue;
+      fs38.renameSync(src, path38.join(to, name));
+    }
+    if (fs38.existsSync(from) && !fs38.readdirSync(from).length) fs38.rmdirSync(from);
+  } catch (e) {
+    log("copy", `couldn't move ${id.slice(0, 8)}'s transcript to ${c.repo}: ${e.message}`);
+  }
+}
+async function freeCopy(id) {
+  const st = chat.status(id);
+  if (st && WORKING2.has(st.state)) return "Wait until it has finished, then try again.";
+  await chat.release(id);
+  return null;
+}
+function registerOwnCopy() {
+  handle("copy:can", async (projectId, folder) => {
+    const dir = typeof folder === "string" && isUsableFolder(folder) ? folder : isProjectId(projectId) ? folders2()[projectId] ?? null : null;
+    if (!dir) return { ok: false, err: "Pick the project's folder first." };
+    const why = await cannotCopy(dir);
+    return why ? { ok: false, err: why } : { ok: true };
+  });
+  handle("copy:get", async (id) => {
+    if (!isUuid(id)) return null;
+    const c = copyFor(id);
+    if (!c) return null;
+    const base = { state: c.state, branch: c.branch, base: c.base, project: path38.basename(c.repo), endedAt: c.endedAt ?? null, fileCount: c.files ?? null };
+    if (c.state !== "open" || !fs38.existsSync(c.path)) return { ...base, files: null, mergesCleanly: null, conflicts: [] };
+    try {
+      const [files2, check] = await Promise.all([copyChanges(c), checkMerge(c)]);
+      return { ...base, files: files2, mergesCleanly: check.clean, conflicts: check.conflicts };
+    } catch (e) {
+      log("copy", `couldn't read ${c.branch}: ${e.message}`);
+      return { ...base, files: null, mergesCleanly: null, conflicts: [] };
+    }
+  });
+  handle("copy:diff", async (id, file4) => {
+    const c = isUuid(id) ? openCopy(id) : null;
+    if (!c || typeof file4 !== "string" || !file4 || file4.length > 1e3) return "";
+    return (await copyFileDiff(c, file4).catch(() => "")).slice(0, 2e6);
+  });
+  handle("copy:merge", async (id) => {
+    const c = isUuid(id) ? openCopy(id) : null;
+    if (!c) return { ok: false, err: "This chat has no copy to merge." };
+    const busy = await freeCopy(id);
+    if (busy) return { ok: false, err: busy };
+    const title = (index.ready ? conversationDetail(index.db, id, ctx(), folders2())?.row.title : null) ?? "";
+    let r;
+    try {
+      r = await mergeCopy(c, title);
+    } catch (e) {
+      r = { ok: false, err: `Couldn't merge: ${e.message}` };
+    }
+    if (r.ok) {
+      saveCopy(id, { ...c, state: "merged", endedAt: (/* @__PURE__ */ new Date()).toISOString(), files: r.files });
+      moveTranscriptHome(id, c);
+      log("copy", `${c.branch} merged into ${c.base} (${r.files} files)`);
+    }
+    broadcast("copy-changed", id);
+    broadcast("index-changed", [id]);
+    return r;
+  });
+  handle("copy:discard", async (id) => {
+    const c = isUuid(id) ? openCopy(id) : null;
+    if (!c) return { ok: true };
+    const busy = await freeCopy(id);
+    if (busy) return { ok: false, err: busy };
+    await removeCopy(c, true);
+    saveCopy(id, { ...c, state: "discarded", endedAt: (/* @__PURE__ */ new Date()).toISOString() });
+    moveTranscriptHome(id, c);
+    log("copy", `${c.branch} discarded`);
+    broadcast("copy-changed", id);
+    broadcast("index-changed", [id]);
+    return { ok: true };
+  });
+}
+async function startAutomation(a) {
+  let cwd = a.folder && isUsableFolder(a.folder) ? a.folder : a.projectId ? folders2()[a.projectId] ?? null : null;
+  if (!cwd || !fs38.existsSync(cwd)) return { ok: false, err: `${a.projectId?.split("/").pop() ?? "Its project"} has no folder on this ${PC}` };
+  let copy = null;
+  if (a.ownCopy) {
+    try {
+      copy = await createCopy(cwd, a.name);
+      cwd = copy.path;
+    } catch (e) {
+      return { ok: false, err: e.message };
+    }
+  }
+  const r = await chat.send({
+    id: null,
+    text: a.prompt,
+    cwd,
+    model: a.model,
+    permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default",
+    effort: null,
+    context: `[Conversations app: this is a scheduled run of the automation "${a.name}". Nobody may be watching, so don't ask questions you could settle yourself; anything that needs permission waits for the user.${copy ? ` You are working in your own copy of the project (branch ${copy.branch}); don't merge it.` : ""}]`
+  });
+  if (copy) {
+    if (r.ok && r.conversationId) {
+      saveCopy(r.conversationId, copy);
+      broadcast("copy-changed", r.conversationId);
+    } else await removeCopy(copy, true).catch(() => {
+    });
+  }
+  return r;
+}
+function notifyRun(title, body, conversationId) {
+  if (!Notification2.isSupported()) return;
+  const n = new Notification2({ title, body: body.slice(0, 200), silent: false });
+  n.on("click", () => {
+    showMain();
+    if (conversationId) broadcast("open-conversation", conversationId);
+  });
+  n.show();
+}
+var automations = {
+  runner: new AutomationRunner({
+    file: path38.join(appDataDir(), "automations.json"),
+    machine: () => thisMachine(),
+    start: (a) => startAutomation(a),
+    status: (id) => chat.status(id),
+    summary: (id) => lastReplyLine(localTranscript(id)),
+    files: async (id) => {
+      const c = openCopy(id);
+      return c ? (await copyChanges(c)).length : null;
+    },
+    notify: notifyRun,
+    changed: () => broadcast("automations-changed", null),
+    log: (text) => log("auto", text)
+  }),
+  /** The automation a chat is a run of. */
+  forChat(id) {
+    const run3 = this.runner.list().runs.find((r) => r.conversationId === id);
+    return run3 ? this.runner.get(run3.automationId) : null;
+  }
+};
+var TELL = /* @__PURE__ */ new Set(["always", "needs", "never"]);
+function cleanAutomation(v) {
+  if (!v || typeof v !== "object") return "Nothing to save";
+  const o = v;
+  const name = typeof o.name === "string" ? o.name.trim().slice(0, 80) : "";
+  const prompt = typeof o.prompt === "string" ? o.prompt.trim().slice(0, 2e4) : "";
+  if (!name) return "Give it a name";
+  if (!prompt) return "Say what it should do";
+  if (!isSchedule(o.schedule)) return "Pick when it runs";
+  if (!isModelName(o.model)) return "Pick a model";
+  const projectId = isProjectId(o.projectId) ? o.projectId : null;
+  const folder = typeof o.folder === "string" && isUsableFolder(o.folder) ? o.folder : null;
+  if (!projectId && !folder) return "Pick its project";
+  return {
+    name,
+    prompt,
+    schedule: o.schedule,
+    model: o.model,
+    projectId,
+    folder,
+    ownCopy: o.ownCopy === true,
+    switchOnLimit: o.switchOnLimit !== false,
+    permissionMode: isPermissionMode(o.permissionMode) ? o.permissionMode : "default",
+    tellMe: typeof o.tellMe === "string" && TELL.has(o.tellMe) ? o.tellMe : "needs",
+    paused: o.paused === true
+  };
+}
+function registerAutomations() {
+  handle("auto:list", () => {
+    const { automations: list, runs } = automations.runner.list();
+    return { automations: list, runs, next: Object.fromEntries(list.map((a) => [a.id, automations.runner.next(a)?.toISOString() ?? null])), machine: thisMachine() };
+  });
+  handle("auto:create", (v) => {
+    const a = cleanAutomation(v);
+    if (typeof a === "string") return { ok: false, err: a };
+    return { ok: true, automation: automations.runner.create(a) };
+  });
+  handle("auto:update", (id, v) => {
+    if (!isUuid(id) || !automations.runner.get(id)) return { ok: false, err: "That automation is gone" };
+    const a = cleanAutomation({ ...automations.runner.get(id), ...v && typeof v === "object" ? v : {} });
+    if (typeof a === "string") return { ok: false, err: a };
+    const before = automations.runner.get(id);
+    const patch = { ...a };
+    if (JSON.stringify(before.schedule) === JSON.stringify(a.schedule)) delete patch.schedule;
+    return { ok: true, automation: automations.runner.update(id, patch) };
+  });
+  handle("auto:remove", (id) => {
+    if (isUuid(id)) automations.runner.remove(id);
+    return { ok: true };
+  });
+  handle("auto:run", async (id) => {
+    const a = isUuid(id) ? automations.runner.get(id) : null;
+    if (!a) return { ok: false, err: "That automation is gone" };
+    const r = await automations.runner.run(a);
+    return "err" in r ? { ok: false, err: r.err } : { ok: r.state !== "failed", run: r, err: r.state === "failed" ? r.summary ?? void 0 : void 0 };
+  });
+  handle("auto:reviewed", (runId) => {
+    if (isUuid(runId)) automations.runner.markReviewed(runId);
+    return { ok: true };
+  });
+}
+codexHub.on("rateLimits", (snap) => broadcast("codex-usage", toCodexUsage(snap)));
+codexHub.on("account", (p) => {
+  forgetCodexModels();
+  broadcast("codex-account", { ok: p?.success !== false, err: p?.error ?? null });
+});
 async function updateUsage(minGapMs = 6e4) {
   const before = lastUsage();
   const u = await refreshUsage(claudeInstall().path, minGapMs);
@@ -7510,7 +9834,7 @@ function makeMain(show) {
 }
 function appIcon(name) {
   const p = iconFile(name);
-  return fs30.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
+  return fs38.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
 }
 function toggleFlyout() {
   if (!tray) return;
@@ -7582,7 +9906,7 @@ function refreshAppRepo() {
   if (engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) return;
   if (Date.now() - appRefreshAt < 10 * 6e4) return;
   appRefreshAt = Date.now();
-  const child = spawn11(process.execPath, [engineScriptPath(), "app", "--json"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: "ignore" });
+  const child = spawn13(process.execPath, [engineScriptPath(), "app", "--json"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: "ignore" });
   child.on("error", (e) => log("app", `could not update the app's repository: ${e.message}`));
   child.on("exit", () => void retrySdk());
 }
@@ -7596,9 +9920,9 @@ async function retrySdk() {
 function checkForUpdate() {
   refreshAppRepo();
   void retrySdk();
-  const source = fs30.existsSync(path32.join(appRepoDir(), ".git")) ? appRepoDir() : baseRepoDir();
+  const source = fs38.existsSync(path38.join(appRepoDir(), ".git")) ? appRepoDir() : baseRepoDir();
   return new Promise(
-    (done) => execFile3("git", ["-C", source, "show", "HEAD:_app/dist/app.json"], { windowsHide: true, timeout: 2e4 }, (err, stdout) => {
+    (done) => execFile4("git", ["-C", source, "show", "HEAD:_app/dist/app.json"], { windowsHide: true, timeout: 2e4 }, (err, stdout) => {
       done();
       if (err) return;
       try {
@@ -7618,7 +9942,7 @@ function openWorkspaceWindow(id, extra = []) {
   const env = baseEnv();
   for (const k of ["CONVERSATIONS_RELAUNCH", "CONVERSATIONS_BASE_ENV", "CONVERSATIONS_CLAUDE_LAUNCHER", "ELECTRON_RUN_AS_NODE"]) delete env[k];
   try {
-    const child = spawn11(process.execPath, startArgs(process.argv, id, extra), { env, detached: true, stdio: "ignore" });
+    const child = spawn13(process.execPath, startArgs(process.argv, id, extra), { env, detached: true, stdio: "ignore" });
     child.on("error", (e) => log("app", `could not open workspace ${id} in its own window: ${e.message}`));
     child.unref();
     return true;
@@ -7648,6 +9972,7 @@ function quit() {
   quitting = true;
   chat.closeAll();
   cancelAllLogins();
+  codexHub.stop();
   scheduler?.stop();
   index.stop();
   app4.quit();
@@ -7655,7 +9980,7 @@ function quit() {
 var loginChoiceFile = () => sharedDataFile("start-at-login.json");
 function sharedStartAtLogin() {
   try {
-    const v = JSON.parse(fs30.readFileSync(loginChoiceFile(), "utf8"))?.on;
+    const v = JSON.parse(fs38.readFileSync(loginChoiceFile(), "utf8"))?.on;
     return typeof v === "boolean" ? v : null;
   } catch {
     return null;
@@ -7665,13 +9990,18 @@ function saveStartAtLogin(on) {
   try {
     const f = loginChoiceFile();
     const tmp = `${f}.${process.pid}.tmp`;
-    fs30.writeFileSync(tmp, JSON.stringify({ on }));
-    fs30.renameSync(tmp, f);
+    fs38.writeFileSync(tmp, JSON.stringify({ on }));
+    fs38.renameSync(tmp, f);
   } catch (e) {
     log("app", `could not keep the start-at-login choice: ${e.message}`);
   }
 }
+function shareWithCodex(s) {
+  codexSharing.instructions = s.shareInstructions;
+  codexSharing.tools = s.shareTools;
+}
 function applySettings(s, patch) {
+  if ("shareInstructions" in patch || "shareTools" in patch) shareWithCodex(s);
   if ("syncAutomatically" in patch) refreshTrayMenu();
   if ("theme" in patch) nativeTheme2.themeSource = s.theme;
   if ("startAtLogin" in patch) {
@@ -7768,7 +10098,7 @@ function powerAction(action) {
     return Promise.resolve({ ok: true });
   }
   const run3 = (cmd, args) => new Promise((resolve) => {
-    execFile3(cmd, args, { windowsHide: true }, (e) => resolve(e ? { ok: false, err: e.message } : { ok: true }));
+    execFile4(cmd, args, { windowsHide: true }, (e) => resolve(e ? { ok: false, err: e.message } : { ok: true }));
   });
   if (process.platform === "win32") {
     return action === "shutdown" ? run3("shutdown.exe", ["/s", "/t", "0"]) : run3("rundll32.exe", ["powrprof.dll,SetSuspendState", "0,1,0"]);
@@ -7815,7 +10145,7 @@ Only allow your own phone, and only if it shows the same code.`,
 var BAD_ID = "That conversation id isn't valid";
 function isUsableFolder(p) {
   try {
-    return path32.isAbsolute(p) && fs30.statSync(p).isDirectory();
+    return path38.isAbsolute(p) && fs38.statSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -7842,7 +10172,7 @@ function registerIpc() {
   handle("app:openExternal", (url) => typeof url === "string" && /^https?:\/\//.test(url) ? shell2.openExternal(url) : void 0);
   handle("app:openPath", (p) => {
     try {
-      if (typeof p === "string" && path32.isAbsolute(p) && fs30.statSync(p).isDirectory()) return shell2.openPath(p);
+      if (typeof p === "string" && path38.isAbsolute(p) && fs38.statSync(p).isDirectory()) return shell2.openPath(p);
     } catch {
     }
     return "Only folders can be opened";
@@ -7929,6 +10259,47 @@ function registerIpc() {
   handle("workspace:signInCancel", (id) => {
     if (typeof id === "string") cancelLogin(id);
   });
+  handle("codex:account", () => codexAccount());
+  handle("codex:signIn", async () => {
+    const r = await startChatGptSignIn(() => broadcast("codex-account", { ok: false, err: "The ChatGPT sign-in timed out. Start it again." }));
+    if (!r.ok || !r.url) return { ok: false, err: r.err ?? "Couldn't start the ChatGPT sign-in" };
+    await shell2.openExternal(r.url);
+    return { ok: true };
+  });
+  handle("codex:signOut", async () => {
+    const r = await chatGptSignOut();
+    broadcast("codex-account", { ok: r.ok });
+    return r;
+  });
+  handle("codex:install", async () => {
+    const r = await installCodex();
+    log("app", r.ok ? "Codex installed" : `Codex install failed: ${r.err}`);
+    broadcast("codex-account", { ok: r.ok, err: r.err ?? null });
+    return r;
+  });
+  handle("codex:usage", () => codexUsage());
+  handle("codex:claudeOnly", () => sharedServers(os22.homedir()).claudeOnly);
+  const signingOut = /* @__PURE__ */ new Set();
+  handle("workspace:signOut", async (id, confirmed) => {
+    if (!isWorkspaceId(id)) return { ok: false, err: "There's no such workspace" };
+    const w = listWorkspaces().workspaces.find((x) => x.id === id);
+    if (!w || w.disconnected) return { ok: false, err: "There's no such workspace" };
+    const running = w.id === currentWorkspace().id ? chat.runningIds().size : 0;
+    if (confirmed !== true) return { ok: false, running };
+    if (signingOut.has(w.id)) return { ok: false, err: "Already signing out" };
+    const claudePath = claudeInstall().path;
+    if (!claudePath) return { ok: false, err: `Claude Code isn't installed on this ${PC}` };
+    signingOut.add(w.id);
+    try {
+      const r = await logout(w, claudePath);
+      log("app", r.ok ? `workspace ${w.id} signed out` : `sign-out of workspace ${w.id} failed: ${r.err}`);
+      await authStatus(w, claudePath, true);
+      broadcast("workspaces-changed", null);
+      return r;
+    } finally {
+      signingOut.delete(w.id);
+    }
+  });
   handle("workspace:disconnect", (id, force) => {
     const all = listWorkspaces().workspaces;
     const target = all.find((w) => w.id === id);
@@ -7937,7 +10308,7 @@ function registerIpc() {
     const forWindow = workspacesForWindow().workspaces;
     const next = all.find((w) => w.id !== id && !w.disconnected && forWindow.some((f) => f.id === w.id && f.setUp));
     if (!next) return { ok: false, err: "Add another workspace first: Conversations needs one to show" };
-    if (id === "main" && !fs30.existsSync(path32.join(appRepoDir(), ".git"))) return { ok: false, err: `This ${PC} still gets the app's updates through this workspace: it can be disconnected after its next update` };
+    if (id === "main" && !fs38.existsSync(path38.join(appRepoDir(), ".git"))) return { ok: false, err: `This ${PC} still gets the app's updates through this workspace: it can be disconnected after its next update` };
     if (id !== currentWorkspace().id) {
       if (openElsewhere(id)) return { ok: false, err: `${target.name} is open in another window. Quit it there first: right-click its tray icon, then Quit ${target.name}.` };
       setDisconnected(id, true);
@@ -7966,7 +10337,7 @@ function registerIpc() {
     log("app", `reconnected workspace ${id}`);
     broadcast("workspaces-changed", null);
     const w = listWorkspaces().workspaces.find((x) => x.id === id);
-    return { ok: true, synced: !!w && fs30.existsSync(path32.join(w.syncHome, "config.json")) };
+    return { ok: true, synced: !!w && fs38.existsSync(path38.join(w.syncHome, "config.json")) };
   });
   handle("workspace:rename", (id, name) => {
     if (!isWorkspaceId(id) || typeof name !== "string" || !name.trim()) return;
@@ -7991,14 +10362,14 @@ function registerIpc() {
     const images = [];
     const paths = [];
     for (const p of r.filePaths) {
-      const type = IMAGE_TYPES[path32.extname(p).toLowerCase()];
+      const type = IMAGE_TYPES[path38.extname(p).toLowerCase()];
       let size = 0;
       try {
-        size = fs30.statSync(p).size;
+        size = fs38.statSync(p).size;
       } catch {
         continue;
       }
-      if (type && size <= MAX_PICKED_IMAGE_BYTES) images.push({ name: path32.basename(p), mediaType: type, data: fs30.readFileSync(p).toString("base64") });
+      if (type && size <= MAX_PICKED_IMAGE_BYTES) images.push({ name: path38.basename(p), mediaType: type, data: fs38.readFileSync(p).toString("base64") });
       else paths.push(p);
     }
     return { images, paths };
@@ -8022,11 +10393,16 @@ function registerIpc() {
     if (welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.close();
   });
   handle("list:sidebar", () => index.ready ? { ...sidebarData(index.db, ctx(), readDevices(repoDir()), folders2()), pcCount: devices().length } : null);
-  handle("list:conversations", (q) => index.ready && q && typeof q === "object" ? listConversations(index.db, q, ctx()) : { rows: [], counts: { all: 0, updated: 0, live: 0 } });
+  handle("list:conversations", (q) => {
+    if (!index.ready || !q || typeof q !== "object") return { rows: [], counts: { all: 0, updated: 0, live: 0 } };
+    const r = listConversations(index.db, q, ctx());
+    const copies = readCopies();
+    return { ...r, rows: r.rows.map((row) => copies[row.id]?.state === "open" ? { ...row, ownCopy: true } : row) };
+  });
   handle("list:detail", (id) => {
     if (!index.ready || !isUuid(id)) return null;
     shownId = id;
-    return conversationDetail(index.db, id, ctx(), folders2());
+    return withOwnCopy(conversationDetail(index.db, id, ctx(), folders2()));
   });
   handle("list:items", (id, before, limit) => {
     if (!index.ready || !isUuid(id)) return { items: [], firstSeq: 0, total: 0 };
@@ -8066,7 +10442,7 @@ function registerIpc() {
   handle("sync:now", () => scheduler.syncNow());
   handle("sync:signIn", () => isMac2 ? macGitHubSignIn() : scheduler.signIn());
   handle("sync:setPaused", (paused) => scheduler.setPaused(paused === true));
-  handle("sync:openLog", () => shell2.openPath(path32.join(syncDir(), "sync.log")));
+  handle("sync:openLog", () => shell2.openPath(path38.join(syncDir(), "sync.log")));
   handle("sync:setUploadQuiet", (seconds) => scheduler.setUploadQuiet(typeof seconds === "number" ? seconds : NaN));
   handle("cli:open", async (id) => {
     if (!isUuid(id)) return { ok: false, message: BAD_ID };
@@ -8098,6 +10474,7 @@ function registerIpc() {
   handle("chat:send", async (rawId, text, opts) => {
     if (rawId !== null && !isUuid(rawId)) return { ok: false, err: BAD_ID };
     const id = rawId;
+    if (id) limits.sent(id);
     const value = String(text ?? "").trim();
     const attachments = validAttachments(opts?.attachments);
     if (attachments === null) return { ok: false, err: "Only PNG, JPEG, GIF or WebP images can be attached, at most 10 at a time" };
@@ -8107,12 +10484,13 @@ function registerIpc() {
     if (id) {
       const d = conversationDetail(index.db, id, ctx(), folders2());
       if (!d) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
-      cwd = d.folder;
-      if (!cwd || !fs30.existsSync(cwd)) {
+      const own = copyFor(id);
+      cwd = openCopy(id)?.path ?? (own && fs38.existsSync(own.repo) ? own.repo : d.folder);
+      if (!cwd || !fs38.existsSync(cwd)) {
         const local = localTranscript(id);
         cwd = local ? folderForTranscript(local, []) : null;
       }
-      if (!cwd || !fs30.existsSync(cwd)) {
+      if (!cwd || !fs38.existsSync(cwd)) {
         cwd = await chooseFolder(mainWin, d.row.projectLabel);
         if (!cwd) return { ok: false, err: `Chat needs a folder to work in on this ${PC}` };
         pickedFolder = { id, folder: cwd, at: Date.now() };
@@ -8140,14 +10518,34 @@ function registerIpc() {
       if (attachments.length) return { ok: false, err: "Images can't go with a ! command" };
       return chat.shell({ id, text: "", command: value, cwd, model, permissionMode: mode, effort, draftKey: isComposerKey(opts.draftKey) ? opts.draftKey : void 0 });
     }
+    let copy = null;
+    if (!id && opts?.asBranch === true) {
+      try {
+        copy = await createCopy(cwd, value);
+      } catch (e) {
+        return { ok: false, err: e.message };
+      }
+      log("copy", `new chat in its own copy: ${copy.branch} at ${copy.path}`);
+      cwd = copy.path;
+    }
     let context;
     try {
       context = prepareRefs(value, id, (ref) => chatForRef(index.db, ref, ctx()));
     } catch (e) {
       log("chat", `chat links: ${e.message}`);
     }
-    return chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
+    const sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
+    if (copy) {
+      if (sent.ok && sent.conversationId) {
+        saveCopy(sent.conversationId, copy);
+        broadcast("copy-changed", sent.conversationId);
+      } else await removeCopy(copy, true).catch(() => {
+      });
+    }
+    return sent;
   });
+  registerOwnCopy();
+  registerAutomations();
   handle("chat:stop", (id) => isUuid(id) ? chat.stop(id) : void 0);
   handle("chat:stopShell", (key) => isComposerKey(key) ? chat.stopDraftShell(key) : void 0);
   handle("chat:answer", (requestId, answers) => {
@@ -8175,7 +10573,7 @@ function registerIpc() {
       const d = conversationDetail(index.db, id, ctx(), folders2());
       cwd = d?.folder ?? d?.row.cwd ?? null;
     } else if (isProjectId(projectId)) cwd = folders2()[projectId] ?? null;
-    if (!cwd || !fs30.existsSync(cwd)) cwd = app4.getPath("home");
+    if (!cwd || !fs38.existsSync(cwd)) cwd = app4.getPath("home");
     return { id, cwd };
   };
   handle("chat:commands", (rawId, projectId, folder) => {
@@ -8421,6 +10819,8 @@ app4.on("before-quit", () => {
   }
   quitting = true;
   cancelAllLogins();
+  void cancelChatGptSignIn();
+  codexHub.stop();
   composer.closing = true;
   composer.flush();
 });
@@ -8437,6 +10837,9 @@ void app4.whenReady().then(async () => {
   });
   const loginChoice = sharedStartAtLogin();
   if (loginChoice !== null && loginChoice !== s.startAtLogin) settings.set({ startAtLogin: loginChoice });
+  shareWithCodex(settings.get());
+  void tidyCopies();
+  automations.runner.start();
   settings.on("change", applySettings);
   if (app4.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin && !needsWelcome());
   if (isMac2) {
@@ -8456,7 +10859,7 @@ void app4.whenReady().then(async () => {
   registerIpc();
   log("app", `starting ${APP_VERSION} on ${thisMachine()}; data in ${appDataDir()}`);
   try {
-    await index.start(path32.join(HERE, "index-worker.mjs"));
+    await index.start(path38.join(HERE, "index-worker.mjs"));
     index.watchLive(liveConversationIds);
   } catch (e) {
     log("index", `the index is not available: ${e.stack || e}`);
@@ -8502,11 +10905,11 @@ void app4.whenReady().then(async () => {
   setTimeout(checkForUpdate, 15e3).unref();
   setInterval(checkForUpdate, 2 * 6e4).unref();
   const mainHere = listWorkspaces().workspaces[0];
-  if (currentWorkspace().id !== "main" && !mainHere.disconnected && fs30.existsSync(path32.join(mainHere.syncHome, "config.json"))) {
+  if (currentWorkspace().id !== "main" && !mainHere.disconnected && fs38.existsSync(path38.join(mainHere.syncHome, "config.json"))) {
     const keepMainCurrent = () => {
       const open2 = openNow();
       if (open2.includes("main") || open2.some((id) => id < currentWorkspace().id)) return;
-      const child = spawn11(process.execPath, [baseEngine(), "pull-all", "--json"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: "ignore" });
+      const child = spawn13(process.execPath, [baseEngine(), "pull-all", "--json"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: "ignore" });
       child.on("error", (e) => log("sync", `main workspace sync could not start: ${e.message}`));
     };
     setTimeout(keepMainCurrent, 45e3).unref();
@@ -8528,6 +10931,7 @@ void app4.whenReady().then(async () => {
   chat.on("status", (st) => {
     broadcast("chat-status", st);
     alerts.note(st);
+    automations.runner.onStatus(st.conversationId, st);
     const busy = chat.runningIds();
     if ([...lastBusy].some((x) => !busy.has(x))) {
       if (usageAfterReply) clearTimeout(usageAfterReply);
@@ -8556,6 +10960,7 @@ void app4.whenReady().then(async () => {
     void markAppOwned(id);
   });
   chat.on("closed", () => scheduler?.retrySoon());
+  chat.on("limit", (id, model, mode, cwd) => void limits.atLimit(id, model, mode, cwd));
   chat.on("changed", () => updateTrayBadge());
   chat.on("permission", (p) => {
     updateTrayBadge();
@@ -8602,7 +11007,7 @@ void app4.whenReady().then(async () => {
   }
   secondInstances.finish();
   powerMonitor.on("resume", () => markingOpen && markOpen(currentWorkspace().id));
-  fs30.watchFile(registryPath(), { interval: 2e3 }, () => {
+  fs38.watchFile(registryPath(), { interval: 2e3 }, () => {
     broadcast("workspaces-changed", null);
     refreshLabels();
   });

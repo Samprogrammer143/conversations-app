@@ -1773,3 +1773,114 @@
   flex: none;
   color: var(--icon-secondary);
 }
+
+/* Its own copy (Figma W1/W2): the merge bar, the clash card, the quiet line, the review. */
+.copy-bar .plus,
+.copy-review .plus {
+  color: var(--diff-add-fg);
+}
+.copy-bar .minus,
+.copy-review .minus {
+  color: var(--diff-del-fg);
+}
+.banner.copy-bar {
+  background: var(--bg-accent-tint);
+}
+.copy-bar .btn {
+  flex: none;
+}
+.copy-clash {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 10px 10px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--status-warning-tint);
+}
+.copy-clash > .icon {
+  color: var(--status-warning);
+}
+.copy-clash .text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.copy-clash .title {
+  font: 500 13px/18px var(--font-ui);
+}
+.copy-clash .sub {
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.copy-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 12px;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.copy-line .icon {
+  color: var(--icon-secondary);
+}
+.sheet.copy-review {
+  width: min(760px, calc(100vw - 32px));
+  padding: 20px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.copy-review .sheet-head .title {
+  font: 600 15px/20px var(--font-ui);
+}
+.copy-review .sheet-head .sub {
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.copy-files {
+  max-height: 55vh;
+  border-radius: var(--radius-lg);
+  background: var(--fill-tertiary);
+}
+.copy-file + .copy-file {
+  border-top: 1px solid var(--separator-default);
+}
+.copy-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-primary);
+  text-align: left;
+}
+.copy-file-row .name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.copy-file-row .icon {
+  color: var(--icon-secondary);
+}
+.copy-file .diff-body {
+  background: var(--bg-content);
+}
+.copy-note {
+  width: 100%;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--separator-opaque);
+  background: var(--bg-content);
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-primary);
+}
+.copy-review .sheet-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

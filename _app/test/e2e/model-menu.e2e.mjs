@@ -99,13 +99,23 @@ try {
   await settings.waitForTimeout(300);
   // Sign out asks first, in the row (the first step signs nothing out); Cancel leaves it be.
   await settings.locator(".s-nav .sb-item", { hasText: "Accounts" }).click();
-  await settings.locator(".s-row .btn", { hasText: "Sign out" }).first().click();
+  // Claude's row, by its logo (never ChatGPT's, first in the list: that would sign the real Codex out).
+  const claudeRow = settings.locator(".s-row", { has: settings.locator(".logo-claude") }).first();
+  await claudeRow.locator(".btn", { hasText: "Sign out" }).click();
   await settings.waitForSelector(".s-detail.s-warn");
   const warn = await settings.locator(".s-detail.s-warn").textContent();
   check("Sign out asks first, saying what it stops", /can't use Claude until you sign in again/.test(warn ?? ""), warn ?? "");
   check("for the first workspace, that the terminal is signed out too", /terminal/.test(warn ?? ""));
   await settings.screenshot({ path: path.join(out, "3b-sign-out-confirm.png") });
-  await settings.locator(".s-row .btn", { hasText: "Cancel" }).click();
+  await claudeRow.locator(".btn", { hasText: "Cancel" }).click();
+  // ChatGPT's Sign out asks first too (only looked at, then cancelled).
+  const gptRow = settings.locator(".s-row", { has: settings.locator(".logo-openai") }).first();
+  if (await gptRow.locator(".btn", { hasText: "Sign out" }).count()) {
+    await gptRow.locator(".btn", { hasText: "Sign out" }).click();
+    const gptWarn = await gptRow.locator(".s-detail.s-warn").textContent();
+    check("ChatGPT's Sign out asks first, saying Codex's app is signed out too", /can't use OpenAI's models/.test(gptWarn ?? "") && /Codex's own app/.test(gptWarn ?? ""), gptWarn ?? "");
+    await gptRow.locator(".btn", { hasText: "Cancel" }).click();
+  }
   check("Cancel leaves it signed in", (await settings.locator(".s-row .btn", { hasText: "Sign out" }).count()) >= 1 && (await settings.locator(".s-detail.s-warn").count()) === 0);
   await settings.locator(".s-nav .sb-item", { hasText: "Chats" }).click();
   await settings.waitForTimeout(200);

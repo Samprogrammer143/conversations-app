@@ -160,7 +160,11 @@ export function nextInCycle(list: ModelChoice[], value: string | null | undefine
  */
 export function matchingModel(model: string, models: ModelChoice[]): ModelChoice | null {
   const all = ranked(models);
-  const own = all.find((m) => m.value === model) ?? parseModel({ value: model, label: model, hint: "", current: false, company: /^(gpt-|o\d|codex)/i.test(model) ? "OpenAI" : "Anthropic" });
+  const company: Company = /^(gpt-|o\d|codex)/i.test(model) ? "OpenAI" : "Anthropic";
+  // A full id the list doesn't have ("claude-opus-5-5") reads as its family; Default as Opus, the default model.
+  const fromId = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)/i.exec(model);
+  const label = model === DEFAULT_MODEL ? "Opus" : fromId ? `${fromId[1]} ${fromId[2]}${fromId[3] ? `.${fromId[3]}` : ""}` : model;
+  const own = all.find((m) => m.value === model) ?? parseModel({ value: model === DEFAULT_MODEL ? "opus" : model, label, hint: "", current: false, company });
   if (!own) return null;
   const other = all.filter((m) => m.company !== own.company && m.tier !== "Other");
   if (!other.length) return null;

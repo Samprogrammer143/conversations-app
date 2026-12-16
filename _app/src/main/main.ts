@@ -9,19 +9,20 @@ import { dropMark, leftOpen, MARK_EVERY_MS, markOpen, openElsewhere, openNow, st
 import { shareWorkspace, isRemote, launcherPath, setUpWorkspace, workspacesForWindow, writeLauncher } from "./workspace-actions";
 import fs from "node:fs";
 import { execFile, spawn } from "node:child_process";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import type { EditField, EditValue } from "../shared/api";
-import type { AppInfo, Attachment, ListQuery, Settings } from "../shared/types";
+import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, OwnCopyState, Settings } from "../shared/types";
 import { IndexService } from "./index/service";
 import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sidebarData, type PendingEdits, type QueryContext } from "./index/queries";
 import { readDevices } from "./sync/repo-read";
 import { SyncScheduler } from "./sync/scheduler";
 import { detectEngineVersion, runEngineSerial } from "./sync/engine-bridge";
 import { sanitizeSettingsPatch, settings } from "./settings";
-import { appDataDir, appRepoDir, engineScriptPath, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
+import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
 import { claudeDefaultModel, claudeInstall, hasWindowsTerminal, refreshClaude } from "./claude";
 import { createFlyout, createMainWindow, createSettingsWindow, createWelcomeWindow, placeFlyout, setTitleBarColors, themeColors, type WindowFiles } from "./windows";
 import { chooseFolder, isGenericFolder, launchInTerminal, newChatInCli, openInCli, pullConversation } from "./cli";
@@ -34,7 +35,7 @@ import { sweepPidFiles } from "./chat/shell";
 import { clearApproval, notifyApproval, parseProtocolArgs, pruneApprovals, registerProtocol } from "./chat/notify";
 import { isOpenInTerminal, readRegistry, sessionProcesses, thisPidDomain } from "./chat/terminals";
 import { NEEDS_FOLDER, NO_FOLDER, NOT_HERE, OPEN_ON_THIS_PC } from "./handover";
-import { folderForTranscript } from "./resume-folder";
+import { encodeCwd, folderForTranscript } from "./resume-folder";
 import { displayRemote } from "./remote-display";
 import { isAgentId } from "./chat/agents";
 import { checkEdit, isDecision, isEffort, isModelName, openableSignIn, isPermissionMode, isRequestId, isUuid } from "./validate";
@@ -46,8 +47,14 @@ import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
 import { codexHub } from "./codex/server";
 import { codexHomeFor } from "./codex/locate";
 import { cancelChatGptSignIn, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, toCodexUsage } from "./codex/account";
-import { forgetCodexModels, OPENAI_MODEL } from "./codex/models";
-import { matchingModel } from "../shared/models";
+import { forgetCodexModels } from "./codex/models";
+import { codexSharing } from "./codex/session";
+import { sharedServers } from "./codex/mcp";
+import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy, mergeCopy, openCopy, readCopies, removeCopy, saveCopy, tidyCopies, type OwnCopy } from "./chat/own-copy";
+import { LimitSwitcher } from "./chat/limit-switch";
+import { AutomationRunner } from "./automations/runner";
+import { lastReplyLine } from "./automations/last-reply";
+import { isSchedule } from "../shared/schedule";
 import { authStatus, cancelAllLogins, cancelLogin, loginEnded, logout, signingIn, startLogin, submitLoginCode } from "./auth";
 import { isMac, macAppMenu, macGitHubSignIn, setStartAtLogin, trayIconFile } from "./mac";
 import { showPointer } from "./pointer";
@@ -136,7 +143,12 @@ const pending: PendingEdits = overlay.pending as PendingEdits;
 /** The conversation's transcript on this PC, from the index. */
 function localTranscript(id: string): string | null {
   if (!index.ready) return null;
-  return (index.db.prepare("SELECT local_path FROM conversations WHERE id = ?").get(id) as { local_path?: string } | undefined)?.local_path ?? null;
+  const p = (index.db.prepare("SELECT local_path FROM conversations WHERE id = ?").get(id) as { local_path?: string } | undefined)?.local_path ?? null;
+  if (p && fs.existsSync(p)) return p;
+  // Its own copy was merged or discarded: the transcript moved to the project's folder (before the index saw it).
+  const c = copyFor(id);
+  const moved = c ? path.join(projectsDir(), encodeCwd(c.repo), `${id}.jsonl`) : null;
+  return moved && fs.existsSync(moved) ? moved : p;
 }
 
 /** The folder the conversation itself ran in, when that folder is on this PC. */
@@ -300,36 +312,256 @@ function broadcast(event: string, payload: unknown) {
   phoneLink?.broadcast(event, payload);
 }
 
+/** A chat stopped at its plan's usage limit: carry on with the other company (chat/limit-switch.ts). */
+const limits = new LimitSwitcher({
+  // An automation's run follows its own switch; every other chat, Settings.
+  enabled: (id) => automations.forChat(id)?.switchOnLimit ?? settings.get().switchOnLimit,
+  models: () => chat.models(),
+  openAiSignedIn: async () => (await codexAccount()).signedIn,
+  status: (id) => chat.status(id),
+  chosenModel: (id) => composer.get().prefs[id]?.model,
+  saveModel: (id, model) => composer.save({ prefs: { [id]: { ...(composer.get().prefs[id] ?? {}), model } } }),
+  send: (a) => chat.send({ ...a, permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default" }),
+  modelSwitched: (id, model) => {
+    broadcast("model-switched", { conversationId: id, model });
+    automations.runner.switched(id, model);
+  },
+  toast: (text) => broadcast("toast", { text }),
+  log: (text) => log("chat", text),
+});
+
+// ------------------------------------------------------------------ its own copy (git worktrees)
+
+/** The chat's header while it works in its own copy: "Live on this PC · Own copy of site · branch claude/x · 3 prompts". */
+function withOwnCopy(d: ConversationDetail | null): ConversationDetail | null {
+  const c = d ? openCopy(d.row.id) : null;
+  if (!d || !c) return d;
+  const parts = d.subtitle.split("  ·  ");
+  parts.splice(1, 1, `Own copy of ${path.basename(c.repo)}`, `branch ${c.branch}`);
+  return { ...d, row: { ...d.row, ownCopy: true }, subtitle: parts.join("  ·  "), folder: c.path, canContinue: true };
+}
+
+const WORKING = new Set(["starting", "thinking", "running-tool", "writing", "waiting-approval"]);
+
 /**
- * A chat stopped at its plan's usage limit (Settings > Accounts > Usage limits, on unless you
- * turned it off): it carries on with the other company's model of the same ability, which gets
- * the whole chat, and the window's model chip moves with it.
+ * The chat's transcript lives in Claude Code's folder for the copy: when the copy goes, it moves
+ * to the project's, so the chat carries on there without asking for a folder.
  */
-async function carryOnAfterLimit(id: string, model: string | null, mode: string, cwd: string) {
-  if (!settings.get().switchOnLimit || !model) return;
-  const from = OPENAI_MODEL.test(model) ? "ChatGPT" : "Claude";
-  const to = matchingModel(model, await chat.models());
-  if (!to) return;
-  if (to.company === "OpenAI" && !(await codexAccount()).signedIn) {
-    broadcast("toast", { text: `${from}'s usage limit is reached. Sign in to ChatGPT (Settings > Accounts) to carry on with ${to.label}.` });
-    return;
+function moveTranscriptHome(id: string, c: OwnCopy) {
+  const from = path.join(projectsDir(), encodeCwd(c.path));
+  const to = path.join(projectsDir(), encodeCwd(c.repo));
+  try {
+    fs.mkdirSync(to, { recursive: true });
+    for (const name of [`${id}.jsonl`, id]) {
+      const src = path.join(from, name);
+      if (!fs.existsSync(src) || fs.existsSync(path.join(to, name))) continue;
+      fs.renameSync(src, path.join(to, name));
+    }
+    if (fs.existsSync(from) && !fs.readdirSync(from).length) fs.rmdirSync(from);
+  } catch (e) {
+    log("copy", `couldn't move ${id.slice(0, 8)}'s transcript to ${c.repo}: ${(e as Error).message}`);
   }
-  log("chat", `${id} reached ${from}'s usage limit: carrying on with ${to.value}`);
-  const r = await chat.send({
-    id,
-    cwd,
-    model: to.value,
-    permissionMode: isPermissionMode(mode) ? mode : "default",
-    text: `${from}'s usage limit was reached, so this chat has moved to you (${to.label}). Carry on from where it stopped.`,
+}
+
+/** The copy's chat, idle and with its session stopped (Windows won't remove a folder in use). */
+async function freeCopy(id: string): Promise<string | null> {
+  const st = chat.status(id);
+  if (st && WORKING.has(st.state)) return "Wait until it has finished, then try again.";
+  await chat.release(id);
+  return null;
+}
+
+function registerOwnCopy() {
+  handle("copy:can", async (projectId: unknown, folder: unknown) => {
+    const dir = typeof folder === "string" && isUsableFolder(folder) ? folder : isProjectId(projectId) ? (folders()[projectId] ?? null) : null;
+    if (!dir) return { ok: false, err: "Pick the project's folder first." };
+    const why = await cannotCopy(dir);
+    return why ? { ok: false, err: why } : { ok: true };
   });
-  if (!r.ok) {
-    log("chat", `carrying on after the limit failed: ${r.err}`);
-    return;
+  handle("copy:get", async (id: unknown): Promise<OwnCopyState | null> => {
+    if (!isUuid(id)) return null;
+    const c = copyFor(id);
+    if (!c) return null;
+    const base = { state: c.state, branch: c.branch, base: c.base, project: path.basename(c.repo), endedAt: c.endedAt ?? null, fileCount: c.files ?? null };
+    if (c.state !== "open" || !fs.existsSync(c.path)) return { ...base, files: null, mergesCleanly: null, conflicts: [] };
+    try {
+      const [files, check] = await Promise.all([copyChanges(c), checkMerge(c)]);
+      return { ...base, files, mergesCleanly: check.clean, conflicts: check.conflicts };
+    } catch (e) {
+      log("copy", `couldn't read ${c.branch}: ${(e as Error).message}`);
+      return { ...base, files: null, mergesCleanly: null, conflicts: [] };
+    }
+  });
+  handle("copy:diff", async (id: unknown, file: unknown) => {
+    const c = isUuid(id) ? openCopy(id) : null;
+    if (!c || typeof file !== "string" || !file || file.length > 1000) return "";
+    return (await copyFileDiff(c, file).catch(() => "")).slice(0, 2_000_000);
+  });
+  handle("copy:merge", async (id: unknown) => {
+    const c = isUuid(id) ? openCopy(id) : null;
+    if (!c) return { ok: false, err: "This chat has no copy to merge." };
+    const busy = await freeCopy(id as string);
+    if (busy) return { ok: false, err: busy };
+    const title = (index.ready ? conversationDetail(index.db, id as string, ctx(), folders())?.row.title : null) ?? "";
+    let r: Awaited<ReturnType<typeof mergeCopy>>;
+    try {
+      r = await mergeCopy(c, title);
+    } catch (e) {
+      r = { ok: false, err: `Couldn't merge: ${(e as Error).message}` };
+    }
+    if (r.ok) {
+      saveCopy(id as string, { ...c, state: "merged", endedAt: new Date().toISOString(), files: r.files });
+      moveTranscriptHome(id as string, c);
+      log("copy", `${c.branch} merged into ${c.base} (${r.files} files)`);
+    }
+    broadcast("copy-changed", id);
+    broadcast("index-changed", [id]);
+    return r;
+  });
+  handle("copy:discard", async (id: unknown) => {
+    const c = isUuid(id) ? openCopy(id) : null;
+    if (!c) return { ok: true };
+    const busy = await freeCopy(id as string);
+    if (busy) return { ok: false, err: busy };
+    await removeCopy(c, true);
+    saveCopy(id as string, { ...c, state: "discarded", endedAt: new Date().toISOString() });
+    moveTranscriptHome(id as string, c);
+    log("copy", `${c.branch} discarded`);
+    broadcast("copy-changed", id);
+    broadcast("index-changed", [id]);
+    return { ok: true };
+  });
+}
+
+// ------------------------------------------------------------------ automations
+
+/** An automation's run: a new chat, in the project or its own copy, told it may be unattended. */
+async function startAutomation(a: Automation): Promise<{ ok: boolean; conversationId?: string; err?: string }> {
+  let cwd = a.folder && isUsableFolder(a.folder) ? a.folder : a.projectId ? (folders()[a.projectId] ?? null) : null;
+  if (!cwd || !fs.existsSync(cwd)) return { ok: false, err: `${a.projectId?.split("/").pop() ?? "Its project"} has no folder on this ${PC}` };
+  let copy: OwnCopy | null = null;
+  if (a.ownCopy) {
+    try {
+      copy = await createCopy(cwd, a.name);
+      cwd = copy.path;
+    } catch (e) {
+      return { ok: false, err: (e as Error).message };
+    }
   }
-  const prefs = composer.get().prefs[id] ?? {};
-  composer.save({ prefs: { [id]: { ...prefs, model: to.value } } });
-  broadcast("model-switched", { conversationId: id, model: to.value });
-  broadcast("toast", { text: `${from}'s usage limit is reached: carrying on with ${to.label}` });
+  const r = await chat.send({
+    id: null,
+    text: a.prompt,
+    cwd,
+    model: a.model,
+    permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default",
+    effort: null,
+    context: `[Conversations app: this is a scheduled run of the automation "${a.name}". Nobody may be watching, so don't ask questions you could settle yourself; anything that needs permission waits for the user.${copy ? ` You are working in your own copy of the project (branch ${copy.branch}); don't merge it.` : ""}]`,
+  });
+  if (copy) {
+    if (r.ok && r.conversationId) {
+      saveCopy(r.conversationId, copy);
+      broadcast("copy-changed", r.conversationId);
+    } else await removeCopy(copy, true).catch(() => {});
+  }
+  return r;
+}
+
+/** An OS notification; clicking it opens the run's chat. */
+function notifyRun(title: string, body: string, conversationId: string | null) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body: body.slice(0, 200), silent: false });
+  n.on("click", () => {
+    showMain();
+    if (conversationId) broadcast("open-conversation", conversationId);
+  });
+  n.show();
+}
+
+const automations = {
+  runner: new AutomationRunner({
+    file: path.join(appDataDir(), "automations.json"),
+    machine: () => thisMachine(),
+    start: (a) => startAutomation(a),
+    status: (id) => chat.status(id),
+    summary: (id) => lastReplyLine(localTranscript(id)),
+    files: async (id) => {
+      const c = openCopy(id);
+      return c ? (await copyChanges(c)).length : null;
+    },
+    notify: notifyRun,
+    changed: () => broadcast("automations-changed", null),
+    log: (text) => log("auto", text),
+  }),
+  /** The automation a chat is a run of. */
+  forChat(id: string): Automation | null {
+    const run = this.runner.list().runs.find((r) => r.conversationId === id);
+    return run ? this.runner.get(run.automationId) : null;
+  },
+};
+
+const TELL = new Set(["always", "needs", "never"]);
+/** Only what an automation can be: anything else is refused. */
+function cleanAutomation(v: unknown): Omit<Automation, "id" | "createdAt" | "lastAt" | "machine"> | string {
+  if (!v || typeof v !== "object") return "Nothing to save";
+  const o = v as Record<string, unknown>;
+  const name = typeof o.name === "string" ? o.name.trim().slice(0, 80) : "";
+  const prompt = typeof o.prompt === "string" ? o.prompt.trim().slice(0, 20_000) : "";
+  if (!name) return "Give it a name";
+  if (!prompt) return "Say what it should do";
+  if (!isSchedule(o.schedule)) return "Pick when it runs";
+  if (!isModelName(o.model)) return "Pick a model";
+  const projectId = isProjectId(o.projectId) ? o.projectId : null;
+  const folder = typeof o.folder === "string" && isUsableFolder(o.folder) ? o.folder : null;
+  if (!projectId && !folder) return "Pick its project";
+  return {
+    name,
+    prompt,
+    schedule: o.schedule,
+    model: o.model,
+    projectId,
+    folder,
+    ownCopy: o.ownCopy === true,
+    switchOnLimit: o.switchOnLimit !== false,
+    permissionMode: isPermissionMode(o.permissionMode) ? o.permissionMode : "default",
+    tellMe: typeof o.tellMe === "string" && TELL.has(o.tellMe) ? (o.tellMe as Automation["tellMe"]) : "needs",
+    paused: o.paused === true,
+  };
+}
+
+function registerAutomations() {
+  handle("auto:list", () => {
+    const { automations: list, runs } = automations.runner.list();
+    return { automations: list, runs, next: Object.fromEntries(list.map((a) => [a.id, automations.runner.next(a)?.toISOString() ?? null])), machine: thisMachine() };
+  });
+  handle("auto:create", (v: unknown) => {
+    const a = cleanAutomation(v);
+    if (typeof a === "string") return { ok: false, err: a };
+    return { ok: true, automation: automations.runner.create(a) };
+  });
+  handle("auto:update", (id: unknown, v: unknown) => {
+    if (!isUuid(id) || !automations.runner.get(id)) return { ok: false, err: "That automation is gone" };
+    const a = cleanAutomation({ ...automations.runner.get(id), ...(v && typeof v === "object" ? v : {}) });
+    if (typeof a === "string") return { ok: false, err: a };
+    const before = automations.runner.get(id)!;
+    const patch: Partial<Automation> = { ...a };
+    // Only a changed schedule restarts its clock.
+    if (JSON.stringify(before.schedule) === JSON.stringify(a.schedule)) delete patch.schedule;
+    return { ok: true, automation: automations.runner.update(id, patch) };
+  });
+  handle("auto:remove", (id: unknown) => {
+    if (isUuid(id)) automations.runner.remove(id);
+    return { ok: true };
+  });
+  handle("auto:run", async (id: unknown) => {
+    const a = isUuid(id) ? automations.runner.get(id) : null;
+    if (!a) return { ok: false, err: "That automation is gone" };
+    const r = await automations.runner.run(a);
+    return "err" in r ? { ok: false, err: r.err } : { ok: r.state !== "failed", run: r, err: r.state === "failed" ? (r.summary ?? undefined) : undefined };
+  });
+  handle("auto:reviewed", (runId: unknown) => {
+    if (isUuid(runId)) automations.runner.markReviewed(runId);
+    return { ok: true };
+  });
 }
 
 // Codex's news for every window: its plan's usage after each reply, and sign-in changes.
@@ -645,7 +877,14 @@ function saveStartAtLogin(on: boolean) {
   }
 }
 
+/** What Codex is given of your Claude Code setup: taken by each Codex thread as it starts. */
+function shareWithCodex(s: Settings) {
+  codexSharing.instructions = s.shareInstructions;
+  codexSharing.tools = s.shareTools;
+}
+
 function applySettings(s: Settings, patch: Partial<Settings>) {
+  if ("shareInstructions" in patch || "shareTools" in patch) shareWithCodex(s);
   if ("syncAutomatically" in patch) refreshTrayMenu();
   if ("theme" in patch) nativeTheme.themeSource = s.theme;
   if ("startAtLogin" in patch) {
@@ -965,6 +1204,7 @@ function registerIpc() {
     return r;
   });
   handle("codex:usage", () => codexUsage());
+  handle("codex:claudeOnly", () => sharedServers(os.homedir()).claudeOnly);
   // One sign-out per workspace at a time (two windows may ask).
   const signingOut = new Set<string>();
   handle("workspace:signOut", async (id: unknown, confirmed: unknown) => {
@@ -1095,11 +1335,17 @@ function registerIpc() {
   });
 
   handle("list:sidebar", () => (index.ready ? { ...sidebarData(index.db, ctx(), readDevices(repoDir()), folders()), pcCount: devices().length } : null));
-  handle("list:conversations", (q: ListQuery) => (index.ready && q && typeof q === "object" ? listConversations(index.db, q, ctx()) : { rows: [], counts: { all: 0, updated: 0, live: 0 } }));
+  handle("list:conversations", (q: ListQuery) => {
+    if (!index.ready || !q || typeof q !== "object") return { rows: [], counts: { all: 0, updated: 0, live: 0 } };
+    const r = listConversations(index.db, q, ctx());
+    // Chats working in their own copy say so in the list ("saltandlateen · own copy").
+    const copies = readCopies();
+    return { ...r, rows: r.rows.map((row) => (copies[row.id]?.state === "open" ? { ...row, ownCopy: true } : row)) };
+  });
   handle("list:detail", (id: unknown) => {
     if (!index.ready || !isUuid(id)) return null;
     shownId = id;
-    return conversationDetail(index.db, id, ctx(), folders());
+    return withOwnCopy(conversationDetail(index.db, id, ctx(), folders()));
   });
   handle("list:items", (id: unknown, before: unknown, limit: unknown) => {
     if (!index.ready || !isUuid(id)) return { items: [], firstSeq: 0, total: 0 };
@@ -1175,9 +1421,11 @@ function registerIpc() {
     return newChatInCli(folder ?? app.getPath("home"));
   });
 
-  handle("chat:send", async (rawId: unknown, text: unknown, opts?: { projectId?: unknown; folder?: unknown; model?: unknown; permissionMode?: unknown; effort?: unknown; attachments?: unknown; shell?: unknown; draftKey?: unknown }) => {
+  handle("chat:send", async (rawId: unknown, text: unknown, opts?: { projectId?: unknown; folder?: unknown; asBranch?: unknown; model?: unknown; permissionMode?: unknown; effort?: unknown; attachments?: unknown; shell?: unknown; draftKey?: unknown }) => {
     if (rawId !== null && !isUuid(rawId)) return { ok: false, err: BAD_ID };
     const id = rawId as string | null;
+    // You sent something: the app may move this chat at a limit again.
+    if (id) limits.sent(id);
     const value = String(text ?? "").trim();
     const attachments = validAttachments(opts?.attachments);
     if (attachments === null) return { ok: false, err: "Only PNG, JPEG, GIF or WebP images can be attached, at most 10 at a time" };
@@ -1187,7 +1435,10 @@ function registerIpc() {
     if (id) {
       const d = conversationDetail(index.db, id, ctx(), folders());
       if (!d) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
-      cwd = d.folder;
+      // Working in its own copy: there, whatever the project's folder is. Its copy merged or
+      // discarded: back in the project, by the path its transcript was moved under.
+      const own = copyFor(id);
+      cwd = openCopy(id)?.path ?? (own && fs.existsSync(own.repo) ? own.repo : d.folder);
       // Last used in a folder only another PC has (or a project this PC has no folder for):
       // the chat's own file on this PC says which folder it belongs to here.
       if (!cwd || !fs.existsSync(cwd)) {
@@ -1225,6 +1476,17 @@ function registerIpc() {
       if (attachments.length) return { ok: false, err: "Images can't go with a ! command" };
       return chat.shell({ id, text: "", command: value, cwd, model, permissionMode: mode, effort, draftKey: isComposerKey(opts.draftKey) ? opts.draftKey : undefined });
     }
+    // A new chat in its own copy: a worktree on a new branch, made now.
+    let copy: OwnCopy | null = null;
+    if (!id && opts?.asBranch === true) {
+      try {
+        copy = await createCopy(cwd, value);
+      } catch (e) {
+        return { ok: false, err: (e as Error).message };
+      }
+      log("copy", `new chat in its own copy: ${copy.branch} at ${copy.path}`);
+      cwd = copy.path;
+    }
     // Chats the message links to (chat:<id>): saved as text for Claude to read.
     let context: string | undefined;
     try {
@@ -1232,8 +1494,17 @@ function registerIpc() {
     } catch (e) {
       log("chat", `chat links: ${(e as Error).message}`);
     }
-    return chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
+    const sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
+    if (copy) {
+      if (sent.ok && sent.conversationId) {
+        saveCopy(sent.conversationId, copy);
+        broadcast("copy-changed", sent.conversationId);
+      } else await removeCopy(copy, true).catch(() => {});
+    }
+    return sent;
   });
+  registerOwnCopy();
+  registerAutomations();
   handle("chat:stop", (id: unknown) => (isUuid(id) ? chat.stop(id) : undefined));
   // A "!" command in a new chat has no conversation id yet: it is stopped by the composer's key.
   handle("chat:stopShell", (key: unknown) => (isComposerKey(key) ? chat.stopDraftShell(key) : undefined));
@@ -1591,6 +1862,11 @@ void app.whenReady().then(async () => {
   // Windows starts at login) writes Windows' entry, never another workspace's window.
   const loginChoice = sharedStartAtLogin();
   if (loginChoice !== null && loginChoice !== s.startAtLogin) settings.set({ startAtLogin: loginChoice });
+  shareWithCodex(settings.get());
+  // Copies merged or discarded while their folder was in use: removed now.
+  void tidyCopies();
+  // Automations run while the app is open (or in the tray) on their PC.
+  automations.runner.start();
   settings.on("change", applySettings);
   // Not before the welcome is finished: a PC whose user didn't accept the terms doesn't start it at login.
   if (app.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin && !needsWelcome());
@@ -1704,6 +1980,7 @@ void app.whenReady().then(async () => {
   chat.on("status", (st) => {
     broadcast("chat-status", st);
     alerts.note(st);
+    automations.runner.onStatus(st.conversationId, st);
     // The list's Live marks follow the app's own running chats.
     const busy = chat.runningIds();
     // A reply just finished: the meters moved.
@@ -1738,7 +2015,7 @@ void app.whenReady().then(async () => {
   });
   // pull-all leaves conversations the app has open alone; once one closes, it is brought up to date.
   chat.on("closed", () => scheduler?.retrySoon());
-  chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => void carryOnAfterLimit(id, model, mode, cwd));
+  chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => void limits.atLimit(id, model, mode, cwd));
   chat.on("changed", () => updateTrayBadge());
   chat.on("permission", (p) => {
     updateTrayBadge();

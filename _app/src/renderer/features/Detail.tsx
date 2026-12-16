@@ -12,6 +12,7 @@ import { ctrlLabel, keyLabel, mod } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { Transcript } from "./Transcript";
 import { McpPanel } from "./McpPanel";
+import { copyMark, OwnCopyBar, useOwnCopy } from "./OwnCopy";
 import { signInWorkspace } from "./Workspaces";
 import { slots } from "../lib/slots";
 import { allMenu, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, parseModel, shortMenu, type Company } from "../lib/models";
@@ -393,7 +394,7 @@ function Activity({ s }: { s: ChatStatus }) {
 }
 
 /** A pick-one menu above a composer chip: the model, or the permission mode. */
-function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value: string; label: string; icon?: string; hint?: string; heading?: string }[]; value: string | null; onPick: (v: string) => void; onClose: () => void; anchor: DOMRect }) {
+function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value: string; label: string; icon?: string; hint?: string; heading?: string; disabled?: boolean }[]; value: string | null; onPick: (v: string) => void; onClose: () => void; anchor: DOMRect }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose();
@@ -420,6 +421,8 @@ function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value:
           type="button"
           role="menuitemradio"
           aria-checked={m.value === value}
+          aria-disabled={m.disabled || undefined}
+          disabled={m.disabled}
           className={`menu-item${m.hint ? " two-line" : ""}`}
           onClick={() => {
             onPick(m.value);
@@ -614,7 +617,20 @@ function Composer({
   const mode = prefs?.mode ?? null;
   const model = prefs?.model ?? null;
   const effort = prefs?.effort ?? null;
-  const [menu, setMenu] = useState<{ kind: "model" | "mode" | "effort"; at: DOMRect } | null>(null);
+  const [menu, setMenu] = useState<{ kind: "model" | "mode" | "effort" | "works"; at: DOMRect } | null>(null);
+  // A new chat works in this folder or in its own copy (a git worktree), when the project can have one.
+  const [copyOk, setCopyOk] = useState<{ ok: boolean; err?: string } | null>(null);
+  useEffect(() => {
+    setCopyOk(null);
+    if (id) return;
+    let live = true;
+    void api.copy.can(projectId ?? null, folder).then((r) => live && setCopyOk(r), () => live && setCopyOk({ ok: false }));
+    return () => {
+      live = false;
+    };
+  }, [id, projectId, folder]);
+  const ownCopy = !id && !!prefs?.ownCopy && !!copyOk?.ok;
+  const placeName = folder ? folder.split(/[\\/]/).filter(Boolean).pop() : (projectId ?? "").replace(/^folder:/, "").split("/").pop() || "the project";
   /** The chat (composer key) the /mcp panel was opened for: it never shows for another one. */
   const [mcpFor, setMcpFor] = useState<string | null>(null);
   /** Opens a composer chip's menu as if it was clicked (/model and /effort typed on their own). */
@@ -832,7 +848,7 @@ function Composer({
     if (shell) setShellRunning(sentKey, true);
     let r: Awaited<ReturnType<typeof api.chat.send>>;
     try {
-      r = await api.chat.send(id, shell ? command : value, { projectId, folder, permissionMode: mode ?? defaultMode, model, effort, shell, draftKey: id ? undefined : sentKey, attachments: images.map(({ name, mediaType, data }) => ({ name, mediaType, data })) });
+      r = await api.chat.send(id, shell ? command : value, { projectId, folder, asBranch: ownCopy && !shell ? true : undefined, permissionMode: mode ?? defaultMode, model, effort, shell, draftKey: id ? undefined : sentKey, attachments: images.map(({ name, mediaType, data }) => ({ name, mediaType, data })) });
     } catch (e) {
       r = { ok: false, err: (e as Error).message };
     }
@@ -1023,6 +1039,13 @@ function Composer({
               <span className="chip-label">{modeInfo.label}</span>
               <Icon name="chevron-down" size={12} />
             </button>
+            {!id && copyOk && (
+              <button type="button" className="chip" aria-label={`Works in: ${ownCopy ? "its own copy" : "this folder"}`} title={ownCopy ? "Works in its own copy: a separate branch you merge later" : `Works in this folder: changes go straight into ${placeName}`} aria-haspopup="menu" aria-expanded={menu?.kind === "works"} onClick={(e) => setMenu({ kind: "works", at: (e.currentTarget as HTMLElement).getBoundingClientRect() })}>
+                <Icon name={ownCopy ? "git-branch" : "folder"} size={14} />
+                <span className="chip-label">{ownCopy ? "Its own copy" : "This folder"}</span>
+                <Icon name="chevron-down" size={12} />
+              </button>
+            )}
           </>
         )}
         {!shellMode && (!modelEfforts || modelEfforts.length > 0) && (
@@ -1074,6 +1097,18 @@ function Composer({
             // A live session changes now, as /effort does; otherwise it goes with the next message.
             if (id) void api.chat.setEffort(id, v as Effort);
           }}
+        />
+      )}
+      {menu?.kind === "works" && (
+        <ChoiceMenu
+          items={[
+            { value: "folder", label: "This folder", icon: "folder", hint: `Changes go straight into ${placeName}` },
+            { value: "copy", label: "Its own copy", icon: "git-branch", hint: copyOk?.ok ? "A separate branch you merge later" : (copyOk?.err ?? "Not available here"), disabled: !copyOk?.ok },
+          ]}
+          value={ownCopy ? "copy" : "folder"}
+          anchor={menu.at}
+          onClose={() => setMenu(null)}
+          onPick={(v) => setPrefs(key, { ownCopy: v === "copy" ? true : undefined })}
         />
       )}
       {menu?.kind === "mode" && (
@@ -1207,6 +1242,8 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
   const footer = useRef<HTMLDivElement>(null);
   const [pad, setPad] = useState(140);
   const [status, statusLoaded] = useChatStatus(detail?.row.id ?? null);
+  const [copy, reloadCopy] = useOwnCopy(detail?.row.id ?? "", status);
+  const chosenModel = useStore((s) => (detail ? s.composer.prefs[detail.row.id]?.model : undefined));
   const tooBigHere = useStore((s) => !!detail && !!s.sync?.tooBigIds?.includes(detail.row.id));
   const scrollEdge = scroll.scrolled;
   const markAgentsSeen = useStore((s) => s.markAgentsSeen);
@@ -1331,6 +1368,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
         settled={statusLoaded && !running && !status?.queued.length}
         tail={status?.permission ? status.permission.questions ? <QuestionCard p={status.permission} /> : <PermissionCard p={status.permission} /> : null}
         tailKey={status?.permission?.requestId ?? null}
+        marks={copyMark(copy) ? [copyMark(copy)!] : []}
       />
       <div className="composer-wrap" ref={footer}>
         {newCount > 0 && (
@@ -1381,6 +1419,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
             </div>
           </div>
         )}
+        <OwnCopyBar id={row.id} copy={copy} status={status} model={chosenModel ?? status?.model ?? null} modelLabel={modelLabel(chosenModel ?? status?.model ?? row.model) ?? "the model"} onChanged={reloadCopy} />
         {status && <Activity s={status} />}
         <AgentBar
           agents={agents}
