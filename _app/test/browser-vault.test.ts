@@ -72,6 +72,20 @@ describe("saved passwords", () => {
     await expect(new Vault(d, protector(), hello("no").sign).reveal(s.id, "test")).rejects.toThrow(VaultLocked);
   });
 
+  it("two saves at once, the first waiting for Windows Hello, keep both", async () => {
+    const d = dir();
+    let release: () => void = () => {};
+    const slow: HelloSigner = (challenge) => new Promise((r) => (release = () => r(createHash("sha256").update("you").update(challenge).digest())));
+    const first = new Vault(d, protector(), slow).save("https://a.example", "me", "pw-a", true);
+    await new Promise((r) => setTimeout(r, 10));
+    const second = await new Vault(d, protector(), hello("none").sign).save("https://b.example", "me", "pw-b", false);
+    release();
+    await first;
+    const v = new Vault(d, protector(), hello().sign);
+    expect(v.list().logins.map((l) => l.origin).sort()).toEqual(["https://a.example", "https://b.example"]);
+    expect(await v.reveal(second.id, "t")).toBe("pw-b");
+  });
+
   it("changes its lock both ways without losing a password", async () => {
     const v = new Vault(dir(), protector(), hello().sign);
     const s = await v.save("https://a.example", "me", "pw", true);
@@ -109,5 +123,11 @@ describe("saved passwords", () => {
     new Vault(d, other).reset();
     expect(fs.existsSync(file)).toBe(false);
     expect(fs.readdirSync(d).some((f) => f.startsWith("browser-passwords.json.reset-"))).toBe(true);
+    // One this PC can open is deleted, its copy too.
+    const d2 = dir();
+    await new Vault(d2, protector(), hello().sign).save("https://a.example", "me", "pw", true);
+    await new Vault(d2, protector(), hello().sign).save("https://b.example", "me", "pw", true);
+    new Vault(d2, protector()).reset();
+    expect(fs.readdirSync(d2)).toEqual([]);
   });
 });

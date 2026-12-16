@@ -297,9 +297,16 @@ export const FILL_LOGIN = (expectedOrigin: string, username: string, password: s
     return "username";
   }
   const form = pw.closest("form");
-  // A form without an action posts back to this page (a script's sign-in); one with GET would put the password in the address.
-  if (form && (form.getAttribute("method") || "get").toLowerCase() !== "post" && !form.hasAttribute("onsubmit") && form.getAttribute("action") !== null) return "unsafe";
-  if (form) { try { if (new URL(form.action, location.href).origin !== location.origin) return "unsafe"; } catch { return "unsafe"; } }
+  const button = (form || document).querySelector("button[type=submit], input[type=submit], form button:not([type])");
+  if (form) {
+    // Where it really goes: the button's own formaction / formmethod win over the form's.
+    const action = button && form.contains(button) && button.hasAttribute("formaction") ? button.formAction : form.action;
+    const method = ((button && form.contains(button) && button.getAttribute("formmethod")) || form.getAttribute("method") || "get").toLowerCase();
+    try { if (new URL(action, location.href).origin !== location.origin) return "unsafe"; } catch { return "unsafe"; }
+    // GET to an address puts the password in it. (A GET form with no action is a script's sign-in;
+    // should it send itself anyway, the app stops any request with the password in it.)
+    if (method !== "post" && (form.hasAttribute("action") || (button && button.hasAttribute("formaction")))) return "unsafe";
+  }
   const scope = form || document;
   const user = [...scope.querySelectorAll("input")].filter((f) => vis(f) && typed(f) && f.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
   if (user && U) set(user, U);
@@ -307,7 +314,6 @@ export const FILL_LOGIN = (expectedOrigin: string, username: string, password: s
   window.__cvFilled = P;
   window.__cvFilledEls = window.__cvFilledEls || new WeakSet();
   window.__cvFilledEls.add(pw);
-  const button = (form || document).querySelector("button[type=submit], input[type=submit], form button:not([type])");
   if (form && form.requestSubmit) button && form.contains(button) ? form.requestSubmit(button) : form.requestSubmit();
   else if (button) button.click();
   else pw.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));

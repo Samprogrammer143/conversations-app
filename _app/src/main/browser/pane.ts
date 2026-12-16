@@ -105,6 +105,8 @@ export class BrowserPane extends EventEmitter {
   /** A sign-in you just sent, kept until the next page shows it worked (no sign-in form left). */
   private candidate = new Map<number, { origin: string; username: string; password: string; at: number; seq: number; url: string }>();
   private noticeTimers = new Map<number, NodeJS.Timeout>();
+  /** For a little while after a fill: the password's forms in an address, and the site it may be posted to. */
+  private fillGuards = new Map<number, { forms: string[]; origin: string; until: number }>();
   /** A page load stopped because the model wasn't allowed there (said in its next result). */
   private blockedNav = new Map<number, string>();
   /** Tabs drawn just out of sight for screenshots: place() leaves them be. */
@@ -125,7 +127,8 @@ export class BrowserPane extends EventEmitter {
       const controlled = request.resourceType === "mainFrame" && !!owner && !owner.takenOver;
       const cancel = controlled && !this.allowedForModel(id!, request.url);
       if (cancel) this.blockedNav.set(id!, request.url);
-      done({ cancel });
+      // Just after the app filled a saved password in: nothing may carry it in an address, nor post to another site.
+      done({ cancel: cancel || (id != null && this.carriesPassword(id, request.url, request.method)) });
     });
     // No camera, microphone, location, notifications or the like for web pages here.
     this.session.setPermissionRequestHandler((_wc, _p, done) => done(false));
@@ -308,6 +311,7 @@ export class BrowserPane extends EventEmitter {
     this.blockedNav.delete(id);
     this.pendingSave.delete(id);
     this.candidate.delete(id);
+    this.fillGuards.delete(id);
     clearTimeout(this.noticeTimers.get(id));
     this.noticeTimers.delete(id);
     this.forgetTab(id);
@@ -592,7 +596,9 @@ export class BrowserPane extends EventEmitter {
     if (!login || !origin) throw new AgentRefused(`There's no saved password for ${host}. Ask the user to sign in (they can take over the tab); the app then offers to save it for next time.`);
     const who = OPENAI.test(owner.model) ? "Codex" : "Claude";
     // Without Windows Hello locking them (or with "Ask for Windows Hello first" off), the chat's approval card asks.
-    if (lock !== "hello") await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: wc.getURL() });
+    // The app's own card always comes first and names the site and the model: Windows Hello's prompt
+    // can't say either, and one that comes without this card isn't the app's.
+    await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}\n\nWindows Hello asks next.` : wc.getURL() });
     this.stillUsable(key, id, signal);
     let password: string;
     this.agentWaiting(key, true);
@@ -607,6 +613,7 @@ export class BrowserPane extends EventEmitter {
     this.requireApprovedPage(id, wc);
     if (browserOrigin(wc.getURL()) !== origin) throw new AgentRefused("The page moved to another site before the app signed in, so it didn't.");
     this.blockedNav.delete(id);
+    this.guardFill(id, origin, password);
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, login.username, password) }]).catch(() => "error");
     password = "";
     if (r === "no-form") throw new AgentRefused("There's no sign-in form on this page. Open the site's sign-in page first.");
@@ -626,6 +633,22 @@ export class BrowserPane extends EventEmitter {
     };
   }
 
+  /** For ten seconds after a fill, requests from this tab can't carry the password in their address, nor post it elsewhere. */
+  private guardFill(id: number, origin: string, password: string) {
+    const forms = password.length >= 4 ? [...new Set([password, encodeURIComponent(password), encodeURIComponent(password).replace(/%20/g, "+")])] : [];
+    this.fillGuards.set(id, { forms, origin, until: Date.now() + 10_000 });
+    // The request guard ends after ten seconds; the redaction lasts until the tab next commits a page.
+    const done = () => this.fillGuards.delete(id);
+    this.tabs.get(id)?.view.webContents.once("did-navigate", done);
+  }
+
+  private carriesPassword(id: number, url: string, method: string): boolean {
+    const g = this.fillGuards.get(id);
+    if (!g || g.until < Date.now()) return false;
+    if (g.forms.some((f) => url.includes(f))) return true;
+    return method.toUpperCase() === "POST" && browserOrigin(url) !== g.origin;
+  }
+
   /** You clicked or typed in a model's tab. */
   private userActed(id: number) {
     const o = this.owners.get(id);
@@ -636,7 +659,13 @@ export class BrowserPane extends EventEmitter {
   private result(id: number, wc: WebContents) {
     const blocked = this.blockedNav.get(id);
     this.blockedNav.delete(id);
-    return { url: wc.getURL(), title: wc.getTitle(), ...(blocked ? { stopped: `The page tried to go to ${blocked}, which this chat wasn't allowed to open. Open it with browser_open to ask the user.` } : {}) };
+    return { url: this.redact(id, wc.getURL()), title: this.redact(id, wc.getTitle()), ...(blocked ? { stopped: `The page tried to go to ${this.redact(id, blocked)}, which this chat wasn't allowed to open. Open it with browser_open to ask the user.` } : {}) };
+  }
+
+  /** An address or title as a model may see it: a password just filled in never in it (a stopped request's address can still show). */
+  private redact(id: number, text: string): string {
+    const g = this.fillGuards.get(id);
+    return g ? g.forms.reduce((t, f) => t.split(f).join("[password]"), text) : text;
   }
 
   private allowedForModel(id: number, url: string): boolean {

@@ -239,7 +239,12 @@ export class Vault {
    */
   async save(origin: string, username: string, password: string, preferHello: boolean): Promise<SavedLoginInfo> {
     if (!password) throw new Error("There's no password to save.");
-    const f = this.readFile() ?? (await this.create(preferHello));
+    let f = this.readFile();
+    if (!f) {
+      const made = await this.create(preferHello);
+      // Another save may have made the vault while this one waited for Windows Hello: that one stays.
+      f = this.readFile() ?? made;
+    }
     const index = this.index(f);
     const now = new Date().toISOString();
     let login = index.logins.find((l) => l.origin === origin && l.username === username);
@@ -293,9 +298,13 @@ export class Vault {
       key = randomBytes(32);
       f.lockData = this.protector.encrypt(key.toString("base64")).toString("base64");
     }
-    f.lock = lock;
-    f.priv = sealAes(key, priv);
-    this.write(f);
+    // Read again after the prompts: what was saved, removed or set to never meanwhile stays.
+    const fresh = this.readFile();
+    if (!fresh || fresh.priv !== f.priv || fresh.lock !== f.lock) throw new Error("The saved passwords changed meanwhile. Try again.");
+    fresh.lock = lock;
+    fresh.lockData = f.lockData;
+    fresh.priv = sealAes(key, priv);
+    this.write(fresh);
   }
 
   markUsed(id: string) {
@@ -330,9 +339,22 @@ export class Vault {
     this.writeIndex(f, index);
   }
 
-  /** Starts again with nothing saved (a file that can't be opened on this PC is kept aside, never deleted). */
+  /**
+   * Starts again with nothing saved: the file and its .bak are deleted. One this PC can't open
+   * (another user's, or damaged) is kept aside instead, never deleted.
+   */
   reset() {
-    if (fs.existsSync(this.file())) fs.renameSync(this.file(), `${this.file()}.reset-${Date.now()}`);
+    if (!fs.existsSync(this.file())) return fs.rmSync(`${this.file()}.bak`, { force: true });
+    let opens = false;
+    try {
+      const f = this.readFile();
+      if (f) this.index(f);
+      opens = true;
+    } catch {}
+    if (opens) {
+      fs.rmSync(this.file(), { force: true });
+      fs.rmSync(`${this.file()}.bak`, { force: true });
+    } else fs.renameSync(this.file(), `${this.file()}.reset-${Date.now()}`);
   }
 
   /** A short fingerprint of what Hello signs here (tests and diagnostics; never the key). */

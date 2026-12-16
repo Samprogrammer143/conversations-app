@@ -360,8 +360,10 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
             label="Ask for Windows Hello first"
             detail={
               data?.lock === "os"
-                ? "Saved passwords are locked by Windows' encryption for your account only: a program running as you (a model's command included) could open them. Turn this on to lock them with Windows Hello."
-                : "Saved passwords open only with your PIN, fingerprint or face, so nothing running as you can read them without you."
+                ? preferences.helloFirst
+                  ? "Windows Hello wasn't available when they were first saved, so they're locked by Windows' encryption for your account: a program running as you (a model's command included) could open them. Turn this off and on again to lock them with Hello."
+                  : "Saved passwords are locked by Windows' encryption for your account only: a program running as you (a model's command included) could open them. Turn this on to lock them with Windows Hello."
+                : "Saved passwords open only with your PIN, fingerprint or face. The app always shows its own card naming the site first: a Windows Hello prompt that comes without it isn't the app's, so cancel it."
             }
           >
             <Toggle label="Ask for Windows Hello first" checked={preferences.helloFirst} disabled={saving} onChange={setHello} />

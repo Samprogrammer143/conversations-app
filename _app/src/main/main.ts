@@ -521,8 +521,15 @@ function registerBrowser() {
     const workspace = settingsWorkspace(event, id);
     // "Ask for Windows Hello first" also changes what locks the saved passwords (Hello may ask once).
     const c = change as { setting?: unknown; value?: unknown } | null;
-    if (c?.setting === "helloFirst" && typeof c.value === "boolean") await vaultFor(workspace.dataDir).setLock(c.value ? "hello" : "os");
-    return updateBrowserPreferences(workspace.dataDir, change);
+    if (c?.setting !== "helloFirst" || typeof c.value !== "boolean") return updateBrowserPreferences(workspace.dataDir, change);
+    const saved = updateBrowserPreferences(workspace.dataDir, change);
+    try {
+      await vaultFor(workspace.dataDir).setLock(c.value ? "hello" : "os");
+    } catch (e) {
+      updateBrowserPreferences(workspace.dataDir, { setting: "helloFirst", value: !c.value });
+      throw e;
+    }
+    return saved;
   });
   ipcMain.handle("browser:passwords", (event, id: unknown) => {
     const vault = vaultFor(settingsWorkspace(event, id).dataDir);
