@@ -24,6 +24,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { constants, createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, privateDecrypt, publicEncrypt, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { newPhrase, phraseKey, readPhrase } from "./words";
+import type { ImportedLogin } from "./import";
 
 export interface SavedLoginInfo {
   id: string;
@@ -453,20 +454,35 @@ export class Vault {
     return { total: entries.length, already: entries.filter((e) => have.has(`${e.origin}\u0000${e.username}`)).length };
   }
 
-  /** Saves a file's worth at once (B9b), skipping any already saved: one write, no prompt (sealing needs only the public key). */
-  async importMany(entries: { origin: string; username: string; password: string }[], preferHello: boolean): Promise<{ added: number; skipped: number }> {
-    if (!entries.length) return { added: 0, skipped: 0 };
+  /** Set up the lock before loading the confirmed CSV. From then to the encrypted write there is no await. */
+  async importMany(load: () => ImportedLogin[], requireHello: boolean): Promise<{ added: number; skipped: number }> {
     let f = this.vault();
     if (!f) {
-      const waiting = this.read();
-      const made = await this.create(preferHello);
-      if (waiting) {
-        made.pcId = waiting.pcId;
-        made.asking = waiting.asking ?? null;
+      const made = await this.create(requireHello);
+      const fresh = this.read();
+      if (fresh?.w) throw new VaultLocked("The saved passwords changed meanwhile. Try the import again.");
+      if (requireHello && made.lock !== "hello") throw new VaultLocked("Import needs Windows Hello. Set it up on this PC and try again.");
+      if (fresh) {
+        made.pcId = fresh.pcId;
+        made.asking = fresh.asking ?? null;
       }
-      f = this.vault() ?? made;
+      f = made;
+    } else if (requireHello) {
+      if (f.lock !== "hello") throw new VaultLocked("This vault uses Windows account encryption. Enable Windows Hello for it in Settings > Browser > Passwords before importing.");
+      // Verify this PC can still open its vault before importing and offering to discard the CSV.
+      const opened = await this.unlock(f, "Import saved passwords into the built-in browser");
+      opened.priv.fill(0);
+      opened.W.fill(0);
+      opened.lockKey.fill(0);
+      const fresh = this.vault();
+      if (!fresh || fresh.w !== f.w || fresh.lock !== f.lock || !this.sameKeys(f, fresh.keys)) {
+        throw new VaultLocked("The saved passwords changed meanwhile. Try the import again.");
+      }
+      f = fresh;
     }
     const L = this.listKey(f);
+    const entries = load();
+    if (!entries.length) return { added: 0, skipped: 0 };
     const have = new Set<string>();
     for (const l of Object.values(f.logins)) {
       const m = this.meta(L, l);

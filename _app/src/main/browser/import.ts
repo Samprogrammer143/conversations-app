@@ -4,6 +4,10 @@
 // open them; the app never tries to: the file you export is the way in. What's read stays in the
 // main process (the window is told counts, never a password).
 
+import fs from "node:fs";
+import { createHash } from "node:crypto";
+import type { Vault } from "./vault";
+
 export interface ImportedLogin {
   origin: string;
   username: string;
@@ -117,4 +121,56 @@ export function readExport(text: string): ParsedImport {
     logins.push({ origin, username, password });
   }
   return { source, logins, unreadable };
+}
+
+// The optional move to the Recycle Bin happens after the vault write. Skip it if the
+// selected file was replaced or edited, without reading any of the passwords again.
+const fileStamp = (st: fs.Stats) => [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs].join(":");
+
+export function unchangedExport(file: string, stamp: string): boolean {
+  const current = fs.lstatSync(file, { throwIfNoEntry: false });
+  return !!current?.isFile() && fileStamp(current) === stamp;
+}
+
+// The preview and the confirmed import are separate reads. Keep only a fingerprint,
+// file metadata and path during the wait for confirmation, expiry or Windows Hello.
+function readFile(file: string, expected?: string) {
+  if (!fs.statSync(file).isFile()) throw new Error("Choose a regular CSV file.");
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new Error("Choose a regular CSV file.");
+    if (st.size > 20 * 1024 * 1024) throw new Error("That file is too large to be an exported password file.");
+    // Read at most one extra byte to detect a file still being written.
+    const buffer = Buffer.alloc(st.size + 1);
+    try {
+      let used = 0;
+      while (used < buffer.length) {
+        const n = fs.readSync(fd, buffer, used, buffer.length - used, null);
+        if (!n) break;
+        used += n;
+      }
+      if (used !== st.size) throw new Error("The file changed while it was being read. Choose it again.");
+      const bytes = buffer.subarray(0, used);
+      const fingerprint = createHash("sha256").update(bytes).digest("hex");
+      if (expected !== undefined && fingerprint !== expected) throw new Error("The file changed after preview. Cancel and choose it again.");
+      const parsed = readExport(bytes.toString("utf8"));
+      if (!parsed.logins.length) throw new Error("No sign-ins with a website and a password were found in that file.");
+      return { fingerprint, stamp: fileStamp(st), parsed };
+    } finally {
+      buffer.fill(0);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function previewExport(file: string, vault: Pick<Vault, "importPreview">) {
+  const { fingerprint, stamp, parsed } = readFile(file);
+  const counts = vault.importPreview(parsed.logins);
+  return { fingerprint, stamp, preview: { source: parsed.source, total: counts.total, already: counts.already, unreadable: parsed.unreadable } };
+}
+
+export function confirmedLogins(file: string, fingerprint: string): ImportedLogin[] {
+  return readFile(file, fingerprint).parsed.logins;
 }

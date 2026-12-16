@@ -87,7 +87,7 @@ const call = async (url, name, args = {}) => {
 };
 const textOf = (res) => res?.content?.map((c) => c.text ?? "").join("\n") ?? "";
 
-const app = await electron.launch({ args: [root], cwd: root, env: launchEnv({ CONVERSATIONS_TEST_BROWSER_TOOLS: "1", CONVERSATIONS_TEST_HELLO: "unavailable" }), colorScheme: "light", timeout: 60_000 });
+const app = await electron.launch({ args: [root], cwd: root, env: launchEnv({ CONVERSATIONS_TEST_BROWSER_TOOLS: "1", CONVERSATIONS_TEST_HELLO: "verified" }), colorScheme: "light", timeout: 60_000 });
 const win = await app.firstWindow();
 win.on("pageerror", (e) => console.log(`[page:error] ${e.message}`));
 const until = async (fn, ms = 10_000) => {

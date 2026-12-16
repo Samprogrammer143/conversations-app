@@ -60,7 +60,7 @@ import { readBrowserPreferences, updateBrowserPreferences } from "./browser/pref
 import { Vault, type Protector } from "./browser/vault";
 import { helloSign } from "./browser/hello";
 import { PasswordSync } from "./browser/vault-sync";
-import { readExport, type ImportedLogin } from "./browser/import";
+import { confirmedLogins, previewExport, unchangedExport } from "./browser/import";
 import { GOOGLE_ADD_URL, googleAccounts, googleSignOut } from "./browser/google";
 import { McpHub } from "./mcp-hub/hub";
 import { currentHub, hubbedFor, setHub } from "./mcp-hub";
@@ -552,14 +552,10 @@ function registerBrowser() {
       return { available: true, logins: [], error: (e as Error).message };
     }
   });
-  // Import (B9a, B9b): the file is read here and kept here; the window is told counts only.
-  // Kept for a few minutes at most, and dropped when Settings closes.
-  const pendingImports = new Map<string, { workspaceId: string; file: string; logins: ImportedLogin[]; running?: boolean; timer: NodeJS.Timeout }>();
+  // Import (B9a, B9b). Retain no CSV rows between preview and confirmation.
+  const pendingImports = new Map<string, { workspaceId: string; file: string; fingerprint: string; stamp: string; running?: boolean; timer: NodeJS.Timeout }>();
   const dropImports = () => {
-    for (const job of pendingImports.values()) {
-      clearTimeout(job.timer);
-      if (!job.running) job.logins.length = 0;
-    }
+    for (const job of pendingImports.values()) clearTimeout(job.timer);
     pendingImports.clear();
   };
   ipcMain.handle("browser:importPick", async (event, id: unknown) => {
@@ -569,40 +565,44 @@ function registerBrowser() {
     const picked = await dialog.showOpenDialog(settingsWin!, { title: "Choose the exported passwords file", properties: ["openFile"], filters: [{ name: "Exported passwords", extensions: ["csv"] }, { name: "All files", extensions: ["*"] }] });
     const file = picked.filePaths[0];
     if (picked.canceled || !file) return null;
-    const st = fs.statSync(file);
-    if (!st.isFile() || st.size > 20 * 1024 * 1024) throw new Error("That file is too large to be an exported password file.");
-    const parsed = readExport(fs.readFileSync(file, "utf8"));
-    if (!parsed.logins.length) throw new Error("No sign-ins with a website and a password were found in that file.");
-    const token = randomUUID();
+    settingsWorkspace(event, id);
     dropImports();
-    pendingImports.set(token, { workspaceId: workspace.id, file, logins: parsed.logins, timer: setTimeout(() => pendingImports.delete(token), 10 * 60_000) });
+    const { fingerprint, stamp, preview } = previewExport(file, vault);
+    const token = randomUUID();
+    pendingImports.set(token, { workspaceId: workspace.id, file, fingerprint, stamp, timer: setTimeout(() => pendingImports.delete(token), 10 * 60_000) });
     if (settingsWin && !settingsWin.listeners("closed").includes(dropImports)) settingsWin.once("closed", dropImports);
-    const preview = vault.importPreview(parsed.logins);
-    return { token, fileName: path.basename(file), folder: path.basename(path.dirname(file)), source: parsed.source, total: preview.total, already: preview.already, unreadable: parsed.unreadable };
+    return { token, fileName: path.basename(file), folder: path.basename(path.dirname(file)), ...preview };
   });
   ipcMain.handle("browser:importRun", async (event, id: unknown, token: unknown, options: unknown) => {
     const workspace = settingsWorkspace(event, id);
-    const job = typeof token === "string" ? pendingImports.get(token) : undefined;
+    if (typeof token !== "string") throw new Error("Choose the file again.");
+    const job = pendingImports.get(token);
     if (!job || job.workspaceId !== workspace.id) throw new Error("Choose the file again.");
     if (job.running) throw new Error("Already importing them.");
     const o = (options ?? {}) as { signIn?: unknown; deleteFile?: unknown };
     job.running = true;
     let result: { added: number; skipped: number };
     try {
-      result = await vaultFor(workspace.dataDir).importMany(job.logins, readBrowserPreferences(workspace.dataDir).helloFirst);
+      const requireHello = process.platform === "win32" && readBrowserPreferences(workspace.dataDir).helloFirst;
+      result = await vaultFor(workspace.dataDir).importMany(() => {
+        // The settings window may have closed, or the request expired, during Hello.
+        if (pendingImports.get(token) !== job || settingsWorkspace(event, id).dataDir !== workspace.dataDir) throw new Error("Choose the file again.");
+        return confirmedLogins(job.file, job.fingerprint);
+      }, requireHello);
     } finally {
       job.running = false;
     }
     clearTimeout(job.timer);
-    pendingImports.delete(token as string);
-    job.logins.length = 0;
+    pendingImports.delete(token);
     // A setting for the whole workspace, as the dialog says: on or off.
     if (typeof o.signIn === "boolean") updateBrowserPreferences(workspace.dataDir, { setting: "signInForModels", value: o.signIn });
     let deleted = false;
     if (o.deleteFile === true) {
       try {
-        await shell.trashItem(job.file);
-        deleted = true;
+        if (unchangedExport(job.file, job.stamp)) {
+          await shell.trashItem(job.file);
+          deleted = true;
+        }
       } catch {}
     }
     if (workspace.id === currentWorkspace().id) passwordSync?.schedule();

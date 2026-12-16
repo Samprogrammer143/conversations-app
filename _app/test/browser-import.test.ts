@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { originOf, parseCsv, readExport } from "../src/main/browser/import";
+import { confirmedLogins, originOf, parseCsv, previewExport, readExport, unchangedExport } from "../src/main/browser/import";
 import { Vault, type Protector } from "../src/main/browser/vault";
 
 const protector = (): Protector => ({
@@ -78,6 +78,153 @@ describe("Google accounts in the built-in browser", () => {
   });
 });
 
+describe("confirming an exported file", () => {
+  const sample = "name,url,username,password\nDemo,https://preview.example/login,fake-user,synthetic-preview-value\n";
+  const setup = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vault-preview-"));
+    const file = path.join(dir, "example.csv");
+    fs.writeFileSync(file, sample);
+    return { dir, file, clean: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  };
+
+  it("keeps only counts and file metadata, then seals imported fields before disk and sync", async () => {
+    const { dir, file, clean } = setup();
+    try {
+      const order: string[] = [];
+      const v = new Vault(dir, protector(), async (challenge) => {
+        order.push("hello");
+        return Buffer.from(challenge);
+      });
+      const chosen = previewExport(file, v);
+      expect(chosen).toEqual({
+        fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+        stamp: expect.any(String),
+        preview: { source: "Chrome or Edge", total: 1, already: 0, unreadable: 0 },
+      });
+      expect(fs.readdirSync(dir)).toEqual(["example.csv"]);
+      expect(await v.importMany(() => {
+        order.push("load");
+        return confirmedLogins(file, chosen.fingerprint);
+      }, true)).toEqual({ added: 1, skipped: 0 });
+      expect(order).toEqual(["hello", "load"]);
+      expect(v.lock()).toBe("hello");
+      const outgoing = JSON.stringify(v.merge({}, "Fixture PC").changes);
+      const files = fs.readdirSync(dir).filter((name) => name !== "example.csv");
+      expect(files).toContain("browser-passwords.json");
+      const stored = files.map((name) => fs.readFileSync(path.join(dir, name), "utf8"));
+      for (const text of [outgoing, ...stored]) {
+        for (const field of ["synthetic-preview-value", "fake-user", "preview.example"]) expect(text).not.toContain(field);
+      }
+      const reopened = new Vault(dir, protector(), async (c) => Buffer.from(c));
+      const login = reopened.forOrigin("https://preview.example")[0];
+      expect(login.username).toBe("fake-user");
+      expect(await reopened.reveal(login.id, "fixture")).toBe("synthetic-preview-value");
+    } finally {
+      clean();
+    }
+  });
+
+  it("skips automatic cleanup if the export is edited or removed during import", () => {
+    const { dir, file, clean } = setup();
+    try {
+      const { stamp } = previewExport(file, new Vault(dir, protector()));
+      expect(unchangedExport(file, stamp)).toBe(true);
+      fs.appendFileSync(file, "\n");
+      expect(unchangedExport(file, stamp)).toBe(false);
+      fs.unlinkSync(file);
+      expect(unchangedExport(file, stamp)).toBe(false);
+    } finally {
+      clean();
+    }
+  });
+
+  it("accepts only regular files within the import limit", () => {
+    const { dir, file, clean } = setup();
+    try {
+      const v = new Vault(dir, protector());
+      expect(() => previewExport(dir, v)).toThrow(/regular CSV file/);
+      fs.truncateSync(file, 20 * 1024 * 1024 + 1);
+      expect(() => previewExport(file, v)).toThrow(/too large/);
+    } finally {
+      clean();
+    }
+  });
+
+  it("requires a new preview if the selected file changes, even when row counts match", async () => {
+    const { dir, file, clean } = setup();
+    try {
+      const v = new Vault(dir, protector());
+      const chosen = previewExport(file, v);
+      fs.writeFileSync(file, sample.replace("synthetic-preview-value", "synthetic-changed-value"));
+      await expect(v.importMany(() => confirmedLogins(file, chosen.fingerprint), false)).rejects.toThrow(/file changed/);
+      expect(fs.readdirSync(dir)).toEqual(["example.csv"]);
+    } finally {
+      clean();
+    }
+  });
+
+  it.each(["unavailable", "refused"] as const)("does not reload the CSV or save anything if required Hello is %s", async (answer) => {
+    const { dir, file, clean } = setup();
+    try {
+      const v = new Vault(dir, protector(), async () => answer);
+      const chosen = previewExport(file, v);
+      let read = false;
+      await expect(v.importMany(() => {
+        read = true;
+        return confirmedLogins(file, chosen.fingerprint);
+      }, true)).rejects.toThrow(/Windows Hello/);
+      expect(read).toBe(false);
+      expect(fs.readdirSync(dir)).toEqual(["example.csv"]);
+    } finally {
+      clean();
+    }
+  });
+
+  it("checks Hello on an existing vault before reloading the CSV and keeps any saves made during confirmation", async () => {
+    const { dir, file, clean } = setup();
+    try {
+      const first = new Vault(dir, protector(), async (c) => Buffer.from(c));
+      await first.save("https://previous.example", "fixture", "previous-fixture", true);
+      const { fingerprint } = previewExport(file, first);
+      let reads = 0;
+      const load = () => {
+        reads++;
+        return confirmedLogins(file, fingerprint);
+      };
+      const cancelled = new Vault(dir, protector(), async () => "refused");
+      await expect(cancelled.importMany(load, true)).rejects.toThrow(/Windows Hello/);
+      expect(reads).toBe(0);
+      expect(first.list().logins).toHaveLength(1);
+      const confirming = new Vault(dir, protector(), async (c) => {
+        await first.save("https://another.example", "fixture", "another-fixture", true);
+        return Buffer.from(c);
+      });
+      expect(await confirming.importMany(load, true)).toEqual({ added: 1, skipped: 0 });
+      expect(reads).toBe(1);
+      expect(first.list().logins).toHaveLength(3);
+    } finally {
+      clean();
+    }
+  });
+
+  it("respects the selected Windows lock even for a vault originally saved with OS encryption", async () => {
+    const { dir, file, clean } = setup();
+    try {
+      const v = new Vault(dir, protector(), async (c) => Buffer.from(c));
+      await v.save("https://previous.example", "fixture", "previous-fixture", false);
+      const chosen = previewExport(file, v);
+      const load = () => confirmedLogins(file, chosen.fingerprint);
+      await expect(v.importMany(load, true)).rejects.toThrow(/Windows Hello/);
+      expect(v.list().logins).toHaveLength(1);
+      await v.setLock("hello");
+      expect(await v.importMany(load, true)).toEqual({ added: 1, skipped: 0 });
+      expect(v.list().logins).toHaveLength(2);
+    } finally {
+      clean();
+    }
+  });
+});
+
 describe("importing them", () => {
   it("saves new ones in one go, skips those already saved, and never asks Windows Hello", async () => {
     let asked = 0;
@@ -93,7 +240,7 @@ describe("importing them", () => {
       { origin: "https://c.example", username: "", password: "pw-c" },
     ];
     expect(v.importPreview(entries)).toEqual({ total: 3, already: 1 });
-    expect(await v.importMany(entries, false)).toEqual({ added: 2, skipped: 1 });
+    expect(await v.importMany(() => entries, false)).toEqual({ added: 2, skipped: 1 });
     expect(v.list().logins.map((l) => l.origin).sort()).toEqual(["https://a.example", "https://b.example", "https://c.example"]);
     const b = v.list().logins.find((l) => l.origin === "https://b.example")!;
     expect(await v.reveal(b.id, "t")).toBe("pw-b");
