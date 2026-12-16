@@ -6105,7 +6105,7 @@ function codexPolicy(mode) {
     case "acceptEdits":
       return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user", autoAcceptEdits: true };
     case "auto":
-      return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "auto_review", autoAcceptEdits: false };
+      return { approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "auto_review", autoAcceptEdits: false };
     case "plan":
       return { approvalPolicy: "untrusted", sandbox: "read-only", approvalsReviewer: "user", autoAcceptEdits: false };
     default:
