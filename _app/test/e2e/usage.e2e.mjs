@@ -72,6 +72,40 @@ for (const scheme of ["light", "dark"]) {
       check("Esc hides it when it was opened by pointing, too", (await win.locator(".usage-card").count()) === 0);
       const kept = await win.evaluate(() => window.conversations.chat.usage());
       check("the reading is kept for the next start", !!kept?.meters?.length);
+      // Focus mode (Figma B12): one plan per row, stacked, no title; the card lists each limit with its bar.
+      await win.mouse.move(700, 300);
+      await win.keyboard.press("Control+f");
+      await win.waitForSelector(".focus-usage .usage-pill");
+      const f = await win.evaluate(() => {
+        const box = document.querySelector(".focus-usage").getBoundingClientRect();
+        const pills = [...document.querySelectorAll(".focus-usage .usage-pill")].map((p) => p.getBoundingClientRect());
+        return { legend: document.querySelectorAll(".focus-usage .usage-legend").length, width: Math.round(box.width), pills: pills.map((r) => ({ top: Math.round(r.top), bottom: Math.round(r.bottom), w: Math.round(r.width), left: Math.round(r.left) })) };
+      });
+      check("focus mode: no title over the meters", f.legend === 0, JSON.stringify(f));
+      check("focus mode: 176 px wide", f.width === 176, JSON.stringify(f));
+      const stackedOk = f.pills.length < 2 || f.pills.slice(1).every((r, i) => r.top >= f.pills[i].bottom - 1 && r.top - f.pills[i].bottom <= 2 && r.left === f.pills[0].left);
+      check("focus mode: the plans stack, close together, full width", stackedOk && f.pills.every((r) => r.w >= 170), JSON.stringify(f.pills));
+      await win.hover(".focus-usage .usage-pill[aria-label^=\"Claude\"]");
+      await win.waitForSelector(".usage-card .usage-card-meter");
+      const fc = await win.evaluate(() => ({
+        title: document.querySelector(".usage-card-title").textContent,
+        rows: [...document.querySelectorAll(".usage-card-meter")].map((m) => ({ name: m.querySelector(".usage-card-row span").textContent, pct: m.querySelector(".pct").textContent, bar: !!m.querySelector(".usage-fill"), reset: m.querySelector(".usage-card-reset")?.textContent ?? "" })),
+        beside: (() => { const c = document.querySelector(".usage-card").getBoundingClientRect(); const g = document.querySelector(".focus-usage .usage-pills").getBoundingClientRect(); return c.left >= g.right && Math.abs(c.bottom - g.bottom) <= 1; })(),
+      }));
+      console.log(JSON.stringify(fc));
+      check("focus card: titled with the plan", /^Claude/.test(fc.title), fc.title);
+      check("focus card: every limit, its percentage, its own bar and when it resets", fc.rows.length === kept.meters.length && fc.rows.every((r) => /%$|–/.test(r.pct) && r.bar) && fc.rows.some((r) => /^Resets /.test(r.reset)), JSON.stringify(fc.rows));
+      check("focus card: names read Current session and Weekly · …", fc.rows.some((r) => r.name === "Current session") && fc.rows.some((r) => /^Weekly · /.test(r.name)), JSON.stringify(fc.rows.map((r) => r.name)));
+      check("focus card: beside the rows, so it covers neither plan", fc.beside);
+      // Reached with Tab, the meters are as clear as when pointed at.
+      await win.mouse.move(700, 300);
+      await win.locator(".focus-usage .usage-pill").first().focus();
+      await win.waitForTimeout(250);
+      check("focus mode: at full strength when a row has the keyboard focus", (await win.evaluate(() => getComputedStyle(document.querySelector(".focus-usage")).opacity)) === "1");
+      await win.screenshot({ path: path.join(out, `usage-focus-${scheme}.png`) });
+      await win.mouse.move(700, 300);
+      await win.keyboard.press("Control+f");
+      await win.waitForTimeout(300);
     }
     // The sidebar is see-through (Mica), which a screenshot cannot capture; the
     // solid fallback shows the colours as they sit on the real backdrop.

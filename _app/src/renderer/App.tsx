@@ -190,7 +190,7 @@ export function App() {
         </main>
         {focus && (
           <div className="focus-usage">
-            <UsageMeters usage={usage} />
+            <UsageMeters usage={usage} stacked />
           </div>
         )}
         {!focus && !sidebarInline && sidebarOpen && (

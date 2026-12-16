@@ -31,7 +31,7 @@ interface PlanPill {
  * it), amber from 70% and red from 90%. Pointing at a pill, or focusing it, shows every limit
  * with the day it resets.
  */
-export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
+export function UsageMeters({ usage, stacked = false }: { usage: PlanUsage | null; /** Focus mode (Figma B12): one plan per row, no title; the card shows each limit with its own bar. */ stacked?: boolean }) {
   const [now, setNow] = useState(() => Date.now());
   // The card shows while a pill is pointed at or focused; Esc hides it until the next time.
   const [hover, setHover] = useState<number | null>(null);
@@ -79,7 +79,10 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
   };
   const placeAt = (el: HTMLElement) => {
     const r = el.getBoundingClientRect();
-    setPlace({ left: Math.max(8, r.left), bottom: window.innerHeight - r.top + 8 });
+    // Stacked, the card opens beside the rows: above, it would cover the other plan's row.
+    const all = stacked ? el.closest(".usage-pills")?.getBoundingClientRect() : null;
+    if (all) setPlace({ left: Math.round(all.right + 8), bottom: Math.round(window.innerHeight - all.bottom) });
+    else setPlace({ left: Math.max(8, r.left), bottom: window.innerHeight - r.top + 8 });
   };
   const enter = (i: number, el: HTMLElement) => {
     if (leaving.current) window.clearTimeout(leaving.current);
@@ -96,10 +99,12 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
   const open = shown != null ? pills[shown] : null;
   const cardId = "usage-card";
   return (
-    <div className="sb-usage" role="group" aria-label="Plan usage">
-      <div className="usage-legend" aria-hidden>
-        Usage · Session · Weekly
-      </div>
+    <div className={`sb-usage${stacked ? " stacked" : ""}`} role="group" aria-label="Plan usage">
+      {!stacked && (
+        <div className="usage-legend" aria-hidden>
+          Usage · Session · Weekly
+        </div>
+      )}
       <div className="usage-pills">
         {pills.map((p, i) => {
           const meters = p.usage.meters.map(reading);
@@ -148,8 +153,22 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
       </div>
       {open && place && (
         <div id={cardId} className="usage-card" role="tooltip" style={{ left: place.left, bottom: place.bottom }} onMouseEnter={() => leaving.current && window.clearTimeout(leaving.current)} onMouseLeave={leave}>
-          <div className="usage-card-title">{open.name}</div>
-          {(() => {
+          <div className="usage-card-title">{stacked && open.usage.plan ? `${open.name} · ${open.usage.plan.charAt(0).toUpperCase()}${open.usage.plan.slice(1).replace(/_/g, " ")} plan` : open.name}</div>
+          {stacked ? (
+            // Every limit: its name and percentage, its own bar, when it resets.
+            open.usage.meters.map(reading).map((m) => (
+              <div key={m.key} className="usage-card-meter">
+                <div className="usage-card-row">
+                  <span>{m.label}</span>
+                  <span className="pct">{m.over ? "–" : `${m.percent}%`}</span>
+                </div>
+                <div className="usage-track">
+                  <div className={`usage-fill${tone(m.percent)}`} style={{ width: `${m.percent}%` }} />
+                </div>
+                {(m.over || m.resetsAt) && <div className="usage-card-reset">{m.over ? `Reset at ${time24(m.resetsAt)}, new reading soon` : resetDay(m.resetsAt, now).replace(/^./, (c) => c.toUpperCase())}</div>}
+              </div>
+            ))
+          ) : (() => {
             const meters = open.usage.meters.map(reading);
             const top = meters.reduce((a, m) => (m.percent > a.percent ? m : a), meters[0]);
             return meters.map((m) => (
