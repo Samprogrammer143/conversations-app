@@ -4,10 +4,11 @@
 
 const SECRET_FIELD = String.raw`
   function secretField(el) {
-    const name = (el.id + " " + (el.getAttribute("name") || "")).replace(/([a-z])([A-Z])/g, "$1 $2");
+    // "cardNumber", "card_number" and "card-number" all read as the words "card number".
+    const name = (el.id + " " + (el.getAttribute("name") || "")).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ");
     return el.type === "password" ||
       /(?:^|\s)(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year)(?:\s|$)/i.test(el.autocomplete || "") ||
-      /(?:^|[\s_-])(?:password|passwd|pwd|pass|passcode|pin|otp|cvc|cvv|csc|card number|cardnumber|cc num|ccnum)(?:[\s_-]|$)/i.test(name);
+      /(?:^|\s)(?:password|passwd|pwd|pass|passcode|pin|otp|totp|mfa|2fa|cvc|cvv|csc|card ?(?:number|num|no)|cc ?(?:number|num|no)|security ?code|verification ?code)(?:\s|$)/i.test(name);
   }
 `;
 
@@ -73,7 +74,8 @@ const TARGET_STATE = String.raw`
   }
   function describe(el) {
     const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
-    const text = clean(el.innerText), label = clean(el.getAttribute("aria-label"));
+    const button = el.tagName === "INPUT" && ["submit", "button", "reset", "image"].includes(el.type);
+    const text = clean(el.innerText) || (button ? clean(el.value || el.alt) : ""), label = clean(el.getAttribute("aria-label"));
     // What you see first; a different label the page gave it is shown too, so it can't pass as something else.
     const name = text && label && label !== text ? text + ' (labelled "' + label + '")' : text || label || clean(el.getAttribute("placeholder")) || clean(el.getAttribute("title")) || clean(el.getAttribute("name"));
     const web = (u) => (/^https?:/i.test(u || "") ? u : "");
@@ -186,9 +188,11 @@ export const KEY_FOCUSED = (key: string, ref: number | null = null) => String.ra
  * Whether a screenshot may be taken: no visible credential or card field (in the page, its open
  * shadow roots or its readable frames), and no visible frame from a sign-in or payment page.
  */
+export const SENSITIVE_FRAME_HOST = /(?:^|\.)(?:paypal\.com|stripe\.com|stripe\.network|braintreegateway\.com|adyen\.com|checkout\.com|squareup\.com|squarecdn\.com|recurly\.com|auth0\.com|okta\.com|oktacdn\.com|accounts\.google\.com|appleid\.apple\.com|id\.atlassian\.com|login\.microsoftonline\.com|login\.live\.com)$|(?:^|[.-])(?:login|signin|auth|auth0|sso|pay|payment|payments|checkout|secure|billing)[.-]/i;
+
 export const CAN_CAPTURE = String.raw`(() => {
   ${SECRET_FIELD}
-  const SENSITIVE_FRAME = /(?:^|\.)(?:paypal\.com|stripe\.com|stripe\.network|braintreegateway\.com|adyen\.com|checkout\.com|accounts\.google\.com|appleid\.apple\.com|login\.microsoftonline\.com|login\.live\.com)$|(?:^|[.-])(?:login|signin|auth|pay|payment|checkout|secure)[.-]/i;
+  const SENSITIVE_FRAME = new RegExp(${JSON.stringify(SENSITIVE_FRAME_HOST.source)}, "i");
   function visible(el) {
     const r = el.getBoundingClientRect();
     return r.width && r.height && getComputedStyle(el).visibility !== "hidden";

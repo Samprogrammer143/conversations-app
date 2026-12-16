@@ -12,7 +12,7 @@ import { EventEmitter } from "node:events";
 import type { BrowserPreferences } from "../../shared/api";
 import { browserOrigin, browserSiteAccess } from "./preferences";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
-import { CAN_CAPTURE, CLICK_TARGET, KEY_FOCUSED, LOCATE, PREPARE_TARGET, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
+import { CAN_CAPTURE, SENSITIVE_FRAME_HOST, CLICK_TARGET, KEY_FOCUSED, LOCATE, PREPARE_TARGET, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
 
 export { addressFor, isWebUrl };
 
@@ -691,9 +691,20 @@ export class BrowserPane extends EventEmitter {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireApprovedPage(id, wc);
     this.agentState(id, "working", "looking at the page");
+    const refuse = () => new AgentRefused("This page shows a sign-in or payment field, so no screenshot is taken. Read the page instead (browser_read), or ask the user.");
     const canCapture = async () => {
-      if (!(await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false)))
-        throw new AgentRefused("Close the sign-in form or switch away from the embedded frame before taking a screenshot.");
+      if (!(await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false))) throw refuse();
+      // Every frame where it is now (a frame can start on one site and go to another): a sign-in or
+      // payment site, a credential field inside it, or a frame that can't be checked stops the picture.
+      for (const frame of wc.mainFrame.framesInSubtree) {
+        if (frame === wc.mainFrame) continue;
+        let host = "";
+        try {
+          host = new URL(frame.url).hostname;
+        } catch {}
+        if (host && SENSITIVE_FRAME_HOST.test(host)) throw refuse();
+        if (frame.url && !frame.url.startsWith("about:") && (await frame.executeJavaScript(CAN_CAPTURE).catch(() => false)) !== true) throw refuse();
+      }
       this.stillUsable(key, id, signal);
       this.requireApprovedPage(id, wc);
     };

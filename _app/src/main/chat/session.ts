@@ -863,6 +863,7 @@ export class ChatSession extends EventEmitter {
 
   async interrupt() {
     this.browserLink?.cancel();
+    this.browserPlanPaused = false;
     // Stop also calls off the messages Claude hasn't read: they go back to your message box,
     // never quietly away. (Ones it has read are in the conversation already.) A command's
     // record is not a request: the command has run, so it stays queued and is written once

@@ -29,7 +29,7 @@ const pages = {
     <a href="/two">Second page</a>`,
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
   "/labels": `<!doctype html><title>Labels</title><button id="danger" aria-label="Cancel" onclick="document.title='deleted'">Delete account</button>
-    <input id="card" autocomplete="cc-number" value="4242424242424242" placeholder="Card"><input id="pwd" value="hunter2" placeholder="Code"><div id="host"></div>
+    <input id="card" autocomplete="cc-number" value="4242424242424242" placeholder="Card"><input id="pwd" value="hunter2" placeholder="Code"><input name="card_number" value="5555555555554444" placeholder="Number"><input name="securityCode" value="987" placeholder="CVC"><div id="host"></div>
     <script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = '<input type="password">';</script>`,
   "/cover": `<!doctype html><title>Cover</title><button id="real" onclick="document.title='real clicked'">Real</button>
     <div id="lid" style="position:fixed;inset:0;background:rgba(0,0,0,.01)" onclick="document.title='lid clicked'"></div>`,
@@ -297,7 +297,7 @@ try {
   await call(claudeUrl, "browser_open", { url: base + "/labels" });
   const lr = textOf(await call(claudeUrl, "browser_read"));
   const lItems = JSON.parse(lr.slice(lr.indexOf("[")));
-  check("a card number and a field named pwd are never read", !lr.includes("4242424242424242") && !lr.includes("hunter2") && lItems.filter((i) => i.password).length >= 2, lr.slice(-400));
+  check("card numbers (by autocomplete or name), codes and a field named pwd are never read", !lr.includes("4242424242424242") && !lr.includes("5555555555554444") && !lr.includes("hunter2") && !/"987"/.test(lr) && lItems.filter((i) => i.password).length >= 4);
   check("a screenshot is refused with a password field inside a shadow root", (await call(claudeUrl, "browser_screenshot"))?.isError === true);
   await hold();
   const dangerRef = lItems.find((i) => i.name === "Cancel")?.ref;

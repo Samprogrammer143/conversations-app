@@ -572,6 +572,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   async interrupt() {
     this.browserLink?.cancel();
+    this.browserPlanPaused = false;
     if (this.starting) {
       this.starting.cancelled = true;
       // Shown as stopped at once; the start ends itself at its next step.
