@@ -1034,7 +1034,7 @@ function parseTranscript(buf, ctx) {
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-var NOT_PROJECTS = /* @__PURE__ */ new Set(["_sync", "_app", "_devices", "_state", "_tools"]);
+var NOT_PROJECTS = /* @__PURE__ */ new Set(["_sync", "_app", "_devices", "_state", "_tools", "_shared", "_browser"]);
 var isProjectFolder = (name) => !name.startsWith(".") && !name.startsWith("C--") && !name.startsWith("-") && !NOT_PROJECTS.has(name);
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var isUuid = (id) => typeof id === "string" && UUID.test(id);
