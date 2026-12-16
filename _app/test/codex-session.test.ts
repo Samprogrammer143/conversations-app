@@ -151,6 +151,22 @@ describe("a Codex chat", () => {
     s.close();
   });
 
+  it("a message Codex accepted and replied after, without reporting it, is written when the turn finishes, and never sent twice", async () => {
+    const s = session();
+    s.start("slow");
+    await until(s, () => !!(s as unknown as { turnId: string | null }).turnId);
+    s.send("silent follow-up");
+    await until(s, () => sent("turn/steer").length === 1);
+    await until(s, () => texts((s as unknown as { file: string }).file).includes("assistant:noted"));
+    // The turn finishes on its own.
+    const turnId = (s as unknown as { turnId: string }).turnId;
+    (s as unknown as { endTurn(t: { id: string; status: string }): void }).endTurn({ id: turnId, status: "completed" });
+    await until(s, idle(s));
+    expect(texts((s as unknown as { file: string }).file).filter((x) => x === "user:silent follow-up")).toHaveLength(1);
+    expect(sent("turn/start")).toHaveLength(1);
+    s.close();
+  });
+
   it("a message that can't join (the turn just ended) goes next, once", async () => {
     const s = session();
     s.start("first");
