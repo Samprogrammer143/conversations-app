@@ -88,7 +88,7 @@ codexHub.on("account", (p: { loginId?: string | null } | undefined) => {
 // folder of its own (CODEX_HOME), so a Codex of its own is started for it, asked, and closed.
 
 /** Another workspace's Codex, kept while its sign-in waits for the browser. */
-const others = new Map<string, { server: AppServer; ready: Promise<AppServer>; timer: NodeJS.Timeout | null }>();
+const others = new Map<string, { server: AppServer; ready: Promise<AppServer>; timer: NodeJS.Timeout | null; done?: (ok: boolean) => void }>();
 
 /** The workspace's Codex: one at a time (a second ask waits for the first's, never starts another). */
 function otherCodex(key: string, codexHome: string | null): Promise<AppServer> {
@@ -103,7 +103,16 @@ function otherCodex(key: string, codexHome: string | null): Promise<AppServer> {
   const server = new AppServer(exe, env, os.homedir());
   const ready = server.ready.then(() => server);
   others.set(key, { server, ready, timer: null });
-  server.on("exit", () => others.get(key)?.server === server && others.delete(key));
+  // Codex stopping on its own ends a sign-in waiting on it (so the sheet stops waiting too).
+  server.on("exit", () => {
+    const o = others.get(key);
+    if (o?.server !== server) return;
+    others.delete(key);
+    if (o.timer) {
+      clearTimeout(o.timer);
+      o.done?.(false);
+    }
+  });
   ready.catch(() => closeOther(key));
   return ready;
 }
@@ -158,6 +167,7 @@ export async function startWorkspaceChatGptSignIn(key: string, codexHome: string
       closeOther(key);
       done(ok);
     };
+    o.done = done;
     o.timer = setTimeout(() => finish(false), SIGN_IN_MS);
     s.on("notification", (method: string, params: { loginId?: string | null; success?: boolean } | undefined) => {
       if (method !== "account/login/completed" || (r.loginId && params?.loginId && params.loginId !== r.loginId)) return;
@@ -171,6 +181,9 @@ export async function startWorkspaceChatGptSignIn(key: string, codexHome: string
     signingIn.delete(key);
   }
 }
+
+/** Whether another workspace's sign-in still waits for the browser (not called off meanwhile). */
+export const workspaceSignInWaiting = (key: string) => !!others.get(key)?.timer;
 
 export function cancelWorkspaceChatGptSignIn(key: string) {
   closeOther(key);

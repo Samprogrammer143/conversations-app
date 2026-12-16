@@ -15,6 +15,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { EntryWriter, type Entry } from "./codex/history";
 import { encodeCwd } from "./resume-folder";
+import { log } from "./log";
 
 export interface ChatSource {
   /** Chats that would come over (sessions with something said in them). */
@@ -206,7 +207,9 @@ function resultOf(output: unknown): { text: string; isError: boolean } {
     const j = JSON.parse(raw) as { output?: unknown; metadata?: { exit_code?: unknown } };
     if (j && typeof j === "object" && "output" in j) return { text: String(j.output ?? ""), isError: typeof j.metadata?.exit_code === "number" && j.metadata.exit_code !== 0 };
   } catch {}
-  return { text: raw, isError: false };
+  // Newer Codex says it in the text ("Process exited with code 1", "Exit code: 1").
+  const code = /(?:exited with code|^Exit code:)\s*(-?\d+)/im.exec(raw.slice(0, 2000));
+  return { text: raw, isError: !!code && Number(code[1]) !== 0 };
 }
 
 /**
@@ -214,11 +217,11 @@ function resultOf(output: unknown): { text: string; isError: boolean } {
  * step it took (the step where it was taken, its outcome where it came back), at their own times.
  */
 export async function convertCodexSession(file: string, sessionId: string, version: string): Promise<Entry[]> {
-  const text = await fsp.readFile(file, "utf8");
-  const lines = text.split("\n");
   let cwd = os.homedir();
   let model = "codex";
-  for (const line of lines.slice(0, 50)) {
+  let n = 0;
+  for await (const line of headLines(file)) {
+    if (++n > 50) break;
     try {
       const j = JSON.parse(line);
       if (j.type === "session_meta" && typeof j.payload?.cwd === "string") cwd = j.payload.cwd;
@@ -231,7 +234,15 @@ export async function convertCodexSession(file: string, sessionId: string, versi
   const w = new EntryWriter({ sessionId, cwd, threadId: sessionId, model, version }, null);
   const out: Entry[] = [];
   const open = new Map<string, string>();
-  for (const line of lines) {
+  // A step with no outcome (the turn was stopped, or the session ended): said so before anything
+  // else is written, so every step is followed by its outcome as Claude expects.
+  const settle = () => {
+    for (const id of open.values()) out.push(w.toolResult(id, "(no output: the step was stopped)", true));
+    open.clear();
+  };
+  // Read a line at a time: a long session never sits in memory whole.
+  const lines = readline.createInterface({ input: fs.createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
+  for await (const line of lines) {
     if (!line.trim()) continue;
     let j: { type?: string; timestamp?: string; payload?: Record<string, unknown> };
     try {
@@ -241,6 +252,7 @@ export async function convertCodexSession(file: string, sessionId: string, versi
     }
     const p = j.payload ?? {};
     w.at(typeof j.timestamp === "string" ? j.timestamp : null);
+    if (j.type === "turn_context") settle();
     if (j.type === "turn_context" && typeof p.model === "string" && p.model !== model) {
       model = p.model;
       w.setModel(model);
@@ -248,7 +260,10 @@ export async function convertCodexSession(file: string, sessionId: string, versi
     if (j.type !== "response_item") continue;
     if (p.type === "message" && p.role === "user") {
       const t = userText(p.content);
-      if (t) out.push(w.user(t));
+      if (t) {
+        settle();
+        out.push(w.user(t));
+      }
     } else if (p.type === "message" && p.role === "assistant") {
       const t = outputText(p.content);
       if (t) out.push(w.assistantText(t));
@@ -266,8 +281,7 @@ export async function convertCodexSession(file: string, sessionId: string, versi
       out.push(w.toolResult(id, r.text, r.isError));
     }
   }
-  // A step with no outcome (the session ended mid-way): said so, so the transcript stays whole.
-  for (const id of open.values()) out.push(w.toolResult(id, "(no output: the session ended)", true));
+  settle();
   return out;
 }
 
@@ -303,7 +317,7 @@ async function copyFolder(from: string, to: string) {
     const b = path.join(to, e.name);
     if (e.isDirectory()) await copyFolder(a, b);
     else if (e.isFile()) await fsp.copyFile(a, b, fs.constants.COPYFILE_EXCL).catch((err) => {
-      if (!exists(err)) throw err;
+      if (!exists(err)) log("app", `import left out ${e.name}: ${(err as Error).message}`);
     });
   }
 }
@@ -312,25 +326,31 @@ async function copyFolder(from: string, to: string) {
  * Brings the chosen chats into a workspace's Claude Code folder (`toClaudeDir`). Only the
  * projects in `folders` (all when null). Chats already there are left as they are.
  */
-export async function importChats(opts: { toClaudeDir: string; claude: boolean; codex: boolean; folders: string[] | null; version: string; from?: { claudeProjects?: string; codexSessions?: string } }): Promise<{ claude: number; codex: number }> {
+export async function importChats(opts: { toClaudeDir: string; claude: boolean; codex: boolean; folders: string[] | null; version: string; from?: { claudeProjects?: string; codexSessions?: string } }): Promise<{ claude: number; codex: number; skipped: number }> {
   const target = path.join(opts.toClaudeDir, "projects");
   const want = (folder: string) => !opts.folders || opts.folders.some((f) => path.resolve(f).toLowerCase() === path.resolve(folder).toLowerCase());
-  const done = { claude: 0, codex: 0 };
+  const done = { claude: 0, codex: 0, skipped: 0 };
+  // One chat that can't be read (a file another program holds, say) is left out; the rest come over.
+  const skip = (file: string, e: unknown) => {
+    done.skipped++;
+    log("app", `import left out ${path.basename(file)}: ${(e as Error).message}`);
+  };
   const source = opts.from?.claudeProjects ?? claudeProjects();
   if (opts.claude && path.resolve(source).toLowerCase() !== path.resolve(target).toLowerCase()) {
     for (const c of await claudeChats(source)) {
       if (!want(c.folder)) continue;
       const dest = path.join(target, c.project, path.basename(c.file));
-      await fsp.mkdir(path.dirname(dest), { recursive: true });
       try {
+        await fsp.mkdir(path.dirname(dest), { recursive: true });
         await fsp.copyFile(c.file, dest, fs.constants.COPYFILE_EXCL);
       } catch (e) {
-        if (exists(e)) continue;
-        throw e;
+        if (!exists(e)) skip(c.file, e);
+        continue;
       }
+      // Its own folder (subagents, saved outputs): a file in it that can't be read is only logged.
       const extra = c.file.replace(/\.jsonl$/, "");
       const st = await fsp.lstat(extra).catch(() => null);
-      if (st?.isDirectory()) await copyFolder(extra, dest.replace(/\.jsonl$/, ""));
+      if (st?.isDirectory()) await copyFolder(extra, dest.replace(/\.jsonl$/, "")).catch((e) => log("app", `import: part of ${path.basename(extra)} left out: ${(e as Error).message}`));
       done.claude++;
     }
   }
@@ -338,15 +358,15 @@ export async function importChats(opts: { toClaudeDir: string; claude: boolean; 
     for (const c of await codexChats(opts.from?.codexSessions ?? codexSessions())) {
       if (!want(c.folder)) continue;
       const dest = path.join(projectDir(target, c.folder), `${c.id}.jsonl`);
-      if (fs.existsSync(dest)) continue;
-      const entries = await convertCodexSession(c.file, c.id, opts.version);
-      if (!entries.some((e) => e.type === "user")) continue;
-      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      if (await fsp.access(dest).then(() => true, () => false)) continue;
       try {
+        const entries = await convertCodexSession(c.file, c.id, opts.version);
+        if (!entries.some((e) => e.type === "user")) continue;
+        await fsp.mkdir(path.dirname(dest), { recursive: true });
         await fsp.writeFile(dest, entries.map((e) => JSON.stringify(e)).join("\n") + "\n", { flag: "wx" });
       } catch (e) {
-        if (exists(e)) continue;
-        throw e;
+        if (!exists(e)) skip(c.file, e);
+        continue;
       }
       done.codex++;
     }

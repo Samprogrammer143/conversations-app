@@ -437,6 +437,8 @@ export function AddWorkspaceSheet() {
   const [codexStarting, setCodexStarting] = useState(false);
   // Each opening of the sheet: an answer that comes after it closed (or opened again) is dropped.
   const opening = useRef(0);
+  // Each press of the ChatGPT sign-in (Skip calls the one under way off).
+  const codexTry = useRef(0);
   const title = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -546,12 +548,18 @@ export function AddWorkspaceSheet() {
     if (!id || codexStarting) return;
     setError(null);
     setCodexStarting(true);
+    const at = opening.current;
+    const attempt = ++codexTry.current;
     const r = await api.workspace.codexSignIn(id).finally(() => setCodexStarting(false));
+    // Closed, or skipped, while it started: the answer is for nothing on screen now.
+    if (at !== opening.current || attempt !== codexTry.current) return;
     if (!r.ok) setError(r.err ?? "The ChatGPT sign-in didn't start");
     else setWaitingCodex(true);
   };
   const skipCodex = () => {
-    if (id && waitingCodex) void api.workspace.codexSignInCancel(id);
+    // Called off even while it's still starting (so no page opens, and its Codex stops).
+    if (id) void api.workspace.codexSignInCancel(id);
+    codexTry.current++;
     setWaitingCodex(false);
     setCodexState("skipped");
     void toChats();
@@ -589,7 +597,8 @@ export function AddWorkspaceSheet() {
       return;
     }
     const n = (r.claude ?? 0) + (r.codex ?? 0);
-    setBrought(n ? `${n} chat${n === 1 ? "" : "s"} brought over. They go up to ${name}'s repository in the background.` : "Nothing new to bring over.");
+    const missed = r.skipped ? ` ${r.skipped} couldn't be read and ${r.skipped === 1 ? "was" : "were"} left out.` : "";
+    setBrought((n ? `${n} chat${n === 1 ? "" : "s"} brought over. They go up to ${name}'s repository in the background.` : "Nothing new to bring over.") + missed);
     setStep("ready");
   };
   const switchNow = async (ownWindow = false) => {

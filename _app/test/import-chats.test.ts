@@ -83,14 +83,14 @@ describe("importing earlier chats", () => {
     const before = fs.readFileSync(codexFile, "utf8");
     const to = path.join(root, "workspace-claude");
     const from = { claudeProjects: projects, codexSessions: sessions };
-    expect(await importChats({ toClaudeDir: to, claude: true, codex: true, folders: ["C:\\work\\site"], version: "t", from })).toEqual({ claude: 1, codex: 1 });
+    expect(await importChats({ toClaudeDir: to, claude: true, codex: true, folders: ["C:\\work\\site"], version: "t", from })).toEqual({ claude: 1, codex: 1, skipped: 0 });
     expect(fs.existsSync(path.join(to, "projects", "C--work-site", `${CL1}.jsonl`))).toBe(true);
     expect(fs.existsSync(path.join(to, "projects", "C--home"))).toBe(false);
     const converted = fs.readdirSync(path.join(to, "projects"), { recursive: true }).map(String).filter((f) => f.endsWith(`${ID1}.jsonl`));
     expect(converted).toHaveLength(1);
     expect(fs.readFileSync(codexFile, "utf8")).toBe(before);
     // Again: nothing new.
-    expect(await importChats({ toClaudeDir: to, claude: true, codex: true, folders: null, version: "t", from })).toEqual({ claude: 1, codex: 0 });
+    expect(await importChats({ toClaudeDir: to, claude: true, codex: true, folders: null, version: "t", from })).toEqual({ claude: 1, codex: 0, skipped: 0 });
   });
 
   it("only the sources asked for", async () => {
@@ -100,7 +100,7 @@ describe("importing earlier chats", () => {
     const projects = path.join(root, "claude", "projects");
     claudeChat(projects, "C--home", CL2, "C:\\home");
     const to = path.join(root, "w");
-    expect(await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from: { claudeProjects: projects, codexSessions: sessions } })).toEqual({ claude: 0, codex: 1 });
+    expect(await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from: { claudeProjects: projects, codexSessions: sessions } })).toEqual({ claude: 0, codex: 1, skipped: 0 });
   });
 
   it("keeps a typed message that starts with a tag, and writes steps where they happened, with failures marked", async () => {
@@ -122,5 +122,35 @@ describe("importing earlier chats", () => {
     expect(kinds).toEqual(["text", "tool_use", "text", "tool_result"]);
     expect(entries.map((e) => e.timestamp)).toEqual(rows.slice(1).map((r) => r.timestamp));
     expect((entries[3].message?.content as { is_error?: boolean; content: string }[])[0]).toMatchObject({ is_error: true, content: "1 failed" });
+  });
+
+  it("gives a stopped step its outcome before the next message, and reads a failure Codex states in words", async () => {
+    const root = tmp();
+    const rows = [
+      { timestamp: "2026-12-03T09:00:00.000Z", type: "session_meta", payload: { id: ID3, cwd: "C:\\x", originator: "codex_cli_rs" } },
+      { timestamp: "2026-12-03T09:00:01.000Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Build it" }] } },
+      { timestamp: "2026-12-03T09:00:02.000Z", type: "response_item", payload: { type: "function_call", name: "exec_command", arguments: JSON.stringify({ cmd: "npm run build" }), call_id: "s" } },
+      { timestamp: "2026-12-03T09:00:03.000Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Stop, try the tests" }] } },
+      { timestamp: "2026-12-03T09:00:04.000Z", type: "response_item", payload: { type: "function_call", name: "exec_command", arguments: JSON.stringify({ cmd: "npm test" }), call_id: "t" } },
+      { timestamp: "2026-12-03T09:00:05.000Z", type: "response_item", payload: { type: "function_call_output", call_id: "t", output: "Process exited with code 2\nOutput:\n3 failed" } },
+    ];
+    const file = path.join(root, `rollout-y-${ID3}.jsonl`);
+    fs.writeFileSync(file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const entries = await convertCodexSession(file, ID3, "t");
+    const kinds = entries.map((e) => (typeof e.message?.content === "string" ? "text" : (e.message?.content as { type: string }[])[0].type));
+    expect(kinds).toEqual(["text", "tool_use", "tool_result", "text", "tool_use", "tool_result"]);
+    expect((entries[2].message?.content as { is_error?: boolean }[])[0].is_error).toBe(true);
+    expect((entries[5].message?.content as { is_error?: boolean }[])[0].is_error).toBe(true);
+  });
+
+  it("leaves out a chat that can't be read and brings the rest", async () => {
+    const root = tmp();
+    const sessions = path.join(root, "codex", "sessions");
+    codexSession(sessions, ID1);
+    // A folder named like a session: reading it fails.
+    fs.mkdirSync(path.join(sessions, "2026", "12", "01", `rollout-2026-12-01T11-00-00-${ID2}.jsonl`), { recursive: true });
+    const projects = path.join(root, "claude", "projects");
+    const r = await importChats({ toClaudeDir: path.join(root, "w"), claude: false, codex: true, folders: null, version: "t", from: { claudeProjects: projects, codexSessions: sessions } });
+    expect(r.codex).toBe(1);
   });
 });

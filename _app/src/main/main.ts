@@ -49,7 +49,7 @@ import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
 import { codexHub } from "./codex/server";
 import { codexHomeFor } from "./codex/locate";
-import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, closeWorkspaceCodexes, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
+import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, closeWorkspaceCodexes, workspaceSignInWaiting, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
 import { forgetCodexModels } from "./codex/models";
 import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
@@ -536,6 +536,11 @@ function registerBrowser() {
     const workspace = settingsWorkspace(event, id);
     // "Ask for Windows Hello first" also changes what locks the saved passwords (Hello may ask once).
     const c = change as { setting?: unknown; value?: unknown } | null;
+    if (c?.setting === "keysToChats") {
+      const saved = updateBrowserPreferences(workspace.dataDir, change);
+      keysChanged(workspace.id);
+      return saved;
+    }
     if (c?.setting !== "helloFirst" || typeof c.value !== "boolean") return updateBrowserPreferences(workspace.dataDir, change);
     const saved = updateBrowserPreferences(workspace.dataDir, change);
     try {
@@ -1652,6 +1657,8 @@ function registerIpc() {
       ? await startChatGptSignIn(() => tell(false))
       : await startWorkspaceChatGptSignIn(w.id, codexHomeFor(w), tell);
     if (!r.ok || !r.url) return { ok: false, err: r.err ?? "Couldn't start the ChatGPT sign-in" };
+    // Called off while it started (the sheet closed or skipped): no page opened for nothing.
+    if (w.id !== currentWorkspace().id && !workspaceSignInWaiting(w.id)) return { ok: false, err: "The ChatGPT sign-in was called off." };
     await shell.openExternal(r.url);
     return { ok: true };
   });
