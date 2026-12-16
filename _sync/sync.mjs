@@ -51,6 +51,8 @@ import { fileURLToPath } from "node:url";
 import {
   ENGINE_VERSION,
   writeDevicesFiles,
+  readBrowserFiles,
+  writeBrowserFiles,
   readDevicesFile,
   readDevicesFileFresh,
   pushRules,
@@ -585,6 +587,15 @@ try {
       changes = JSON.parse(Buffer.from(argText(args.changes) ?? "", "base64").toString("utf8"));
     } catch {}
     printJson(changes ? writeDevicesFiles(changes, argText(args.message)) : { ok: false, err: "--changes isn't base64 JSON" });
+  }
+  // The built-in browser's saved passwords (sealed by the app): --file is a JSON file [{path, value|null}].
+  else if (cmd === "browser-read") printJson(readBrowserFiles({ fresh: !args.cached }));
+  else if (cmd === "browser-write") {
+    let changes = null;
+    try {
+      changes = JSON.parse(fs.readFileSync(argText(args.file) ?? "", "utf8"));
+    } catch {}
+    printJson(changes ? writeBrowserFiles(changes, argText(args.message)) : { ok: false, err: "--file isn't a JSON file" });
   } else if (cmd === "devices-read") printJson(args.fresh ? readDevicesFileFresh(argText(args.path)) : { ok: true, value: readDevicesFile(argText(args.path)) });
   else fail("Usage: sync.mjs setup|push|pull|status|where|hook <event>|list|pull-all|check|signin|edit|folders|push-pending|upload-existing|announce|config|app|version");
 } catch (e) {

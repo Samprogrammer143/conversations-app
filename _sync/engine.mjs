@@ -319,7 +319,7 @@ export const LIVE_WINDOW_MS = Number(process.env.CLAUDE_SYNC_LIVE_WINDOW_MS) || 
 const TEXT_FILE = /\.(txt|json|jsonl|md|log|csv|html?|xml|ya?ml|m?js|ts|tsx|py|sh|env|ini|toml|sql)$/i;
 
 // Top-level folders in the repo that never hold conversations.
-const NOT_PROJECTS = new Set(["_sync", "_app", "_devices", "_state", "_tools", "_shared"]);
+const NOT_PROJECTS = new Set(["_sync", "_app", "_devices", "_state", "_tools", "_shared", "_browser"]);
 export const isProjectFolder = (name) => !name.startsWith(".") && !name.startsWith("C--") && !name.startsWith("-") && !NOT_PROJECTS.has(name);
 
 // The rules file every chat on every PC reads (each PC's global CLAUDE.md imports it).
@@ -2022,6 +2022,63 @@ export function writeDevicesFiles(changes, message) {
       rels.push(path.relative(REPO_DIR, p));
     }
     return commitAndPush(typeof message === "string" && message ? message.slice(0, 200) : "Devices: phone link", rels);
+  });
+}
+
+// The built-in browser's saved passwords, shared between a workspace's PCs (Conversations app,
+// browser/vault-sync.ts). Everything here is encrypted by the app before it arrives: the engine
+// only ever moves sealed files, and never sees a password or a key. One small file per saved
+// sign-in (and per removal), so two PCs saving different ones never touch the same file.
+const BROWSER_DIR = path.join(REPO_DIR, "_browser");
+const BROWSER_FILE = /^(keys|recovery)\.json$|^(logins|removed|never|pcs|requests|grants)\/[A-Za-z0-9_-]{6,80}\.json$/;
+const BROWSER_MAX = 64 * 1024;
+
+/** Every file under _browser (as GitHub has it, when fresh: fetched first), by its path there. */
+export function readBrowserFiles({ fresh = true } = {}) {
+  ensureRepo();
+  return withLock(() => {
+    const rf = fresh ? refreshRepo() : { ok: true };
+    const files = {};
+    let walked = [];
+    try {
+      walked = fs.readdirSync(BROWSER_DIR, { recursive: true, withFileTypes: true });
+    } catch {}
+    for (const d of walked) {
+      if (!d.isFile()) continue;
+      const full = path.join(d.parentPath ?? d.path, d.name);
+      const rel = toGitPath(path.relative(BROWSER_DIR, full));
+      if (!BROWSER_FILE.test(rel)) continue;
+      try {
+        if (fs.statSync(full).size > BROWSER_MAX) continue;
+        files[rel] = JSON.parse(fs.readFileSync(full, "utf8"));
+      } catch {}
+    }
+    return { ok: true, offline: !rf.ok, files };
+  });
+}
+
+/** Writes (value) or removes (null) files under _browser, then uploads them in one commit. */
+export function writeBrowserFiles(changes, message) {
+  if (!Array.isArray(changes) || !changes.length) return { ok: false, err: "nothing to write" };
+  for (const c of changes) {
+    if (!c || typeof c.path !== "string" || !BROWSER_FILE.test(c.path)) return { ok: false, err: `can't write _browser/${c?.path}` };
+    if (c.value != null && JSON.stringify(c.value).length > BROWSER_MAX) return { ok: false, err: `_browser/${c.path} is too large` };
+  }
+  ensureRepo();
+  return withLock(() => {
+    const rf = refreshRepo();
+    if (!rf.ok) return { ok: false, offline: !rf.code, code: rf.code, err: rf.err };
+    const rels = [];
+    for (const c of changes) {
+      const p = path.join(BROWSER_DIR, ...c.path.split("/"));
+      if (c.value === null || c.value === undefined) fs.rmSync(p, { force: true });
+      else {
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        writeJson(p, c.value);
+      }
+      rels.push(path.relative(REPO_DIR, p));
+    }
+    return commitAndPush(`Browser: ${typeof message === "string" && message ? message.slice(0, 120) : "saved passwords"} (${machineName(loadConfig() || {})})`, rels);
   });
 }
 
