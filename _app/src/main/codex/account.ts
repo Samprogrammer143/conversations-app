@@ -41,8 +41,12 @@ let login: { id: string; timer: NodeJS.Timeout } | null = null;
 /** How long a sign-in may wait for the browser before it is called off. */
 const SIGN_IN_MS = 10 * 60_000;
 
+/** Times a sign-in was called off: one starting meanwhile gives up rather than open a page. */
+let calledOff = 0;
+
 /** Calls off a sign-in under way (Codex stops listening for the browser). */
 export async function cancelChatGptSignIn() {
+  calledOff++;
   const l = login;
   login = null;
   if (!l) return;
@@ -56,7 +60,12 @@ export async function startChatGptSignIn(onTimeout?: () => void): Promise<{ ok: 
   try {
     await cancelChatGptSignIn();
     const s = await codexHub.get();
+    const at = calledOff;
     const r = await s.request<{ type?: string; authUrl?: string; loginId?: string }>("account/login/start", { type: "chatgpt" });
+    if (at !== calledOff) {
+      if (r.loginId) void s.request("account/login/cancel", { loginId: r.loginId }, 10_000).catch(() => {});
+      return { ok: false, err: "The ChatGPT sign-in was called off." };
+    }
     if (!r.authUrl || !isChatGptSignInUrl(r.authUrl)) return { ok: false, err: "Codex didn't give a ChatGPT sign-in page" };
     if (r.loginId) {
       const id = r.loginId;

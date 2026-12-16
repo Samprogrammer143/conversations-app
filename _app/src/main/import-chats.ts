@@ -252,7 +252,6 @@ export async function convertCodexSession(file: string, sessionId: string, versi
     }
     const p = j.payload ?? {};
     w.at(typeof j.timestamp === "string" ? j.timestamp : null);
-    if (j.type === "turn_context") settle();
     if (j.type === "turn_context" && typeof p.model === "string" && p.model !== model) {
       model = p.model;
       w.setModel(model);
