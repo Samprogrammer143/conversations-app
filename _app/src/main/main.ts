@@ -4,7 +4,7 @@
 // and a window that is a view over the local index (so it opens instantly).
 
 // First: the workspace this app runs in decides every folder the rest of it reads.
-import { askedFor, baseEngine, baseEnv, baseRepoDir, currentWorkspace, engineOverridden, isWorkspaceId, listWorkspaces, markRelaunch, prepareSwitch, registryPath, renameWorkspace, setDisconnected, sharedDataFile } from "./workspace";
+import { askedFor, baseEngine, baseEnv, baseRepoDir, currentWorkspace, engineOverridden, folders as workspaceFolders, isWorkspaceId, listWorkspaces, markRelaunch, prepareSwitch, registryPath, renameWorkspace, setDisconnected, sharedDataFile } from "./workspace";
 import { dropMark, leftOpen, MARK_EVERY_MS, markOpen, openElsewhere, openNow, startArgs, unmarkOpen } from "./open-windows";
 import { shareWorkspace, isRemote, launcherPath, setUpWorkspace, workspacesForWindow, writeLauncher } from "./workspace-actions";
 import fs from "node:fs";
@@ -21,7 +21,9 @@ import { IndexService } from "./index/service";
 import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sidebarData, type PendingEdits, type QueryContext } from "./index/queries";
 import { readDevices } from "./sync/repo-read";
 import { SyncScheduler } from "./sync/scheduler";
-import { detectEngineVersion, runEngineSerial } from "./sync/engine-bridge";
+import { detectEngineVersion, runEngine, runEngineSerial } from "./sync/engine-bridge";
+import { claudeProjects, codexSessions, importChats, importPlan } from "./import-chats";
+import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
 import { claudeDefaultModel, claudeInstall, hasWindowsTerminal, refreshClaude } from "./claude";
@@ -47,7 +49,7 @@ import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
 import { codexHub } from "./codex/server";
 import { codexHomeFor } from "./codex/locate";
-import { cancelChatGptSignIn, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, toCodexUsage } from "./codex/account";
+import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
 import { forgetCodexModels } from "./codex/models";
 import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
@@ -1554,6 +1556,67 @@ function registerIpc() {
     if (!r.ok || !r.url) return { ok: false, err: r.err ?? "Couldn't start the ChatGPT sign-in" };
     await shell.openExternal(r.url);
     return { ok: true };
+  });
+  // A workspace's own Codex sign-in, from the Add a workspace sheet (Figma W1): this window's
+  // workspace through its running Codex, another one through a Codex started for it.
+  const codexWorkspace = (id: unknown) => (isWorkspaceId(id) ? listWorkspaces().workspaces.find((x) => x.id === id) : undefined);
+  handle("workspace:codexStatus", async (id: unknown) => {
+    const w = codexWorkspace(id);
+    if (!w) return { installed: false, signedIn: false, email: null };
+    if (w.id === currentWorkspace().id) {
+      const a = await codexAccount();
+      return { installed: a.installed, signedIn: a.signedIn, email: a.email };
+    }
+    return workspaceCodexAccount(w.id, codexHomeFor(w));
+  });
+  handle("workspace:codexSignIn", async (id: unknown) => {
+    const w = codexWorkspace(id);
+    if (!w) return { ok: false, err: "There's no such workspace" };
+    const tell = (ok: boolean) => broadcast("workspace-codex", { id: w.id, ok });
+    const r = w.id === currentWorkspace().id
+      ? await startChatGptSignIn(() => tell(false))
+      : await startWorkspaceChatGptSignIn(w.id, codexHomeFor(w), tell);
+    if (!r.ok || !r.url) return { ok: false, err: r.err ?? "Couldn't start the ChatGPT sign-in" };
+    await shell.openExternal(r.url);
+    return { ok: true };
+  });
+  // Earlier chats into a workspace (Figma W2): this PC's Claude Code and Codex ones, from the
+  // folders the first workspace (and a terminal) uses. Then the workspace's sync uploads them.
+  const importSources = () => ({ claudeProjects: claudeProjects(workspaceFolders("main").claudeDir), codexSessions: codexSessions(baseEnv().CODEX_HOME || undefined) });
+  handle("workspace:importPlan", (id: unknown) => {
+    const w = codexWorkspace(id);
+    if (!w) return { claude: null, codex: null };
+    const plan = importPlan(importSources());
+    // The first workspace already lists this PC's Claude Code chats.
+    return w.id === "main" ? { ...plan, claude: null } : plan;
+  });
+  const importing = new Set<string>();
+  handle("workspace:importChats", async (id: unknown, opts: unknown) => {
+    const w = codexWorkspace(id);
+    const o = (opts ?? {}) as { claude?: unknown; codex?: unknown; folders?: unknown };
+    if (!w) return { ok: false, err: "There's no such workspace" };
+    if (importing.has(w.id)) return { ok: false, err: "Already bringing them over." };
+    const chosen = Array.isArray(o.folders) && o.folders.every((f) => typeof f === "string" && f.length < 1000) ? (o.folders as string[]) : null;
+    importing.add(w.id);
+    try {
+      const done = importChats({ toClaudeDir: workspaceFolders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true, folders: chosen, version: `conversations ${APP_VERSION}`, from: importSources() });
+      log("app", `imported ${done.claude} Claude Code and ${done.codex} Codex chats into workspace ${w.id}`);
+      // Up to the workspace's repository, so its other PCs get them (the workspace's own sync folder).
+      const up = done.claude + done.codex ? await runEngine<{ ok?: boolean; err?: string }>(["upload-existing", "--json"], { env: workspaceEnv(w), timeoutMs: 30 * 60_000 }) : null;
+      if (up && !up.json?.ok) log("app", `upload of imported chats in ${w.id}: ${up.json?.err ?? up.stderr.slice(0, 200)}`);
+      if (w.id === currentWorkspace().id) broadcast("index-changed", null);
+      return { ok: true, ...done, uploaded: !up || !!up.json?.ok };
+    } catch (e) {
+      return { ok: false, err: (e as Error).message.slice(0, 300) };
+    } finally {
+      importing.delete(w.id);
+    }
+  });
+  handle("workspace:codexSignInCancel", (id: unknown) => {
+    const w = codexWorkspace(id);
+    if (!w) return;
+    if (w.id === currentWorkspace().id) void cancelChatGptSignIn();
+    else cancelWorkspaceChatGptSignIn(w.id);
   });
   handle("codex:signOut", async () => {
     const r = await chatGptSignOut();

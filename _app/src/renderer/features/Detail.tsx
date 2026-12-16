@@ -1262,7 +1262,8 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
   const section = useRef<HTMLElement>(null);
   const [roomBeside, setRoomBeside] = useState(true);
   const agentList = status?.agents ?? NO_AGENTS;
-  const covering = agentPanel?.id === detail?.row.id && agentList.length > 0 && !roomBeside;
+  // With the browser beside the chat, the panel takes the chat's column (Figma W3): the page beside it stays.
+  const covering = agentPanel?.id === detail?.row.id && agentList.length > 0 && (!roomBeside || browserShown);
   // Another chat, or no agents to show (a resumed session starts with none): the panel closes.
   useEffect(() => setAgentPanel(null), [detail?.row.id]);
   useEffect(() => {
@@ -1330,7 +1331,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
   const seeEnded = () => markAgentsSeen(agents.filter((a) => a.status !== "running").map(agentKey));
 
   return (
-    <section className={`detail${agentsOpen ? (roomBeside ? " agents-beside" : " agents-over") : ""}${browserShown ? " browser-beside" : ""}`} aria-label={row.title} ref={section}>
+    <section className={`detail${agentsOpen ? (browserShown ? " agents-chat" : roomBeside ? " agents-beside" : " agents-over") : ""}${browserShown ? " browser-beside" : ""}`} aria-label={row.title} ref={section}>
       <div className={`detail-toolbar drag${onBack ? " with-back" : ""}`}>
         {onBack && <IconButton icon="arrow-left" label={`Back (${keyLabel("Alt+Left")})`} onClick={onBack} />}
         <div className="detail-title">
@@ -1437,7 +1438,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
           agents={agents}
           onOpen={() => {
             // With no room beside the chat, the panel would cover a request Claude is waiting on.
-            if (!roomBeside && status?.permission) toast({ text: "Answer Claude's request first, then look at the agents", icon: "alert" });
+            if ((!roomBeside || browserShown) && status?.permission) toast({ text: "Answer Claude's request first, then look at the agents", icon: "alert" });
             else setAgentPanel({ id: row.id, agent: agentToOpen(agents, seenAgents) });
           }}
           onDismiss={seeEnded}

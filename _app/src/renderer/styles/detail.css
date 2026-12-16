@@ -753,6 +753,13 @@
 .detail.agents-over {
   --agent-panel: 100%;
 }
+/* With the browser beside the chat: over the chat's column only, so the page stays visible (W3). */
+.detail.agents-chat .agent-panel {
+  left: 0;
+  right: var(--browser-pane);
+  width: auto;
+  border-left: 0;
+}
 .detail.agents-beside .transcript {
   margin-right: var(--agent-panel);
 }

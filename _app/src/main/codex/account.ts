@@ -1,9 +1,12 @@
 // The ChatGPT account Codex uses in this workspace, its plan's usage limits, and installing
 // Codex: what Settings > Accounts and the sidebar's usage pill show for OpenAI.
 
+import fs from "node:fs";
+import os from "node:os";
 import { spawn } from "node:child_process";
 import type { CodexAccount, PlanUsage, UsageMeter } from "../../shared/types";
 import { codexHub, readLinks } from "./server";
+import { AppServer } from "./rpc";
 import { codexInstall } from "./locate";
 import { forgetCodexModels } from "./models";
 import { log } from "../log";
@@ -78,6 +81,87 @@ codexHub.on("account", (p: { loginId?: string | null } | undefined) => {
   clearTimeout(login.timer);
   login = null;
 });
+
+// ------------------------------------------------------------ another workspace's sign-in
+//
+// A workspace just added (Figma W1) isn't the one this copy of the app runs: its Codex has a
+// folder of its own (CODEX_HOME), so a Codex of its own is started for it, asked, and closed.
+
+/** Another workspace's Codex, kept while its sign-in waits for the browser. */
+const others = new Map<string, { server: AppServer; timer: NodeJS.Timeout | null }>();
+
+async function otherCodex(key: string, codexHome: string | null): Promise<AppServer> {
+  const had = others.get(key);
+  if (had?.server.alive) return had.server;
+  const exe = codexInstall().path;
+  if (!exe) throw new Error("Codex isn't installed on this PC");
+  if (codexHome) fs.mkdirSync(codexHome, { recursive: true });
+  const env: NodeJS.ProcessEnv = { ...process.env, ...(codexHome ? { CODEX_HOME: codexHome } : {}) };
+  if (!codexHome) delete env.CODEX_HOME;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const server = new AppServer(exe, env, os.homedir());
+  await server.ready;
+  others.set(key, { server, timer: null });
+  server.on("exit", () => others.get(key)?.server === server && others.delete(key));
+  return server;
+}
+
+function closeOther(key: string) {
+  const o = others.get(key);
+  if (!o) return;
+  if (o.timer) clearTimeout(o.timer);
+  others.delete(key);
+  o.server.close();
+}
+
+/** Whether another workspace's Codex is signed in (`installed: false`: no Codex on this PC). */
+export async function workspaceCodexAccount(key: string, codexHome: string | null): Promise<{ installed: boolean; signedIn: boolean; email: string | null }> {
+  if (!codexInstall().path) return { installed: false, signedIn: false, email: null };
+  const waiting = !!others.get(key)?.timer;
+  try {
+    const s = await otherCodex(key, codexHome);
+    const r = await s.request<{ account?: { email?: string } | null }>("account/read", {}, 15_000);
+    return { installed: true, signedIn: !!r.account, email: r.account?.email ?? null };
+  } catch (e) {
+    log("codex", `workspace ${key} account: ${(e as Error).message}`);
+    return { installed: true, signedIn: false, email: null };
+  } finally {
+    // Asked only: closed again (one waiting for the browser stays until it's done).
+    if (!waiting && !others.get(key)?.timer) closeOther(key);
+  }
+}
+
+/** Starts another workspace's ChatGPT sign-in: the page to open; `done` when it ends (signed in or not). */
+export async function startWorkspaceChatGptSignIn(key: string, codexHome: string | null, done: (ok: boolean) => void): Promise<{ ok: boolean; url?: string; err?: string }> {
+  try {
+    closeOther(key);
+    const s = await otherCodex(key, codexHome);
+    const r = await s.request<{ authUrl?: string; loginId?: string }>("account/login/start", { type: "chatgpt" });
+    if (!r.authUrl || !isChatGptSignInUrl(r.authUrl)) {
+      closeOther(key);
+      return { ok: false, err: "Codex didn't give a ChatGPT sign-in page" };
+    }
+    const o = others.get(key)!;
+    const finish = (ok: boolean) => {
+      if (others.get(key) !== o) return;
+      closeOther(key);
+      done(ok);
+    };
+    o.timer = setTimeout(() => finish(false), SIGN_IN_MS);
+    s.on("notification", (method: string, params: { loginId?: string | null; success?: boolean } | undefined) => {
+      if (method !== "account/login/completed" || (r.loginId && params?.loginId && params.loginId !== r.loginId)) return;
+      finish(params?.success !== false);
+    });
+    return { ok: true, url: r.authUrl };
+  } catch (e) {
+    closeOther(key);
+    return { ok: false, err: (e as Error).message };
+  }
+}
+
+export function cancelWorkspaceChatGptSignIn(key: string) {
+  closeOther(key);
+}
 
 export async function chatGptSignOut(): Promise<{ ok: boolean; err?: string }> {
   try {

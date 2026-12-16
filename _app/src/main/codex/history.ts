@@ -167,6 +167,12 @@ export class EntryWriter {
     return this.parent;
   }
 
+  /** When the next entries happened (an imported chat keeps its own times); null: now. */
+  private when: string | null = null;
+  at(iso: string | null) {
+    this.when = iso;
+  }
+
   setModel(model: string) {
     this.ctx = { ...this.ctx, model };
   }
@@ -178,7 +184,7 @@ export class EntryWriter {
       isSidechain: false,
       type,
       uuid,
-      timestamp: new Date().toISOString(),
+      timestamp: this.when ?? new Date().toISOString(),
       userType: "external",
       entrypoint: "conversations",
       cwd: this.ctx.cwd,

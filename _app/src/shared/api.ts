@@ -148,6 +148,15 @@ export interface ConversationsApi {
     disconnect(id: string, force?: boolean): Promise<{ ok: boolean; err?: string; running?: number; switchedTo?: string }>;
     reconnect(id: string): Promise<{ ok: boolean; err?: string; synced?: boolean }>;
     rename(id: string, name: string): Promise<void>;
+    /** Whether a workspace's own Codex is signed in to ChatGPT (Figma W1). */
+    codexStatus(id: string): Promise<{ installed: boolean; signedIn: boolean; email: string | null }>;
+    /** Starts a workspace's ChatGPT sign-in for Codex: its page opens in the browser; "workspace-codex" follows when it ends. */
+    codexSignIn(id: string): Promise<{ ok: boolean; err?: string }>;
+    codexSignInCancel(id: string): Promise<void>;
+    /** What this PC has to bring into a workspace (Figma W2): Claude Code's chats and Codex's, by project. */
+    importPlan(id: string): Promise<{ claude: ChatSource | null; codex: ChatSource | null }>;
+    /** Brings them over (only the projects in `folders`; all when null), then uploads them. */
+    importChats(id: string, opts: { claude: boolean; codex: boolean; folders: string[] | null }): Promise<{ ok: boolean; err?: string; claude?: number; codex?: number; uploaded?: boolean }>;
   };
   /** Codex (OpenAI's models): its install, the ChatGPT sign-in for this workspace, and its usage. */
   codex: {
@@ -252,6 +261,8 @@ export interface ConversationsApi {
   on(event: "workspaces-changed", cb: () => void): () => void;
   /** Codex's ChatGPT sign-in changed (signed in, out, or a sign-in ended). */
   on(event: "codex-account", cb: (r: { ok: boolean; err?: string | null }) => void): () => void;
+  /** A workspace's ChatGPT sign-in for Codex ended (Add a workspace, Figma W1). */
+  on(event: "workspace-codex", cb: (r: { id: string; ok: boolean }) => void): () => void;
   on(event: "codex-usage", cb: (u: PlanUsage | null) => void): () => void;
   /** A chat's own copy was made, merged or discarded. */
   on(event: "copy-changed", cb: (id: string) => void): () => void;
@@ -335,6 +346,11 @@ export const CHANNELS = [
   "workspace:signInCode",
   "workspace:signInCancel",
   "workspace:signOut",
+  "workspace:codexStatus",
+  "workspace:codexSignIn",
+  "workspace:codexSignInCancel",
+  "workspace:importPlan",
+  "workspace:importChats",
   "codex:account",
   "codex:signIn",
   "codex:signOut",
@@ -396,7 +412,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;
@@ -445,6 +461,13 @@ export interface PasswordImportPreview {
   total: number;
   already: number;
   unreadable: number;
+}
+
+/** Earlier chats on this PC, from one program (Claude Code or Codex). */
+export interface ChatSource {
+  chats: number;
+  projects: { folder: string; chats: number }[];
+  since: string | null;
 }
 
 /** A saved sign-in as the window may see it: never its password. */

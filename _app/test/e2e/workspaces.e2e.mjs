@@ -67,7 +67,22 @@ fs.writeFileSync(
     `if ((await import("node:fs")).existsSync(${JSON.stringify(path.join(T, "auto-login"))})) setTimeout(() => process.exit(0), 1500);`,
   ].join("\n"),
 );
-const env = launchEnv({ CONVERSATIONS_TEST_LOGIN: `${process.execPath}|${fakeLogin}`,  CLAUDE_CONFIG_DIR: claudeDir, CONVERSATIONS_DATA_DIR: dataDir, CLAUDE_SYNC_HOME: syncHome, CONVERSATIONS_LAUNCHER_DIR: bin, CONVERSATIONS_TEST_NO_RELAUNCH: "1" });
+// A Codex session from the terminal, in a scratch Codex folder (never yours): the new workspace offers to bring it over.
+const codexHome = path.join(T, ".codex");
+const CODEX_ID = "01a2811d-fc5c-7e53-aeee-20df51170099";
+{
+  const day = path.join(codexHome, "sessions", "2026", "12", "01");
+  fs.mkdirSync(day, { recursive: true });
+  const cwd = path.join(T, "work", "codex-project");
+  const rows = [
+    { timestamp: "2026-12-01T10:00:00.000Z", type: "session_meta", payload: { id: CODEX_ID, timestamp: "2026-12-01T10:00:00.000Z", cwd, originator: "codex_cli_rs", thread_source: "user" } },
+    { timestamp: "2026-12-01T10:00:01.000Z", type: "turn_context", payload: { cwd, model: "gpt-6.3" } },
+    { timestamp: "2026-12-01T10:00:02.000Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "A chat from Codex in the terminal" }] } },
+    { timestamp: "2026-12-01T10:00:03.000Z", type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "OK" }] } },
+  ];
+  fs.writeFileSync(path.join(day, `rollout-2026-12-01T10-00-00-${CODEX_ID}.jsonl`), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+}
+const env = launchEnv({ CODEX_HOME: codexHome, CONVERSATIONS_TEST_LOGIN: `${process.execPath}|${fakeLogin}`,  CLAUDE_CONFIG_DIR: claudeDir, CONVERSATIONS_DATA_DIR: dataDir, CLAUDE_SYNC_HOME: syncHome, CONVERSATIONS_LAUNCHER_DIR: bin, CONVERSATIONS_TEST_NO_RELAUNCH: "1" });
 async function launch() {
   const app = await electron.launch({ args: [root], cwd: root, env, timeout: 60_000 });
   const win = await app.firstWindow();
@@ -151,6 +166,26 @@ try {
   const mainSettings = path.join(claudeDir, "settings.json");
   check("the first workspace's Claude settings are untouched", !fs.existsSync(mainSettings));
   await win.click('.ws-sheet button:has-text("Later")');
+  // ChatGPT for Codex next (Figma W1), when Codex is on this PC: skipped here.
+  const next = await waitFor(win, () => { const t = document.querySelector("#ws-title")?.textContent ?? ""; return t.startsWith("Sign in to ChatGPT") || t.startsWith("Bring your chats") || t.endsWith("is ready") ? t : null; }, null, 60_000);
+  if (next?.startsWith("Sign in to ChatGPT")) {
+    check("then the sheet offers the ChatGPT sign-in for Codex, with the steps so far", (await win.locator(".ws-sheet .check-row").count()) === 4);
+    await win.screenshot({ path: path.join(out, "ws-codex-step.png") });
+    await win.click('.ws-sheet button:has-text("Skip: Claude only")');
+  }
+  // Then the chats (Figma W2): the first workspace's Claude Code chat and the terminal's Codex one.
+  const chatsStep = await waitFor(win, () => (document.querySelector("#ws-title")?.textContent?.startsWith("Bring your chats") ? document.querySelector(".ws-sheet .checklist")?.textContent ?? "" : null), null, 30_000);
+  check("then it offers to bring chats over from Claude Code and Codex", !!chatsStep && chatsStep.includes("From Claude Code") && chatsStep.includes("From Codex") && chatsStep.includes("Both: one list"), chatsStep ?? "");
+  await win.screenshot({ path: path.join(out, "ws-chats-step.png") });
+  // Only Codex's here (so the first workspace's chat stays out of this one, as checked after the switch).
+  await win.locator('.ws-sheet [role="switch"][aria-label="From Claude Code"]').click();
+  await win.click('.ws-sheet button:has-text("Import 1 chat")');
+  const ready = await waitFor(win, () => (document.querySelector("#ws-title")?.textContent?.endsWith("is ready") ? document.querySelector(".ws-sheet .lede")?.textContent ?? "" : null), null, 60_000);
+  check("importing brings the Codex chat over, and the sheet says the workspace is ready", !!ready && ready.includes("1 chat brought over"), ready ?? "");
+  const converted = fs.readdirSync(path.join(wsDir.claude, "projects"), { recursive: true }).map(String).find((f) => f.endsWith(`${CODEX_ID}.jsonl`));
+  check("…written into the workspace's Claude Code folder, as a transcript", !!converted);
+  check("…and the first workspace's Claude Code chat wasn't copied", !fs.readdirSync(path.join(wsDir.claude, "projects"), { recursive: true }).map(String).some((f) => f.includes(MAIN_ID)));
+  await win.click(".ws-sheet .close");
 
   // A conversation in the new workspace's Claude folder.
   conversation(wsDir.claude, WS_ID, path.join(T, "work", "work-project"), "A conversation in the second workspace");
@@ -171,6 +206,7 @@ try {
   check("it comes back in the new workspace", name === "Test WS", name ?? "");
   const listed = await waitFor(win, (id) => !!document.querySelector(`[data-id="${id}"]`), WS_ID, 15_000);
   check("its conversation is listed", !!listed);
+  check("the chat brought over from Codex is listed too", !!(await waitFor(win, (id) => !!document.querySelector(`[data-id="${id}"]`), CODEX_ID, 15_000)));
   check("the first workspace's conversation is not", !(await win.evaluate((id) => !!document.querySelector(`[data-id="${id}"]`), MAIN_ID)));
   const procEnv = await app.evaluate(() => ({ claude: process.env.CLAUDE_CONFIG_DIR, sync: process.env.CLAUDE_SYNC_HOME, data: process.env.CONVERSATIONS_DATA_DIR, engine: process.env.CONVERSATIONS_ENGINE, launcher: process.env.CONVERSATIONS_CLAUDE_LAUNCHER }));
   check("everything it starts uses the workspace's folders", procEnv.claude === wsDir?.claude && procEnv.sync === wsDir?.sync && !!procEnv.data?.includes("workspaces"), JSON.stringify(procEnv));

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { WorkspaceInfo } from "../../shared/types";
 import { AppMark } from "../components/AppMark";
 import { Icon } from "../components/Icon";
-import { Button, IconButton, Spinner } from "../components/controls";
+import { Button, IconButton, Spinner, Toggle } from "../components/controls";
 import { api } from "../lib/api";
 import { ctrlLabel, keyLabel } from "../lib/keys";
 import { pcWord } from "../lib/platform";
@@ -390,17 +390,51 @@ export function WorkspaceSwitcher() {
 }
 
 /** Adds a workspace: its name and repository, then its Claude account, then a switch to it. */
+type SetupStep = "form" | "working" | "signin" | "codex" | "chats" | "importing" | "ready";
+type ChatSource = { chats: number; projects: { folder: string; chats: number }[]; since: string | null };
+const sinceText = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : "numeric" }) : "");
+const folderName = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() ?? f;
+
+/** Where the set-up has got to (Figma W1): the repository, Claude, ChatGPT, the chats. */
+function SetupSteps({ name, claude, codex, chats }: { name: string; claude: "done" | "now" | "skipped"; codex: "done" | "now" | "next" | "skipped"; chats: "now" | "next" }) {
+  const row = (state: "done" | "now" | "next" | "skipped", t1: string, t2: string) => (
+    <div className="check-row" aria-current={state === "now" ? "step" : undefined}>
+      <Icon name={state === "done" ? "circle-check" : "circle-dashed"} className={state === "done" ? "ok" : "wait"} />
+      <div>
+        <div className="t1" style={state === "now" ? { fontWeight: 600 } : undefined}>{t1}</div>
+        <div className="t2">{t2}</div>
+      </div>
+    </div>
+  );
+  return (
+    <div className="checklist">
+      {row("done", `${name}'s repository is set up`, "Private, on GitHub")}
+      {row(claude === "skipped" ? "next" : claude, "Claude", claude === "done" ? "Signed in" : claude === "skipped" ? "Not signed in yet: Settings > Accounts" : "Sign in in your browser")}
+      {row(codex === "skipped" ? "next" : codex, "ChatGPT for Codex", codex === "done" ? "Signed in" : codex === "skipped" ? "Skipped: Claude only for now" : "Opens in your browser; you come back here when it's done")}
+      {row(chats, "Bring your chats", `From Claude Code and Codex on this ${pcWord()}`)}
+    </div>
+  );
+}
+
 export function AddWorkspaceSheet() {
   const sheet = useStore((s) => s.addWorkspace);
   const close = () => useStore.setState({ addWorkspace: null });
   const prefill = sheet?.prefill ?? null;
   const [name, setName] = useState("");
   const [remote, setRemote] = useState("");
-  const [step, setStep] = useState<"form" | "working" | "signin">("form");
+  const [step, setStep] = useState<SetupStep>("form");
   const [error, setError] = useState<string | null>(null);
   const [id, setId] = useState<string | null>(null);
   const [signedIn, setSignedIn] = useState(false);
   const [waitingSignIn, setWaitingSignIn] = useState(false);
+  const [codexState, setCodexState] = useState<"done" | "skipped" | null>(null);
+  const [waitingCodex, setWaitingCodex] = useState(false);
+  const [plan, setPlan] = useState<{ claude: ChatSource | null; codex: ChatSource | null } | null>(null);
+  const [useClaude, setUseClaude] = useState(true);
+  const [useCodex, setUseCodex] = useState(true);
+  const [picking, setPicking] = useState(false);
+  const [left, setLeft] = useState<Set<string>>(new Set());
+  const [brought, setBrought] = useState<string | null>(null);
 
   useEffect(() => {
     if (!sheet) return;
@@ -411,6 +445,14 @@ export function AddWorkspaceSheet() {
     setId(null);
     setSignedIn(false);
     setWaitingSignIn(false);
+    setCodexState(null);
+    setWaitingCodex(false);
+    setPlan(null);
+    setUseClaude(true);
+    setUseCodex(true);
+    setPicking(false);
+    setLeft(new Set());
+    setBrought(null);
   }, [sheet, prefill]);
 
   // While the sheet waits on its sign-in, look every 2 s for the account to appear (not once it is closed).
@@ -422,6 +464,27 @@ export function AddWorkspaceSheet() {
     }, 2000);
     return () => window.clearInterval(t);
   }, [sheet, step, id, signedIn]);
+  // Signed in to Claude: on to ChatGPT.
+  useEffect(() => {
+    if (step === "signin" && signedIn) void toCodex();
+  }, [step, signedIn]);
+  // Waiting on ChatGPT: the sign-in's end is said, and looked for every 3 s as well.
+  useEffect(() => {
+    if (!sheet || step !== "codex" || !id || !waitingCodex) return;
+    const check = async () => {
+      if ((await api.workspace.codexStatus(id)).signedIn) {
+        setCodexState("done");
+        setWaitingCodex(false);
+        void toChats();
+      }
+    };
+    const off = api.on("workspace-codex", (r) => r.id === id && void check());
+    const t = window.setInterval(() => void check(), 3000);
+    return () => {
+      off();
+      window.clearInterval(t);
+    };
+  }, [sheet, step, id, waitingCodex]);
 
   if (!sheet) return null;
   const submit = async () => {
@@ -444,20 +507,81 @@ export function AddWorkspaceSheet() {
     signInWorkspace({ id, name });
     setWaitingSignIn(true);
   };
+  // ChatGPT next (Figma W1): only with Codex on this PC, and not already signed in.
+  async function toCodex() {
+    if (!id) return;
+    setError(null);
+    const s = await api.workspace.codexStatus(id);
+    if (!s.installed) return void toChats();
+    if (s.signedIn) {
+      setCodexState("done");
+      return void toChats();
+    }
+    setStep("codex");
+  }
+  const codexSignIn = async () => {
+    if (!id) return;
+    setError(null);
+    const r = await api.workspace.codexSignIn(id);
+    if (!r.ok) setError(r.err ?? "The ChatGPT sign-in didn't start");
+    else setWaitingCodex(true);
+  };
+  const skipCodex = () => {
+    if (id && waitingCodex) void api.workspace.codexSignInCancel(id);
+    setWaitingCodex(false);
+    setCodexState("skipped");
+    void toChats();
+  };
+  // Then the chats (Figma W2): only what this PC has.
+  async function toChats() {
+    if (!id) return;
+    setError(null);
+    const p = await api.workspace.importPlan(id).catch(() => null);
+    if (!p || (!p.claude && !p.codex)) return void setStep("ready");
+    setPlan(p);
+    setUseClaude(!!p.claude);
+    setUseCodex(!!p.codex);
+    setStep("chats");
+  }
+  const projects = (() => {
+    const by = new Map<string, number>();
+    for (const [on, src] of [[useClaude, plan?.claude], [useCodex, plan?.codex]] as const) if (on && src) for (const p of src.projects) by.set(p.folder, (by.get(p.folder) ?? 0) + p.chats);
+    return [...by].map(([folder, chats]) => ({ folder, chats })).sort((a, b) => b.chats - a.chats);
+  })();
+  const chosenCount = projects.filter((p) => !left.has(p.folder)).reduce((n, p) => n + p.chats, 0);
+  const runImport = async () => {
+    if (!id) return;
+    setError(null);
+    setStep("importing");
+    const folders = left.size ? projects.filter((p) => !left.has(p.folder)).map((p) => p.folder) : null;
+    const r = await api.workspace.importChats(id, { claude: useClaude, codex: useCodex, folders });
+    if (!r.ok) {
+      setError(r.err ?? "They couldn't be brought over");
+      setStep("chats");
+      return;
+    }
+    const n = (r.claude ?? 0) + (r.codex ?? 0);
+    setBrought(n ? `${n} chat${n === 1 ? "" : "s"} brought over${r.uploaded === false ? `. They upload once ${name}'s sync runs.` : "."}` : "Nothing new to bring over.");
+    setStep("ready");
+  };
   const switchNow = async (ownWindow = false) => {
     const list = await api.workspace.list();
     const w = list.workspaces.find((x) => x.id === id);
     close();
     if (w) void (ownWindow ? openWorkspaceWindow(w) : switchWorkspace(w));
   };
+  const steps = (now: "codex" | "chats") => (
+    <SetupSteps name={name} claude={signedIn ? "done" : "skipped"} codex={now === "codex" ? "now" : codexState === "done" ? "done" : "skipped"} chats={now === "chats" ? "now" : "next"} />
+  );
+  const busy = step === "working" || step === "importing";
   return (
     <div className="scrim">
       <div className="sheet ws-sheet" role="dialog" aria-modal="true" aria-labelledby="ws-title">
-        {step !== "working" && <IconButton icon="x" label="Close" className="close" onClick={close} />}
+        {!busy && <IconButton icon="x" label="Close" className="close" onClick={close} />}
         <div className="welcome-icon on-blue" aria-hidden>
           <Icon name="layers" size={30} />
         </div>
-        {step !== "signin" ? (
+        {step === "form" || step === "working" ? (
           <>
             <h1 id="ws-title">{prefill ? `Set up ${prefill.name} on this ${pcWord()}` : "Add a workspace"}</h1>
             <p className="lede">{prefill ? "Its conversations come down from its repository, and you sign in to its Claude account." : "A workspace is one Claude account with its own conversations, synced through its own private GitHub repository."}</p>
@@ -485,41 +609,152 @@ export function AddWorkspaceSheet() {
               </Button>
             </div>
           </>
-        ) : (
+        ) : step === "signin" ? (
           <>
-            <h1 id="ws-title">{signedIn ? `${name} is ready` : `Sign in to ${name}'s Claude account`}</h1>
-            <p className="lede">
-              {signedIn
-                ? `Its Claude account is signed in on this ${pcWord()}. Switch this window to it, or open it in a window of its own beside this one.`
-                : "Claude's sign-in opens in your browser. Sign in with the account for this workspace, then paste the code it shows."}
-            </p>
+            <h1 id="ws-title">{`Sign in to ${name}'s Claude account`}</h1>
+            <p className="lede">Claude's sign-in opens in your browser. Sign in with the account for this workspace, then paste the code it shows.</p>
             {error && <p className="ws-error" role="alert">{error}</p>}
             <div className="row-actions">
-              {signedIn ? (
-                <>
-                  <Button kind="primary" onClick={() => void switchNow()}>
-                    Switch to {name}
-                  </Button>
-                  <Button kind="plain" onClick={() => void switchNow(true)}>
-                    Open in a new window
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button kind="primary" icon="square-terminal" onClick={() => void signIn()}>
-                    {waitingSignIn ? "Open the sign-in again" : "Sign in"}
-                  </Button>
-                  <Button kind="plain" onClick={close}>
-                    Later
-                  </Button>
-                </>
-              )}
+              <Button kind="primary" icon="square-terminal" onClick={() => void signIn()}>
+                {waitingSignIn ? "Open the sign-in again" : "Sign in"}
+              </Button>
+              <Button kind="plain" onClick={() => void toCodex()}>
+                Later
+              </Button>
             </div>
-            {waitingSignIn && !signedIn && (
+            {waitingSignIn && (
               <p className="foot">
                 <Spinner size={12} /> Waiting for the sign-in…
               </p>
             )}
+          </>
+        ) : step === "codex" ? (
+          <>
+            <h1 id="ws-title">Sign in to ChatGPT for Codex</h1>
+            <p className="lede">{`Codex in ${name} uses its own ChatGPT account, apart from your other workspaces. Skip it to use Claude only; you can sign in later in Settings > Accounts.`}</p>
+            {steps("codex")}
+            {error && <p className="ws-error" role="alert">{error}</p>}
+            <div className="row-actions">
+              <Button kind="primary" onClick={() => void codexSignIn()}>
+                {waitingCodex ? "Open the sign-in again" : "Sign in to ChatGPT"}
+              </Button>
+              <Button kind="plain" onClick={skipCodex}>
+                Skip: Claude only
+              </Button>
+            </div>
+            <p className="foot">
+              {waitingCodex ? (
+                <>
+                  <Spinner size={12} /> Waiting for the sign-in…
+                </>
+              ) : (
+                `The app never sees your ChatGPT password: Codex keeps the sign-in on this ${pcWord()}.`
+              )}
+            </p>
+          </>
+        ) : step === "chats" || step === "importing" ? (
+          <>
+            <h1 id="ws-title">{`Bring your chats into ${name}?`}</h1>
+            <p className="lede">{`Chats you've had on this ${pcWord()}, copied into ${name}'s list. The originals stay where they are.`}</p>
+            <div className="checklist">
+              {plan?.claude && (
+                <div className="check-row">
+                  <Icon name="logo-claude" className="logo logo-claude" />
+                  <div style={{ flex: 1 }}>
+                    <div className="t1">From Claude Code</div>
+                    <div className="t2">{`${plan.claude.chats} chat${plan.claude.chats === 1 ? "" : "s"} in ${plan.claude.projects.length} project${plan.claude.projects.length === 1 ? "" : "s"} · ${sinceText(plan.claude.since)} to today`}</div>
+                  </div>
+                  <Toggle label="From Claude Code" checked={useClaude} disabled={busy} onChange={setUseClaude} />
+                </div>
+              )}
+              {plan?.codex && (
+                <div className="check-row">
+                  <Icon name="logo-openai" className="logo logo-openai" />
+                  <div style={{ flex: 1 }}>
+                    <div className="t1">From Codex</div>
+                    <div className="t2">{`${plan.codex.chats} chat${plan.codex.chats === 1 ? "" : "s"} in ${plan.codex.projects.length} project${plan.codex.projects.length === 1 ? "" : "s"} · ${sinceText(plan.codex.since)} to today`}</div>
+                  </div>
+                  <Toggle label="From Codex" checked={useCodex} disabled={busy} onChange={setUseCodex} />
+                </div>
+              )}
+              <div className="check-row">
+                <Icon name="layers" className="wait" />
+                <div style={{ flex: 1 }}>
+                  <div className="t1">Projects</div>
+                  <div className="t2">
+                    {left.size ? `${projects.length - projects.filter((p) => left.has(p.folder)).length} of ${projects.length}` : `All ${projects.length}`}
+                    {" · "}
+                    <button type="button" className="link" disabled={busy} aria-expanded={picking} onClick={() => setPicking(!picking)}>
+                      {picking ? "Done" : "Choose…"}
+                    </button>
+                  </div>
+                  {picking && (
+                    <ul className="ws-projects" aria-label="Projects to bring over">
+                      {projects.map((p) => (
+                        <li key={p.folder}>
+                          <label title={p.folder}>
+                            <input
+                              type="checkbox"
+                              checked={!left.has(p.folder)}
+                              disabled={busy}
+                              onChange={(e) => {
+                                const next = new Set(left);
+                                if (e.target.checked) next.delete(p.folder);
+                                else next.add(p.folder);
+                                setLeft(next);
+                              }}
+                            />
+                            <span className="ellipsis">{folderName(p.folder)}</span>
+                            <span className="n">{p.chats}</span>
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+              {plan?.claude && plan?.codex && (
+                <div className="check-row">
+                  <Icon name="layers" className="wait" />
+                  <div>
+                    <div className="t1">Both: one list</div>
+                    <div className="t2">Chats from either sit together by project and date. Each keeps its model; you can carry any on with Claude or Codex.</div>
+                  </div>
+                </div>
+              )}
+            </div>
+            {error && <p className="ws-error" role="alert">{error}</p>}
+            <div className="row-actions">
+              <Button kind="primary" disabled={busy || chosenCount === 0 || (!useClaude && !useCodex)} onClick={() => void runImport()}>
+                {step === "importing" ? (
+                  <>
+                    <Spinner size={14} /> Bringing them over…
+                  </>
+                ) : (
+                  `Import ${chosenCount} chat${chosenCount === 1 ? "" : "s"}`
+                )}
+              </Button>
+              <Button kind="plain" disabled={busy} onClick={() => setStep("ready")}>
+                Skip
+              </Button>
+            </div>
+            <p className="foot">{`They go up to ${name}'s private repository, so your other ${pcWord()}s get them too.`}</p>
+          </>
+        ) : (
+          <>
+            <h1 id="ws-title">{`${name} is ready`}</h1>
+            <p className="lede">
+              {brought ? `${brought} ` : ""}
+              {signedIn ? `Switch this window to ${name}, or open it in a window of its own beside this one.` : `Sign in to its Claude account any time in Settings > Accounts.`}
+            </p>
+            <div className="row-actions">
+              <Button kind="primary" onClick={() => void switchNow()}>
+                Switch to {name}
+              </Button>
+              <Button kind="plain" onClick={() => void switchNow(true)}>
+                Open in a new window
+              </Button>
+            </div>
           </>
         )}
       </div>
