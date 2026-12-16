@@ -268,9 +268,10 @@ export class McpHub extends EventEmitter {
 
   /** One request to the server itself, streamed; aborted when `signal` fires. */
   private upstream(s: HubServer, req: http.IncomingMessage, body: Buffer | undefined, token: string | null, signal: AbortSignal): Promise<http.IncomingMessage> {
+    // The server's own address as set up (its query kept), plus anything Claude or Codex added.
     const target = new URL(s.url);
     const incoming = new URL(req.url ?? "/", "http://127.0.0.1");
-    target.search = incoming.search;
+    for (const [k, v] of incoming.searchParams) target.searchParams.set(k, v);
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(s.headers ?? {})) headers[k.toLowerCase()] = v;
     for (const h of PASS_REQUEST) {

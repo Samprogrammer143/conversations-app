@@ -26,7 +26,8 @@ export function hubbedFor(cwd: string): Record<string, { id: string; url: string
     const skip = new Set(shared.hubSkip ?? []);
     for (const [name, s] of Object.entries(shared.servers)) {
       const c = s as { url?: string; http_headers?: Record<string, string> };
-      if (skip.has(name) || typeof c.url !== "string" || !/^https:\/\//i.test(c.url) || hub.isDirect(c.url)) continue;
+      // An address with a query often carries a key or a profile: left as it is.
+      if (skip.has(name) || typeof c.url !== "string" || !/^https:\/\//i.test(c.url) || c.url.includes("?") || hub.isDirect(c.url)) continue;
       if (Object.keys(c.http_headers ?? {}).some((h) => /^(authorization|x-api-key|api-key|cookie)$/i.test(h))) continue;
       found.push({ name, url: c.url, headers: c.http_headers });
     }

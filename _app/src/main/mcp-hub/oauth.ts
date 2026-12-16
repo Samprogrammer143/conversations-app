@@ -11,6 +11,8 @@ export interface AuthServer {
   authorization_endpoint: string;
   token_endpoint: string;
   registration_endpoint?: string;
+  /** For a server on this PC itself (tests): its sign-in may be on this PC too. */
+  local?: boolean;
   scopes_supported?: string[];
 }
 
@@ -34,8 +36,7 @@ const TIMEOUT = 15_000;
 export class NoRegistration extends Error {}
 const local = (u: URL) => /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname);
 /** Addresses a server names for its sign-in: https only (plain http only for a server on this PC itself, as in tests). */
-let allowLocal = false;
-const https = (u: unknown): u is string => {
+const https = (u: unknown, allowLocal = false): u is string => {
   if (typeof u !== "string") return false;
   try {
     const p = new URL(u);
@@ -44,8 +45,8 @@ const https = (u: unknown): u is string => {
     return false;
   }
 };
-const json = async (url: string, init?: RequestInit) => {
-  if (!https(url)) throw new Error(`${String(url).slice(0, 80)} isn't a secure address.`);
+const json = async (url: string, init: RequestInit | undefined, allowLocal: boolean) => {
+  if (!https(url, allowLocal)) throw new Error(`${String(url).slice(0, 80)} isn't a secure address.`);
   // Never redirected somewhere the checks above didn't see.
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT), redirect: "error" });
   if (!res.ok) throw Object.assign(new Error(`${new URL(url).host} answered ${res.status}`), { status: res.status });
@@ -53,37 +54,37 @@ const json = async (url: string, init?: RequestInit) => {
 };
 
 /** `resource_metadata="…"` from a 401's WWW-Authenticate header. */
-export function resourceMetadataUrl(header: string | null): string | null {
+export function resourceMetadataUrl(header: string | null, allowLocal = false): string | null {
   const m = header && /resource_metadata="([^"]+)"/i.exec(header);
-  return m && https(m[1]) ? m[1] : null;
+  return m && https(m[1], allowLocal) ? m[1] : null;
 }
 
 /** Where a server's sign-in lives: its protected resource metadata, then its authorization server's. */
 export async function discover(serverUrl: string): Promise<{ server: AuthServer; scopes?: string[] }> {
   const url = new URL(serverUrl);
   // Addresses on this PC are followed only for a server that is itself on this PC.
-  allowLocal = local(url);
+  const allowLocal = local(url);
   let prm: Record<string, unknown> | null = null;
   // The server's own answer to an unsigned request names its metadata.
   try {
     const probe = await fetch(serverUrl, { redirect: "error", method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Conversations", version: "1" } } }), signal: AbortSignal.timeout(TIMEOUT) });
-    const named = resourceMetadataUrl(probe.headers.get("www-authenticate"));
+    const named = resourceMetadataUrl(probe.headers.get("www-authenticate"), allowLocal);
     await probe.body?.cancel().catch(() => {});
-    if (named) prm = await json(named).catch(() => null);
+    if (named) prm = await json(named, undefined, allowLocal).catch(() => null);
   } catch {}
   for (const candidate of [`${url.origin}/.well-known/oauth-protected-resource${url.pathname === "/" ? "" : url.pathname}`, `${url.origin}/.well-known/oauth-protected-resource`]) {
     if (prm) break;
-    prm = await json(candidate).catch(() => null);
+    prm = await json(candidate, undefined, allowLocal).catch(() => null);
   }
-  const issuer = Array.isArray(prm?.authorization_servers) && https(prm!.authorization_servers[0]) ? (prm!.authorization_servers[0] as string) : url.origin;
+  const issuer = Array.isArray(prm?.authorization_servers) && https(prm!.authorization_servers[0], allowLocal) ? (prm!.authorization_servers[0] as string) : url.origin;
   const is = new URL(issuer);
   const path = is.pathname === "/" ? "" : is.pathname.replace(/\/$/, "");
   let meta: Record<string, unknown> | null = null;
   for (const candidate of [`${is.origin}/.well-known/oauth-authorization-server${path}`, `${is.origin}/.well-known/openid-configuration${path}`, `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`]) {
-    meta = await json(candidate).catch(() => null);
+    meta = await json(candidate, undefined, allowLocal).catch(() => null);
     if (meta) break;
   }
-  if (!meta || !https(meta.authorization_endpoint) || !https(meta.token_endpoint)) throw new Error(`${url.host} doesn't say where to sign in, so it can't be signed in to from here.`);
+  if (!meta || !https(meta.authorization_endpoint, allowLocal) || !https(meta.token_endpoint, allowLocal)) throw new Error(`${url.host} doesn't say where to sign in, so it can't be signed in to from here.`);
   // The sign-in server must be the one named (RFC 8414): a different one could be anyone's.
   if (typeof meta.issuer === "string" && meta.issuer.replace(/\/$/, "") !== issuer.replace(/\/$/, "")) throw new Error(`${url.host}'s sign-in server doesn't match what it says it is, so it isn't used.`);
   const scopes = Array.isArray(prm?.scopes_supported) ? (prm!.scopes_supported as unknown[]).filter((s): s is string => typeof s === "string") : undefined;
@@ -92,7 +93,8 @@ export async function discover(serverUrl: string): Promise<{ server: AuthServer;
       issuer: typeof meta.issuer === "string" ? meta.issuer : issuer,
       authorization_endpoint: meta.authorization_endpoint as string,
       token_endpoint: meta.token_endpoint as string,
-      registration_endpoint: https(meta.registration_endpoint) ? (meta.registration_endpoint as string) : undefined,
+      registration_endpoint: https(meta.registration_endpoint, allowLocal) ? (meta.registration_endpoint as string) : undefined,
+      local: allowLocal,
       scopes_supported: Array.isArray(meta.scopes_supported) ? (meta.scopes_supported as unknown[]).filter((s): s is string => typeof s === "string") : undefined,
     },
     scopes,
@@ -102,11 +104,19 @@ export async function discover(serverUrl: string): Promise<{ server: AuthServer;
 /** Registers the app with the server's sign-in for this redirect address (each server keeps its own). */
 export async function register(server: AuthServer, redirectUri: string): Promise<Client> {
   if (!server.registration_endpoint) throw new NoRegistration("This server needs an app to be set up with it by hand.");
-  const r = await json(server.registration_endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ client_name: "Conversations", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }),
-  });
+  let r: Record<string, unknown>;
+  try {
+    r = await json(server.registration_endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ client_name: "Conversations", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }),
+    }, !!server.local);
+  } catch (e) {
+    // Refused (only apps it knows): as good as no registration at all.
+    const status = (e as { status?: number }).status;
+    if (status && status >= 400 && status < 500) throw new NoRegistration(`The server refused to register the app (${status}).`);
+    throw e;
+  }
   if (typeof r.client_id !== "string") throw new NoRegistration("The server didn't register the app.");
   return { client_id: r.client_id, client_secret: typeof r.client_secret === "string" ? r.client_secret : undefined, redirect_uri: redirectUri };
 }
@@ -136,7 +146,7 @@ export function authorizeUrl(server: AuthServer, client: Client, resource: strin
 
 async function token(server: AuthServer, client: Client, params: Record<string, string>): Promise<Tokens> {
   const body = new URLSearchParams({ ...params, client_id: client.client_id, ...(client.client_secret ? { client_secret: client.client_secret } : {}) });
-  const r = await json(server.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body });
+  const r = await json(server.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body }, !!server.local);
   if (typeof r.access_token !== "string") throw new Error("The server didn't give a token.");
   return {
     access_token: r.access_token,

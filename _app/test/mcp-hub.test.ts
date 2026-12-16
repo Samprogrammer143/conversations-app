@@ -21,6 +21,7 @@ const seen: string[] = [];
 let valid = new Set(["tok-1"]);
 let refreshes = 0;
 let streamOpen = false;
+const seenQuery: string[] = [];
 
 beforeAll(async () => {
   fake = http.createServer(async (req, res) => {
@@ -48,6 +49,14 @@ beforeAll(async () => {
       }
       return send(200, { jsonrpc: "2.0", id: JSON.parse(body || "{}").id ?? null, result: { ok: true } }, { "mcp-session-id": "s-1" });
     }
+    if (url.pathname === "/q") {
+      seenQuery.push(url.search);
+      return send(200, { jsonrpc: "2.0", id: 1, result: {} });
+    }
+    if (url.pathname === "/refuser") return send(401, {}, { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/refuser"` });
+    if (url.pathname === "/.well-known/oauth-protected-resource/refuser") return send(200, { authorization_servers: [`${origin}/as3`] });
+    if (url.pathname === "/.well-known/oauth-authorization-server/as3") return send(200, { issuer: `${origin}/as3`, authorization_endpoint: `${origin}/as3/a`, token_endpoint: `${origin}/as3/t`, registration_endpoint: `${origin}/as3/register` });
+    if (url.pathname === "/as3/register") return send(403, { error: "only known apps" });
     if (url.pathname === "/closed") return send(401, {}, { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/closed"` });
     if (url.pathname === "/.well-known/oauth-protected-resource/mcp") return send(200, { resource: `${origin}/mcp`, authorization_servers: [origin], scopes_supported: ["read"] });
     if (url.pathname === "/.well-known/oauth-protected-resource/closed") return send(200, { resource: `${origin}/closed`, authorization_servers: [`${origin}/as2`] });
@@ -154,6 +163,14 @@ describe("the MCP hub", () => {
     const id = serverId("closed", `${origin}/closed`);
     await expect(hub.signIn(id)).rejects.toThrow(/sign in to it themselves/);
     expect(hub.isDirect(`${origin}/closed`)).toBe(true);
+    // One that refuses to register the app (403) is the same.
+    hub.add([{ name: "refuser", url: `${origin}/refuser` }]);
+    await expect(hub.signIn(serverId("refuser", `${origin}/refuser`))).rejects.toThrow(/sign in to it themselves/);
+    expect(hub.isDirect(`${origin}/refuser`)).toBe(true);
+    // The server's own address keeps its query, with what the client adds.
+    hub.add([{ name: "q", url: `${origin}/q?profile=p1` }]);
+    await fetch(hub.urlFor(serverId("q", `${origin}/q?profile=p1`))! + "?extra=1", { method: "POST", body: "{}" });
+    expect(seenQuery.at(-1)).toBe("?profile=p1&extra=1");
     expect(hub.urlFor(id)).toBeNull();
     // Not taken through the hub again.
     hub.add([{ name: "closed", url: `${origin}/closed` }]);
