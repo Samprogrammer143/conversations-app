@@ -172,8 +172,13 @@ export interface ConversationsApi {
     resetPasswords(workspaceId: string): Promise<boolean>;
     /** Between the workspace's PCs (B13 to B16). Only the window's own workspace syncs; another says `elsewhere`. */
     passwordSync(workspaceId: string): Promise<PasswordSyncStatus>;
-    passwordJoin(workspaceId: string): Promise<{ code: string; expires: number }>;
-    passwordApprove(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
+    /** This PC asks to be let in (B13); the code shows in `join` once a PC with the passwords answers. */
+    passwordJoin(workspaceId: string): Promise<PasswordSyncStatus>;
+    /** You've checked the other PC shows the same code. */
+    passwordJoinConfirm(workspaceId: string, code: string): Promise<PasswordSyncStatus>;
+    /** This PC answers a PC that asks (its card opened): both show a code soon after. */
+    passwordAnswer(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
+    passwordApprove(workspaceId: string, pcId: string, code: string): Promise<PasswordSyncStatus>;
     passwordDecline(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
     passwordRecoveryNew(workspaceId: string): Promise<string[]>;
     passwordRecoveryConfirm(workspaceId: string): Promise<PasswordSyncStatus>;
@@ -329,6 +334,8 @@ export const CHANNELS = [
   "browser:resetPasswords",
   "browser:passwordSync",
   "browser:passwordJoin",
+  "browser:passwordJoinConfirm",
+  "browser:passwordAnswer",
   "browser:passwordApprove",
   "browser:passwordDecline",
   "browser:passwordRecoveryNew",
@@ -391,9 +398,16 @@ export interface PasswordSyncStatus {
   joined: boolean;
   othersHave: boolean;
   pcs: string[];
-  requests: { pcId: string; name: string; code: string }[];
+  /** A PC asking: its code once both PCs' numbers are in (null: this PC hasn't answered yet, or still waiting). */
+  requests: { pcId: string; name: string; code: string | null; answeredElsewhere: boolean }[];
   recovery: string | null;
+  /** The recovery phrase in the repository was made by one of the workspace's PCs (false: someone else's; null: none, or this PC can't tell). */
+  recoveryOk?: boolean | null;
   waiting: number;
+  /** The keys in the repository aren't the ones this PC has: someone changed them, and nothing syncs. */
+  tampered?: boolean;
+  /** This PC asking to be let in: the code once a PC answers, and whether you've said it matches. */
+  join?: { code: string | null; answeredBy: string | null; confirmed: boolean; expires: number } | null;
   offline: boolean;
   at: string | null;
   error?: string;

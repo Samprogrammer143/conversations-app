@@ -324,37 +324,52 @@ function when(iso: string): string {
 const errorText = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': Error: /, "");
 const minutes = (ms: number) => `${Math.max(0, Math.floor(ms / 60000))}:${String(Math.max(0, Math.floor((ms % 60000) / 1000))).padStart(2, "0")}`;
 
-/** This PC waits to be let in (Figma B13): its code, to check on a PC that has the passwords. */
-function JoinCard({ workspace, status, refresh }: { workspace: WorkspaceInfo; status: PasswordSyncStatus; refresh: () => void }) {
-  const [code, setCode] = useState<{ code: string; expires: number } | null>(null);
+/** This PC waits to be let in (Figma B13): a code shows once a PC with the passwords answers; you check it there and say so here. */
+function JoinCard({ workspace, status, setStatus }: { workspace: WorkspaceInfo; status: PasswordSyncStatus; setStatus: (s: PasswordSyncStatus) => void }) {
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
+  const join = status.join ?? null;
+  const ask = () => void api.browser.passwordJoin(workspace.id).then((s) => (setStatus(s), setError(null)), (e) => setError(errorText(e)));
   useEffect(() => {
-    let live = true;
-    const ask = () => void api.browser.passwordJoin(workspace.id).then((c) => live && (setCode(c), setError(null)), (e) => live && setError(errorText(e)));
     ask();
     const tick = setInterval(() => setNow(Date.now()), 1000);
-    // Looks for the other PC's answer every few seconds, and asks again when the code changes.
-    const poll = setInterval(refresh, 8000);
-    return () => {
-      live = false;
-      clearInterval(tick);
-      clearInterval(poll);
-    };
+    return () => clearInterval(tick);
   }, [workspace.id]);
+  // An old request is made again (a new code); the other PC answers that one.
+  const expired = !!join && now > join.expires;
   useEffect(() => {
-    if (code && now > code.expires) void api.browser.passwordJoin(workspace.id).then(setCode, (e) => setError(errorText(e)));
-  }, [now > (code?.expires ?? Infinity)]);
+    if (expired) ask();
+  }, [expired]);
   const others = status.pcs.length ? status.pcs.join(" or ") : "another PC";
+  const confirm = () => {
+    if (!join?.code) return;
+    setBusy(true);
+    setError(null);
+    void api.browser.passwordJoinConfirm(workspace.id, join.code).then(setStatus, (e) => setError(errorText(e))).finally(() => setBusy(false));
+  };
+  const stage = !join?.code ? "waiting" : join.confirmed ? "confirmed" : "check";
   return (
     <Group title="This PC doesn't have this workspace's passwords yet">
       <div className="s-row s-pairing">
         <div className="s-text">
-          <div className="s-label s-wrap">{`On a PC that has them, open Settings > Browser > ${workspace.name} > Passwords and approve this PC. Check that it shows the same code:`}</div>
-          <div className="s-code" aria-label={code ? `Code ${code.code.split("").join(" ")}` : "Making a code"}>{code?.code ?? "··· ···"}</div>
-          <div className="s-detail" role="status">
-            {error ?? (code ? `Waiting for ${others}  ·  this code changes in ${minutes(code.expires - now)}` : "Making a code…")}
+          <div className="s-label s-wrap">
+            {stage === "waiting"
+              ? `On a PC that has them (${others}), open Settings > Browser > ${workspace.name} > Passwords. A code then shows on both PCs.`
+              : stage === "check"
+                ? `Check that ${join!.answeredBy ?? "the other PC"} shows this same code, then say so here and approve it there.`
+                : `Now approve this PC on ${join!.answeredBy ?? "the other PC"}. The passwords arrive a few seconds after.`}
           </div>
+          <div className="s-code" aria-label={join?.code ? `Code ${join.code.replace(/\s/g, "").split("").join(" ")}` : "No code yet"}>{join?.code ?? "··· ···"}</div>
+          <div className="s-detail" role="status">
+            {error ?? (stage === "waiting" ? `Waiting for ${others}…` : stage === "check" ? "Not the same code? Don't approve it there: someone else may be asking." : "Waiting for the approval…")}
+          </div>
+          {join && <div className="s-detail">{`This request ends in ${minutes(join.expires - now)}; a new one starts then.`}</div>}
+          {stage === "check" && (
+            <div className="s-actions-row">
+              <Button kind="primary" disabled={busy} onClick={confirm}>It shows the same code</Button>
+            </div>
+          )}
           {status.waiting > 0 && <div className="s-detail">{`${status.waiting} password${status.waiting === 1 ? "" : "s"} saved here will be added to the others once this PC is let in.`}</div>}
         </div>
       </div>
@@ -362,7 +377,7 @@ function JoinCard({ workspace, status, refresh }: { workspace: WorkspaceInfo; st
   );
 }
 
-/** A PC asks for the passwords (Figma B14): approve only if it shows the same code. */
+/** A PC asks for the passwords (Figma B14): this PC answers it, then both show a code; approve only if they match. */
 function RequestCard({ workspace, request, onDone }: { workspace: WorkspaceInfo; request: PasswordSyncStatus["requests"][number]; onDone: (s: PasswordSyncStatus) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -371,16 +386,29 @@ function RequestCard({ workspace, request, onDone }: { workspace: WorkspaceInfo;
     setError(null);
     void f().then(onDone, (e) => setError(errorText(e))).finally(() => setBusy(false));
   };
+  // Seen here: this PC answers it (only the PC you're at does, so the code you compare is this one's).
+  useEffect(() => {
+    if (!request.code && !request.answeredElsewhere) act(() => api.browser.passwordAnswer(workspace.id, request.pcId));
+  }, [request.pcId]);
   return (
     <Group title={`${request.name} wants this workspace's passwords`}>
       <div className="s-row s-pairing">
         <div className="s-text">
-          <div className="s-label s-wrap">{`Approve only if ${request.name} shows this same code. It then gets every password saved in ${workspace.name}, sent encrypted, so GitHub can't read them.`}</div>
-          <div className="s-code">{request.code}</div>
+          <div className="s-label s-wrap">
+            {request.answeredElsewhere
+              ? `Another of your PCs is answering ${request.name}. Approve it there, or send it away if it isn't yours.`
+              : `Approve only if ${request.name} shows this same code. It then gets every password saved in ${workspace.name}, sent encrypted, so GitHub can't read them.`}
+          </div>
+          {!request.answeredElsewhere && (
+            <div className="s-code" aria-label={request.code ? `Code ${request.code.replace(/\s/g, "").split("").join(" ")}` : "No code yet"}>{request.code ?? "··· ···"}</div>
+          )}
+          {!request.code && !request.answeredElsewhere && <div className="s-detail" role="status">{`Waiting for ${request.name} to show its code…`}</div>}
           {error && <div className="s-detail" role="alert">{error}</div>}
           <div className="s-actions-row">
             <Button disabled={busy} onClick={() => act(() => api.browser.passwordDecline(workspace.id, request.pcId))}>Not me</Button>
-            <Button kind="primary" disabled={busy} onClick={() => act(() => api.browser.passwordApprove(workspace.id, request.pcId))}>{`Approve ${request.name}`}</Button>
+            {!request.answeredElsewhere && (
+              <Button kind="primary" disabled={busy || !request.code} onClick={() => request.code && act(() => api.browser.passwordApprove(workspace.id, request.pcId, request.code!))}>{`Approve ${request.name}`}</Button>
+            )}
           </div>
         </div>
       </div>
@@ -442,12 +470,13 @@ function RecoveryUse({ workspace, back }: { workspace: WorkspaceInfo; back: (sta
   useEffect(() => boxes.current[0]?.focus(), []);
   const set = (i: number, text: string) => {
     const parts = text.trim().toLowerCase().replace(/[0-9.,;:()\-_]+/g, " ").split(/\s+/).filter(Boolean);
-    // A paste of the whole phrase fills every box.
+    // A paste of the whole phrase fills every box (from the first, whichever box it went into).
     if (parts.length > 1) {
       const next = [...words];
-      parts.slice(0, 12 - i).forEach((p, k) => (next[i + k] = p));
+      const from = parts.length >= 12 ? 0 : i;
+      parts.slice(0, 12 - from).forEach((p, k) => (next[from + k] = p));
       setWords(next);
-      boxes.current[Math.min(11, i + parts.length)]?.focus();
+      boxes.current[Math.min(11, (parts.length >= 12 ? 0 : i) + parts.length)]?.focus();
       return;
     }
     const next = [...words];
@@ -515,12 +544,13 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
     load();
     refresh();
   }, [workspace.id]);
-  // While a PC asks to be let in, look again every few seconds.
+  // While a PC asks to be let in (this one or another), look again every few seconds.
+  const pairing = !!sync && !sync.elsewhere && (!!sync.requests.length || (!sync.joined && !sync.tampered));
   useEffect(() => {
-    if (!sync?.requests.length) return;
-    const t = setInterval(refresh, 10_000);
+    if (!pairing) return;
+    const t = setInterval(refresh, 5000);
     return () => clearInterval(t);
-  }, [sync?.requests.length]);
+  }, [pairing, workspace.id]);
   const backFrom = (s?: PasswordSyncStatus) => {
     if (s) setSync(s);
     setView("main");
@@ -545,9 +575,14 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
         <h2 ref={heading} tabIndex={-1}>{`${workspace.name}  ·  Passwords`}</h2>
       </div>
       {sync?.elsewhere && <div className="s-detail">Open this workspace's window to sync its passwords with its other PCs.</div>}
+      {sync?.tampered && (
+        <Group title="These passwords aren't syncing">
+          <Row label="Someone changed this workspace's password keys on GitHub" detail="Your PCs never made that change, so this PC ignores it and keeps its own passwords. If you didn't reset passwords on another PC, something with access to the repository did. Reset passwords here to start over with the new keys." />
+        </Group>
+      )}
       {sync && !sync.elsewhere && !sync.joined && (
         <>
-          <JoinCard workspace={workspace} status={sync} refresh={refresh} />
+          <JoinCard workspace={workspace} status={sync} setStatus={setSync} />
           {sync.recovery && (
             <Group>
               <button type="button" className="s-row s-link" onClick={() => setView("recovery-use")}>
@@ -561,7 +596,7 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
           )}
         </>
       )}
-      {sync?.joined && sync.requests.map((q) => <RequestCard key={q.pcId} workspace={workspace} request={q} onDone={(s) => setSync(s)} />)}
+      {sync?.joined && !sync.tampered && sync.requests.map((q) => <RequestCard key={q.pcId} workspace={workspace} request={q} onDone={(s) => setSync(s)} />)}
       <Group title={sync && !sync.elsewhere && !sync.joined ? "Until then" : undefined}>
         <Row label="Save passwords in the built-in browser" detail="Offered after you sign in. Encrypted, and on all your PCs in this workspace.">
           <Toggle label="Save passwords in the built-in browser" checked={preferences.savePasswords} disabled={saving} onChange={(value) => void save({ setting: "savePasswords", value })} />
@@ -593,7 +628,13 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
           <button type="button" className="s-row s-link" onClick={() => setView("recovery-new")}>
             <div className="s-text">
               <div className="s-label">Recovery phrase</div>
-              <div className="s-detail">{sync.recovery ? "Lets a new PC in when none of these is on. Make a new one to replace it." : "Not set. Lets a new PC in when none of these is on."}</div>
+              <div className="s-detail">
+                {sync.recovery && sync.recoveryOk === false
+                  ? "The phrase on GitHub wasn't made by your PCs, so it lets nobody in. Make a new one."
+                  : sync.recovery
+                    ? "Lets a new PC in when none of these is on. Make a new one to replace it."
+                    : "Not set. Lets a new PC in when none of these is on."}
+              </div>
             </div>
             <Value>{sync.recovery ? `Set ${when(sync.recovery).toLowerCase()}` : "Set up"}</Value>
           </button>

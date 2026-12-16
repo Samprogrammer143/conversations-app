@@ -1684,6 +1684,12 @@ console.log(JSON.stringify({ ...r, asked }));`;
   check("browser: nothing outside _browser can be written", bad?.ok === false && !fs.existsSync(path.join(A.sync, "repo", "escape.json")), JSON.stringify(bad));
   const listed = jsonOf(run(A, ["list", "--json"]));
   check("browser: _browser is never listed as a project", !JSON.stringify(listed ?? {}).includes("_browser"));
+  // The workspace's keys are made once: a second PC's (written only if absent) never replaces them.
+  fs.writeFileSync(changes, JSON.stringify([{ path: "keys.json", value: { v: 1, pub: "OTHER" }, onlyIfAbsent: true }, { path: "answers/pc-0000001.json", value: { pub: "P" } }, { path: "reveals/pc-0000001.json", value: { nonce: "N" } }]));
+  const once = jsonOf(run(B, ["browser-write", "--file", changes, "--json"]));
+  const rk = jsonOf(run(A, ["browser-read", "--json"]));
+  check("browser: keys made once are never replaced by a write marked only-if-absent", once?.ok === true && once.skipped?.includes("keys.json") && rk?.files?.["keys.json"]?.pub === "PUBKEY", JSON.stringify(once));
+  check("browser: pairing answers and reveals are carried", rk?.files?.["answers/pc-0000001.json"]?.pub === "P" && rk?.files?.["reveals/pc-0000001.json"]?.nonce === "N", JSON.stringify(rk));
 }
 
 for (const x of results) console.log(`${x.ok ? "PASS" : "FAIL"}  ${x.name}${x.ok || !x.detail ? "" : `\n      ${String(x.detail).trim().slice(0, 500).replace(/\n/g, "\n      ")}`}`);

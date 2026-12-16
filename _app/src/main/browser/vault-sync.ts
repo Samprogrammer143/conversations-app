@@ -1,18 +1,17 @@
 // Keeps this workspace's saved passwords in step with its other PCs (Figma B13 to B16), through
 // the sync engine's _browser folder: a sync now and then (and soon after a save or a removal),
-// a PC asking to be let in, approving one, and the recovery phrase. Only sealed files ever go to
-// the engine (vault.ts seals them); this only moves them and says where things stand.
+// a PC asking to be let in, approving one, and the recovery phrase. Only sealed and signed files
+// ever go to the engine (vault.ts makes them); this only moves them and says where things stand.
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { runEngineSerial } from "../sync/engine-bridge";
 import { log } from "../log";
-import type { Change, Files, SyncStatus, Vault } from "./vault";
+import type { Change, Files, JoinState, SyncStatus, Vault } from "./vault";
 
-export type PasswordStatus = SyncStatus & { offline: boolean; at: string | null; error?: string };
+export type PasswordStatus = SyncStatus & { offline: boolean; at: string | null; error?: string; join?: JoinState | null; recoveryOk?: boolean | null };
 
 const EVERY_MS = 5 * 60_000;
 
@@ -21,15 +20,17 @@ export class PasswordSync extends EventEmitter {
   private running: Promise<PasswordStatus> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private soon: NodeJS.Timeout | null = null;
-  /** Requests already told about (so each is announced once). */
+  /** Requests already told about (so each is announced once while it stands). */
   private announced = new Set<string>();
   /** A recovery phrase shown but not yet confirmed as written down: uploaded only then. */
-  private pendingRecovery: Change | null = null;
+  private pendingRecovery: { change: Change; dataDir: string } | null = null;
 
   constructor(
     private vault: () => Vault,
     private preferHello: () => boolean,
     private pcName: () => string,
+    /** Where the workspace keeps its own files: the upload's temporary file goes there, not in the shared temp folder. */
+    private dataDir: () => string,
   ) {
     super();
   }
@@ -62,9 +63,17 @@ export class PasswordSync extends EventEmitter {
     return { ok: true, files: r.json.files, offline: !!r.json.offline };
   }
 
+  private async readOrThrow(): Promise<Files> {
+    const r = await this.read();
+    if (!r.ok) throw new Error("Can't reach this workspace's repository right now.");
+    return r.files;
+  }
+
   private async write(changes: Change[], message: string): Promise<boolean> {
     if (!changes.length) return true;
-    const file = path.join(os.tmpdir(), `conversations-browser-${randomUUID()}.json`);
+    const dir = path.join(this.dataDir(), "tmp");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `browser-${randomUUID()}.json`);
     fs.writeFileSync(file, JSON.stringify(changes), { mode: 0o600 });
     try {
       const r = await runEngineSerial<{ ok?: boolean; err?: string }>(["browser-write", "--file", file, "--message", message, "--json"], { timeoutMs: 2 * 60_000 });
@@ -75,7 +84,7 @@ export class PasswordSync extends EventEmitter {
     }
   }
 
-  /** One sync: a grant for this PC taken (if there is one), then saves and removals both ways. One at a time. */
+  /** One sync: this PC's request moved on (if it's asking), then saves and removals both ways. One at a time. */
   sync(): Promise<PasswordStatus> {
     if (!this.running)
       this.running = this.syncNow().finally(() => {
@@ -90,37 +99,52 @@ export class PasswordSync extends EventEmitter {
     let r = await this.read();
     if (!r.ok) return (this.last = { ...this.last, offline: true, error: r.err });
     try {
-      const joining = await vault.acceptGrant(r.files, this.preferHello());
-      if (joining) {
-        await this.write(joining, "this PC let in");
+      const step = await vault.joinStep(r.files, this.preferHello());
+      if (step.changes.length) {
+        await this.write(step.changes, step.joined ? "this PC let in" : "a PC asks for the saved passwords");
         r = await this.read();
       }
       const m = vault.merge(r.files, this.pcName());
       const ok = await this.write(m.changes, "saved passwords");
+      const standing = new Set(m.status.requests.map((q) => q.pcId));
+      for (const id of this.announced) if (!standing.has(id)) this.announced.delete(id);
       for (const q of m.status.requests) {
         if (this.announced.has(q.pcId)) continue;
         this.announced.add(q.pcId);
         this.emit("request", q);
       }
-      return (this.last = { ...m.status, offline: r.offline || !ok, at: new Date().toISOString() });
+      if (m.status.tampered) log("browser", "saved passwords: the keys in the repository aren't this PC's; nothing synced");
+      return (this.last = { ...m.status, join: step.state, recoveryOk: vault.recoveryOk(r.files), offline: r.offline || !ok, at: new Date().toISOString() });
     } catch (e) {
       log("browser", `saved passwords sync: ${(e as Error).message}`);
       return (this.last = { ...this.last, error: (e as Error).message });
     }
   }
 
-  /** This PC asks to be let in (B13): its code, which changes every five minutes. */
-  async join(): Promise<{ code: string; expires: number }> {
+  /** This PC asks to be let in (B13): its request goes up; the code shows once a PC with the passwords answers. */
+  async join(): Promise<PasswordStatus> {
     const ask = this.vault().joinRequest(this.pcName());
-    await this.write([ask.change], "a PC asks for the saved passwords");
-    return { code: ask.code, expires: ask.expires };
+    if (ask.change && !(await this.write([ask.change], "a PC asks for the saved passwords"))) throw new Error("Can't reach this workspace's repository right now.");
+    return this.sync();
+  }
+
+  /** You've checked: the other PC shows the same code. Its grant is taken once it comes. */
+  async confirmJoin(code: string): Promise<PasswordStatus> {
+    this.vault().confirmJoin(code);
+    return this.sync();
+  }
+
+  /** This PC answers a PC that asks (on opening its card): both PCs show a code once its number is in. */
+  async answer(pcId: string): Promise<PasswordStatus> {
+    const files = await this.readOrThrow();
+    await this.write(this.vault().answer(pcId, files, this.pcName()), "answered a PC asking for the saved passwords");
+    return this.sync();
   }
 
   /** Lets a PC in that shows the same code (B14). Windows Hello asks first. */
-  async approve(pcId: string): Promise<PasswordStatus> {
-    const r = await this.read();
-    if (!r.ok) throw new Error("Can't reach this workspace's repository right now.");
-    await this.write(await this.vault().approve(pcId, r.files, this.pcName()), "another PC let in");
+  async approve(pcId: string, code: string): Promise<PasswordStatus> {
+    const files = await this.readOrThrow();
+    if (!(await this.write(await this.vault().approve(pcId, code, files), "another PC let in"))) throw new Error("The approval couldn't reach the repository. Try again.");
     return this.sync();
   }
 
@@ -131,18 +155,18 @@ export class PasswordSync extends EventEmitter {
 
   /** A new recovery phrase (B15): shown once; uploaded only once you say you've written it down. */
   async newRecovery(): Promise<string[]> {
-    const r = await this.read();
-    if (!r.ok) throw new Error("Can't reach this workspace's repository right now.");
-    const made = await this.vault().newRecovery(r.files, this.pcName());
-    this.pendingRecovery = made.change;
+    const files = await this.readOrThrow();
+    const made = await this.vault().newRecovery(files, this.pcName());
+    this.pendingRecovery = { change: made.change, dataDir: this.dataDir() };
     return made.words;
   }
 
   async confirmRecovery(): Promise<PasswordStatus> {
-    const change = this.pendingRecovery;
+    const pending = this.pendingRecovery;
     this.pendingRecovery = null;
-    if (!change) throw new Error("There's no new recovery phrase to keep.");
-    if (!(await this.write([change], "recovery phrase set"))) throw new Error("The recovery phrase couldn't be saved to the repository. Try again.");
+    // Made for another workspace (the window switched meanwhile): not kept here.
+    if (!pending || pending.dataDir !== this.dataDir()) throw new Error("There's no new recovery phrase to keep. Make one again.");
+    if (!(await this.write([pending.change], "recovery phrase set"))) throw new Error("The recovery phrase couldn't be saved to the repository. Try again.");
     return this.sync();
   }
 
@@ -152,9 +176,8 @@ export class PasswordSync extends EventEmitter {
 
   /** Lets this PC in with the recovery phrase (B16). */
   async useRecovery(text: string): Promise<PasswordStatus> {
-    const r = await this.read();
-    if (!r.ok) throw new Error("Can't reach this workspace's repository right now.");
-    await this.write(await this.vault().useRecovery(text, r.files, this.preferHello()), "this PC let in with the recovery phrase");
+    const files = await this.readOrThrow();
+    await this.write(await this.vault().useRecovery(text, files, this.preferHello()), "this PC let in with the recovery phrase");
     return this.sync();
   }
 }

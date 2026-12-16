@@ -5,21 +5,24 @@
 // - W, the workspace's key: it opens the private key below. Each PC keeps W locked by Windows
 //   Hello (a key made from a Hello signature only your PIN, fingerprint or face can produce) or,
 //   without Hello, by the operating system's key for this user (Electron's safeStorage).
-// - L, the list key: it seals each saved sign-in's site, username and dates. Each PC keeps it
-//   sealed by the operating system, so the list shows without asking.
+// - L, the list key: it seals each saved sign-in's site, username and dates, and signs every
+//   shared file (HMAC), so a file not made by one of the workspace's PCs is never taken. Each PC
+//   keeps L sealed by the operating system, so the list shows without asking.
 // - A key pair: each password is sealed to its public half (anyone may add one, no prompt), and
 //   only its private half, sealed with W, opens one.
-// The shared folder (_browser in the repository) holds only sealed things: the public key, the
-// private key sealed with W, L sealed with W, and one file per saved sign-in (its details sealed
-// with L, its password sealed to the public key). A new PC gets W and L from a PC that has them
-// (encrypted to the new PC's own key, which it shows as a 6-digit code you check on both), or
-// from the recovery phrase (W and L sealed with a key made from 12 words).
+//
+// Anyone who can write to the repository (a model on one of the PCs, say) is assumed hostile:
+// - A PC that has the workspace's keys never takes others: changed keys are reported, not used.
+// - A new PC is let in by comparing a 6-digit code shown on both PCs, made from a random number
+//   each PC adds, the new PC's committed to before it sees the other's (as Bluetooth pairing
+//   does): someone in between gets one guess in a million, never more. You confirm on both.
+// - Every shared file is signed with L; one that isn't is ignored.
 // Passwords never leave the main process except into the page's own field when the app fills it
 // in; a model is never given one.
 
 import fs from "node:fs";
 import path from "node:path";
-import { constants, createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, privateDecrypt, publicEncrypt, randomBytes, randomUUID } from "node:crypto";
+import { constants, createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, privateDecrypt, publicEncrypt, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { newPhrase, phraseKey, readPhrase } from "./words";
 
 export interface SavedLoginInfo {
@@ -45,11 +48,12 @@ export type Files = Record<string, unknown>;
 export interface Change {
   path: string;
   value: unknown | null;
+  /** Only if no such file is there (the engine refuses otherwise): the workspace's keys, made once. */
+  onlyIfAbsent?: boolean;
 }
 
 interface SharedKeys {
   v: 1;
-  /** Which workspace key this is (two PCs that started on their own have different ones). */
   id: string;
   /** The public key passwords are sealed to (SPKI, base64). */
   pub: string;
@@ -66,6 +70,20 @@ interface SharedLogin {
   /** The password: the message key sealed to the public key (RSA-OAEP) | iv | tag | ciphertext. */
   secret: string;
   updated: string;
+  /** HMAC with L over id, meta, secret and updated: only the workspace's PCs make one. */
+  mac: string;
+}
+interface Removal {
+  id: string;
+  at: string;
+  mac: string;
+}
+interface NeverEntry {
+  /** The site, sealed with L. */
+  meta: string;
+  on: boolean;
+  updated: string;
+  mac: string;
 }
 interface Meta {
   origin: string;
@@ -73,51 +91,68 @@ interface Meta {
   created: string;
   used: string | null;
 }
+/** A PC asking to be let in, as it keeps it: its key and its number (both sealed by the operating system). */
+interface Asking {
+  priv: string;
+  pub: string;
+  nonce: string;
+  created: string;
+  /** The answer it took (a PC that has the passwords: its key and number), and the code they make. */
+  answer?: { by: string; pub: string; nonce: string } | null;
+  /** You said the other PC shows the same code: only then is its grant taken. */
+  confirmed?: boolean;
+}
+/** A PC answering one that asks, as it keeps it. */
+interface Answering {
+  priv: string;
+  pub: string;
+  nonce: string;
+  created: string;
+}
 interface Local {
-  v: 3;
-  /** This PC, in the shared folder (its own file names). */
+  v: 4;
   pcId: string;
-  /** L, sealed by the operating system. */
   listKey: string;
-  /** What locks W here. */
   lock: "hello" | "os";
-  /** For "hello": the challenge Hello signs. For "os": the lock key, sealed by the operating system. */
   lockData: string;
-  /** W, sealed with the lock key. */
   w: string;
   keys: SharedKeys;
+  /** These keys have been seen in the shared folder: from then on, other keys there are someone else's. */
+  shared?: boolean;
   logins: Record<string, SharedLogin>;
-  /** Sign-ins removed (by id, when), so a removal reaches the other PCs and an old copy never comes back. */
-  removed: Record<string, string>;
-  /** Sites never to offer to save for: an HMAC of the site with L (the site itself sealed with L). */
-  never: Record<string, { meta: string }>;
-  /** This PC's own key for being let in (X25519), while it waits to be: the private half sealed by the operating system. */
-  joinKey?: { priv: string; pub: string; created: string } | null;
-  /** Wrong recovery phrases in a row, and since when. */
+  removed: Record<string, Removal>;
+  never: Record<string, NeverEntry>;
+  asking?: Asking | null;
+  answering?: Record<string, Answering>;
   tries?: { count: number; since: string } | null;
 }
 
 /** Where this workspace's passwords stand between its PCs (Settings > Browser > Passwords, B13 and B14). */
 export interface SyncStatus {
-  /** This PC has the workspace's passwords (or is the first to have any). */
   joined: boolean;
-  /** Another PC has passwords this one doesn't (yet). */
   othersHave: boolean;
-  /** The PCs with them. */
   pcs: string[];
-  /** PCs asking for them: approve one only if it shows the same code. */
-  requests: { pcId: string; name: string; code: string }[];
-  /** When the recovery phrase was set (null: never). */
+  /** PCs asking to be let in, as this PC sees them: its code once there is one (null: still being made). */
+  requests: { pcId: string; name: string; code: string | null; answeredElsewhere: boolean }[];
   recovery: string | null;
-  /** Passwords saved here before this PC was let in: added to the others once it is. */
   waiting: number;
+  /** The keys in the repository aren't the ones this PC has: someone changed them. Nothing is synced until reset. */
+  tampered?: boolean;
+}
+
+/** This PC asking to be let in (B13): the code once both PCs' numbers are in, and whether you've confirmed it. */
+export interface JoinState {
+  code: string | null;
+  answeredBy: string | null;
+  confirmed: boolean;
+  expires: number;
 }
 
 const FILE = "browser-passwords.json";
 const MAX_LOGINS = 5000;
-const RSA_BYTES = 384; // 3072-bit
+const RSA_BYTES = 384;
 const JOIN_VALID_MS = 10 * 60_000;
-const JOIN_ROTATE_MS = 5 * 60_000;
+const SKEW_MS = 2 * 60_000;
 const MAX_TRIES = 5;
 
 export class VaultUnavailable extends Error {}
@@ -139,15 +174,28 @@ const helloKey = (signature: Buffer, challenge: Buffer) => Buffer.from(hkdfSync(
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const str = (v: unknown, max = 100_000): v is string => typeof v === "string" && v.length <= max;
-/** A safe file name for an id. */
 const idOk = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9_-]{6,80}$/.test(s);
+const newId = () => randomUUID().replace(/-/g, "").slice(0, 24);
+/** A time from another PC that is real and recent (not far in the future, not older than the window). */
+const fresh = (at: unknown, windowMs = JOIN_VALID_MS) => {
+  if (!str(at, 40)) return false;
+  const t = Date.parse(at);
+  return Number.isFinite(t) && t <= Date.now() + SKEW_MS && Date.now() - t <= windowMs;
+};
+/** A PC's name as another PC said it: printable, short. */
+const nameOf = (v: unknown) => (str(v, 200) ? v.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮]/g, "").trim().slice(0, 40) : "") || "Another PC";
+const eq = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-/** The 6-digit code a PC shows for its own key, and the PC letting it in shows for the same key. */
-export function joinCode(pub: string): string {
-  const n = createHash("sha256").update(`conversations pairing ${pub}`).digest().readUInt32BE(0) % 1_000_000;
+/** The 6-digit code both PCs show: made from both PCs' keys and both their numbers. */
+export function pairingCode(askerPub: string, answerPub: string, askerNonce: string, answerNonce: string): string {
+  const n = createHash("sha256").update(`conversations pairing|${askerPub}|${answerPub}|${askerNonce}|${answerNonce}`).digest().readUInt32BE(0) % 1_000_000;
   const s = String(n).padStart(6, "0");
   return `${s.slice(0, 3)} ${s.slice(3)}`;
 }
+const commitment = (pub: string, nonce: string) => createHash("sha256").update(`conversations pairing commit|${pub}|${nonce}`).digest("hex");
+/** The key a grant is sealed with: both PCs' shared secret and everything they said to each other. */
+const grantKey = (shared: Buffer, askerPub: string, answerPub: string, askerNonce: string, answerNonce: string) =>
+  Buffer.from(hkdfSync("sha256", shared, Buffer.from(`${askerPub}|${answerPub}|${askerNonce}|${answerNonce}`), "conversations passwords grant v2", 32));
 
 /** One workspace's saved passwords on this PC. Every call reads the file again (another window may have changed it). */
 export class Vault {
@@ -184,15 +232,19 @@ export class Vault {
     }
     try {
       const f = JSON.parse(text) as Local;
-      if (f.v !== 3) throw new Error("old");
+      if (f.v !== 4) throw new Error("old");
       return f;
     } catch {
       throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Browser > Passwords.");
     }
   }
 
-  /** Written whole, synced to disk, the previous copy kept as .bak; a rename blocked for a moment (antivirus) is tried again. */
-  private write(f: Local) {
+  /**
+   * Written whole and synced to disk; the previous copy kept as .bak, except when what locks W
+   * changes (a copy under the old lock must not outlive it). A rename blocked for a moment
+   * (antivirus) is tried again.
+   */
+  private write(f: Local, { backup = true } = {}) {
     fs.mkdirSync(this.dataDir, { recursive: true });
     const tmp = `${this.file()}.${randomUUID()}.tmp`;
     const fd = fs.openSync(tmp, "w");
@@ -203,7 +255,8 @@ export class Vault {
       fs.closeSync(fd);
     }
     try {
-      if (fs.existsSync(this.file())) fs.copyFileSync(this.file(), `${this.file()}.bak`);
+      if (backup && fs.existsSync(this.file())) fs.copyFileSync(this.file(), `${this.file()}.bak`);
+      else fs.rmSync(`${this.file()}.bak`, { force: true });
       for (let attempt = 0; ; attempt++) {
         try {
           fs.renameSync(tmp, this.file());
@@ -229,7 +282,17 @@ export class Vault {
     }
   }
 
-  private meta(f: Local, L: Buffer, login: SharedLogin): Meta | null {
+  private macKey(L: Buffer) {
+    return Buffer.from(hkdfSync("sha256", L, Buffer.alloc(0), "conversations passwords file signatures", 32));
+  }
+  private sign(L: Buffer, ...parts: string[]) {
+    return createHmac("sha256", this.macKey(L)).update(parts.join("\u0000")).digest("base64");
+  }
+  private signed(L: Buffer, mac: unknown, ...parts: string[]) {
+    return str(mac, 100) && eq(mac, this.sign(L, ...parts));
+  }
+
+  private meta(L: Buffer, login: SharedLogin): Meta | null {
     try {
       return JSON.parse(openAes(L, login.meta).toString("utf8")) as Meta;
     } catch {
@@ -237,7 +300,6 @@ export class Vault {
     }
   }
 
-  /** The lock key: Windows Hello's signature (you're asked), or the operating system's. */
   private async lockKey(f: Pick<Local, "lock" | "lockData">, reason: string): Promise<Buffer> {
     if (f.lock === "os") return Buffer.from(this.protector.decrypt(Buffer.from(f.lockData, "base64")), "base64");
     const challenge = Buffer.from(f.lockData, "base64");
@@ -247,7 +309,6 @@ export class Vault {
     return helloKey(sig, challenge);
   }
 
-  /** A new lock (Windows Hello when preferred and there; otherwise the operating system's), and its key. */
   private async newLock(preferHello: boolean, reason: string): Promise<{ lock: Local["lock"]; lockData: string; key: Buffer }> {
     const challenge = randomBytes(32);
     const sig = preferHello ? await this.hello(challenge, reason) : "unavailable";
@@ -257,7 +318,6 @@ export class Vault {
     return { lock: "os", lockData: this.protector.encrypt(key.toString("base64")).toString("base64"), key };
   }
 
-  /** W and the private key, opened (Windows Hello asks when it locks them). */
   private async unlock(f: Local, reason: string): Promise<{ W: Buffer; lockKey: Buffer; priv: Buffer }> {
     const lockKey = await this.lockKey(f, reason);
     try {
@@ -268,22 +328,21 @@ export class Vault {
     }
   }
 
-  /** A new workspace key set, as the first PC to save a password makes it. */
   private async create(preferHello: boolean): Promise<Local> {
     const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: RSA_BYTES * 8 });
     const W = randomBytes(32);
     const L = randomBytes(32);
     const lock = await this.newLock(preferHello, "Turn on saved passwords for the built-in browser");
     return {
-      v: 3,
-      pcId: randomUUID().replace(/-/g, "").slice(0, 24),
+      v: 4,
+      pcId: newId(),
       listKey: this.protector.encrypt(L.toString("base64")).toString("base64"),
       lock: lock.lock,
       lockData: lock.lockData,
       w: sealAes(lock.key, W),
       keys: {
         v: 1,
-        id: randomUUID().replace(/-/g, "").slice(0, 24),
+        id: newId(),
         pub: publicKey.export({ type: "spki", format: "der" }).toString("base64"),
         priv: sealAes(W, privateKey.export({ type: "pkcs8", format: "der" })),
         list: sealAes(W, L),
@@ -297,23 +356,22 @@ export class Vault {
 
   // ------------------------------------------------------------ this PC's passwords
 
-  /** What locks the passwords on this PC (null: nothing saved yet). */
   lock(): "hello" | "os" | null {
     return this.vault()?.lock ?? null;
   }
 
-  /** Every saved sign-in, without passwords, newest use first. */
   list(): { logins: SavedLoginInfo[]; never: string[] } {
     const f = this.vault();
     if (!f) return { logins: [], never: [] };
     const L = this.listKey(f);
     const logins: SavedLoginInfo[] = [];
     for (const l of Object.values(f.logins)) {
-      const m = this.meta(f, L, l);
+      const m = this.meta(L, l);
       if (m) logins.push({ id: l.id, origin: m.origin, username: m.username, created: m.created, used: m.used });
     }
     const never: string[] = [];
     for (const n of Object.values(f.never)) {
+      if (!n.on) continue;
       try {
         never.push(openAes(L, n.meta).toString("utf8"));
       } catch {}
@@ -321,7 +379,6 @@ export class Vault {
     return { logins: logins.sort((a, b) => (b.used ?? b.created).localeCompare(a.used ?? a.created)), never: never.sort() };
   }
 
-  /** The saved sign-ins for a site (no passwords), newest use first. */
   forOrigin(origin: string): SavedLoginInfo[] {
     return this.list().logins.filter((l) => l.origin === origin);
   }
@@ -333,12 +390,16 @@ export class Vault {
   private sealLogin(f: Local, L: Buffer, id: string, meta: Meta, password: string): SharedLogin {
     const messageKey = randomBytes(32);
     const wrapped = publicEncrypt({ key: Buffer.from(f.keys.pub, "base64"), format: "der", type: "spki", padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, messageKey);
-    return {
-      id,
-      meta: sealAes(L, Buffer.from(JSON.stringify(meta))),
-      secret: Buffer.concat([wrapped, Buffer.from(sealAes(messageKey, Buffer.from(password, "utf8")), "base64")]).toString("base64"),
-      updated: new Date().toISOString(),
-    };
+    const sealedMeta = sealAes(L, Buffer.from(JSON.stringify(meta)));
+    const secret = Buffer.concat([wrapped, Buffer.from(sealAes(messageKey, Buffer.from(password, "utf8")), "base64")]).toString("base64");
+    const updated = new Date().toISOString();
+    return { id, meta: sealedMeta, secret, updated, mac: this.sign(L, "login", id, sealedMeta, secret, updated) };
+  }
+
+  private resign(L: Buffer, login: SharedLogin): SharedLogin {
+    login.updated = new Date().toISOString();
+    login.mac = this.sign(L, "login", login.id, login.meta, login.secret, login.updated);
+    return login;
   }
 
   private openSecret(priv: Buffer, secret: string): string {
@@ -347,22 +408,16 @@ export class Vault {
     return openAes(messageKey, raw.subarray(RSA_BYTES).toString("base64")).toString("utf8");
   }
 
-  /**
-   * Saves a sign-in (replacing the password of the same username on the same site). Sealed to
-   * the public key: no Windows Hello needed, except once when the very first one is saved.
-   */
   async save(origin: string, username: string, password: string, preferHello: boolean): Promise<SavedLoginInfo> {
     if (!password) throw new Error("There's no password to save.");
     let f = this.vault();
     if (!f) {
       const waiting = this.read();
       const made = await this.create(preferHello);
-      // A PC waiting to be let in keeps its id and its waiting key.
       if (waiting) {
         made.pcId = waiting.pcId;
-        made.joinKey = waiting.joinKey ?? null;
+        made.asking = waiting.asking ?? null;
       }
-      // Another save may have made the vault while this one waited for Windows Hello: that one stays.
       f = this.vault() ?? made;
     }
     const L = this.listKey(f);
@@ -370,7 +425,7 @@ export class Vault {
     let id = "";
     let meta: Meta | null = null;
     for (const l of Object.values(f.logins)) {
-      const m = this.meta(f, L, l);
+      const m = this.meta(L, l);
       if (m && m.origin === origin && m.username === username) {
         id = l.id;
         meta = m;
@@ -378,17 +433,17 @@ export class Vault {
     }
     if (!id) {
       if (Object.keys(f.logins).length >= MAX_LOGINS) throw new Error("There are too many saved passwords.");
-      id = randomUUID().replace(/-/g, "");
+      id = newId();
       meta = { origin, username, created: now, used: null };
     }
     f.logins[id] = this.sealLogin(f, L, id, meta!, password);
     delete f.removed[id];
-    delete f.never[this.neverId(L, origin)];
+    const nid = this.neverId(L, origin);
+    if (f.never[nid]?.on) f.never[nid] = this.neverEntry(L, origin, false);
     this.write(f);
     return { id, origin, username, created: meta!.created, used: meta!.used };
   }
 
-  /** A saved password, opened for the app to fill in: Windows Hello first when it locks them. */
   async reveal(id: string, reason: string): Promise<string> {
     const f = this.vault();
     const login = f?.logins[id];
@@ -397,20 +452,19 @@ export class Vault {
     return this.openSecret(priv, login.secret);
   }
 
-  /** Changes what locks W here (Settings' "Ask for Windows Hello first"): opened with the old lock, locked with the new. */
   async setLock(lock: "hello" | "os"): Promise<void> {
     const f = this.vault();
     if (!f || f.lock === lock) return;
     const { W } = await this.unlock(f, "Change how saved passwords are locked");
     const next = await this.newLock(lock === "hello", "Lock saved passwords with Windows Hello");
     if (lock === "hello" && next.lock !== "hello") throw new VaultLocked("Windows Hello isn't set up on this PC.");
-    // Read again after the prompts: what was saved, removed or set to never meanwhile stays.
     const fresh = this.vault();
     if (!fresh || fresh.w !== f.w || fresh.lock !== f.lock) throw new Error("The saved passwords changed meanwhile. Try again.");
     fresh.lock = next.lock;
     fresh.lockData = next.lockData;
     fresh.w = sealAes(next.key, W);
-    this.write(fresh);
+    // No copy under the old lock is kept.
+    this.write(fresh, { backup: false });
   }
 
   markUsed(id: string) {
@@ -418,18 +472,21 @@ export class Vault {
     const login = f?.logins[id];
     if (!f || !login) return;
     const L = this.listKey(f);
-    const m = this.meta(f, L, login);
+    const m = this.meta(L, login);
     if (!m) return;
     m.used = new Date().toISOString();
     login.meta = sealAes(L, Buffer.from(JSON.stringify(m)));
+    this.resign(L, login);
     this.write(f);
   }
 
   remove(id: string): boolean {
     const f = this.vault();
     if (!f || !f.logins[id]) return false;
+    const L = this.listKey(f);
     delete f.logins[id];
-    f.removed[id] = new Date().toISOString();
+    const at = new Date().toISOString();
+    f.removed[id] = { id, at, mac: this.sign(L, "removed", id, at) };
     this.write(f);
     return true;
   }
@@ -437,23 +494,20 @@ export class Vault {
   private neverId(L: Buffer, origin: string) {
     return createHmac("sha256", L).update(origin).digest("hex").slice(0, 32);
   }
+  private neverEntry(L: Buffer, origin: string, on: boolean): NeverEntry {
+    const meta = sealAes(L, Buffer.from(origin));
+    const updated = new Date().toISOString();
+    return { meta, on, updated, mac: this.sign(L, "never", meta, String(on), updated) };
+  }
 
-  /** Never offer to save for this site (or, with false, offer again). Before anything is saved there is nothing to remember it in. */
   setNever(origin: string, on: boolean) {
     const f = this.vault();
     if (!f) return;
     const L = this.listKey(f);
-    const nid = this.neverId(L, origin);
-    if (on) f.never[nid] = { meta: sealAes(L, Buffer.from(origin)) };
-    else delete f.never[nid];
+    f.never[this.neverId(L, origin)] = this.neverEntry(L, origin, on);
     this.write(f);
   }
 
-  /**
-   * Starts again with nothing saved on this PC: the file and its .bak are deleted. One this PC
-   * can't open (another user's, or damaged) is kept aside instead, never deleted. (The workspace's
-   * other PCs keep theirs; this PC can be let in again.)
-   */
   reset() {
     if (!fs.existsSync(this.file())) return fs.rmSync(`${this.file()}.bak`, { force: true });
     let opens = false;
@@ -470,170 +524,267 @@ export class Vault {
 
   // ------------------------------------------------------------ between the workspace's PCs
 
-  /** This PC's files and the shared folder agree on the workspace's keys. */
-  private joined(f: Local | null, files: Files): boolean {
-    const shared = files["keys.json"];
-    if (!isObj(shared)) return true;
-    return !!f && shared.id === f.keys.id;
+  /** Whether the shared keys are exactly this PC's (all of them, not only their id). */
+  private sameKeys(f: Local, shared: unknown): boolean {
+    if (!isObj(shared)) return false;
+    return shared.id === f.keys.id && shared.pub === f.keys.pub && shared.priv === f.keys.priv && shared.list === f.keys.list;
   }
 
   /**
-   * Brings this PC and the shared folder together: what the other PCs saved or removed comes in,
-   * what this PC has that the folder lost (a sync that had to start again) goes back up. Returns
-   * what to upload, and where things stand. Nothing here needs Windows Hello.
+   * Brings this PC and the shared folder together: what the other PCs saved or removed comes in
+   * (only files signed by the workspace's PCs), what this PC has that the folder lost goes back up.
    */
   merge(files: Files, pcName: string): { changes: Change[]; status: SyncStatus } {
     const f = this.vault();
     const changes: Change[] = [];
     const recovery = isObj(files["recovery.json"]) && str(files["recovery.json"].set, 40) ? (files["recovery.json"].set as string) : null;
     const pcs = Object.entries(files)
-      .filter(([p, v]) => p.startsWith("pcs/") && isObj(v) && str(v.name, 80))
-      .map(([, v]) => (v as { name: string }).name);
-    if (!this.joined(f, files)) {
-      return { changes, status: { joined: false, othersHave: true, pcs, requests: [], recovery, waiting: f ? Object.keys(f.logins).length : 0 } };
+      .filter(([p, v]) => p.startsWith("pcs/") && isObj(v))
+      .map(([, v]) => nameOf((v as { name: unknown }).name));
+    const shared = files["keys.json"];
+    const status = (s: Partial<SyncStatus>): SyncStatus => ({ joined: false, othersHave: false, pcs, requests: [], recovery, waiting: 0, ...s });
+    if (!f) return { changes, status: status({ joined: !isObj(shared), othersHave: isObj(shared) }) };
+    if (isObj(shared) && !this.sameKeys(f, shared)) {
+      // Keys this PC once shared, replaced by others: someone changed them. Nothing is taken or sent.
+      if (f.shared) return { changes, status: status({ joined: true, tampered: true }) };
+      // This PC started on its own: it asks to be let in, and its passwords join the workspace's then.
+      return { changes, status: status({ othersHave: true, waiting: Object.keys(f.logins).length }) };
     }
-    if (!f) return { changes, status: { joined: true, othersHave: false, pcs, requests: [], recovery, waiting: 0 } };
-    // The first PC: its keys go up.
-    if (!isObj(files["keys.json"])) changes.push({ path: "keys.json", value: f.keys });
+    const L = this.listKey(f);
+    if (!isObj(shared)) changes.push({ path: "keys.json", value: f.keys, onlyIfAbsent: true });
+    else if (!f.shared) f.shared = true;
+    // Removals first (signed, and newer than the sign-in they remove).
+    for (const [p, v] of Object.entries(files)) {
+      const m = /^removed\/(.+)\.json$/.exec(p);
+      if (!m || !isObj(v) || !idOk(m[1]) || v.id !== m[1] || !str(v.at, 40) || !this.signed(L, v.mac, "removed", m[1], v.at as string)) continue;
+      const mine = f.logins[m[1]];
+      if (mine && mine.updated > (v.at as string)) continue;
+      delete f.logins[m[1]];
+      if (!f.removed[m[1]]) f.removed[m[1]] = { id: m[1], at: v.at as string, mac: v.mac as string };
+    }
     for (const [p, v] of Object.entries(files)) {
       const m = /^logins\/(.+)\.json$/.exec(p);
       if (!m || !isObj(v) || !idOk(v.id) || v.id !== m[1] || !str(v.meta) || !str(v.secret) || !str(v.updated, 40)) continue;
-      if (f.removed[v.id]) {
+      if (!this.signed(L, v.mac, "login", v.id, v.meta as string, v.secret as string, v.updated as string)) continue;
+      const removed = f.removed[v.id];
+      if (removed && removed.at >= (v.updated as string)) {
         changes.push({ path: p, value: null });
         continue;
       }
+      if (removed) delete f.removed[v.id];
       const mine = f.logins[v.id];
-      if (!mine || v.updated > mine.updated) f.logins[v.id] = { id: v.id, meta: v.meta as string, secret: v.secret as string, updated: v.updated as string };
-    }
-    for (const [p, v] of Object.entries(files)) {
-      const m = /^removed\/(.+)\.json$/.exec(p);
-      if (!m || !idOk(m[1])) continue;
-      delete f.logins[m[1]];
-      if (!f.removed[m[1]]) f.removed[m[1]] = isObj(v) && str(v.at, 40) ? (v.at as string) : new Date().toISOString();
-      if (files[`logins/${m[1]}.json`]) changes.push({ path: `logins/${m[1]}.json`, value: null });
+      // Newer wins; the same moment on two PCs: the larger signature, the same on every PC.
+      if (!mine || v.updated > mine.updated || (v.updated === mine.updated && (v.mac as string) > mine.mac))
+        f.logins[v.id] = { id: v.id, meta: v.meta as string, secret: v.secret as string, updated: v.updated as string, mac: v.mac as string };
     }
     for (const [id, login] of Object.entries(f.logins)) {
       const up = files[`logins/${id}.json`];
-      if (!isObj(up) || (up.updated as string) < login.updated) changes.push({ path: `logins/${id}.json`, value: login });
+      if (!isObj(up) || up.mac !== login.mac) changes.push({ path: `logins/${id}.json`, value: login });
     }
-    for (const [id, at] of Object.entries(f.removed)) if (!files[`removed/${id}.json`]) changes.push({ path: `removed/${id}.json`, value: { id, at } });
+    for (const [id, r] of Object.entries(f.removed)) {
+      if (!isObj(files[`removed/${id}.json`])) changes.push({ path: `removed/${id}.json`, value: r });
+      if (files[`logins/${id}.json`] && !f.logins[id]) changes.push({ path: `logins/${id}.json`, value: null });
+    }
     for (const [p, v] of Object.entries(files)) {
       const m = /^never\/(.+)\.json$/.exec(p);
-      if (m && idOk(m[1]) && isObj(v) && str(v.meta, 2000) && !f.never[m[1]]) f.never[m[1]] = { meta: v.meta as string };
+      if (!m || !idOk(m[1]) || !isObj(v) || !str(v.meta, 2000) || typeof v.on !== "boolean" || !str(v.updated, 40)) continue;
+      if (!this.signed(L, v.mac, "never", v.meta as string, String(v.on), v.updated as string)) continue;
+      const mine = f.never[m[1]];
+      if (!mine || (v.updated as string) > mine.updated) f.never[m[1]] = { meta: v.meta as string, on: v.on, updated: v.updated as string, mac: v.mac as string };
     }
-    for (const [nid, n] of Object.entries(f.never)) if (!files[`never/${nid}.json`]) changes.push({ path: `never/${nid}.json`, value: n });
-    if (!isObj(files[`pcs/${f.pcId}.json`])) changes.push({ path: `pcs/${f.pcId}.json`, value: { name: pcName.slice(0, 80), added: new Date().toISOString() } });
+    for (const [nid, n] of Object.entries(f.never)) {
+      const up = files[`never/${nid}.json`];
+      if (!isObj(up) || up.mac !== n.mac) changes.push({ path: `never/${nid}.json`, value: n });
+    }
+    if (!isObj(files[`pcs/${f.pcId}.json`])) changes.push({ path: `pcs/${f.pcId}.json`, value: { name: nameOf(pcName), added: new Date().toISOString() } });
+    // Answers this PC started for requests now gone or old: forgotten.
+    for (const [id, a] of Object.entries(f.answering ?? {})) if (!fresh(a.created) || !isObj(files[`requests/${id}.json`])) delete f.answering![id];
     this.write(f);
-    // PCs asking to be let in (not this one; not old ones).
     const requests: SyncStatus["requests"] = [];
     for (const [p, v] of Object.entries(files)) {
       const m = /^requests\/(.+)\.json$/.exec(p);
-      if (!m || !isObj(v) || m[1] === f.pcId || !str(v.pub, 200) || !str(v.at, 40) || !str(v.name, 80)) continue;
-      if (Date.now() - Date.parse(v.at as string) > JOIN_VALID_MS) continue;
-      requests.push({ pcId: m[1], name: v.name as string, code: joinCode(v.pub as string) });
+      if (!m || !idOk(m[1]) || m[1] === f.pcId || !isObj(v) || !str(v.pub, 200) || !str(v.commit, 100) || !fresh(v.at)) continue;
+      const answer = files[`answers/${m[1]}.json`];
+      const mine = isObj(answer) && answer.by === f.pcId ? (f.answering ?? {})[m[1]] : undefined;
+      requests.push({ pcId: m[1], name: nameOf(v.name), code: mine ? this.answerCode(m[1], files, mine) : null, answeredElsewhere: isObj(answer) && answer.by !== f.pcId });
     }
-    const allPcs = pcs.includes(pcName) ? pcs : [...pcs, pcName];
-    return { changes, status: { joined: true, othersHave: false, pcs: allPcs, requests, recovery, waiting: 0 } };
+    return { changes, status: status({ joined: true, pcs: pcs.includes(nameOf(pcName)) ? pcs : [...pcs, nameOf(pcName)], requests }) };
+  }
+
+  // ---- a PC asking to be let in (the new PC)
+
+  /** This PC's request: its own key and a commitment to its number (made again once it's old). */
+  joinRequest(pcName: string): { change: Change | null; state: JoinState } {
+    if (!this.protector.available()) throw new VaultUnavailable("This PC can't keep passwords encrypted for you right now.");
+    const holder = this.read() ?? this.blank();
+    let a = holder.asking;
+    let change: Change | null = null;
+    if (!a || !fresh(a.created, JOIN_VALID_MS - 60_000)) {
+      const { publicKey, privateKey } = generateKeyPairSync("x25519");
+      const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+      const nonce = randomBytes(16).toString("base64");
+      a = {
+        priv: this.protector.encrypt(privateKey.export({ type: "pkcs8", format: "der" }).toString("base64")).toString("base64"),
+        pub,
+        nonce: this.protector.encrypt(nonce).toString("base64"),
+        created: new Date().toISOString(),
+        answer: null,
+        confirmed: false,
+      };
+      holder.asking = a;
+      this.write(holder);
+      change = { path: `requests/${holder.pcId}.json`, value: { name: nameOf(pcName), pub, commit: commitment(pub, nonce), at: a.created } };
+    }
+    return { change, state: this.joinState(holder) };
+  }
+
+  private joinState(f: Local): JoinState {
+    const a = f.asking;
+    const expires = a ? Date.parse(a.created) + JOIN_VALID_MS - 60_000 : 0;
+    if (!a?.answer) return { code: null, answeredBy: null, confirmed: false, expires };
+    const nonce = this.protector.decrypt(Buffer.from(a.nonce, "base64"));
+    return { code: pairingCode(a.pub, a.answer.pub, nonce, a.answer.nonce), answeredBy: a.answer.by, confirmed: !!a.confirmed, expires };
   }
 
   /**
-   * This PC asks to be let in: its own key (made again every five minutes), shown as a code that
-   * the PC letting it in shows too. Returns the request to upload and the code.
+   * The new PC's side of a sync: an answer to its request taken (then its own number revealed),
+   * and, once you've said the codes match, the grant taken. Returns what to upload, where it stands,
+   * and whether it was let in.
    */
-  joinRequest(pcName: string): { change: Change; code: string; expires: number } {
-    if (!this.protector.available()) throw new VaultUnavailable("This PC can't keep passwords encrypted for you right now.");
+  async joinStep(files: Files, preferHello: boolean): Promise<{ changes: Change[]; state: JoinState | null; joined: boolean }> {
     const f = this.read();
-    // A PC with nothing saved yet keeps its waiting key in a file of its own.
-    const holder = f ?? this.blank();
-    let jk = holder.joinKey;
-    if (!jk || Date.now() - Date.parse(jk.created) > JOIN_ROTATE_MS) {
-      const { publicKey, privateKey } = generateKeyPairSync("x25519");
-      jk = {
-        priv: this.protector.encrypt(privateKey.export({ type: "pkcs8", format: "der" }).toString("base64")).toString("base64"),
-        pub: publicKey.export({ type: "spki", format: "der" }).toString("base64"),
-        created: new Date().toISOString(),
-      };
-      holder.joinKey = jk;
-      this.write(holder);
+    const a = f?.asking;
+    if (!f || !a) return { changes: [], state: null, joined: false };
+    const changes: Change[] = [];
+    const answer = files[`answers/${f.pcId}.json`];
+    if (!a.answer && isObj(answer) && str(answer.pub, 200) && str(answer.nonce, 100) && fresh(answer.at) && str(answer.for, 200) && answer.for === a.pub) {
+      // The other PC's number is in: this PC's own goes up now (it was committed to before).
+      a.answer = { by: nameOf(answer.name), pub: answer.pub as string, nonce: answer.nonce as string };
+      this.write(f);
+      changes.push({ path: `reveals/${f.pcId}.json`, value: { nonce: this.protector.decrypt(Buffer.from(a.nonce, "base64")), for: a.pub, at: new Date().toISOString() } });
     }
-    return {
-      change: { path: `requests/${holder.pcId}.json`, value: { name: pcName.slice(0, 80), pub: jk.pub, at: jk.created } },
-      code: joinCode(jk.pub),
-      expires: Date.parse(jk.created) + JOIN_ROTATE_MS,
-    };
+    const grant = files[`grants/${f.pcId}.json`];
+    if (a.answer && a.confirmed && isObj(grant) && str(grant.box)) {
+      const got = this.openGrant(f, a, grant.box as string);
+      if (got) {
+        const done = await this.adopt(f, got.W, got.L, files, preferHello);
+        return { changes: [...changes, ...done], state: null, joined: true };
+      }
+    }
+    return { changes, state: this.joinState(f), joined: false };
   }
 
-  /** A file for a PC that has nothing yet: its id and waiting key only, no keys of its own. */
-  private blank(): Local {
-    return { v: 3, pcId: randomUUID().replace(/-/g, "").slice(0, 24), listKey: "", lock: "os", lockData: "", w: "", keys: { v: 1, id: "", pub: "", priv: "", list: "", created: "" }, logins: {}, removed: {}, never: {} };
+  /** You've checked: the other PC shows the same code. */
+  confirmJoin(code: string): JoinState {
+    const f = this.read();
+    if (!f?.asking?.answer) throw new Error("There's no code to confirm yet.");
+    const state = this.joinState(f);
+    if (state.code !== code) throw new Error("The code changed. Check it again on both PCs.");
+    f.asking.confirmed = true;
+    this.write(f);
+    return { ...state, confirmed: true };
   }
 
-  /** Lets a PC in that asked (only when it shows the same code): W and L, encrypted to its own key. Windows Hello asks first. */
-  async approve(pcId: string, files: Files, byName: string): Promise<Change[]> {
-    const f = this.vault();
-    const req = files[`requests/${pcId}.json`];
-    if (!f || !this.joined(f, files)) throw new VaultUnavailable("This PC doesn't have this workspace's passwords to share.");
-    if (!idOk(pcId) || !isObj(req) || !str(req.pub, 200) || !str(req.at, 40) || Date.now() - Date.parse(req.at as string) > JOIN_VALID_MS)
-      throw new Error("That request has expired. Ask the other PC to show its code again.");
-    const { W } = await this.unlock(f, `Let ${String(req.name ?? "another PC").slice(0, 40)} have this workspace's passwords`);
-    const L = this.listKey(f);
-    const theirs = createPublicKey({ key: Buffer.from(req.pub as string, "base64"), format: "der", type: "spki" });
-    const mine = generateKeyPairSync("x25519");
-    const epk = mine.publicKey.export({ type: "spki", format: "der" }).toString("base64");
-    const k = Buffer.from(hkdfSync("sha256", diffieHellman({ privateKey: mine.privateKey, publicKey: theirs }), Buffer.from(`${req.pub}|${epk}`), "conversations passwords grant", 32));
-    const box = sealAes(k, Buffer.from(JSON.stringify({ w: W.toString("base64"), l: L.toString("base64"), keys: f.keys.id, for: req.pub })));
-    return [
-      { path: `grants/${pcId}.json`, value: { epk, box, by: byName.slice(0, 80), at: new Date().toISOString() } },
-      { path: `requests/${pcId}.json`, value: null },
-    ];
-  }
-
-  /** Says no to a PC that asked ("Not me"): its request goes. */
-  decline(pcId: string): Change[] {
-    return idOk(pcId) ? [{ path: `requests/${pcId}.json`, value: null }] : [];
-  }
-
-  /** A grant for this PC, opened: W and L, if one is there and it's for this PC's current key. */
-  private openGrant(f: Local, files: Files): { W: Buffer; L: Buffer } | null {
-    const g = files[`grants/${f.pcId}.json`];
-    if (!isObj(g) || !str(g.epk, 200) || !str(g.box) || !f.joinKey) return null;
+  private openGrant(f: Local, a: Asking, box: string): { W: Buffer; L: Buffer } | null {
     try {
-      const myPriv = createPrivateKey({ key: Buffer.from(this.protector.decrypt(Buffer.from(f.joinKey.priv, "base64")), "base64"), format: "der", type: "pkcs8" });
-      const theirs = createPublicKey({ key: Buffer.from(g.epk as string, "base64"), format: "der", type: "spki" });
-      const k = Buffer.from(hkdfSync("sha256", diffieHellman({ privateKey: myPriv, publicKey: theirs }), Buffer.from(`${f.joinKey.pub}|${g.epk}`), "conversations passwords grant", 32));
-      const got = JSON.parse(openAes(k, g.box as string).toString("utf8")) as { w?: string; l?: string; for?: string };
-      if (got.for !== f.joinKey.pub || !got.w || !got.l) return null;
+      const myPriv = createPrivateKey({ key: Buffer.from(this.protector.decrypt(Buffer.from(a.priv, "base64")), "base64"), format: "der", type: "pkcs8" });
+      const theirs = createPublicKey({ key: Buffer.from(a.answer!.pub, "base64"), format: "der", type: "spki" });
+      const nonce = this.protector.decrypt(Buffer.from(a.nonce, "base64"));
+      const k = grantKey(diffieHellman({ privateKey: myPriv, publicKey: theirs }), a.pub, a.answer!.pub, nonce, a.answer!.nonce);
+      const got = JSON.parse(openAes(k, box).toString("utf8")) as { w?: string; l?: string };
+      if (!got.w || !got.l) return null;
       return { W: Buffer.from(got.w, "base64"), L: Buffer.from(got.l, "base64") };
     } catch {
       return null;
     }
   }
 
-  /** Whether a grant for this PC is waiting in the shared folder. */
-  hasGrant(files: Files): boolean {
-    const f = this.read();
-    return !!f && !!this.openGrant(f, files);
+  private blank(): Local {
+    return { v: 4, pcId: newId(), listKey: "", lock: "os", lockData: "", w: "", keys: { v: 1, id: "", pub: "", priv: "", list: "", created: "" }, logins: {}, removed: {}, never: {} };
+  }
+
+  // ---- a PC that has the passwords, answering one that asks
+
+  /** Answers a PC that asks: this PC's own key and number for it (the code shows once it reveals its number). */
+  answer(pcId: string, files: Files, byName: string): Change[] {
+    const f = this.vault();
+    const req = files[`requests/${pcId}.json`];
+    if (!f || !this.sameKeys(f, files["keys.json"]) || !idOk(pcId) || !isObj(req) || !str(req.pub, 200) || !fresh(req.at)) return [];
+    const existing = files[`answers/${pcId}.json`];
+    if (isObj(existing)) return [];
+    const { publicKey, privateKey } = generateKeyPairSync("x25519");
+    const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const nonce = randomBytes(16).toString("base64");
+    f.answering = { ...(f.answering ?? {}), [pcId]: { priv: this.protector.encrypt(privateKey.export({ type: "pkcs8", format: "der" }).toString("base64")).toString("base64"), pub, nonce, created: new Date().toISOString() } };
+    this.write(f);
+    return [{ path: `answers/${pcId}.json`, value: { by: f.pcId, name: nameOf(byName), pub, nonce, for: req.pub, at: new Date().toISOString() } }];
+  }
+
+  /** The code this PC shows for a request it answered: once the asking PC's number is in, and matches what it committed to. */
+  private answerCode(pcId: string, files: Files, mine: Answering): string | null {
+    const req = files[`requests/${pcId}.json`];
+    const rev = files[`reveals/${pcId}.json`];
+    const ans = files[`answers/${pcId}.json`];
+    if (!isObj(req) || !isObj(rev) || !isObj(ans) || !str(req.pub, 200) || !str(rev.nonce, 100) || rev.for !== req.pub || ans.pub !== mine.pub || ans.for !== req.pub) return null;
+    if (!eq(commitment(req.pub as string, rev.nonce as string), String(req.commit))) return null;
+    return pairingCode(req.pub as string, mine.pub, rev.nonce as string, mine.nonce);
+  }
+
+  /** Lets a PC in that shows the same code (B14): Windows Hello asks first; W and L go sealed to what both PCs said. */
+  async approve(pcId: string, code: string, files: Files): Promise<Change[]> {
+    const f = this.vault();
+    if (!f || !this.sameKeys(f, files["keys.json"])) throw new VaultUnavailable("This PC doesn't have this workspace's passwords to share.");
+    const mine = (f.answering ?? {})[pcId];
+    const req = files[`requests/${pcId}.json`];
+    const rev = files[`reveals/${pcId}.json`];
+    if (!mine || !isObj(req) || !isObj(rev) || !fresh(req.at)) throw new Error("That request has expired. Ask the other PC to show its code again.");
+    const shown = this.answerCode(pcId, files, mine);
+    if (!shown || shown !== code) throw new Error("The code changed. Check it again on both PCs.");
+    const { W } = await this.unlock(f, `Let a PC named ${nameOf(req.name)} have this workspace's passwords`);
+    const L = this.listKey(f);
+    const myPriv = createPrivateKey({ key: Buffer.from(this.protector.decrypt(Buffer.from(mine.priv, "base64")), "base64"), format: "der", type: "pkcs8" });
+    const theirs = createPublicKey({ key: Buffer.from(req.pub as string, "base64"), format: "der", type: "spki" });
+    const k = grantKey(diffieHellman({ privateKey: myPriv, publicKey: theirs }), req.pub as string, mine.pub, rev.nonce as string, mine.nonce);
+    const box = sealAes(k, Buffer.from(JSON.stringify({ w: W.toString("base64"), l: L.toString("base64") })));
+    delete f.answering![pcId];
+    this.write(f);
+    return [
+      { path: `grants/${pcId}.json`, value: { box, at: new Date().toISOString() } },
+      { path: `requests/${pcId}.json`, value: null },
+      { path: `answers/${pcId}.json`, value: null },
+      { path: `reveals/${pcId}.json`, value: null },
+    ];
+  }
+
+  decline(pcId: string): Change[] {
+    if (!idOk(pcId)) return [];
+    const f = this.vault();
+    if (f?.answering?.[pcId]) {
+      delete f.answering[pcId];
+      this.write(f);
+    }
+    return ["requests", "answers", "reveals"].map((d) => ({ path: `${d}/${pcId}.json`, value: null }));
   }
 
   /**
    * Takes the workspace's keys (from a grant, or the recovery phrase): checked against the shared
-   * ones, then W locked here (Windows Hello may ask once). Passwords saved here before (sealed to
-   * this PC's own keys) are opened and sealed again to the workspace's, to go up with the next sync.
+   * ones (the public key must be the private key's own), then W locked here. Passwords this PC
+   * saved on its own are opened and sealed again to the workspace's.
    */
   private async adopt(f: Local, W: Buffer, L: Buffer, files: Files, preferHello: boolean): Promise<Change[]> {
     const shared = files["keys.json"];
-    if (!isObj(shared) || !str(shared.id, 80) || !str(shared.pub) || !str(shared.priv) || !str(shared.list)) throw new VaultUnavailable("The workspace's passwords aren't in its repository yet.");
+    if (!isObj(shared) || !str(shared.id, 80) || !str(shared.pub) || !str(shared.priv) || !str(shared.list) || !str(shared.created, 40)) throw new VaultUnavailable("The workspace's passwords aren't in its repository yet.");
     try {
-      openAes(W, shared.priv as string);
+      const priv = openAes(W, shared.priv as string);
       if (!openAes(W, shared.list as string).equals(L)) throw new Error("list key");
+      const derived = createPublicKey(createPrivateKey({ key: priv, format: "der", type: "pkcs8" })).export({ type: "spki", format: "der" }).toString("base64");
+      if (derived !== shared.pub) throw new Error("public key");
     } catch {
       throw new VaultUnavailable("Those keys don't open this workspace's passwords.");
     }
-    const keys = shared as unknown as SharedKeys;
-    // What this PC saved on its own (sealed to its own keys): opened once (Windows Hello may ask),
-    // then sealed again to the workspace's. The same opening locks W here: no second prompt.
+    const keys: SharedKeys = { v: 1, id: shared.id as string, pub: shared.pub as string, priv: shared.priv as string, list: shared.list as string, created: shared.created as string };
     const own: { meta: Meta; password: string; id: string }[] = [];
-    let lockKey: Buffer | null = null;
+    let lockKey: Buffer;
     let lockFields: Pick<Local, "lock" | "lockData"> = { lock: f.lock, lockData: f.lockData };
     if (f.w) {
       const opened = await this.unlock(f, "Add this PC to the workspace's saved passwords");
@@ -641,7 +792,7 @@ export class Vault {
       if (f.keys.id !== keys.id) {
         const oldL = this.listKey(f);
         for (const l of Object.values(f.logins)) {
-          const m = this.meta(f, oldL, l);
+          const m = this.meta(oldL, l);
           if (m) own.push({ meta: m, password: this.openSecret(opened.priv, l.secret), id: l.id });
         }
       }
@@ -650,79 +801,62 @@ export class Vault {
       lockKey = made.key;
       lockFields = { lock: made.lock, lockData: made.lockData };
     }
-    const next: Local = {
-      ...f,
-      listKey: this.protector.encrypt(L.toString("base64")).toString("base64"),
-      lock: lockFields.lock,
-      lockData: lockFields.lockData,
-      w: sealAes(lockKey, W),
-      keys,
-      logins: {},
-      removed: {},
-      never: {},
-      joinKey: null,
-      tries: null,
-    };
+    const next: Local = { ...f, listKey: this.protector.encrypt(L.toString("base64")).toString("base64"), ...lockFields, w: sealAes(lockKey, W), keys, shared: true, logins: {}, removed: {}, never: {}, asking: null, answering: {}, tries: null };
     for (const o of own) next.logins[o.id] = this.sealLogin(next, L, o.id, o.meta, o.password);
-    this.write(next);
-    return [
-      { path: `grants/${f.pcId}.json`, value: null },
-      { path: `requests/${f.pcId}.json`, value: null },
-    ];
+    this.write(next, { backup: false });
+    return ["grants", "requests", "answers", "reveals"].map((d) => ({ path: `${d}/${f.pcId}.json`, value: null }));
   }
 
-  /** Takes a grant for this PC if one is there (the PC letting it in has done its part). */
-  async acceptGrant(files: Files, preferHello: boolean): Promise<Change[] | null> {
-    const f = this.read();
-    if (!f || this.joined(f, files)) return null;
-    const got = this.openGrant(f, files);
-    if (!got) return null;
-    return this.adopt(f, got.W, got.L, files, preferHello);
-  }
+  // ---- the recovery phrase
 
-  /** A new recovery phrase (Windows Hello asks first): its words, to show once, and what to upload once you've written them down. */
   async newRecovery(files: Files, byName: string): Promise<{ words: string[]; change: Change }> {
     const f = this.vault();
-    if (!f || !this.joined(f, files)) throw new VaultUnavailable("Save a password first: there's nothing to recover yet.");
+    if (!f || !this.sameKeys(f, files["keys.json"])) throw new VaultUnavailable("Save a password first: there's nothing to recover yet.");
     const { W } = await this.unlock(f, "Make a recovery phrase for this workspace's saved passwords");
     const L = this.listKey(f);
     const words = newPhrase();
     const salt = randomBytes(16);
     const key = await phraseKey(words, salt);
     const wrapped = sealAes(key, Buffer.from(JSON.stringify({ w: W.toString("base64"), l: L.toString("base64"), keys: f.keys.id })));
-    return { words, change: { path: "recovery.json", value: { v: 1, salt: salt.toString("base64"), wrapped, keys: f.keys.id, set: new Date().toISOString(), by: byName.slice(0, 80) } } };
+    const set = new Date().toISOString();
+    return { words, change: { path: "recovery.json", value: { v: 1, salt: salt.toString("base64"), wrapped, keys: f.keys.id, set, by: nameOf(byName), mac: this.sign(L, "recovery", wrapped, set) } } };
   }
 
-  /** Lets this PC in with the recovery phrase. Five wrong tries in a row pause it for an hour. */
+  /** Whether the recovery phrase in the repository is one of the workspace's own (signed): one someone else put there would let nobody in. */
+  recoveryOk(files: Files): boolean | null {
+    const f = this.vault();
+    const rec = files["recovery.json"];
+    if (!f || !isObj(rec)) return null;
+    return str(rec.wrapped) && str(rec.set, 40) && this.signed(this.listKey(f), rec.mac, "recovery", rec.wrapped as string, rec.set as string);
+  }
+
   async useRecovery(text: string, files: Files, preferHello: boolean): Promise<Change[]> {
+    const existing = this.vault();
+    if (existing && this.sameKeys(existing, files["keys.json"])) throw new Error("This PC already has this workspace's passwords.");
     const f = this.read() ?? this.blank();
     const tries = f.tries;
     if (tries && tries.count >= MAX_TRIES && Date.now() - Date.parse(tries.since) < 60 * 60_000) throw new VaultLocked("Five wrong tries in a row: try again in an hour.");
-    const words = readPhrase(text);
     const rec = files["recovery.json"];
     if (!isObj(rec) || !str(rec.salt, 100) || !str(rec.wrapped)) throw new VaultUnavailable("No recovery phrase has been set for this workspace.");
-    const wrong = () => {
-      const t = f.tries && Date.now() - Date.parse(f.tries.since) < 60 * 60_000 ? f.tries : { count: 0, since: new Date().toISOString() };
-      f.tries = { count: t.count + 1, since: t.since };
-      this.write(f);
-      return new VaultLocked("Those words don't match this workspace's recovery phrase.");
-    };
-    if (!words) throw wrong();
+    const words = readPhrase(text);
+    // A word not on the list is a typo, not a try.
+    if (!words) throw new Error("One of the words isn't a recovery phrase word: check the spelling, and that there are 12.");
     let got: { w: string; l: string };
     try {
       got = JSON.parse(openAes(await phraseKey(words, Buffer.from(rec.salt as string, "base64")), rec.wrapped as string).toString("utf8"));
     } catch {
-      throw wrong();
+      const t = f.tries && Date.now() - Date.parse(f.tries.since) < 60 * 60_000 ? f.tries : { count: 0, since: new Date().toISOString() };
+      f.tries = { count: t.count + 1, since: t.since };
+      this.write(f);
+      throw new VaultLocked("Those words don't match this workspace's recovery phrase.");
     }
     return this.adopt(f, Buffer.from(got.w, "base64"), Buffer.from(got.l, "base64"), files, preferHello);
   }
 
-  /** This PC's id in the shared folder (null: nothing here yet). */
   pcId(): string | null {
     return this.read()?.pcId ?? null;
   }
 
-  /** Passwords saved here before this PC was let in. */
   waiting(): number {
     const f = this.vault();
     return f ? Object.keys(f.logins).length : 0;

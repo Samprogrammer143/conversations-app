@@ -511,7 +511,7 @@ let passwordSync: PasswordSync | null = null;
 
 function registerBrowser() {
   setBrowserPreferences(() => readBrowserPreferences(currentWorkspace().dataDir));
-  passwordSync = new PasswordSync(() => vaultFor(currentWorkspace().dataDir), () => readBrowserPreferences(currentWorkspace().dataDir).helloFirst, () => thisMachine());
+  passwordSync = new PasswordSync(() => vaultFor(currentWorkspace().dataDir), () => readBrowserPreferences(currentWorkspace().dataDir).helloFirst, () => thisMachine(), () => currentWorkspace().dataDir);
   // Another PC asks for this workspace's passwords: said here; approved in Settings once its code matches.
   passwordSync.on("request", (q: { name: string }) => broadcast("toast", { text: `${q.name} wants this workspace's saved passwords. Check its code in Settings > Browser > Passwords.` }));
   passwordSync.start();
@@ -561,7 +561,7 @@ function registerBrowser() {
     const w = settingsWorkspace(event, id);
     return w.id === currentWorkspace().id ? passwordSync : null;
   };
-  const elsewhere = { elsewhere: true, joined: false, othersHave: false, pcs: [], requests: [], recovery: null, waiting: 0, offline: false, at: null };
+  const elsewhere = { elsewhere: true, joined: false, othersHave: false, pcs: [], requests: [], recovery: null, waiting: 0, offline: false, at: null, join: null };
   const pcIdOk = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{6,80}$/.test(v);
   ipcMain.handle("browser:passwordSync", async (event, id: unknown) => (await syncFor(event, id)?.sync()) ?? elsewhere);
   ipcMain.handle("browser:passwordJoin", async (event, id: unknown) => {
@@ -569,10 +569,21 @@ function registerBrowser() {
     if (!s) throw new Error("Open this workspace's window to bring its passwords here.");
     return s.join();
   });
-  ipcMain.handle("browser:passwordApprove", async (event, id: unknown, pcId: unknown) => {
+  const codeOk = (v: unknown): v is string => typeof v === "string" && /^\d{3} \d{3}$/.test(v);
+  ipcMain.handle("browser:passwordJoinConfirm", async (event, id: unknown, code: unknown) => {
     const s = syncFor(event, id);
-    if (!s || !pcIdOk(pcId)) throw new Error("Open this workspace's window to approve another PC.");
-    return s.approve(pcId);
+    if (!s || !codeOk(code)) throw new Error("Open this workspace's window to bring its passwords here.");
+    return s.confirmJoin(code);
+  });
+  ipcMain.handle("browser:passwordAnswer", async (event, id: unknown, pcId: unknown) => {
+    const s = syncFor(event, id);
+    if (!s || !pcIdOk(pcId)) throw new Error("Open this workspace's window to answer another PC.");
+    return s.answer(pcId);
+  });
+  ipcMain.handle("browser:passwordApprove", async (event, id: unknown, pcId: unknown, code: unknown) => {
+    const s = syncFor(event, id);
+    if (!s || !pcIdOk(pcId) || !codeOk(code)) throw new Error("Open this workspace's window to approve another PC.");
+    return s.approve(pcId, code);
   });
   ipcMain.handle("browser:passwordDecline", async (event, id: unknown, pcId: unknown) => {
     const s = syncFor(event, id);

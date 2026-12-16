@@ -2030,8 +2030,10 @@ export function writeDevicesFiles(changes, message) {
 // only ever moves sealed files, and never sees a password or a key. One small file per saved
 // sign-in (and per removal), so two PCs saving different ones never touch the same file.
 const BROWSER_DIR = path.join(REPO_DIR, "_browser");
-const BROWSER_FILE = /^(keys|recovery)\.json$|^(logins|removed|never|pcs|requests|grants)\/[A-Za-z0-9_-]{6,80}\.json$/;
+const BROWSER_FILE = /^(keys|recovery)\.json$|^(logins|removed|never|pcs|requests|answers|reveals|grants)\/[A-Za-z0-9_-]{6,80}\.json$/;
 const BROWSER_MAX = 64 * 1024;
+const BROWSER_MAX_FILES = 20_000;
+const BROWSER_MAX_TOTAL = 64 * 1024 * 1024;
 
 /** Every file under _browser (as GitHub has it, when fresh: fetched first), by its path there. */
 export function readBrowserFiles({ fresh = true } = {}) {
@@ -2043,13 +2045,18 @@ export function readBrowserFiles({ fresh = true } = {}) {
     try {
       walked = fs.readdirSync(BROWSER_DIR, { recursive: true, withFileTypes: true });
     } catch {}
+    let total = 0;
     for (const d of walked) {
-      if (!d.isFile()) continue;
+      // Links are never followed (one could point anywhere on this PC).
+      if (!d.isFile() || d.isSymbolicLink()) continue;
+      if (Object.keys(files).length >= BROWSER_MAX_FILES) break;
       const full = path.join(d.parentPath ?? d.path, d.name);
       const rel = toGitPath(path.relative(BROWSER_DIR, full));
       if (!BROWSER_FILE.test(rel)) continue;
       try {
-        if (fs.statSync(full).size > BROWSER_MAX) continue;
+        const st = fs.lstatSync(full);
+        if (!st.isFile() || st.size > BROWSER_MAX || total + st.size > BROWSER_MAX_TOTAL) continue;
+        total += st.size;
         files[rel] = JSON.parse(fs.readFileSync(full, "utf8"));
       } catch {}
     }
@@ -2057,9 +2064,13 @@ export function readBrowserFiles({ fresh = true } = {}) {
   });
 }
 
-/** Writes (value) or removes (null) files under _browser, then uploads them in one commit. */
+/**
+ * Writes (value) or removes (null) files under _browser, then uploads them in one commit. A change
+ * marked onlyIfAbsent is skipped when the file is already there (as GitHub has it now): the
+ * workspace's keys are made once, by whichever PC gets there first.
+ */
 export function writeBrowserFiles(changes, message) {
-  if (!Array.isArray(changes) || !changes.length) return { ok: false, err: "nothing to write" };
+  if (!Array.isArray(changes) || !changes.length || changes.length > 1000) return { ok: false, err: "nothing to write" };
   for (const c of changes) {
     if (!c || typeof c.path !== "string" || !BROWSER_FILE.test(c.path)) return { ok: false, err: `can't write _browser/${c?.path}` };
     if (c.value != null && JSON.stringify(c.value).length > BROWSER_MAX) return { ok: false, err: `_browser/${c.path} is too large` };
@@ -2069,8 +2080,16 @@ export function writeBrowserFiles(changes, message) {
     const rf = refreshRepo();
     if (!rf.ok) return { ok: false, offline: !rf.code, code: rf.code, err: rf.err };
     const rels = [];
+    const skipped = [];
     for (const c of changes) {
       const p = path.join(BROWSER_DIR, ...c.path.split("/"));
+      if (c.onlyIfAbsent && fs.existsSync(p)) {
+        skipped.push(c.path);
+        continue;
+      }
+      try {
+        if (fs.lstatSync(p).isSymbolicLink()) fs.rmSync(p, { force: true });
+      } catch {}
       if (c.value === null || c.value === undefined) fs.rmSync(p, { force: true });
       else {
         fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -2078,7 +2097,9 @@ export function writeBrowserFiles(changes, message) {
       }
       rels.push(path.relative(REPO_DIR, p));
     }
-    return commitAndPush(`Browser: ${typeof message === "string" && message ? message.slice(0, 120) : "saved passwords"} (${machineName(loadConfig() || {})})`, rels);
+    if (!rels.length) return { ok: true, skipped };
+    const r = commitAndPush(`Browser: ${typeof message === "string" && message ? message.slice(0, 120) : "saved passwords"} (${machineName(loadConfig() || {})})`, rels);
+    return skipped.length ? { ...r, skipped } : r;
   });
 }
 

@@ -419,17 +419,32 @@ try {
     const r = spawnSync(process.execPath, [path.join(root, "..", "_sync", "sync.mjs"), ...args, "--json"], { encoding: "utf8", env: launchEnv() });
     try { return JSON.parse(r.stdout.trim().split("\n").pop()); } catch { return { ok: false, err: r.stderr }; }
   };
-  /** Another PC asking to be let in, as that PC would write it: its own key, and the code that key shows. */
-  const otherPc = (name) => {
-    const pub = generateKeyPairSync("x25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
-    const n = createHash("sha256").update(`conversations pairing ${pub}`).digest().readUInt32BE(0) % 1_000_000;
-    const code = String(n).padStart(6, "0").replace(/^(\d{3})/, "$1 ");
-    const id = "pc" + Math.random().toString(36).slice(2, 12);
-    const file = path.join(os.tmpdir(), `browser-request-${id}.json`);
-    fs.writeFileSync(file, JSON.stringify([{ path: `requests/${id}.json`, value: { name, pub, at: new Date().toISOString() } }]));
+  const upload = (changes) => {
+    const file = path.join(os.tmpdir(), `browser-e2e-${Math.random().toString(36).slice(2)}.json`);
+    fs.writeFileSync(file, JSON.stringify(changes));
     const w = engine(["browser-write", "--file", file]);
     fs.rmSync(file, { force: true });
-    return { id, code, ok: w.ok };
+    return w.ok;
+  };
+  /**
+   * Another PC asking to be let in, as that PC would do it: its key and a commitment to its number
+   * first; once the app answers, its number (then both show the same code).
+   */
+  const otherPc = (name) => {
+    const pub = generateKeyPairSync("x25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const nonce = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+    const id = "pc" + Math.random().toString(36).slice(2, 12);
+    const commit = createHash("sha256").update(`conversations pairing commit|${pub}|${nonce}`).digest("hex");
+    const ok = upload([{ path: `requests/${id}.json`, value: { name, pub, commit, at: new Date().toISOString() } }]);
+    /** Once the app has answered: this PC's number goes up, and the code both show. */
+    const reveal = async () => {
+      const answer = await until(() => engine(["browser-read"]).files?.[`answers/${id}.json`] ?? null, 60_000);
+      if (!answer || answer.for !== pub) return null;
+      upload([{ path: `reveals/${id}.json`, value: { nonce, for: pub, at: new Date().toISOString() } }]);
+      const n = createHash("sha256").update(`conversations pairing|${pub}|${answer.pub}|${nonce}|${answer.nonce}`).digest().readUInt32BE(0) % 1_000_000;
+      return String(n).padStart(6, "0").replace(/^(\d{3})/, "$1 ");
+    };
+    return { id, ok, reveal };
   };
   {
     const opened = app.waitForEvent("window");
@@ -456,7 +471,13 @@ try {
     await st.getByRole("button", { name: /^Passwords/ }).click();
     const card = st.locator(".s-group", { hasText: "Laptop wants this workspace's passwords" });
     await card.waitFor({ timeout: 60_000 });
-    check("a PC asking to be let in shows the same code it shows itself", nosy.ok && (await card.locator(".s-code").textContent()) === nosy.code, `${await card.locator(".s-code").textContent()} vs ${nosy.code}`);
+    check("a PC asking to be let in can't be approved before both show a code", await card.getByRole("button", { name: "Approve Laptop" }).isDisabled());
+    const nosyCode = await nosy.reveal();
+    const shownCode = await until(async () => {
+      const t = await card.locator(".s-code").textContent();
+      return t && /^\d{3} \d{3}$/.test(t) ? t : null;
+    }, 60_000);
+    check("…once it is answered and reveals its number, both PCs show the same code", nosy.ok && !!nosyCode && shownCode === nosyCode, `${shownCode} vs ${nosyCode}`);
     await st.screenshot({ path: path.join(out, "browser-pc-request.png") });
     await card.getByRole("button", { name: "Not me" }).click();
     await card.waitFor({ state: "detached", timeout: 60_000 });
@@ -467,10 +488,12 @@ try {
     await st.getByRole("button", { name: /^Passwords/ }).click();
     const card2 = st.locator(".s-group", { hasText: "Uni PC wants this workspace's passwords" });
     await card2.waitFor({ timeout: 60_000 });
+    await friend.reveal();
+    await card2.getByRole("button", { name: "Approve Uni PC" }).and(st.locator(":enabled")).waitFor({ timeout: 60_000 });
     await card2.getByRole("button", { name: "Approve Uni PC" }).click();
     await card2.waitFor({ state: "detached", timeout: 60_000 });
     const after = engine(["browser-read"]).files ?? {};
-    check("…Approve sends that PC the keys, sealed to its own key", !!after[`grants/${friend.id}.json`] && !after[`requests/${friend.id}.json`], Object.keys(after).join(", "));
+    check("…Approve sends that PC the keys, sealed to what both PCs said", !!after[`grants/${friend.id}.json`] && !after[`requests/${friend.id}.json`] && !after[`answers/${friend.id}.json`], Object.keys(after).join(", "));
     await (await app.browserWindow(st)).evaluate((w) => w.close());
   }
 
