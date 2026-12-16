@@ -87,7 +87,8 @@ describe("the servers a chat in a folder has", () => {
     const { cwd, file } = project(
       (c: string) => ({
         mcpServers: { mine: { command: "a" }, both: { command: "user" }, old: { type: "sse", url: "https://x/sse" } },
-        projects: { [c.replace(/\\/g, "/").toUpperCase()]: { mcpServers: { both: { command: "local" } }, enabledMcpjsonServers: ["ok"] } },
+        // Forward slashes, as Claude Code writes them; another case too, on Windows only (a Mac's folders are case-sensitive).
+        projects: { [process.platform === "win32" ? c.replace(/\\/g, "/").toUpperCase() : c]: { mcpServers: { both: { command: "local" } }, enabledMcpjsonServers: ["ok"] } },
       }),
       { mcpServers: { ok: { url: "https://ok/mcp" }, unapproved: { command: "evil" } } },
     );
