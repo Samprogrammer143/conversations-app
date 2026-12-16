@@ -133,10 +133,10 @@ function Accounts({ info }: { info: AppInfo }) {
               </div>
               {asking ? (
                 <>
-                  <Button kind="plain" onClick={() => setConfirming(null)}>
+                  <Button kind="plain" autoFocus onClick={() => setConfirming(null)} onKeyDown={(e) => e.key === "Escape" && setConfirming(null)}>
                     Cancel
                   </Button>
-                  <Button kind="danger" autoFocus onClick={() => void signOut(w)}>
+                  <Button kind="danger" onClick={() => void signOut(w)} onKeyDown={(e) => e.key === "Escape" && setConfirming(null)}>
                     Sign out
                   </Button>
                 </>

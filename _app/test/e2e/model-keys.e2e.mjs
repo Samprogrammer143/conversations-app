@@ -33,8 +33,14 @@ try {
   // An older version the short menu leaves out (Fable 5.1) comes back as its family's newest.
   const back = await chip();
   // Exactly back, unless the first was an older version outside the short list.
-  const firstInList = await win.evaluate(async (f) => (await window.conversations.chat.models()).some((m) => m.label === f), first);
-  check("Up goes back", back === first || (!firstInList || back.split(" ")[0] === first.split(" ")[0]) && back !== second, `${first} -> ${second} -> ${back}`);
+  // The short menu's models, as the menu shows them.
+  await win.locator('button[aria-label="Model"]').click();
+  await win.waitForSelector(".model-menu");
+  const shortList = await win.evaluate(() => [...document.querySelectorAll(".model-menu .menu-item.two-line .text > span:first-child")].map((e) => e.textContent));
+  await win.keyboard.press("Escape");
+  await win.click(box);
+  const firstInList = shortList.includes(first);
+  check("Up goes back", firstInList ? back === first : back.split(" ")[0] === first.split(" ")[0] && back !== second, `${first} -> ${second} -> ${back} (short list: ${shortList.join(", ")})`);
   const seen = new Set([first]);
   for (let i = 0; i < 12; i++) {
     await win.keyboard.press("ArrowDown");
