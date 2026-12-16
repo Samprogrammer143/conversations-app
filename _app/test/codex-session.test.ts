@@ -17,6 +17,7 @@ vi.mock("../src/main/log", () => ({ log: () => {} }));
 const { CodexChatSession } = await import("../src/main/codex/session");
 const { codexHub, linkFor } = await import("../src/main/codex/server");
 const { readEntries } = await import("../src/main/codex/history");
+const { BROWSER_SERVER, ownerOf, setToolServer } = await import("../src/main/browser/owners");
 
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), "helpers", "fake-codex.mjs");
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "codex-work-"));
@@ -71,6 +72,35 @@ describe("a Codex chat", () => {
     s.close();
   });
 
+  it("sends Auto review and workspace sandbox settings to Codex, including after a mode change", async () => {
+    const s = session({ permissionMode: "auto" });
+    try {
+      s.start("first");
+      await until(s, () => sent("turn/start").length === 1);
+      await until(s, idle(s));
+      const auto = { approvalPolicy: "on-request", approvalsReviewer: "auto_review" };
+      expect(sent("thread/start")[0].params).toMatchObject({ ...auto, sandbox: "workspace-write" });
+      expect(sent("turn/start")[0].params).toMatchObject({
+        ...auto,
+        sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
+      });
+
+      await s.setPermissionMode("default");
+      s.send("second");
+      await until(s, () => sent("turn/start").length === 2);
+      await until(s, idle(s));
+      expect(sent("turn/start")[1].params).toMatchObject({ approvalPolicy: "untrusted", approvalsReviewer: "user" });
+
+      await s.setPermissionMode("auto");
+      s.send("third");
+      await until(s, () => sent("turn/start").length === 3);
+      await until(s, idle(s));
+      expect(sent("turn/start")[2].params).toMatchObject(auto);
+    } finally {
+      s.close();
+    }
+  });
+
   it("queues a message sent while it works, and runs it after", async () => {
     const s = session();
     s.start("first");
@@ -115,6 +145,32 @@ describe("a Codex chat", () => {
     expect(answers.at(-1).result).toEqual({ decision: "decline" });
     expect(texts((s as unknown as { file: string }).file).some((t) => t.includes("The user declined this command."))).toBe(true);
     s.close();
+  });
+
+  it("routes a browser action through the session's approval card and cancels pending approval when switching to Plan", async () => {
+    setToolServer((key) => "http://127.0.0.1:12345/mcp/test/" + key);
+    const s = session({ permissionMode: "auto" });
+    try {
+      s.start("slow");
+      await until(s, () => sent("turn/start").length === 1);
+      const url = sent("thread/start")[0].params.config.mcp_servers[BROWSER_SERVER].url as string;
+      const owner = ownerOf(url.split("/").at(-1)!)!;
+      const approval = { title: "Click Save on example.test?", body: "https://example.test/preferences" };
+      const accepted = owner.confirm(approval, owner.signal);
+      expect(s.status.permission).toMatchObject({ title: "Allow Codex to click Save on example.test?", allowAlways: false });
+      expect(s.respond(s.status.permission!.requestId, "allow")).toBe(true);
+      await expect(accepted).resolves.toBe(true);
+
+      const pending = owner.confirm(approval, owner.signal);
+      const pendingId = s.status.permission!.requestId;
+      await s.setPermissionMode("plan");
+      await expect(pending).resolves.toBe(false);
+      expect(s.respond(pendingId, "allow")).toBe(false);
+      expect(owner.signal.aborted).toBe(true);
+    } finally {
+      s.close();
+      setToolServer(null);
+    }
   });
 
   it("drops approvals whose server has died, and never answers them on a new server", async () => {

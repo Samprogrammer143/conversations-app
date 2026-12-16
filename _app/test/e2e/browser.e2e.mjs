@@ -105,7 +105,7 @@ try {
   check("a page can't go to a file on this PC", fileNav.startsWith("http"), fileNav);
   check("a plain http page says Not secure (no lock)", (await win.locator(".browser-insecure").count()) === 1 && (await win.locator(".browser-address .icon").count()) === 0);
   const ua = await app.evaluate(async ({ webContents }, base) => webContents.getAllWebContents().find((w) => w.getURL().startsWith(base)).executeJavaScript("navigator.userAgent"), base);
-  check("the browser says it's Chrome, not Electron (Google's sign-in refuses Electron)", /Chrome\//.test(ua) && !/Electron|conversations/i.test(ua), ua);
+  check("the browser keeps its embedded Electron user agent", /Electron\//.test(ua), ua);
   await win.screenshot({ path: path.join(out, "browser-beside.png") });
   // 5. A menu over the page's spot hides the page; it comes back after
   // A menu over the chat leaves the page be; one over the page's spot hides it (it would draw over the menu).

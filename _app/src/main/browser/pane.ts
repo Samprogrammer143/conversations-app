@@ -10,7 +10,7 @@
 import { app, BrowserWindow, WebContentsView, session as electronSession, type Session, type WebContents } from "electron";
 import { EventEmitter } from "node:events";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
-import { KEY_FOCUSED, LOCATE, NAME_OF, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
+import { CAN_CAPTURE, CLICK_TARGET, KEY_FOCUSED, LOCATE, PREPARE_TARGET, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
 
 export { addressFor, isWebUrl };
 
@@ -34,9 +34,16 @@ export interface BrowserTab {
 }
 
 /** Who a model's tool call comes from (each chat has its own key), looked up when it acts. */
+export interface BrowserApproval {
+  title: string;
+  body: string;
+}
+
 export interface AgentOwner {
   model: string;
   conversationId: string | null;
+  signal: AbortSignal;
+  confirm: (request: BrowserApproval, signal: AbortSignal) => Promise<boolean>;
 }
 
 /** Thrown to a model's tool call: the reason goes back to it as the tool's error. */
@@ -83,6 +90,10 @@ export class BrowserPane extends EventEmitter {
   private lastPageTab = 0;
   private lastPopup = 0;
   private lastBounds: Bounds | null = null;
+  /** Each conversation's tab after its chat closed (it gets it back when it opens again). */
+  private lastTab = new Map<string, number>();
+  /** Tabs drawn just out of sight for screenshots: place() leaves them be. */
+  private capturing = new Set<number>();
   private watched = new WeakSet<BrowserWindow>();
 
   constructor(
@@ -101,8 +112,6 @@ export class BrowserPane extends EventEmitter {
     this.session.on("select-usb-device", (e, _d, done) => (e.preventDefault(), done()));
     // Downloads aren't part of this browser yet: refused, not saved anywhere.
     this.session.on("will-download", (e) => e.preventDefault());
-    // As plain Chrome: sites (Google's sign-in above all) refuse a browser that says Electron.
-    this.session.setUserAgent(this.session.getUserAgent().replace(/\s(Electron|conversations)\/\S+/gi, ""));
   }
 
   get partition(): Session {
@@ -239,8 +248,10 @@ export class BrowserPane extends EventEmitter {
     t.view.webContents.close();
     this.tabs.delete(id);
     const o = this.owners.get(id);
+    o?.control.abort();
     if (o?.idle) clearTimeout(o.idle);
     this.owners.delete(id);
+    this.forgetTab(id);
     this.order = this.order.filter((x) => x !== id);
     if (this.activeId === id) this.activeId = this.order[this.order.length - 1] ?? null;
     if (!this.tabs.size) this.shown = false;
@@ -253,18 +264,34 @@ export class BrowserPane extends EventEmitter {
     if (!url) return false;
     const t = this.activeId != null ? this.tabs.get(this.activeId) : undefined;
     if (!t) return this.open(url) != null;
+    this.manualControl();
     void t.view.webContents.loadURL(url).catch(() => {});
     return true;
   }
 
   back() {
+    this.manualControl();
     this.active()?.navigationHistory.goBack();
   }
   forward() {
+    this.manualControl();
     this.active()?.navigationHistory.goForward();
   }
   reload() {
+    this.manualControl();
     this.active()?.reload();
+  }
+
+  private forgetTab(id: number) {
+    for (const [conversation, tab] of this.lastTab) {
+      if (tab === id) this.lastTab.delete(conversation);
+    }
+  }
+
+  private manualControl() {
+    if (this.activeId == null) return;
+    this.forgetTab(this.activeId);
+    this.takeOver(this.activeId);
   }
 
   private active(): WebContents | null {
@@ -311,7 +338,7 @@ export class BrowserPane extends EventEmitter {
         const b = this.bounds!;
         view.setBounds({ x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.round(b.width * zoom), height: Math.round(b.height * zoom) });
         view.setVisible(true);
-      } else if (win.contentView.children.includes(view)) {
+      } else if (!this.capturing.has(id) && win.contentView.children.includes(view)) {
         view.setVisible(false);
         win.contentView.removeChildView(view);
         view.setBounds(this.offstage());
@@ -322,13 +349,21 @@ export class BrowserPane extends EventEmitter {
   // ------------------------------------------------------------ a model using the browser
 
   /** Which tab is whose (a chat's key), and whether you've taken it over. */
-  private owners = new Map<number, { key: string; owner: AgentOwner; takenOver: boolean; idle: NodeJS.Timeout | null }>();
+  private owners = new Map<number, { key: string; owner: AgentOwner; takenOver: boolean; idle: NodeJS.Timeout | null; control: AbortController }>();
   /** Open a model's tabs beside the chat, or keep them to the chip (Settings > Browser). */
   showForModels = false;
 
-  private ownTab(key: string): number | null {
+  private ownTab(key: string, owner?: AgentOwner): number | null {
     let found: number | null = null;
     for (const [id, o] of this.owners) if (o.key === key && this.tabs.has(id)) found = id;
+    // The same conversation in a new session (resumed, the app restarted): its old tab again,
+    // if no one else has it.
+    const before = owner?.conversationId ? this.lastTab.get(owner.conversationId) : undefined;
+    if (found == null && owner && before != null && this.tabs.has(before) && !this.owners.has(before)) {
+      this.forgetTab(before);
+      this.owners.set(before, { key, owner, takenOver: false, idle: null, control: new AbortController() });
+      found = before;
+    }
     return found;
   }
 
@@ -341,21 +376,51 @@ export class BrowserPane extends EventEmitter {
     this.changed();
   }
 
-  /** The chat's tab, ready for it: none yet, taken over, or gone are reasons it can't act. */
-  private usable(key: string, owner: AgentOwner): { id: number; wc: WebContents } {
-    const id = this.ownTab(key);
-    if (id == null) throw new AgentRefused("No page is open in the browser for this chat yet: open one with browser_open first.");
+  /** The chat's tab and control signal for the current action. */
+  private usable(key: string, owner: AgentOwner) {
+    if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+    const id = this.ownTab(key, owner);
+    if (id == null) throw new AgentRefused("Open a page with browser_open first.");
     const o = this.owners.get(id)!;
     o.owner = owner;
-    if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back, or ask them what they need.");
-    return { id, wc: this.tabs.get(id)!.view.webContents };
+    const signal = AbortSignal.any([owner.signal, o.control.signal]);
+    this.stillUsable(key, id, signal);
+    return { id, wc: this.tabs.get(id)!.view.webContents, signal };
   }
 
-  /** Checked again right before input goes to the page: you may have taken over meanwhile. */
-  private stillUsable(id: number) {
+  private async approve(key: string, owner: AgentOwner, signal: AbortSignal, request: BrowserApproval) {
+    if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+    this.agentWaiting(key, true);
+    try {
+      const allowed = await owner.confirm(request, signal);
+      if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+      if (!allowed) throw new AgentRefused("The user did not allow this browser action.");
+    } finally {
+      this.agentWaiting(key, false);
+    }
+  }
+
+  private async prepareTarget(wc: WebContents, ref: number | null) {
+    const description = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: PREPARE_TARGET(ref) }]).catch(() => null)) as { name: string; destination: string; type: string; secret: boolean } | null;
+    if (!description) throw new AgentRefused("The browser target changed. Read the page again.");
+    return description;
+  }
+
+  private async perform(wc: WebContents, code: string) {
+    const result = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code }]).catch(() => "changed");
+    if (result === "ok") return;
+    if (result === "password" || result === "sensitive") throw new AgentRefused(PASSWORD_REFUSAL);
+    if (result === "frame") throw new AgentRefused("Ask the user to interact with that frame.");
+    if (result === "covered") throw new AgentRefused("Something on the page is covering the approved element.");
+    if (result === "unsupported") throw new AgentRefused("The approved field didn't accept typing.");
+    throw new AgentRefused("The browser target changed after approval. Read the page again.");
+  }
+
+  private stillUsable(key: string, id: number, signal: AbortSignal) {
     const o = this.owners.get(id);
-    if (!o || !this.tabs.has(id)) throw new AgentRefused("This browser tab was closed.");
-    if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back, or ask them what they need.");
+    if (!o || o.key !== key || !this.tabs.has(id)) throw new AgentRefused("This browser tab is no longer owned by this chat.");
+    if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back.");
+    if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
   }
 
   private settled(wc: WebContents, ms = 15_000): Promise<void> {
@@ -374,29 +439,40 @@ export class BrowserPane extends EventEmitter {
   /** Opens a page for a chat: in its own tab (made for it the first time). */
   async agentOpen(key: string, owner: AgentOwner, url: string): Promise<{ url: string; title: string }> {
     if (!isWebUrl(url)) throw new AgentRefused("Only http and https addresses can be opened.");
-    let id = this.ownTab(key);
+    const destination = new URL(url);
+    if (destination.username || destination.password) throw new AgentRefused("Use an address without embedded credentials.");
+    let id = this.ownTab(key, owner);
+    const existing = id == null ? null : this.usable(key, owner);
+    await this.approve(key, owner, existing?.signal ?? owner.signal, {
+      title: "Open " + destination.host + "?",
+      body: destination.href,
+    });
     if (id == null) {
       // Beside the chat only when you've chosen that (Settings > Browser); when the browser is
       // already open, behind the tab you're using.
       const made = this.open(url, { show: this.showForModels || this.shown, background: this.shown });
       if (made == null) throw new AgentRefused(`The browser has ${MAX_TABS} tabs open, its most. Ask the user to close some.`);
       id = made;
-      this.owners.set(id, { key, owner, takenOver: false, idle: null });
+      this.owners.set(id, { key, owner, takenOver: false, idle: null, control: new AbortController() });
     } else {
-      this.usable(key, owner);
+      this.stillUsable(key, id, existing!.signal);
       void this.tabs.get(id)!.view.webContents.loadURL(url).catch(() => {});
     }
     this.agentState(id, "working", `opening ${hostOf(url)}`);
-    const wc = this.tabs.get(id)!.view.webContents;
+    const { wc, signal } = this.usable(key, owner);
     await this.settled(wc);
+    this.stillUsable(key, id, signal);
     return { url: wc.getURL(), title: wc.getTitle() };
   }
 
   async agentRead(key: string, owner: AgentOwner) {
-    const { id, wc } = this.usable(key, owner);
+    const { id, wc, signal } = this.usable(key, owner);
     this.agentState(id, "working", "reading the page");
     await this.settled(wc);
-    return wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: READ_PAGE }]) as Promise<{ title: string; url: string; text: string; items: unknown[] }>;
+    this.stillUsable(key, id, signal);
+    const result = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: READ_PAGE }])) as { title: string; url: string; text: string; items: unknown[] };
+    this.stillUsable(key, id, signal);
+    return result;
   }
 
   private async locate(wc: WebContents, ref: number) {
@@ -414,72 +490,64 @@ export class BrowserPane extends EventEmitter {
     await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SHOW_ACTION(at, `${who} · ${action}`, color) }]).catch(() => {});
   }
 
-  private async clickAt(wc: WebContents, x: number, y: number) {
-    const p = { x: Math.round(x), y: Math.round(y) };
-    wc.sendInputEvent({ type: "mouseMove", ...p });
-    wc.sendInputEvent({ type: "mouseDown", ...p, button: "left", clickCount: 1 });
-    wc.sendInputEvent({ type: "mouseUp", ...p, button: "left", clickCount: 1 });
-  }
-
   async agentClick(key: string, owner: AgentOwner, ref: number) {
-    const { id, wc } = this.usable(key, owner);
+    const { id, wc, signal } = this.usable(key, owner);
+    const target = await this.prepareTarget(wc, ref);
     const at = await this.locate(wc, ref);
+    await this.approve(key, owner, signal, {
+      title: "Click " + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
+      body: target.destination ? wc.getURL() + "\n" + target.destination : wc.getURL(),
+    });
+    this.stillUsable(key, id, signal);
     await this.show(id, wc, at, "clicking", at.name);
-    this.stillUsable(id);
-    await this.clickAt(wc, at.x, at.y);
+    this.stillUsable(key, id, signal);
+    await this.perform(wc, CLICK_TARGET(ref));
     await new Promise((r) => setTimeout(r, 400));
     await this.settled(wc);
+    this.stillUsable(key, id, signal);
     return { url: wc.getURL(), title: wc.getTitle() };
   }
 
   async agentType(key: string, owner: AgentOwner, ref: number, text: string, submit: boolean) {
-    const { id, wc } = this.usable(key, owner);
+    const { id, wc, signal } = this.usable(key, owner);
+    const target = await this.prepareTarget(wc, ref);
     const at = await this.locate(wc, ref);
-    // Passwords are filled by the app from your saved ones, never typed by a model.
-    if (at.password) throw new AgentRefused(PASSWORD_REFUSAL);
-    if (!at.editable) throw new AgentRefused(`Element ${ref} isn't a field you can type in.`);
+    if (target.secret || at.password) throw new AgentRefused(PASSWORD_REFUSAL);
+    if (!at.editable) throw new AgentRefused("This element is not a field you can type in.");
+    await this.approve(key, owner, signal, {
+      title: "Type into " + (target.name || "the field") + " on " + hostOf(wc.getURL()) + (submit ? " and press Enter?" : "?"),
+      body: [wc.getURL(), submit ? target.destination : "", text].filter(Boolean).join("\n\n"),
+    });
+    this.stillUsable(key, id, signal);
     await this.show(id, wc, at, "typing in", at.name);
-    this.stillUsable(id);
-    await this.clickAt(wc, at.x, at.y);
-    await new Promise((r) => setTimeout(r, 150));
-    this.stillUsable(id);
-    // Checked and typed in one step, in the app's own world of the page: the click may have put
-    // the keyboard somewhere else (a page that moves focus on purpose), and it can't move it again
-    // in between. Fields inside frames aren't typed into (their pages could hide a password field).
-    const typed = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: TYPE_FOCUSED(text) }]).catch(() => "other");
-    if (typed === "password") throw new AgentRefused(PASSWORD_REFUSAL);
-    if (typed === "frame") throw new AgentRefused("That field is inside a frame from another page, which the browser doesn't type into for you. Ask the user to fill it in.");
-    if (typed !== "ok") throw new AgentRefused(`Element ${ref} didn't take the typing. Read the page again, or ask the user to fill it in.`);
-    if (submit) await this.agentKey(key, owner, "Enter");
+    this.stillUsable(key, id, signal);
+    await this.perform(wc, TYPE_FOCUSED(text, ref));
+    if (submit) {
+      this.stillUsable(key, id, signal);
+      await this.perform(wc, KEY_FOCUSED("Enter", ref));
+    }
     await new Promise((r) => setTimeout(r, 300));
     await this.settled(wc);
+    this.stillUsable(key, id, signal);
     return { url: wc.getURL(), title: wc.getTitle() };
   }
 
   async agentKey(key: string, owner: AgentOwner, keyName: string) {
-    const { id, wc } = this.usable(key, owner);
+    const { id, wc, signal } = this.usable(key, owner);
     const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
-    if (!allowed.includes(keyName)) throw new AgentRefused(`Only these keys: ${allowed.join(", ")}.`);
-    this.agentState(id, "working", `pressing ${keyName}`);
-    this.stillUsable(id);
-    // Keys that change a field's text: checked and done in one step, never in a password field
-    // (moving on from one with Tab or Enter is fine).
-    if (keyName === "Backspace" || keyName === "Delete" || keyName === "Space") {
-      const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: KEY_FOCUSED(keyName) }]).catch(() => "frame");
-      if (r === "password") throw new AgentRefused(PASSWORD_REFUSAL);
-      if (r === "frame") throw new AgentRefused("The keyboard is in a frame from another page, which the browser doesn't type into for you.");
-      if (r === "ok") {
-        await new Promise((r) => setTimeout(r, 100));
-        return;
-      }
-      this.stillUsable(id);
-    }
-    const code = keyName === "Space" ? " " : keyName;
-    wc.sendInputEvent({ type: "keyDown", keyCode: code });
-    if (keyName === "Enter" || keyName === "Space") wc.sendInputEvent({ type: "char", keyCode: keyName === "Enter" ? "\r" : " " });
-    wc.sendInputEvent({ type: "keyUp", keyCode: code });
+    if (!allowed.includes(keyName)) throw new AgentRefused("Supported keys: " + allowed.join(", "));
+    const target = await this.prepareTarget(wc, null);
+    if (target.secret && ["Enter", "Backspace", "Delete", "Space"].includes(keyName)) throw new AgentRefused(PASSWORD_REFUSAL);
+    await this.approve(key, owner, signal, {
+      title: "Press " + keyName + " on " + hostOf(wc.getURL()) + (target.name ? " in " + target.name : "") + "?",
+      body: [wc.getURL(), target.destination].filter(Boolean).join("\n"),
+    });
+    this.agentState(id, "working", "pressing " + keyName);
+    this.stillUsable(key, id, signal);
+    await this.perform(wc, KEY_FOCUSED(keyName));
     await new Promise((r) => setTimeout(r, 300));
     await this.settled(wc);
+    this.stillUsable(key, id, signal);
   }
 
   async agentScroll(key: string, owner: AgentOwner, direction: "up" | "down") {
@@ -489,28 +557,47 @@ export class BrowserPane extends EventEmitter {
   }
 
   async agentBack(key: string, owner: AgentOwner) {
-    const { id, wc } = this.usable(key, owner);
+    const { id, wc, signal } = this.usable(key, owner);
+    const history = wc.navigationHistory;
+    const before = history.getActiveIndex();
+    const destination = history.getEntryAtIndex(before - 1);
+    if (!destination) return { url: wc.getURL(), title: wc.getTitle() };
+    await this.approve(key, owner, signal, { title: "Go back to " + hostOf(destination.url) + "?", body: destination.url });
+    this.stillUsable(key, id, signal);
+    if (history.getActiveIndex() !== before || history.getEntryAtIndex(before - 1)?.url !== destination.url)
+      throw new AgentRefused("The browser history changed after approval.");
     this.agentState(id, "working", "going back");
-    wc.navigationHistory.goBack();
+    history.goBack();
     await new Promise((r) => setTimeout(r, 300));
     await this.settled(wc);
+    this.stillUsable(key, id, signal);
     return { url: wc.getURL(), title: wc.getTitle() };
   }
 
   async agentScreenshot(key: string, owner: AgentOwner): Promise<string> {
-    const { id, wc } = this.usable(key, owner);
+    const { id, wc, signal } = this.usable(key, owner);
     this.agentState(id, "working", "looking at the page");
+    const canCapture = async () => {
+      if (!(await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false)))
+        throw new AgentRefused("Close the sign-in form or switch away from the embedded frame before taking a screenshot.");
+      this.stillUsable(key, id, signal);
+    };
+    await canCapture();
     const view = this.tabs.get(id)!.view;
     const win = this.win();
     const inWindow = !!win?.contentView.children.includes(view);
     // A tab out of the window paints nothing (capturePage would wait for ever): for the picture
     // it joins the window just past its left edge, where you can't see it, then leaves again.
     // Nothing may hang a model's call.
-    const timeout = <T,>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error("the page didn't draw in time")), 10_000))]);
+    const timeout = <T,>(p: Promise<T>): Promise<T> => {
+      let t: NodeJS.Timeout | undefined;
+      return Promise.race([p, new Promise<never>((_, no) => (t = setTimeout(() => no(new Error("the page didn't draw in time")), 10_000)))]).finally(() => clearTimeout(t));
+    };
     let img: Electron.NativeImage;
     if (inWindow || !win) img = await timeout(wc.capturePage());
     else {
       const size = this.offstage();
+      this.capturing.add(id);
       win.contentView.addChildView(view, 0);
       view.setBounds({ x: -size.width - 50, y: 0, width: size.width, height: size.height });
       view.setVisible(true);
@@ -518,14 +605,16 @@ export class BrowserPane extends EventEmitter {
         await new Promise((r) => setTimeout(r, 150));
         img = await timeout(wc.capturePage());
       } finally {
+        this.capturing.delete(id);
         // Unless you opened it meanwhile, back out of the window.
-        if (!(id === this.activeId && this.shown && this.bounds)) {
+        if (this.tabs.has(id) && !win.isDestroyed() && !(id === this.activeId && this.shown && this.bounds)) {
           view.setVisible(false);
           win.contentView.removeChildView(view);
           view.setBounds(size);
         } else this.place();
       }
     }
+    await canCapture();
     if (img.getSize().width > 1280) img = img.resize({ width: 1280 });
     return img.toPNG().toString("base64");
   }
@@ -540,28 +629,21 @@ export class BrowserPane extends EventEmitter {
   releaseKey(key: string) {
     for (const [id, o] of [...this.owners]) {
       if (o.key !== key) continue;
+      o.control.abort();
       if (o.idle) clearTimeout(o.idle);
       this.owners.delete(id);
+      if (o.owner.conversationId && !o.takenOver) this.lastTab.set(o.owner.conversationId, id);
       const t = this.tabs.get(id);
       if (t) t.tab.agent = null;
     }
     this.changed();
   }
 
-  /** What a tool call would do, in words for its approval card: the site, and the element's name. */
-  async describe(key: string, tool: string, args: Record<string, unknown>): Promise<{ host: string | null; target: string | null }> {
-    const id = this.ownTab(key);
-    const wc = id != null ? this.tabs.get(id)!.view.webContents : null;
-    const host = tool === "browser_open" ? hostOf(String(args.url ?? "")) : wc ? hostOf(wc.getURL()) : null;
-    let target: string | null = null;
-    if (wc && typeof args.ref === "number" && Number.isFinite(args.ref)) target = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: NAME_OF(Math.floor(args.ref)) }]).catch(() => null)) as string | null;
-    return { host, target };
-  }
-
   /** You take the tab over: the model can't act in it until you hand it back. */
   takeOver(tabId: number) {
     const o = this.owners.get(tabId);
     if (!o) return;
+    o.control.abort();
     o.takenOver = true;
     this.agentState(tabId, "paused");
     this.select(tabId);
@@ -571,6 +653,7 @@ export class BrowserPane extends EventEmitter {
   handBack(tabId: number) {
     const o = this.owners.get(tabId);
     if (!o) return;
+    o.control = new AbortController();
     o.takenOver = false;
     this.agentState(tabId, "idle");
   }

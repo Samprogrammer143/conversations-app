@@ -28,6 +28,8 @@ const pages = {
     <input id="steal" placeholder="Email" onfocus="document.getElementById('pw').focus()">
     <a href="/two">Second page</a>`,
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
+  "/cover": `<!doctype html><title>Cover</title><button id="real" onclick="document.title='real clicked'">Real</button>
+    <div id="lid" style="position:fixed;inset:0;background:rgba(0,0,0,.01)" onclick="document.title='lid clicked'"></div>`,
   "/fields": `<!doctype html><title>Fields</title><input id="a" placeholder="First"><input id="b" placeholder="Second">
     <iframe id="f" srcdoc="<input id=inner placeholder=Inner>"></iframe>`,
   "/frames": `<!doctype html><title>Frames</title><iframe id="f" srcdoc="<p id=x>written by the page</p>"></iframe>`,
@@ -81,7 +83,7 @@ try {
 
   // 1. The server: a chat's address answers like an MCP server; anything else doesn't.
   const claudeUrl = await until(() => app.evaluate(() => globalThis.testBrowserChat?.("claude-opus-5-5", "chat-claude") ?? null));
-  check("a chat gets its own tools address on this PC", typeof claudeUrl === "string" && claudeUrl.startsWith("http://127.0.0.1:"), claudeUrl);
+  check("a chat gets its own tools address on this PC", typeof claudeUrl === "string" && claudeUrl.startsWith("http://127.0.0.1:"));
   const init = await rpc(claudeUrl, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
   check("…which answers initialize", init.body?.result?.serverInfo?.name === "conversations-browser");
   const list = await rpc(claudeUrl, "tools/list", {});
@@ -90,6 +92,10 @@ try {
   check("…looking tools marked read-only, acting ones not", ann.browser_read === true && ann.browser_screenshot === true && ann.browser_click === false && ann.browser_type === false && ann.browser_open === false, JSON.stringify(ann));
   const wrong = await rpc(claudeUrl.replace(/\/mcp\/[^/]+\//, "/mcp/not-the-secret/"), "tools/list", {});
   check("the wrong secret gets nothing", wrong.status === 404);
+  const invalid = await fetch(claudeUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: "null" });
+  check("non-object JSON is refused without stopping the service", (await invalid.json()).error?.code === -32600);
+  const website = await fetch(claudeUrl, { method: "POST", headers: { Origin: base }, body: "{}" });
+  check("requests from web pages cannot use the local tool service", website.status === 404);
   const stranger = await call(claudeUrl.replace(/[^/]+$/, "00000000-0000-0000-0000-000000000000"), "browser_open", { url: `${base}/form` });
   check("a key no chat has can't act", stranger?.isError === true);
   check("a model can't open other kinds of address", (await call(claudeUrl, "browser_open", { url: "file:///C:/Windows/win.ini" }))?.isError === true);
@@ -126,6 +132,16 @@ try {
   check("a page that moves the keyboard to a password field gets nothing typed", stolen?.isError === true && /password field/.test(textOf(stolen)), textOf(stolen));
   const pwValue = await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`document.getElementById("pw").value`), t1wc);
   check("…the password field is still empty", pwValue === "", pwValue);
+  await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`
+    const field = document.querySelector("#pw");
+    field.type = "text";
+    field.autocomplete = "current-password";
+    field.value = "synthetic-test-password";
+    null;
+  `), t1wc);
+  const revealed = textOf(await call(claudeUrl, "browser_read"));
+  check("read omits the value of a revealed password", !revealed.includes("synthetic-test-password"));
+  check("screenshot refuses a revealed password", (await call(claudeUrl, "browser_screenshot"))?.isError === true);
 
   // 5. A second chat (Codex) gets a tab of its own, with OpenAI's logo
   const codexUrl = await app.evaluate(() => globalThis.testBrowserChat("gpt-5.5-codex", "chat-codex"));
@@ -209,12 +225,49 @@ try {
   const png = shot?.content?.[0]?.data ? Buffer.from(shot.content[0].data, "base64") : null;
   check("a screenshot of a collapsed tab is a real image", !!png && png.length > 2000 && png.readUInt32BE(16) > 200, png ? `${png.length} bytes, ${png.readUInt32BE(16)}x${png.readUInt32BE(20)}` : textOf(shot) || "none");
 
-  // 12. The approval card's words: the site and the button's name
-  const said = await app.evaluate(() => globalThis.testBrowserDescribe("chat-claude", "browser_click", { ref: 1 }));
-  check("an approval names the site and the element", said?.host === new URL(base).host && said?.target === "First", JSON.stringify(said));
-  await app.evaluate(() => globalThis.testBrowserWaiting("chat-claude", true));
-  check("while its card waits, the tab's logo is amber (waiting)", (await tabOf("chat-claude"))?.agent?.state === "waiting");
-  await app.evaluate(() => globalThis.testBrowserWaiting("chat-claude", false));
+  // Approvals are resolved on the MCP call before input reaches a page.
+  const hold = (id = "chat-claude") => app.evaluate(({}, chatId) => globalThis.testBrowserHoldNext(chatId), id);
+  const pending = (id = "chat-claude") => until(() => app.evaluate(({}, chatId) => globalThis.testBrowserPending(chatId), id));
+  const answer = (allow, id = "chat-claude") => app.evaluate(({}, data) => globalThis.testBrowserAnswer(data.id, data.allow), { allow, id });
+  await hold();
+  const declined = call(claudeUrl, "browser_type", { ref: aRef, text: "declined text" });
+  const card = await pending();
+  check("the card names the site and shows the exact text", card.title.includes("First") && card.title.includes(new URL(base).host) && card.body.endsWith("declined text"), JSON.stringify(card));
+  check("the logo shows waiting while a tool call is held", (await tabOf("chat-claude"))?.agent?.state === "waiting");
+  await answer(false);
+  const denied = await declined;
+  const afterDenial = await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript("document.querySelector('#a').value"), t1wc);
+  check("denying a browser action leaves the field intact", denied?.isError === true && afterDenial === "one");
+
+  await hold();
+  const changed = call(claudeUrl, "browser_type", { ref: aRef, text: "x" });
+  await pending();
+  await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript("document.querySelector('#a').placeholder = 'Different field'"), t1wc);
+  await answer(true);
+  const mismatch = await changed;
+  check("a changed target is refused even after approval", mismatch?.isError === true && /changed after/.test(textOf(mismatch)), textOf(mismatch));
+  await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript("document.querySelector('#a').placeholder = 'First'"), t1wc);
+
+  await hold();
+  const pausedCall = call(claudeUrl, "browser_type", { ref: aRef, text: "no takeover text" });
+  await pending();
+  await win.evaluate((id) => window.conversations.browser.takeOver(id), t1wc);
+  await win.evaluate((id) => window.conversations.browser.handBack(id), t1wc);
+  const cancelled = await pausedCall;
+  check("takeover cancels pending actions even when the tab is handed back", cancelled?.isError === true && /cancelled/.test(textOf(cancelled)), textOf(cancelled));
+  await hold();
+  const acceptedCall = call(claudeUrl, "browser_type", { ref: aRef, text: "ok" });
+  await pending();
+  await answer(true);
+  check("allowing the unchanged target types text", !(await acceptedCall)?.isError);
+  await call(claudeUrl, "browser_open", { url: `${base}/cover` });
+  const cr = textOf(await call(claudeUrl, "browser_read"));
+  const realRef = JSON.parse(cr.slice(cr.indexOf("["))).find((i) => i.name === "Real")?.ref;
+  const covered = await call(claudeUrl, "browser_click", { ref: realRef });
+  const coverTitle = await app.evaluate(({ webContents }, id) => webContents.fromId(id).getTitle(), t1wc);
+  check("a button something covers isn't clicked through the cover", covered?.isError === true && /covering/.test(textOf(covered)) && coverTitle === "Cover", `${textOf(covered)} / ${coverTitle}`);
+  const space = await call(claudeUrl, "browser_press", { key: "Space" });
+  check("Space with no field focused works", !space?.isError, textOf(space));
 
   // 13. Your tab stays yours: a model's new tab opens behind it
   await win.evaluate(() => window.conversations.browser.setShown(true));
@@ -224,11 +277,20 @@ try {
   await call(thirdUrl, "browser_open", { url: `${base}/two` });
   check("a model's new tab doesn't take over the tab you're looking at", (await state()).activeId === mineBefore && !!(await tabOf("chat-third")));
 
-  // 14. A closed chat leaves its tab as an ordinary one
+  // Closing a chat cancels work already queued under its key.
+  await hold("chat-third");
+  const pendingOpen = call(thirdUrl, "browser_open", { url: `${base}/form` });
+  await pending("chat-third");
+  const queuedOpen = call(thirdUrl, "browser_open", { url: `${base}/cover` });
   await app.evaluate(() => globalThis.testBrowserRelease("chat-third"));
+  check("a closed chat cannot act on pending or queued browser openings", (await pendingOpen)?.isError === true && (await queuedOpen)?.isError === true);
   await win.waitForTimeout(200);
   check("a closed chat's tab loses its logo", (await state()).tabs.every((t) => t.agent?.conversationId !== "chat-third"));
   check("…and its address no longer acts", (await call(thirdUrl, "browser_read"))?.isError === true);
+  const thirdTab = (await state()).tabs.find((t) => /Second page/.test(t.title) && !t.agent)?.id;
+  const againUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-sonnet-5-5", "chat-third"));
+  await call(againUrl, "browser_read");
+  check("the same conversation, opened again, gets its tab back", (await tabOf("chat-third"))?.id === thirdTab && thirdTab != null, `${thirdTab}`);
 
   // 15. The most tabs: a model is told, nothing breaks
   for (let i = (await state()).tabs.length; i < 12; i++) await win.evaluate((u) => window.conversations.browser.open(u), `${base}/two?${i}`);

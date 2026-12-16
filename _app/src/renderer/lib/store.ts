@@ -317,7 +317,7 @@ export const useStore = create<State>((set, get) => ({
     window.addEventListener("online", networkChanged);
     window.addEventListener("offline", networkChanged);
     api.on("usage", (u) => set({ usage: u }));
-    void api.browser.state().then((b) => set({ browser: b }));
+    void api.browser.state().then((b) => set({ browser: b })).catch(() => {});
     api.on("browser-state", (b) => set({ browser: b }));
     void api.chat.usage().then((u) => {
       if (u && (!get().usage || u.at > get().usage!.at)) set({ usage: u });

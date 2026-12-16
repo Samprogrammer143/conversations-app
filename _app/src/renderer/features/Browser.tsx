@@ -61,6 +61,8 @@ function AgentIndicator({ tabId, agent }: { tabId: number; agent: Agent }) {
     setOpen(false);
     if (refocus) button.current?.focus();
   };
+  // The state changed (handed back from the banner, the model waiting): the menu's choices did too.
+  useEffect(() => setOpen(false), [agent.state]);
   useEffect(() => {
     if (!open) return;
     // Focus goes into the menu, like the app's other menus; Escape brings it back to the logo.
@@ -188,7 +190,8 @@ export function BrowserPane({ state }: { state: BrowserState }) {
                 if (to) {
                   e.preventDefault();
                   void api.browser.select(to.id);
-                  requestAnimationFrame(() => (e.currentTarget.parentElement?.children[state.tabs.indexOf(to)] as HTMLElement | undefined)?.focus());
+                  const nextTab = e.currentTarget.parentElement?.children[state.tabs.indexOf(to)] as HTMLElement | undefined;
+                  requestAnimationFrame(() => nextTab?.focus());
                 } else if (e.key === "Delete") void api.browser.close(t.id);
               }}
               title={t.title}

@@ -1,40 +1,39 @@
-// Which chat a browser tool call comes from: each chat session registers a key and how to say
-// who it is (its model, its conversation); the engines are given the tool server's address for
-// that key. Set up by main once the tool server runs; until then chats get no browser.
-
+// Each running conversation receives a browser key and a lease for the current turn.
 import { randomUUID } from "node:crypto";
 import type { AgentOwner } from "./pane";
 
-const owners = new Map<string, () => AgentOwner>();
+const owners = new Map<string, () => AgentOwner | null>();
 let urlFor: ((key: string) => string) | null = null;
-/** Settings > Browser: the built-in browser for models, and whether Claude also keeps your Chrome (Claude in Chrome). */
 export const browserForModels = { enabled: true, chromeForClaude: true };
-/** The MCP server's name in each engine: one no other server is likely to have. */
 export const BROWSER_SERVER = "conversations_browser";
-/** The browser's side of a chat: its card waiting, the chat gone, and what a call would do. */
-export const browserHooks: {
-  waiting: (key: string, waiting: boolean) => void;
-  released: (key: string) => void;
-  describe: (key: string, tool: string, args: Record<string, unknown>) => Promise<{ host: string | null; target: string | null }>;
-} = { waiting: () => {}, released: () => {}, describe: async () => ({ host: null, target: null }) };
+export const browserHooks = { released: (_key: string) => {} };
 
 export function setToolServer(fn: ((key: string) => string) | null) {
   urlFor = fn;
 }
 
-/** A chat session's key, and the address its engine connects to (null: no built-in browser). */
-export function registerChat(who: () => AgentOwner): { key: string; url: string | null; release: () => void } {
+export function registerChat(who: () => Omit<AgentOwner, "signal"> | null) {
   const key = randomUUID();
-  owners.set(key, who);
+  const url = browserForModels.enabled && urlFor ? urlFor(key) : null;
+  let turn = new AbortController();
+  if (url) owners.set(key, () => {
+    const owner = who();
+    return owner && { ...owner, signal: turn.signal };
+  });
   return {
     key,
-    url: browserForModels.enabled && urlFor ? urlFor(key) : null,
+    url,
+    cancel: () => turn.abort(),
+    resume: () => {
+      if (turn.signal.aborted) turn = new AbortController();
+    },
     release: () => {
+      turn.abort();
       if (owners.delete(key)) browserHooks.released(key);
     },
   };
 }
 
 export function ownerOf(key: string): AgentOwner | null {
-  return owners.get(key)?.() ?? null;
+  return browserForModels.enabled ? owners.get(key)?.() ?? null : null;
 }

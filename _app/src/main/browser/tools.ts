@@ -21,7 +21,7 @@ const TOOLS = [
   { name: "browser_type", description: "Type text into a field by its number from browser_read, replacing what was there; submit presses Enter after. Password fields are refused: the app fills those in itself.", inputSchema: { type: "object", properties: { ref: { type: "number" }, text: { type: "string" }, submit: { type: "boolean" } }, required: ["ref", "text"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_press", description: "Press a key in the page: Enter, Tab, Escape, Backspace, Delete, arrows, PageUp, PageDown, Home, End or Space.", inputSchema: { type: "object", properties: { key: { type: "string" } }, required: ["key"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_scroll", description: "Scroll the page up or down by most of a screen.", inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["up", "down"] } }, required: ["direction"] }, annotations: { readOnlyHint: true, openWorldHint: true } },
-  { name: "browser_back", description: "Go back to the previous page in this chat's tab.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } },
+  { name: "browser_back", description: "Go back to the previous page in this chat's tab.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "browser_screenshot", description: "See the page in this chat's tab as an image (when its text isn't enough).", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } },
 ] as const;
 
@@ -29,8 +29,11 @@ type Content = { type: "text"; text: string } | { type: "image"; data: string; m
 
 /** A chat's calls run one after another (a model calling tools in parallel can't interleave input). */
 const queues = new Map<string, Promise<unknown>>();
+const refused = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
 export function runTool(pane: BrowserPane, key: string, owner: AgentOwner, name: string, args: Record<string, unknown>): Promise<{ content: Content[]; isError?: boolean }> {
-  const run = (queues.get(key) ?? Promise.resolve()).then(() => runToolNow(pane, key, owner, name, args));
+  const run = (queues.get(key) ?? Promise.resolve()).then(() => owner.signal.aborted
+    ? refused("This browser request was cancelled.")
+    : runToolNow(pane, key, owner, name, args));
   const tail = run.catch(() => {});
   queues.set(key, tail);
   void tail.then(() => queues.get(key) === tail && queues.delete(key));
@@ -40,19 +43,26 @@ export function runTool(pane: BrowserPane, key: string, owner: AgentOwner, name:
 /** Runs one tool for a chat; a refusal comes back as the tool's error text. */
 async function runToolNow(pane: BrowserPane, key: string, owner: AgentOwner, name: string, args: Record<string, unknown>): Promise<{ content: Content[]; isError?: boolean }> {
   const text = (v: unknown): { content: Content[] } => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
-  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : NaN);
+  const ref = () => {
+    const value = args.ref;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 400)
+      throw new AgentRefused("Use an element number returned by browser_read.");
+    return value;
+  };
   try {
     switch (name) {
       case "browser_open":
-        return text(await pane.agentOpen(key, owner, String(args.url ?? "")));
+        if (typeof args.url !== "string" || args.url.length > 8000) return refused("Use a valid URL.");
+        return text(await pane.agentOpen(key, owner, args.url));
       case "browser_read": {
         const r = await pane.agentRead(key, owner);
         return text(`${r.title}\n${r.url}\n\n${r.text}\n\nElements (ref, role, name):\n${JSON.stringify(r.items)}`);
       }
       case "browser_click":
-        return text(await pane.agentClick(key, owner, num(args.ref)));
+        return text(await pane.agentClick(key, owner, ref()));
       case "browser_type":
-        return text(await pane.agentType(key, owner, num(args.ref), String(args.text ?? "").slice(0, 10_000), args.submit === true));
+        if (typeof args.text !== "string" || args.text.length > 10_000) return refused("Use up to 10,000 characters of text.");
+        return text(await pane.agentType(key, owner, ref(), args.text, args.submit === true));
       case "browser_press":
         await pane.agentKey(key, owner, String(args.key ?? ""));
         return text("done");
@@ -72,55 +82,84 @@ async function runToolNow(pane: BrowserPane, key: string, owner: AgentOwner, nam
   }
 }
 
-/** Starts the server; owners(key) says which chat (and model) a key is, or null for none. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Starts the server; owners(key) says which running chat owns a key. */
 export async function startToolServer(pane: () => BrowserPane, owners: (key: string) => AgentOwner | null, version: string): Promise<ToolServer> {
   const secret = randomBytes(24).toString("base64url");
   const server = http.createServer((req, res) => {
-    const reply = (status: number, body?: unknown) => {
+    const respond = (status: number, body?: unknown) => {
+      if (res.destroyed) return;
       res.writeHead(status, body === undefined ? {} : { "content-type": "application/json" });
       res.end(body === undefined ? undefined : JSON.stringify(body));
     };
-    const m = /^\/mcp\/([\w-]+)\/([\w-]{8,80})$/.exec(req.url ?? "");
-    // Only our own address, from this PC, with the secret.
-    if (!m || m[1] !== secret || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) return reply(404);
-    if (req.method !== "POST") return reply(405);
-    const key = m[2];
+    const address = server.address();
+    const match = /^\/mcp\/([\w-]+)\/([\w-]{8,80})$/.exec(req.url ?? "");
+    if (!address || typeof address !== "object" || req.headers.host !== "127.0.0.1:" + address.port || req.headers.origin || !match || match[1] !== secret)
+      return respond(404);
+    if (req.method !== "POST") return respond(405);
+    const key = match[2];
+    const disconnected = new AbortController();
+    res.once("close", () => disconnected.abort());
     let raw = "";
-    req.on("data", (c) => {
-      raw += c;
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => {
+      raw += chunk;
       if (raw.length > 1_000_000) req.destroy();
     });
-    req.on("end", async () => {
-      let msg: { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown>; protocolVersion?: string } };
-      try {
-        msg = JSON.parse(raw);
-      } catch {
-        return reply(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
-      }
-      const ok = (result: unknown) => reply(200, { jsonrpc: "2.0", id: msg.id, result });
-      // Notifications get no answer.
-      if (msg.id === undefined) return reply(202);
-      switch (msg.method) {
-        case "initialize":
-          return ok({ protocolVersion: msg.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: "The user's built-in browser in the Conversations app, beside the chat. Prefer it to fetching pages: it is signed in as the user." });
-        case "ping":
-          return ok({});
-        case "tools/list":
-          return ok({ tools: TOOLS });
-        case "tools/call": {
-          const owner = owners(key);
-          if (!owner) return ok({ content: [{ type: "text", text: "This chat isn't open in the app any more." }], isError: true });
-          return ok(await runTool(pane(), key, owner, msg.params?.name ?? "", msg.params?.arguments ?? {}));
+    req.on("error", () => disconnected.abort());
+    req.on("end", () => {
+      const handle = async () => {
+        const error = (id: unknown, code: number, message: string) => respond(200, { jsonrpc: "2.0", id, error: { code, message } });
+        let message: unknown;
+        try {
+          message = JSON.parse(raw);
+        } catch {
+          return error(null, -32700, "Parse error");
         }
-        default:
-          return reply(200, { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } });
-      }
+        if (!isRecord(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string")
+          return error(null, -32600, "Invalid request");
+        const { id, method } = message;
+        if (id === undefined) return respond(202);
+        if (id !== null && typeof id !== "number" && typeof id !== "string")
+          return error(null, -32600, "Invalid request ID");
+        const params = isRecord(message.params) ? message.params : {};
+        const ok = (result: unknown) => respond(200, { jsonrpc: "2.0", id, result });
+        switch (method) {
+          case "initialize":
+            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: "Use the built-in browser to work with pages the user approves." });
+          case "ping":
+            return ok({});
+          case "tools/list":
+            return ok({ tools: TOOLS });
+          case "tools/call": {
+            if (typeof params.name !== "string" || (params.arguments !== undefined && !isRecord(params.arguments)))
+              return error(id, -32602, "Invalid tool parameters");
+            const owner = owners(key);
+            if (!owner) return ok(refused("There is no active chat for this browser request."));
+            const signal = AbortSignal.any([owner.signal, disconnected.signal]);
+            const result = await runTool(pane(), key, { ...owner, signal }, params.name, params.arguments ?? {});
+            return ok(signal.aborted ? refused("This browser request was cancelled.") : result);
+          }
+          default:
+            return error(id, -32601, "Method not found");
+        }
+      };
+      void handle().catch(() => respond(500));
     });
   });
-  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
   const port = (server.address() as { port: number }).port;
   return {
-    urlFor: (key) => `http://127.0.0.1:${port}/mcp/${secret}/${key}`,
+    urlFor: (key) => "http://127.0.0.1:" + port + "/mcp/" + secret + "/" + key,
     close: () => server.close(),
   };
 }

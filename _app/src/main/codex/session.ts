@@ -13,6 +13,7 @@
 // - Nothing runs without asking unless you chose a mode that allows it, as with Claude.
 
 import { BROWSER_SERVER, registerChat } from "../browser/owners";
+import type { BrowserApproval } from "../browser/pane";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -43,17 +44,17 @@ export const CODEX_NOTE = [
 ].join("\n");
 
 /**
- * How Ask first, Accept edits, Auto and Plan map onto Codex. Every mode but Auto asks you
- * before a command runs ("untrusted": only Codex's known read-only commands go ahead); Accept
- * edits also lets file changes in the project through without asking; Auto hands the asking
- * to Codex's own reviewer (as Claude's auto mode does to its classifier); Plan is read-only.
+ * How Ask first, Accept edits, Auto and Plan map onto Codex. Auto matches the Codex SDK:
+ * commands run inside the workspace sandbox and permission escalations use Codex's reviewer.
+ * The other modes request approval for untrusted commands. Accept edits also allows project
+ * edits, and Plan uses a read-only sandbox.
  */
 export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; sandbox: string; approvalsReviewer: string; autoAcceptEdits: boolean } {
   switch (mode) {
     case "acceptEdits":
       return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user", autoAcceptEdits: true };
     case "auto":
-      return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "auto_review", autoAcceptEdits: false };
+      return { approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "auto_review", autoAcceptEdits: false };
     case "plan":
       return { approvalPolicy: "untrusted", sandbox: "read-only", approvalsReviewer: "user", autoAcceptEdits: false };
     default:
@@ -100,7 +101,7 @@ export function sharedInstructions(cwd: string, home = os.homedir()): string {
   return parts.length ? `The user keeps these instructions for Claude Code; follow them too.\n\n${parts.join("\n\n")}` : "";
 }
 
-interface Pending {
+interface ServerApproval {
   rpcId: number | string;
   method: string;
   params: Record<string, unknown>;
@@ -108,6 +109,8 @@ interface Pending {
   /** The server process that asked: only it can be answered. */
   server: AppServer;
 }
+
+type Pending = ServerApproval | { request: PermissionRequest; answer: (decision: Decision) => void };
 
 export interface CodexSessionOptions extends SessionOptions {
   /** Where this conversation's transcript is (computed from cwd and id when left out). */
@@ -227,6 +230,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       }
       // The app's note (why the chat moved here, linked chats) goes with it, but isn't written as yours.
       const input: unknown[] = [{ type: "text", text: context ? `${text}\n\n${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "image", url: `data:${a.mediaType};base64,${a.data}` }))];
+      this.browserLink?.resume();
       this.set({ state: "thinking", activity: null });
       const r = await server.request<{ turn?: { id?: string } }>("turn/start", { threadId: this.threadId, input, model: this.model || undefined, effort: this.effort ?? undefined, ...this.policy() });
       const turnId = r.turn?.id ?? null;
@@ -357,6 +361,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         return;
       }
       case "app/exited":
+        this.browserLink?.cancel();
         // The server ended: its requests can't be answered any more (a new server reuses their
         // ids), and the thread has to be opened again for the next message.
         this.dropPending();
@@ -374,6 +379,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   private endTurn(turn: { id?: string; status?: string; error?: { message?: string } | null }) {
     if (turn.id) this.doneTurns.add(turn.id);
+    this.browserLink?.cancel();
     this.answerPending("deny");
     if (this.id && this.threadId) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer?.last ?? null });
     this.turnId = null;
@@ -403,6 +409,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   }
 
   private fail(e: Error) {
+    this.browserLink?.cancel();
     log("codex", `chat ${this.id} failed: ${e.message}`);
     this.turnId = null;
     this.dropPending();
@@ -490,6 +497,35 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     this.showNext();
   }
 
+  private confirmBrowser(approval: BrowserApproval, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted || this.ended || this.mode === "plan") return Promise.resolve(false);
+    const requestId = randomUUID();
+    const request: PermissionRequest = {
+      ...approval,
+      requestId,
+      conversationId: this.id ?? "",
+      toolName: "Browser",
+      title: "Allow Codex to " + approval.title[0].toLowerCase() + approval.title.slice(1),
+      context: ["Browser", this.opts.machine].join("  ?  "),
+      consequence: "Codex acts in this workspace's browser.",
+      destructive: false,
+      allowAlways: false,
+      createdAt: new Date().toISOString(),
+    };
+    return new Promise((resolve) => {
+      const cancel = () => this.respond(requestId, "deny");
+      this.pending.push({
+        request,
+        answer: (decision) => {
+          signal.removeEventListener("abort", cancel);
+          resolve(decision === "allow" && !signal.aborted);
+        },
+      });
+      signal.addEventListener("abort", cancel, { once: true });
+      this.showNext();
+    });
+  }
+
   private showNext() {
     const next = this.pending[0]?.request ?? null;
     if (next) {
@@ -500,18 +536,19 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   /** Answers every request still waiting, on the server that asked (if it is still there). */
   private answerPending(decision: Decision) {
-    for (const p of this.pending) if (p.server.alive) p.server.respond(p.rpcId, decisionFor(p.method, decision, p.params));
+    for (const p of this.pending) this.settleApproval(p, decision);
     this.pending = [];
   }
 
   /** Forgets requests whose server has gone: never answered, never shown again. */
   private dropPending() {
+    for (const p of this.pending) if ("answer" in p) p.answer("deny");
     this.pending = [];
     if (this.status.permission) this.set({ permission: null });
   }
 
   pendingRequests(): PermissionRequest[] {
-    return this.pending.filter((p) => p.server.alive).map((p) => p.request);
+    return this.pending.filter((p) => "answer" in p || p.server.alive).map((p) => p.request);
   }
 
   respond(requestId: string, answer: Decision): boolean {
@@ -520,15 +557,21 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     const [p] = this.pending.splice(i, 1);
     let decision: Decision = isDecision(answer) ? answer : "deny";
     if (decision === "allow-always" && !p.request.allowAlways) decision = "deny";
-    // Only the server that asked can be answered: a new one may use the same id for something else.
-    if (p.server.alive) p.server.respond(p.rpcId, decisionFor(p.method, decision, p.params));
+    this.settleApproval(p, decision);
     this.showNext();
     return true;
+  }
+
+  private settleApproval(p: Pending, decision: Decision) {
+    if ("answer" in p) p.answer(decision);
+    // Only the original server can be answered, even if another server reuses the same id.
+    else if (p.server.alive) p.server.respond(p.rpcId, decisionFor(p.method, decision, p.params));
   }
 
   // ------------------------------------------------------------ controls
 
   async interrupt() {
+    this.browserLink?.cancel();
     if (this.starting) {
       this.starting.cancelled = true;
       // Shown as stopped at once; the start ends itself at its next step.
@@ -562,6 +605,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   async setPermissionMode(mode: PermissionMode) {
     this.mode = mode;
+    if (mode === "plan") this.browserLink?.cancel();
     this.set({ permissionMode: mode });
   }
 
@@ -609,12 +653,16 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   }
 
   /** The app's built-in browser, as this chat's own (its tab, its glowing logo). */
-  private browserLink: { key: string; url: string | null; release: () => void } | null = null;
+  private browserLink: ReturnType<typeof registerChat> | null = null;
   private browserServer(): Record<string, unknown> {
     // Made again only if the browser's tools weren't running yet last time.
     if (!this.browserLink?.url) {
       this.browserLink?.release();
-      this.browserLink = registerChat(() => ({ model: this.model, conversationId: this.id ?? null }));
+      this.browserLink = registerChat(() => this.busy && !this.ended ? {
+        model: this.model,
+        conversationId: this.id,
+        confirm: (request, signal) => this.confirmBrowser(request, signal),
+      } : null);
     }
     return this.browserLink.url ? { [BROWSER_SERVER]: { url: this.browserLink.url } } : {};
   }

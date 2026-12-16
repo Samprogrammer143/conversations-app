@@ -2,20 +2,30 @@
 // them): reading the page for a model, finding what it means to click, and drawing the ring and
 // cursor that show you what it is doing. A password field's value is never read.
 
-/** The page as a model reads it: its text, and what can be clicked or typed in, numbered. */
+const SECRET_FIELD = String.raw`
+  function secretField(el) {
+    const name = (el.id + " " + (el.getAttribute("name") || "")).replace(/([a-z])([A-Z])/g, "$1 $2");
+    return el.type === "password" ||
+      /(?:^|\s)(?:current-password|new-password|one-time-code)(?:\s|$)/i.test(el.autocomplete || "") ||
+      /(?:^|[\s_-])(?:password|passwd|passcode|otp)(?:[\s_-]|$)/i.test(name);
+  }
+`;
+
+/** The page as a model reads it: its text and numbered controls. */
 export const READ_PAGE = String.raw`(() => {
+  ${SECRET_FIELD}
   const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
   const sel = 'a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [role=option], [contenteditable=""], [contenteditable=true], summary';
   const els = [...document.querySelectorAll(sel)].filter(vis).slice(0, 400);
   window.__cvRefs = els;
-  const name = (el) => (el.getAttribute("aria-label") || el.innerText || el.value && el.type !== "password" && el.value || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("alt") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  const name = (el) => (el.getAttribute("aria-label") || el.innerText || el.value && !secretField(el) && el.value || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("alt") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 120);
   const items = els.map((el, i) => {
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute("role") || (tag === "a" ? "link" : tag === "input" ? (el.type || "text") : tag);
     const out = { ref: i + 1, role, name: name(el) };
     if (tag === "a") out.href = el.href;
-    if ((tag === "input" || tag === "textarea") && el.type !== "password" && el.value) out.value = String(el.value).slice(0, 200);
-    if (el.type === "password") out.password = true;
+    if ((tag === "input" || tag === "textarea") && !secretField(el) && el.value) out.value = String(el.value).slice(0, 200);
+    if (secretField(el)) out.password = true;
     if (el.disabled) out.disabled = true;
     if (el.checked) out.checked = true;
     return out;
@@ -50,43 +60,135 @@ export const SHOW_ACTION = (box: { left: number; top: number; width: number; hei
   return true;
 })()`;
 
-/**
- * Types into whatever has the keyboard, in one step with the check (so a page can't move the
- * keyboard to a password field in between): replaces what was there. "password": refused;
- * "frame" or "other": the field is in a frame, or isn't one this can type into directly.
- */
-export const TYPE_FOCUSED = (text: string) => String.raw`(() => {
-  let a = document.activeElement;
-  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
-  if (!a || a === document.body) return "other";
-  if (a.tagName === "INPUT" && a.type === "password") return "password";
-  if (a.tagName === "IFRAME" || a.tagName === "FRAME") return "frame";
-  if (a.tagName === "INPUT" || a.tagName === "TEXTAREA") a.select();
-  else if (a.isContentEditable) document.execCommand("selectAll");
-  else return "other";
-  return document.execCommand("insertText", false, ${JSON.stringify(text)}) ? "ok" : "other";
+// The selected element and document are kept in the isolated world while the card is open.
+const TARGET_STATE = String.raw`
+  ${SECRET_FIELD}
+  function activeTarget() {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    return el;
+  }
+  function target(ref) {
+    return ref === null ? activeTarget() : (window.__cvRefs || [])[ref - 1];
+  }
+  function describe(el) {
+    return {
+      name: (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 120),
+      destination: el.href || el.formAction && el.getAttribute("formaction") && el.formAction || el.form?.action || "",
+      type: el.type || el.tagName,
+      secret: secretField(el),
+    };
+  }
+  function confirmed(ref) {
+    const saved = window.__cvTarget;
+    const el = target(ref);
+    return !!saved && saved.ref === ref && saved.url === location.href && el?.isConnected && saved.el === el
+      && saved.description === JSON.stringify(describe(el));
+  }
+  function covered(el) {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !hit || (hit !== el && !el.contains(hit));
+  }
+`;
+
+export const PREPARE_TARGET = (ref: number | null) => String.raw`(() => {
+  ${TARGET_STATE}
+  const ref = ${JSON.stringify(ref)}, el = target(ref);
+  if (!el?.isConnected) return null;
+  const description = describe(el);
+  window.__cvTarget = { ref, el, url: location.href, description: JSON.stringify(description) };
+  return description;
 })()`;
 
-/** A numbered element's name, without moving the page (for the approval card). */
-export const NAME_OF = (ref: number) => String.raw`(() => {
-  const el = (window.__cvRefs || [])[${ref} - 1];
-  if (!el || !el.isConnected) return null;
-  return (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 80);
-})()`;
-
-/**
- * A key that changes a field's text (Backspace, Delete, Space), checked and done in one step like
- * TYPE_FOCUSED. "password" and "frame": refused; "none": nothing editable has the keyboard, so the
- * key goes to the page as a key (Space scrolls, or presses a button).
- */
-export const KEY_FOCUSED = (key: "Backspace" | "Delete" | "Space") => String.raw`(() => {
-  let a = document.activeElement;
-  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
-  if (!a || a === document.body) return "none";
-  if (a.tagName === "INPUT" && a.type === "password") return "password";
-  if (a.tagName === "IFRAME" || a.tagName === "FRAME") return "frame";
-  const editable = a.isContentEditable || a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image"].includes(a.type));
-  if (!editable) return "none";
-  ${key === "Space" ? 'document.execCommand("insertText", false, " ")' : key === "Backspace" ? 'document.execCommand("delete")' : 'document.execCommand("forwardDelete")'};
+/** Activate the confirmed node directly, so layout shifts cannot redirect a click. */
+export const CLICK_TARGET = (ref: number) => String.raw`(() => {
+  ${TARGET_STATE}
+  const ref = ${ref};
+  if (!confirmed(ref)) return "changed";
+  const el = target(ref);
+  if (covered(el)) return "covered";
+  if (secretField(el) || el.type === "file") return "sensitive";
+  el.click();
   return "ok";
+})()`;
+
+/** Focus and edit the exact approved field in one renderer call. */
+export const TYPE_FOCUSED = (text: string, ref: number) => String.raw`(() => {
+  ${TARGET_STATE}
+  const ref = ${ref};
+  if (!confirmed(ref)) return "changed";
+  const field = target(ref);
+  if (covered(field)) return "covered";
+  if (secretField(field) || field.type === "file") return "password";
+  field.focus({ preventScroll: true });
+  const active = activeTarget();
+  if (active && secretField(active)) return "password";
+  if (active?.matches("iframe,frame")) return "frame";
+  if (active !== field || !confirmed(ref)) return "changed";
+  if (field.matches("input,textarea")) field.select();
+  else if (field.isContentEditable) {
+    const range = document.createRange();
+    range.selectNodeContents(field);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  } else return "unsupported";
+  if (activeTarget() !== field || !confirmed(ref)) return "changed";
+  return document.execCommand("insertText", false, ${JSON.stringify(text)}) ? "ok" : "unsupported";
+})()`;
+
+/** Send the key to the confirmed node and handle its default without a native focus race. */
+export const KEY_FOCUSED = (key: string, ref: number | null = null) => String.raw`(() => {
+  ${TARGET_STATE}
+  const approvedRef = ${JSON.stringify(ref)}, key = ${JSON.stringify(key)};
+  const el = activeTarget();
+  if (!el || !confirmed(approvedRef) || target(approvedRef) !== el) return "changed";
+  if (el.matches("iframe,frame")) return "frame";
+  if (secretField(el) && ["Enter", "Space", "Backspace", "Delete"].includes(key)) return "password";
+  const event = { key: key === "Space" ? " " : key, code: key, bubbles: true, cancelable: true };
+  const performDefault = el.dispatchEvent(new KeyboardEvent("keydown", event));
+  if (performDefault && activeTarget() === el && confirmed(approvedRef)) {
+    const activation = el.matches("button,a[href],summary,input[type=button],input[type=checkbox],input[type=radio],input[type=reset],input[type=submit]");
+    const edit = el.isContentEditable || el.matches("textarea,input:not([type=button],[type=checkbox],[type=radio],[type=reset],[type=submit],[type=file])");
+    if ((key === "Enter" || key === "Space") && activation) el.click();
+    else if (key === "Enter" && el.matches("input") && el.form?.requestSubmit && el.type !== "file") el.form.requestSubmit();
+    else if (key === "Enter" && edit) document.execCommand("insertLineBreak");
+    else if (key === "Space" && edit) document.execCommand("insertText", false, " ");
+    else if (key === "Backspace" && edit) document.execCommand("delete");
+    else if (key === "Delete" && edit) document.execCommand("forwardDelete");
+    else if (key === "Tab") {
+      const controls = [...document.querySelectorAll("a[href],button,input,textarea,select,summary,[tabindex],[contenteditable=true]")]
+        .filter((item) => item.tabIndex >= 0 && !item.disabled && item.getClientRects().length && getComputedStyle(item).visibility === "visible");
+      const next = controls[(controls.indexOf(el) + 1) % controls.length];
+      next?.focus();
+    } else if (key === "Home") window.scrollTo({ top: 0 });
+    else if (key === "End") window.scrollTo({ top: document.documentElement.scrollHeight });
+    else if (key === "ArrowLeft" || key === "ArrowRight") window.scrollBy({ left: key === "ArrowLeft" ? -40 : 40 });
+    else {
+      const step = { ArrowUp: -40, ArrowDown: 40, PageUp: -innerHeight * .8, PageDown: innerHeight * .8, Space: innerHeight * .8 }[key];
+      if (step) window.scrollBy({ top: step });
+    }
+  }
+  el.dispatchEvent(new KeyboardEvent("keyup", event));
+  return "ok";
+})()`;
+
+/** Refuse a screenshot containing credential controls or a frame we cannot check. */
+export const CAN_CAPTURE = String.raw`(() => {
+  ${SECRET_FIELD}
+  function visible(el) {
+    const r = el.getBoundingClientRect();
+    return r.width && r.height && getComputedStyle(el).visibility !== "hidden";
+  }
+  function safe(root) {
+    for (const field of root.querySelectorAll("input,textarea")) {
+      if (secretField(field) && visible(field)) return false;
+    }
+    for (const frame of root.querySelectorAll("iframe,frame")) {
+      if (visible(frame) && (!frame.contentDocument || !safe(frame.contentDocument))) return false;
+    }
+    return true;
+  }
+  return safe(document);
 })()`;

@@ -495,26 +495,31 @@ function browser(): BrowserPane {
 }
 
 function registerBrowser() {
-  handle("browser:state", () => browser().state());
-  handle("browser:open", (url: unknown) => typeof url === "string" && url.length <= 8000 && isWebUrl(url) && browser().open(url) != null);
-  handle("browser:navigate", (typed: unknown) => typeof typed === "string" && typed.length <= 8000 && browser().navigate(typed));
-  handle("browser:back", () => browser().back());
-  handle("browser:forward", () => browser().forward());
-  handle("browser:reload", () => browser().reload());
-  handle("browser:select", (id: unknown) => (typeof id === "number" ? browser().select(id) : undefined));
-  handle("browser:close", (id: unknown) => (typeof id === "number" ? browser().close(id) : undefined));
-  handle("browser:setShown", (shown: unknown) => browser().setShown(shown === true));
+  const browserHandle = (channel: string, fn: (...args: unknown[]) => unknown) => {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (event.sender !== mainWin?.webContents || event.senderFrame !== mainWin.webContents.mainFrame)
+        throw new Error("Only the main Conversations window can control the browser.");
+      return fn(...args);
+    });
+  };
+  browserHandle("browser:state", () => browser().state());
+  browserHandle("browser:open", (url: unknown) => typeof url === "string" && url.length <= 8000 && isWebUrl(url) && browser().open(url) != null);
+  browserHandle("browser:navigate", (typed: unknown) => typeof typed === "string" && typed.length <= 8000 && browser().navigate(typed));
+  browserHandle("browser:back", () => browser().back());
+  browserHandle("browser:forward", () => browser().forward());
+  browserHandle("browser:reload", () => browser().reload());
+  browserHandle("browser:select", (id: unknown) => (typeof id === "number" ? browser().select(id) : undefined));
+  browserHandle("browser:close", (id: unknown) => (typeof id === "number" ? browser().close(id) : undefined));
+  browserHandle("browser:setShown", (shown: unknown) => browser().setShown(shown === true));
   // The glowing logo's menu: take the tab over, hand it back, or stop the chat using it.
-  handle("browser:takeOver", (id: unknown) => (typeof id === "number" ? browser().takeOver(id) : undefined));
-  handle("browser:handBack", (id: unknown) => (typeof id === "number" ? browser().handBack(id) : undefined));
-  handle("browser:stopAgent", async (id: unknown) => {
+  browserHandle("browser:takeOver", (id: unknown) => (typeof id === "number" ? browser().takeOver(id) : undefined));
+  browserHandle("browser:handBack", (id: unknown) => (typeof id === "number" ? browser().handBack(id) : undefined));
+  browserHandle("browser:stopAgent", async (id: unknown) => {
     const tab = typeof id === "number" ? browser().state().tabs.find((t) => t.id === id) : undefined;
     const chatId = tab?.agent?.conversationId;
     if (chatId) await chat.stop(chatId);
   });
-  browserHooks.waiting = (key, waiting) => browserPane?.agentWaiting(key, waiting);
   browserHooks.released = (key) => browserPane?.releaseKey(key);
-  browserHooks.describe = (key, tool, args) => browser().describe(key, tool, args);
   // The models' tools: a server on this PC only; each chat connects with its own key.
   void startToolServer(() => browser(), ownerOf, APP_VERSION).then(
     (server) => {
@@ -522,15 +527,39 @@ function registerBrowser() {
       // Tests only (never a packaged app): a pretend chat's tool address, to drive the tools as a model would.
       if (!app.isPackaged && process.env.CONVERSATIONS_TEST_BROWSER_TOOLS === "1") {
         const links = new Map<string, ReturnType<typeof registerChat>>();
+        const holdNext = new Set<string>();
+        const pending = new Map<string, { title: string; body: string; answer: (allow: boolean) => void }>();
         Object.assign(globalThis, {
           testBrowserChat: (model: string, conversationId: string) => {
-            const link = registerChat(() => ({ model, conversationId }));
+            links.get(conversationId)?.release();
+            const link = registerChat(() => ({
+              model,
+              conversationId,
+              confirm: async ({ title, body }, signal) => {
+                if (!holdNext.delete(conversationId)) return !signal.aborted;
+                return new Promise<boolean>((resolve) => {
+                  const cancel = () => answer(false);
+                  const answer = (allow: boolean) => {
+                    signal.removeEventListener("abort", cancel);
+                    pending.delete(conversationId);
+                    resolve(allow && !signal.aborted);
+                  };
+                  pending.set(conversationId, { title, body, answer });
+                  signal.addEventListener("abort", cancel, { once: true });
+                  if (signal.aborted) cancel();
+                });
+              },
+            }));
             links.set(conversationId, link);
             return link.url;
           },
           testBrowserRelease: (conversationId: string) => links.get(conversationId)?.release(),
-          testBrowserWaiting: (conversationId: string, on: boolean) => browserHooks.waiting(links.get(conversationId)?.key ?? "", on),
-          testBrowserDescribe: (conversationId: string, tool: string, args: Record<string, unknown>) => browserHooks.describe(links.get(conversationId)?.key ?? "", tool, args),
+          testBrowserHoldNext: (id: string) => { holdNext.add(id); },
+          testBrowserPending: (id: string) => {
+            const card = pending.get(id);
+            return card && { title: card.title, body: card.body };
+          },
+          testBrowserAnswer: (id: string, allow: boolean) => pending.get(id)?.answer(allow),
         });
       }
     },
