@@ -170,6 +170,8 @@ export interface ConversationsApi {
   /** Codex's ChatGPT sign-in changed (signed in, out, or a sign-in ended). */
   on(event: "codex-account", cb: (r: { ok: boolean; err?: string | null }) => void): () => void;
   on(event: "codex-usage", cb: (u: PlanUsage | null) => void): () => void;
+  /** The app moved a chat to another model (its plan's usage limit was reached). */
+  on(event: "model-switched", cb: (r: { conversationId: string; model: string }) => void): () => void;
   /** A sign-in ended in the browser, without a code from the window. */
   on(event: "signin-finished", cb: (r: { id: string; ok: boolean; email?: string | null; err?: string | null }) => void): () => void;
   on(event: "chat-status", cb: (s: ChatStatus) => void): () => void;
@@ -255,4 +257,4 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "codex-usage", "model-switched"] as const;

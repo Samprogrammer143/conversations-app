@@ -86,7 +86,7 @@ function MachineName({ name }: { name: string }) {
  * Settings > Accounts (Figma: "Codex (for review)" C1): each workspace's sign-ins, then what is
  * installed on this PC. Signing in uses the same sheet as the workspace switcher.
  */
-function Accounts({ info }: { info: AppInfo }) {
+function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; set: (patch: Partial<Settings>) => void }) {
   const [list, setList] = useState<WorkspaceInfo[] | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -224,6 +224,11 @@ function Accounts({ info }: { info: AppInfo }) {
           </Group>
         );
       })}
+      <Group title="Usage limits">
+        <Row label="When a limit is reached, switch to the matching model" detail="For example Opus 5.5 moves to GPT-6 Sol, and the other way round. It gets the whole chat.">
+          <Toggle label="When a limit is reached, switch to the matching model" checked={settings.switchOnLimit} onChange={(v) => set({ switchOnLimit: v })} />
+        </Row>
+      </Group>
       <Group title={`Installed on this ${pcWord()}`}>
         <Row label="Claude Code" detail={info.claude.path ?? "Install it with npm install -g @anthropic-ai/claude-code"}>
           <Value chevron={null} keep>
@@ -425,7 +430,7 @@ export function SettingsApp() {
               ))}
             </Group>
           )}
-          {section === "accounts" && <Accounts info={info} />}
+          {section === "accounts" && <Accounts info={info} settings={settings} set={set} />}
           {section === "chats" && (
             <Group>
               <Row label="Ask before tools run" detail="New chats start in this mode, on any model. Bypassing permissions is not offered.">

@@ -628,7 +628,12 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
   }
 
   private attach(s: SessionLike) {
+    let limited = false;
     s.on("status", (st: ChatStatus) => {
+      // A usage limit, once per stop: main decides whether the chat carries on elsewhere.
+      const atLimit = st.state === "error" && st.error?.kind === "limit";
+      if (atLimit && !limited && st.conversationId) this.emit("limit", st.conversationId, st.model, st.permissionMode, s.cwd);
+      limited = atLimit;
       // While a "!" command runs, the window keeps showing it (with the session's other details).
       const sh = st.conversationId ? this.shells.get(st.conversationId) : undefined;
       if (sh) {

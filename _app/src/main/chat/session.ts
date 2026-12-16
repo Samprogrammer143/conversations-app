@@ -984,7 +984,11 @@ export const isAuthError = (msg: string) =>
   !/\bmcp\b/i.test(msg) && /failed to authenticate|oauth (session|token)[^.]*(expired|revoked|invalid)|\bnot logged in\b|please run \/login|authentication_failed|invalid api key|\b401\b/i.test(msg);
 
 /** A turn that ended badly, as the card shows it. */
-function errorFor(msg: string): { title: string; body: string; kind?: "auth" } {
+/** Claude's plan has reached a usage limit (its session or weekly window). */
+export const isLimitError = (msg: string) => /usage limit|limit reached|limit will reset|out of (extra )?usage|hit your limit/i.test(msg);
+
+function errorFor(msg: string): { title: string; body: string; kind?: "auth" | "limit" } {
+  if (isLimitError(msg)) return { title: "Claude's usage limit is reached", body: plainError(msg), kind: "limit" };
   if (isAuthError(msg)) return { title: "Claude Code's sign-in has expired", body: "Sign in again (or type /login), then press Retry. The conversation is saved up to here.", kind: "auth" };
   return { title: "Claude stopped before finishing", body: plainError(msg) };
 }

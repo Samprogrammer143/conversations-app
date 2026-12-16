@@ -486,7 +486,8 @@ function ModelMenu({ models, value, onPick, onClose, anchor }: { models: ModelCh
   const chosen = (m: ModelChoice) => isChosen(m, value, models);
   const groups = all ? allMenu(models) : shortMenu(models);
   const fallback = models.find((m) => m.value === DEFAULT_MODEL);
-  const maxH = Math.max(160, anchor.top - 16);
+  // Below the window's title bar (52 px), which takes the pointer: a long list scrolls instead.
+  const maxH = Math.max(160, anchor.top - 68);
   const plainRow = (m: ModelChoice) => (
     <button key={m.value} type="button" role="menuitemradio" aria-checked={chosen(m)} className="menu-item plain" onClick={() => pick(m.value)}>
       <span className="text">{m.label}</span>

@@ -255,3 +255,13 @@ describe("Accept edits' folder test", async () => {
     expect(filesOf({ changes: [{ path: "a", kind: { type: "update", move_path: "../b" } }] })).toEqual(["a", "../b"]);
   });
 });
+
+describe("usage limits", async () => {
+  const { isLimitError } = await import("../src/main/chat/session");
+  it("knows Claude's and ChatGPT's limit messages", () => {
+    expect(isLimitError("Claude AI usage limit reached|1797400000")).toBe(true);
+    expect(isLimitError("You've hit your limit · resets 6pm")).toBe(true);
+    expect(isLimitError("Your limit will reset at 4:40am")).toBe(true);
+    expect(isLimitError("ECONNRESET")).toBe(false);
+  });
+});

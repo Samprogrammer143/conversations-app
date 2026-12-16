@@ -341,6 +341,8 @@ export const useStore = create<State>((set, get) => ({
       });
     });
     api.on("toast", (t) => void get().toast({ text: t.text }));
+    // The app moved a chat to another model (a usage limit): the model chip follows.
+    api.on("model-switched", (r) => get().setPrefs(r.conversationId, { model: r.model }));
     // An update stays on screen until you act on it.
     const offerUpdate = (v: string | null) => {
       if (!v || get().toasts.some((t) => t.text.startsWith("Conversations "))) return;

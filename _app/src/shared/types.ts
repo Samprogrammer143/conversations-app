@@ -290,6 +290,8 @@ export interface Settings {
   showArchived: boolean;
   defaultModel: string | null;
   defaultPermissionMode: "default" | "acceptEdits" | "plan" | "auto";
+  /** When a plan's usage limit is reached, the chat carries on with the other company's matching model. */
+  switchOnLimit: boolean;
   folders: Record<string, string>;
   welcomed: boolean;
   /** When the licence and the Claude plan's terms were accepted on the welcome screen (null: not yet). */

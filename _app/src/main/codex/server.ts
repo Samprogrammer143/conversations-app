@@ -56,9 +56,12 @@ class CodexHub extends EventEmitter {
   env: NodeJS.ProcessEnv = process.env;
   /** Tests run a scripted stand-in instead of Codex. */
   command: { exe: string; args: string[] } | null = null;
+  /** While Codex is being installed nothing may start it (Windows would lock its program). */
+  installing = false;
 
   /** The running server, started when needed. Rejects when Codex isn't installed or won't start. */
   get(): Promise<AppServer> {
+    if (this.installing) return Promise.reject(new Error("Codex is being installed"));
     if (this.server?.alive) return Promise.resolve(this.server);
     if (this.starting) return this.starting;
     const exe = this.command?.exe ?? codexInstall().path;

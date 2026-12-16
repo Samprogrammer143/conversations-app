@@ -72,9 +72,10 @@ export async function startChatGptSignIn(onTimeout?: () => void): Promise<{ ok: 
   }
 }
 
-codexHub.on("account", () => {
-  // The sign-in ended (in the browser): nothing left to call off.
-  if (login) clearTimeout(login.timer);
+codexHub.on("account", (p: { loginId?: string | null } | undefined) => {
+  // This sign-in ended (in the browser): nothing left to call off.
+  if (!login || !p || p.loginId !== login.id) return;
+  clearTimeout(login.timer);
   login = null;
 });
 
@@ -157,6 +158,7 @@ export function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "n
   installing ??= new Promise<{ ok: boolean; err?: string }>((resolve) => {
     let out = "";
     codexHub.stop();
+    codexHub.installing = true;
     try {
       // npm.cmd is a batch file: Windows runs it through the shell. Nothing here comes from outside.
       const child = spawn(npm, ["install", "-g", "@openai/codex"], { shell: process.platform === "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -185,6 +187,7 @@ export function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "n
     }
   }).finally(() => {
     installing = null;
+    codexHub.installing = false;
   });
   return installing;
 }

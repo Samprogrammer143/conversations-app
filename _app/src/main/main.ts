@@ -46,7 +46,8 @@ import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
 import { codexHub } from "./codex/server";
 import { codexHomeFor } from "./codex/locate";
 import { cancelChatGptSignIn, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, toCodexUsage } from "./codex/account";
-import { forgetCodexModels } from "./codex/models";
+import { forgetCodexModels, OPENAI_MODEL } from "./codex/models";
+import { matchingModel } from "../shared/models";
 import { authStatus, cancelAllLogins, cancelLogin, loginEnded, logout, signingIn, startLogin, submitLoginCode } from "./auth";
 import { isMac, macAppMenu, macGitHubSignIn, setStartAtLogin, trayIconFile } from "./mac";
 import { showPointer } from "./pointer";
@@ -297,6 +298,38 @@ function liveConversationIds(): string[] {
 function broadcast(event: string, payload: unknown) {
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(`event:${event}`, payload);
   phoneLink?.broadcast(event, payload);
+}
+
+/**
+ * A chat stopped at its plan's usage limit (Settings > Accounts > Usage limits, on unless you
+ * turned it off): it carries on with the other company's model of the same ability, which gets
+ * the whole chat, and the window's model chip moves with it.
+ */
+async function carryOnAfterLimit(id: string, model: string | null, mode: string, cwd: string) {
+  if (!settings.get().switchOnLimit || !model) return;
+  const from = OPENAI_MODEL.test(model) ? "ChatGPT" : "Claude";
+  const to = matchingModel(model, await chat.models());
+  if (!to) return;
+  if (to.company === "OpenAI" && !(await codexAccount()).signedIn) {
+    broadcast("toast", { text: `${from}'s usage limit is reached. Sign in to ChatGPT (Settings > Accounts) to carry on with ${to.label}.` });
+    return;
+  }
+  log("chat", `${id} reached ${from}'s usage limit: carrying on with ${to.value}`);
+  const r = await chat.send({
+    id,
+    cwd,
+    model: to.value,
+    permissionMode: isPermissionMode(mode) ? mode : "default",
+    text: `${from}'s usage limit was reached, so this chat has moved to you (${to.label}). Carry on from where it stopped.`,
+  });
+  if (!r.ok) {
+    log("chat", `carrying on after the limit failed: ${r.err}`);
+    return;
+  }
+  const prefs = composer.get().prefs[id] ?? {};
+  composer.save({ prefs: { [id]: { ...prefs, model: to.value } } });
+  broadcast("model-switched", { conversationId: id, model: to.value });
+  broadcast("toast", { text: `${from}'s usage limit is reached: carrying on with ${to.label}` });
 }
 
 // Codex's news for every window: its plan's usage after each reply, and sign-in changes.
@@ -1705,6 +1738,7 @@ void app.whenReady().then(async () => {
   });
   // pull-all leaves conversations the app has open alone; once one closes, it is brought up to date.
   chat.on("closed", () => scheduler?.retrySoon());
+  chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => void carryOnAfterLimit(id, model, mode, cwd));
   chat.on("changed", () => updateTrayBadge());
   chat.on("permission", (p) => {
     updateTrayBadge();

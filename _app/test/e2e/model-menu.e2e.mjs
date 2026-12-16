@@ -38,7 +38,8 @@ try {
   // 1. The short menu: ability groups, each company's top three, then All models.
   await win.locator('button[aria-label="Model"]').click();
   await win.waitForSelector(".model-menu");
-  const short = await win.evaluate(() => [...document.querySelectorAll(".model-menu > *")].map((e) => (e.classList.contains("menu-heading") ? `# ${e.textContent}` : e.classList.contains("menu-sep") ? "-" : e.querySelector(".text > span:first-child")?.textContent ?? e.textContent)).filter((x) => x !== "-"));
+  const note = await win.evaluate(() => document.querySelector(".model-menu .menu-note")?.textContent ?? null);
+  const short = await win.evaluate(() => [...document.querySelectorAll(".model-menu > *:not(.menu-note)")].map((e) => (e.classList.contains("menu-heading") ? `# ${e.textContent}` : e.classList.contains("menu-sep") ? "-" : e.querySelector(".text > span:first-child")?.textContent ?? e.textContent)).filter((x) => x !== "-"));
   console.log(short.join(" | "));
   const headings = short.filter((x) => x.startsWith("# "));
   check("grouped by ability, most capable first", headings[0] === "# Most capable" && headings.every((h, i, a) => i === 0 || ["# Most capable", "# Strong", "# Balanced", "# Fastest", "# Other"].indexOf(h) > ["# Most capable", "# Strong", "# Balanced", "# Fastest", "# Other"].indexOf(a[i - 1])), headings.join(", "));
@@ -47,7 +48,8 @@ try {
   check("three models at most per company, each company named under it", ["Anthropic", "OpenAI"].every((c) => companies.filter((x) => x === c).length <= 3) && companies.length === names.length, companies.join(", "));
   const fables = names.filter((n) => /^Fable /.test(n));
   check("only the newest Fable is in the short list", fables.length <= 1, fables.join(", "));
-  check("All models is last", short[short.length - 1] === "All models");
+  check("All models comes after the models", short[short.length - 1] === "All models");
+  check("with both companies there, the menu says what switching does", !companies.includes("OpenAI") || /hands this whole chat/.test(note ?? ""), note ?? "(no note)");
   await win.screenshot({ path: path.join(out, "1-model-menu.png") });
 
   // 2. All models: every version, a Back row, Esc goes back first.

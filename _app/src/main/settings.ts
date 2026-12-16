@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showArchived: false,
   defaultModel: null,
   defaultPermissionMode: "default",
+  switchOnLimit: true,
   folders: {},
   welcomed: false,
   termsAcceptedAt: null,
@@ -46,6 +47,7 @@ const CHECKS: { [K in keyof Settings]: (v: unknown) => boolean } = {
   showArchived: isBool,
   defaultModel: (v) => v === null || isModelName(v),
   defaultPermissionMode: isPermissionMode,
+  switchOnLimit: isBool,
   folders: isFolders,
   welcomed: isBool,
   // Set by the welcome screen's "I accept" (app:finishWelcome); kept as a date.

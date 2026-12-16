@@ -425,3 +425,61 @@ describe("a chat whose agents are still at work", () => {
     expect(await m.agentDetail("bbbbbbbb-1111-4111-8111-aaaaaaaaaaaa", "a1")).toBe(null);
   });
 });
+
+describe("switching between Claude Code and Codex", async () => {
+  const { SWITCH_WHILE_WORKING } = await import("../src/main/chat/manager");
+  /** Stand-ins that say which engine they are, by the model they were made for. */
+  function engines() {
+    const made: (FakeSession & { engine?: "codex"; models_: string[] })[] = [];
+    const t = setup({
+      createSession: (o) => {
+        const s = Object.assign(new FakeSession(o), { models_: [] as string[] }) as FakeSession & { engine?: "codex"; models_: string[] };
+        if (o.model?.startsWith("gpt-")) (s as { engine?: "codex" }).engine = "codex";
+        (s as unknown as { setModel: (m: string) => Promise<void> }).setModel = async (mdl: string) => void s.models_.push(mdl);
+        made.push(s);
+        return s;
+      },
+    });
+    return { ...t, made };
+  }
+
+  it("ends the idle Claude session and carries the chat on with Codex, on the same conversation", async () => {
+    const { m, made, release } = engines();
+    release();
+    expect(await m.send({ id: ID, text: "one", cwd: "C:/p", model: "opus" })).toMatchObject({ ok: true });
+    made[0].busy = false;
+    made[0].status = { ...made[0].status, state: "idle" };
+    expect(await m.send({ id: ID, text: "two", cwd: "C:/p", model: "gpt-6-sol" })).toEqual({ ok: true, conversationId: ID });
+    expect(made[0].alive).toBe(false);
+    expect(made).toHaveLength(2);
+    expect(made[1].engine).toBe("codex");
+    expect(made[1].id).toBe(ID);
+    expect(made[1].started).toEqual(["two"]);
+  });
+
+  it("refuses to switch while the chat is still answering, and never hands one company's model to the other's session", async () => {
+    const { m, made, release } = engines();
+    release();
+    await m.send({ id: ID, text: "one", cwd: "C:/p", model: "opus" });
+    expect(made[0].busy).toBe(true);
+    expect(await m.send({ id: ID, text: "two", cwd: "C:/p", model: "gpt-6-sol" })).toEqual({ ok: false, err: SWITCH_WHILE_WORKING });
+    expect(made[0].sent).toEqual([]);
+    await m.setModel(ID, "gpt-6-sol");
+    await m.setModel(ID, "sonnet");
+    expect(made[0].models_).toEqual(["sonnet"]);
+  });
+
+  it("says when a chat stops at a usage limit, once per stop", async () => {
+    const { m, made, release } = engines();
+    release();
+    const limits: unknown[][] = [];
+    m.on("limit", (...a: unknown[]) => limits.push(a));
+    await m.send({ id: ID, text: "one", cwd: "C:/p", model: "opus" });
+    const limited = { ...made[0].status, conversationId: ID, model: "opus", state: "error" as const, error: { title: "Claude's usage limit is reached", body: "", kind: "limit" as const } };
+    made[0].emit("status", limited);
+    made[0].emit("status", limited);
+    expect(limits).toEqual([[ID, "opus", "default", "C:/p"]]);
+    made[0].emit("status", { ...limited, state: "error", error: { title: "Other", body: "" } });
+    expect(limits).toHaveLength(1);
+  });
+});
