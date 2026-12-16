@@ -451,6 +451,10 @@ try {
     await win.evaluate(() => window.conversations.app.showSettings("browser"));
     const st = await opened;
     await st.locator(".s-browser-workspace").first().click();
+    // Google accounts (B5b): none signed in to in this test profile, so Google isn't asked.
+    const google = st.locator(".s-group", { hasText: "Google accounts" });
+    await google.waitFor();
+    check("a workspace's browser settings offer to add a Google account (signed in to by you, on Google's page)", (await google.getByRole("button", { name: /Add Google account/ }).count()) === 1 && (await google.getByRole("button", { name: /Sign out/ }).count()) === 0);
     await st.getByRole("button", { name: /^Passwords/ }).click();
     await st.getByText("Synced between").waitFor({ timeout: 60_000 });
     check("with a saved password, Passwords shows which PCs have them", (await st.locator(".s-row", { hasText: "PCs with these passwords" }).count()) === 1);
@@ -509,7 +513,8 @@ try {
       await st.getByRole("button", { name: /Import passwords/ }).click();
       const dlg = st.getByRole("dialog", { name: "Import passwords" });
       await dlg.waitFor();
-      check("Import explains each browser's own Export passwords", (await dlg.getByRole("radio").count()) === 4 && ((await dlg.textContent()) ?? "").includes("about:logins"));
+      await dlg.getByRole("radio", { name: /Firefox/ }).check();
+      check("Import explains the chosen browser's own Export passwords", (await dlg.getByRole("radio").count()) === 4 && ((await dlg.textContent()) ?? "").includes("about:logins") && !((await dlg.textContent()) ?? "").includes("Google Password Manager"));
       await st.waitForTimeout(500);
       await st.screenshot({ path: path.join(out, "browser-import-pick.png") });
       await dlg.getByRole("button", { name: "Choose the file…" }).click();

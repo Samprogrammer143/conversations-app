@@ -563,6 +563,48 @@ function RecoveryUse({ workspace, back }: { workspace: WorkspaceInfo; back: (sta
   );
 }
 
+/** Google accounts in this workspace's built-in browser (Figma B5b): you sign in on Google's own page there. */
+function GoogleAccounts({ workspace }: { workspace: WorkspaceInfo }) {
+  const [list, setList] = useState<{ accounts: { email: string; name: string }[]; error?: string } | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const load = () => void api.browser.googleAccounts(workspace.id).then(setList, (e) => setList({ accounts: [], error: errorText(e) }));
+  useEffect(() => {
+    load();
+    // Back from signing in, in the main window: the list catches up.
+    window.addEventListener("focus", load);
+    return () => window.removeEventListener("focus", load);
+  }, [workspace.id]);
+  const accounts = list?.accounts ?? [];
+  return (
+    <Group title="Google accounts">
+      {accounts.map((a, i) => (
+        <Row key={a.email} label={a.email} detail={`${a.name ? `${a.name}  ·  ` : ""}${i === 0 ? "used first" : "also signed in: pick it on Google's account chooser"}`} />
+      ))}
+      <button type="button" className="s-row s-link" onClick={() => void api.browser.googleAdd(workspace.id).then(() => setError(null), (e) => setError(errorText(e)))}>
+        <div className="s-text">
+          <div className="s-label">Add Google account…</div>
+          <div className="s-detail">Sign in once on Google's own page in the built-in browser; sites offering Sign in with Google then need no password. The app never sees it.</div>
+        </div>
+        <Value>{""}</Value>
+      </button>
+      {accounts.length > 0 && (
+        <Row label="Sign out of Google" detail={`Signs this workspace's browser out of ${accounts.length === 1 ? accounts[0].email : `all ${accounts.length} accounts`}: Google signs them out together. Other sites stay signed in.`}>
+          {confirming ? (
+            <>
+              <Button kind="plain" onClick={() => setConfirming(false)}>Cancel</Button>
+              <Button kind="danger" onClick={() => void api.browser.googleSignOut(workspace.id).then(() => (setConfirming(false), load()))}>Sign out</Button>
+            </>
+          ) : (
+            <Button kind="danger" onClick={() => setConfirming(true)}>Sign out…</Button>
+          )}
+        </Row>
+      )}
+      {(error || list?.error) && <div className="s-row s-detail" role="alert">{error ?? list?.error}</div>}
+    </Group>
+  );
+}
+
 /** Import (Figma B9a, B9b): you export the passwords from the other browser yourself, then choose that file here. */
 const IMPORT_SOURCES = [
   { id: "chrome", label: "Google Chrome", how: "Settings > Autofill and passwords > Google Password Manager > Settings > Export passwords" },
@@ -581,8 +623,24 @@ function ImportSheet({ workspace, signInDefault, close }: { workspace: Workspace
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), [picked]);
   const cancel = () => {
-    void api.browser.importCancel();
+    void api.browser.importCancel(workspace.id);
     close();
+  };
+  // Tab stays inside the dialog (it's modal); Escape cancels.
+  const box = useRef<HTMLDivElement>(null);
+  const trap = (e: React.KeyboardEvent) => {
+    if (e.key !== "Tab" || !box.current) return;
+    const items = [...box.current.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), [tabindex='-1']")].filter((el) => el.tabIndex >= 0 || el === heading.current);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === heading.current)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && cancel();
@@ -609,7 +667,7 @@ function ImportSheet({ workspace, signInDefault, close }: { workspace: Workspace
         (r) =>
           close(
             `${plural(r.added, "password")} imported${r.skipped ? `, ${r.skipped} already saved` : ""}.` +
-              (deleteFile ? (r.deleted ? ` ${name} is in the Recycle Bin.` : ` ${name} couldn't be deleted: delete it yourself.`) : ""),
+              (deleteFile ? (r.deleted ? ` ${name} is in the Recycle Bin: empty it to be rid of it for good.` : ` ${name} couldn't be deleted: delete it yourself.`) : ""),
           ),
         (e) => setError(errorText(e)),
       )
@@ -618,7 +676,7 @@ function ImportSheet({ workspace, signInDefault, close }: { workspace: Workspace
   const are = (n: number) => (n === 1 ? "is" : "are");
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && !busy && cancel()}>
-      <div className="s-dialog" role="dialog" aria-modal="true" aria-labelledby="import-title">
+      <div className="s-dialog" role="dialog" aria-modal="true" aria-labelledby="import-title" ref={box} onKeyDown={trap}>
         <h2 id="import-title" ref={heading} tabIndex={-1}>Import passwords</h2>
         {!picked ? (
           <>
@@ -626,10 +684,11 @@ function ImportSheet({ workspace, signInDefault, close }: { workspace: Workspace
             <div className="s-import-sources" role="radiogroup" aria-label="Where from">
               {IMPORT_SOURCES.map((s) => (
                 <label key={s.id} className="s-import-source">
-                  <input type="radio" name="import-source" checked={source === s.id} onChange={() => setSource(s.id)} />
+                  <input type="radio" name="import-source" checked={source === s.id} onChange={() => setSource(s.id)} aria-describedby={source === s.id ? "import-how" : undefined} />
                   <span className="s-text">
                     <span className="s-label">{s.label}</span>
-                    <span className="s-detail">{s.how}</span>
+                    {/* The steps for the one picked: export there first. */}
+                    {source === s.id && <span className="s-detail" id="import-how">{s.how}</span>}
                   </span>
                 </label>
               ))}
@@ -644,10 +703,10 @@ function ImportSheet({ workspace, signInDefault, close }: { workspace: Workspace
         )}
         <div className="s-dialog-option">
           <div className="s-text">
-            <div className="s-label">Sign in automatically with these</div>
-            <div className="s-detail">Models never see them; the app fills them in.</div>
+            <div className="s-label">Sign in for models</div>
+            <div className="s-detail">{`With any password saved in ${workspace.name}, after you confirm. Models never see them; the app fills them in.`}</div>
           </div>
-          <Toggle label="Sign in automatically with these" checked={signIn} disabled={busy} onChange={setSignIn} />
+          <Toggle label="Sign in for models" checked={signIn} disabled={busy} onChange={setSignIn} />
         </div>
         {picked && (
           <div className="s-dialog-option">
@@ -689,6 +748,7 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
   const [republishError, setRepublishError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<string | null>(null);
+  const importRow = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<"main" | "recovery-new" | "recovery-use">("main");
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -841,7 +901,7 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
       </Group>
       {data?.available !== false && (
         <Group title="Bring them over">
-          <button type="button" className="s-row s-link" onClick={() => (setImported(null), setImporting(true))}>
+          <button type="button" className="s-row s-link" ref={importRow} onClick={() => (setImported(null), setImporting(true))}>
             <div className="s-text">
               <div className="s-label">Import passwords…</div>
               <div className="s-detail">From a file Chrome, Edge, Firefox, 1Password, Bitwarden or LastPass exports</div>
@@ -850,13 +910,15 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
           </button>
         </Group>
       )}
-      {imported && <div className="s-detail" role="status">{imported}</div>}
+      {/* Mounted from the start, so the result is announced when it arrives. */}
+      <div className="s-detail" role="status">{imported ?? ""}</div>
       {importing && (
         <ImportSheet
           workspace={workspace}
           signInDefault={preferences.signInForModels}
           close={(done) => {
             setImporting(false);
+            requestAnimationFrame(() => importRow.current?.focus());
             if (done) {
               setImported(done);
               load();
@@ -947,6 +1009,7 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
               <Toggle label="Claude in Chrome" checked={preferences.chromeForClaude} disabled={saving} onChange={(value) => void save({ setting: "chromeForClaude", value })} />
             </Row>
           </Group>
+          <GoogleAccounts workspace={workspace} />
           <Group title="Passwords">
             <button type="button" className="s-row s-link" onClick={() => setPage("passwords")}>
               <div className="s-text">

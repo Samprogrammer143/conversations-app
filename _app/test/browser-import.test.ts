@@ -55,6 +55,25 @@ describe("reading an exported password file", () => {
     expect(originOf("javascript:alert(1)")).toBeNull();
     expect(originOf("file:///c:/x")).toBeNull();
     expect(originOf("http://localhost:3000/a")).toBe("http://localhost:3000");
+    expect(originOf("example.com:8443/login")).toBe("https://example.com:8443");
+    expect(originOf("localhost:8080")).toBe("https://localhost:8080");
+    expect(() => readExport("\u0000u\u0000r\u0000l")).toThrow(/UTF-8/);
+  });
+});
+
+describe("Google accounts in the built-in browser", () => {
+  it("reads Google's account list: signed-in ones, first first", async () => {
+    const { parseAccountList } = await import("../src/main/browser/google");
+    const text = JSON.stringify(["gaia.l.a.r", [
+      ["gaia.l.a", 1, "Sam", "sam@saltandlateen.com", "p", 1, 1, 0, null, 1, "111", null, null, null, 0],
+      ["gaia.l.a", 1, "Sam S", "samsozen@gmail.com", "p", 1, 1, 0, null, 1, "222", null, null, null, 0],
+      ["gaia.l.a", 1, "Old", "old@example.com", "p", 1, 1, 0, null, 1, "333", null, null, null, 1],
+    ]]);
+    expect(parseAccountList(text)).toEqual([
+      { email: "sam@saltandlateen.com", name: "Sam" },
+      { email: "samsozen@gmail.com", name: "Sam S" },
+    ]);
+    expect(parseAccountList("<html>")).toEqual([]);
   });
 });
 
@@ -66,6 +85,7 @@ describe("importing them", () => {
       return Buffer.from(c);
     });
     await v.save("https://a.example", "me", "pw-a", false);
+    v.setNever("https://b.example", true);
     const entries = [
       { origin: "https://a.example", username: "me", password: "other" },
       { origin: "https://b.example", username: "me", password: "pw-b" },
@@ -79,5 +99,7 @@ describe("importing them", () => {
     const a = v.list().logins.find((l) => l.origin === "https://a.example")!;
     expect(await v.reveal(a.id, "t")).toBe("pw-a");
     expect(asked).toBe(0);
+    // A "never save" site you import a password for is saved now.
+    expect(v.never("https://b.example")).toBe(false);
   });
 });

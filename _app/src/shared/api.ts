@@ -184,7 +184,13 @@ export interface ConversationsApi {
     importPick(workspaceId: string): Promise<PasswordImportPreview | null>;
     /** Import (B9b): saves them (skipping those already saved) and, if asked, moves the file to the Recycle Bin. */
     importRun(workspaceId: string, token: string, options: { signIn: boolean; deleteFile: boolean }): Promise<{ added: number; skipped: number; deleted: boolean }>;
-    importCancel(): Promise<void>;
+    importCancel(workspaceId: string): Promise<void>;
+    /** The Google accounts signed in to in this workspace's built-in browser, first one first (B5b). */
+    googleAccounts(workspaceId: string): Promise<{ accounts: { email: string; name: string }[]; error?: string }>;
+    /** Opens Google's own sign-in in the main window's built-in browser: you sign in there yourself. */
+    googleAdd(workspaceId: string): Promise<boolean>;
+    /** Signs this workspace's browser out of Google (every account: Google keeps them together). */
+    googleSignOut(workspaceId: string): Promise<boolean>;
     passwordApprove(workspaceId: string, pcId: string, code: string): Promise<PasswordSyncStatus>;
     passwordDecline(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
     passwordRecoveryNew(workspaceId: string): Promise<string[]>;
@@ -347,6 +353,9 @@ export const CHANNELS = [
   "browser:importPick",
   "browser:importRun",
   "browser:importCancel",
+  "browser:googleAccounts",
+  "browser:googleAdd",
+  "browser:googleSignOut",
   "browser:passwordApprove",
   "browser:passwordDecline",
   "browser:passwordRecoveryNew",

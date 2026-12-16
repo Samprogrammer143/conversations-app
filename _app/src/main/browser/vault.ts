@@ -475,6 +475,8 @@ export class Vault {
     const now = new Date().toISOString();
     let added = 0;
     let skipped = 0;
+    const adding = entries.filter((e) => e.password && !have.has(`${e.origin}\u0000${e.username}`)).length;
+    if (Object.keys(f.logins).length + adding > MAX_LOGINS) throw new Error(`That would be more than ${MAX_LOGINS.toLocaleString("en-GB")} saved passwords in this workspace, the most it keeps.`);
     for (const e of entries) {
       const key = `${e.origin}\u0000${e.username}`;
       if (have.has(key) || !e.password) {
@@ -486,6 +488,9 @@ export class Vault {
       f.logins[id] = this.sealLogin(f, L, id, { origin: e.origin, username: e.username, created: now, used: null }, e.password);
       have.add(key);
       added++;
+      // A site marked "never save" that you import a password for is saved now, as when you save one.
+      const nid = this.neverId(L, e.origin);
+      if (f.never[nid]?.on) f.never[nid] = this.neverEntry(L, e.origin, false);
     }
     this.write(f);
     return { added, skipped };

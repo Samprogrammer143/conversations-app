@@ -61,6 +61,7 @@ import { Vault, type Protector } from "./browser/vault";
 import { helloSign } from "./browser/hello";
 import { PasswordSync } from "./browser/vault-sync";
 import { readExport, type ImportedLogin } from "./browser/import";
+import { GOOGLE_ADD_URL, googleAccounts, googleSignOut } from "./browser/google";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -550,7 +551,15 @@ function registerBrowser() {
     }
   });
   // Import (B9a, B9b): the file is read here and kept here; the window is told counts only.
-  const pendingImports = new Map<string, { workspaceId: string; file: string; logins: ImportedLogin[] }>();
+  // Kept for a few minutes at most, and dropped when Settings closes.
+  const pendingImports = new Map<string, { workspaceId: string; file: string; logins: ImportedLogin[]; running?: boolean; timer: NodeJS.Timeout }>();
+  const dropImports = () => {
+    for (const job of pendingImports.values()) {
+      clearTimeout(job.timer);
+      if (!job.running) job.logins.length = 0;
+    }
+    pendingImports.clear();
+  };
   ipcMain.handle("browser:importPick", async (event, id: unknown) => {
     const workspace = settingsWorkspace(event, id);
     const vault = vaultFor(workspace.dataDir);
@@ -563,8 +572,9 @@ function registerBrowser() {
     const parsed = readExport(fs.readFileSync(file, "utf8"));
     if (!parsed.logins.length) throw new Error("No sign-ins with a website and a password were found in that file.");
     const token = randomUUID();
-    pendingImports.clear();
-    pendingImports.set(token, { workspaceId: workspace.id, file, logins: parsed.logins });
+    dropImports();
+    pendingImports.set(token, { workspaceId: workspace.id, file, logins: parsed.logins, timer: setTimeout(() => pendingImports.delete(token), 10 * 60_000) });
+    settingsWin?.once("closed", dropImports);
     const preview = vault.importPreview(parsed.logins);
     return { token, fileName: path.basename(file), folder: path.basename(path.dirname(file)), source: parsed.source, total: preview.total, already: preview.already, unreadable: parsed.unreadable };
   });
@@ -572,11 +582,20 @@ function registerBrowser() {
     const workspace = settingsWorkspace(event, id);
     const job = typeof token === "string" ? pendingImports.get(token) : undefined;
     if (!job || job.workspaceId !== workspace.id) throw new Error("Choose the file again.");
-    pendingImports.delete(token as string);
+    if (job.running) throw new Error("Already importing them.");
     const o = (options ?? {}) as { signIn?: unknown; deleteFile?: unknown };
-    const result = await vaultFor(workspace.dataDir).importMany(job.logins, readBrowserPreferences(workspace.dataDir).helloFirst);
+    job.running = true;
+    let result: { added: number; skipped: number };
+    try {
+      result = await vaultFor(workspace.dataDir).importMany(job.logins, readBrowserPreferences(workspace.dataDir).helloFirst);
+    } finally {
+      job.running = false;
+    }
+    clearTimeout(job.timer);
+    pendingImports.delete(token as string);
     job.logins.length = 0;
-    if (o.signIn === true) updateBrowserPreferences(workspace.dataDir, { setting: "signInForModels", value: true });
+    // A setting for the whole workspace, as the dialog says: on or off.
+    if (typeof o.signIn === "boolean") updateBrowserPreferences(workspace.dataDir, { setting: "signInForModels", value: o.signIn });
     let deleted = false;
     if (o.deleteFile === true) {
       try {
@@ -587,7 +606,28 @@ function registerBrowser() {
     if (workspace.id === currentWorkspace().id) passwordSync?.schedule();
     return { ...result, deleted };
   });
-  ipcMain.handle("browser:importCancel", () => void pendingImports.clear());
+  ipcMain.handle("browser:importCancel", (event, id: unknown) => {
+    settingsWorkspace(event, id);
+    dropImports();
+  });
+  // Google accounts (B5b): signed in to by you, on Google's own page, in this workspace's browser.
+  ipcMain.handle("browser:googleAccounts", async (event, id: unknown) => {
+    const accounts = await googleAccounts(settingsWorkspace(event, id).id);
+    return accounts ? { accounts } : { accounts: [], error: "Google couldn't be reached to list the accounts." };
+  });
+  ipcMain.handle("browser:googleAdd", (event, id: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    if (workspace.id !== currentWorkspace().id || !mainWin || mainWin.isDestroyed()) throw new Error("Open this workspace's window to add a Google account to its browser.");
+    browser().open(GOOGLE_ADD_URL);
+    if (mainWin.isMinimized()) mainWin.restore();
+    mainWin.show();
+    mainWin.focus();
+    return true;
+  });
+  ipcMain.handle("browser:googleSignOut", async (event, id: unknown) => {
+    await googleSignOut(settingsWorkspace(event, id).id);
+    return true;
+  });
   ipcMain.handle("browser:resetPasswords", (event, id: unknown) => {
     vaultFor(settingsWorkspace(event, id).dataDir).reset();
     return true;

@@ -61,7 +61,8 @@ export function originOf(url: string): string | null {
   const u = url.trim();
   if (!u) return null;
   try {
-    const parsed = new URL(/^[a-z][a-z0-9+.-]*:/i.test(u) ? u : `https://${u}`);
+    // "example.com:8443" has no scheme (a port isn't one): https is meant.
+    const parsed = new URL(/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(u) ? u : `https://${u}`);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
     if (!parsed.hostname) return null;
     return parsed.origin;
@@ -72,8 +73,10 @@ export function originOf(url: string): string | null {
 
 /** Reads an exported password file. Throws when it isn't one (no columns for a site and a password). */
 export function readExport(text: string): ParsedImport {
+  if (text.charCodeAt(0) === 0xfffd || text.includes("\u0000")) throw new Error("That file isn't saved as UTF-8 text (it may have been re-saved from Excel). Export the passwords from the browser again and choose that file.");
   const rows = parseCsv(text);
   if (rows.length < 1) throw new Error("That file is empty.");
+  if (rows.length > MAX_ROWS) throw new Error(`That file has more than ${MAX_ROWS.toLocaleString("en-GB")} rows: too many to import at once.`);
   const head = rows[0].map((h) => h.trim().toLowerCase());
   const col = (...names: string[]) => names.map((n) => head.indexOf(n)).find((i) => i >= 0) ?? -1;
   let source: ParsedImport["source"] = "a password file";
@@ -88,7 +91,7 @@ export function readExport(text: string): ParsedImport {
   const type = source === "Bitwarden" ? col("type") : -1;
   if (url < 0 || pass < 0) throw new Error("This doesn't look like an exported password file: it needs a column for the site and one for the password.");
   const logins: ImportedLogin[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   let unreadable = 0;
   for (const r of rows.slice(1)) {
     if (type >= 0 && (r[type] ?? "").trim().toLowerCase() !== "login") {
@@ -105,12 +108,12 @@ export function readExport(text: string): ParsedImport {
     const username = (user >= 0 ? (r[user] ?? "") : "").trim().slice(0, 500);
     // The same site and username twice in one file: the last one wins.
     const key = `${origin}\u0000${username}`;
-    if (seen.has(key)) {
-      const i = logins.findIndex((l) => l.origin === origin && l.username === username);
-      logins[i] = { origin, username, password };
+    const at = seen.get(key);
+    if (at !== undefined) {
+      logins[at] = { origin, username, password };
       continue;
     }
-    seen.add(key);
+    seen.set(key, logins.length);
     logins.push({ origin, username, password });
   }
   return { source, logins, unreadable };
