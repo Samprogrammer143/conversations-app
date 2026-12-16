@@ -11,6 +11,7 @@ import fs from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
 import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
@@ -59,6 +60,7 @@ import { readBrowserPreferences, updateBrowserPreferences } from "./browser/pref
 import { Vault, type Protector } from "./browser/vault";
 import { helloSign } from "./browser/hello";
 import { PasswordSync } from "./browser/vault-sync";
+import { readExport, type ImportedLogin } from "./browser/import";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -547,6 +549,45 @@ function registerBrowser() {
       return { available: true, logins: [], error: (e as Error).message };
     }
   });
+  // Import (B9a, B9b): the file is read here and kept here; the window is told counts only.
+  const pendingImports = new Map<string, { workspaceId: string; file: string; logins: ImportedLogin[] }>();
+  ipcMain.handle("browser:importPick", async (event, id: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    const vault = vaultFor(workspace.dataDir);
+    if (!vault.available) throw new Error("This PC can't keep passwords encrypted right now, so none can be imported.");
+    const picked = await dialog.showOpenDialog(settingsWin!, { title: "Choose the exported passwords file", properties: ["openFile"], filters: [{ name: "Exported passwords", extensions: ["csv"] }, { name: "All files", extensions: ["*"] }] });
+    const file = picked.filePaths[0];
+    if (picked.canceled || !file) return null;
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size > 20 * 1024 * 1024) throw new Error("That file is too large to be an exported password file.");
+    const parsed = readExport(fs.readFileSync(file, "utf8"));
+    if (!parsed.logins.length) throw new Error("No sign-ins with a website and a password were found in that file.");
+    const token = randomUUID();
+    pendingImports.clear();
+    pendingImports.set(token, { workspaceId: workspace.id, file, logins: parsed.logins });
+    const preview = vault.importPreview(parsed.logins);
+    return { token, fileName: path.basename(file), folder: path.basename(path.dirname(file)), source: parsed.source, total: preview.total, already: preview.already, unreadable: parsed.unreadable };
+  });
+  ipcMain.handle("browser:importRun", async (event, id: unknown, token: unknown, options: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    const job = typeof token === "string" ? pendingImports.get(token) : undefined;
+    if (!job || job.workspaceId !== workspace.id) throw new Error("Choose the file again.");
+    pendingImports.delete(token as string);
+    const o = (options ?? {}) as { signIn?: unknown; deleteFile?: unknown };
+    const result = await vaultFor(workspace.dataDir).importMany(job.logins, readBrowserPreferences(workspace.dataDir).helloFirst);
+    job.logins.length = 0;
+    if (o.signIn === true) updateBrowserPreferences(workspace.dataDir, { setting: "signInForModels", value: true });
+    let deleted = false;
+    if (o.deleteFile === true) {
+      try {
+        await shell.trashItem(job.file);
+        deleted = true;
+      } catch {}
+    }
+    if (workspace.id === currentWorkspace().id) passwordSync?.schedule();
+    return { ...result, deleted };
+  });
+  ipcMain.handle("browser:importCancel", () => void pendingImports.clear());
   ipcMain.handle("browser:resetPasswords", (event, id: unknown) => {
     vaultFor(settingsWorkspace(event, id).dataDir).reset();
     return true;

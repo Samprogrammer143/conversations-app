@@ -180,6 +180,11 @@ export interface ConversationsApi {
     passwordAnswer(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
     /** Someone replaced the workspace's keys in the repository: this PC's go back. */
     passwordRepublish(workspaceId: string): Promise<PasswordSyncStatus>;
+    /** Import (B9a): you choose the file another browser exported; it's read in the main process (null: you cancelled). */
+    importPick(workspaceId: string): Promise<PasswordImportPreview | null>;
+    /** Import (B9b): saves them (skipping those already saved) and, if asked, moves the file to the Recycle Bin. */
+    importRun(workspaceId: string, token: string, options: { signIn: boolean; deleteFile: boolean }): Promise<{ added: number; skipped: number; deleted: boolean }>;
+    importCancel(): Promise<void>;
     passwordApprove(workspaceId: string, pcId: string, code: string): Promise<PasswordSyncStatus>;
     passwordDecline(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
     passwordRecoveryNew(workspaceId: string): Promise<string[]>;
@@ -339,6 +344,9 @@ export const CHANNELS = [
   "browser:passwordJoinConfirm",
   "browser:passwordAnswer",
   "browser:passwordRepublish",
+  "browser:importPick",
+  "browser:importRun",
+  "browser:importCancel",
   "browser:passwordApprove",
   "browser:passwordDecline",
   "browser:passwordRecoveryNew",
@@ -414,6 +422,17 @@ export interface PasswordSyncStatus {
   offline: boolean;
   at: string | null;
   error?: string;
+}
+
+/** A chosen password file, as the window may see it: counts and names, never a password. */
+export interface PasswordImportPreview {
+  token: string;
+  fileName: string;
+  folder: string;
+  source: string;
+  total: number;
+  already: number;
+  unreadable: number;
 }
 
 /** A saved sign-in as the window may see it: never its password. */

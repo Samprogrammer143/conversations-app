@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AppInfo, CodexAccount, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
-import type { BrowserPreferenceChange, BrowserPreferences, PasswordSyncStatus, SavedLoginInfo } from "../../shared/api";
+import type { BrowserPreferenceChange, BrowserPreferences, PasswordImportPreview, PasswordSyncStatus, SavedLoginInfo } from "../../shared/api";
 import { Icon } from "../components/Icon";
 import { Button, Segmented, Toggle } from "../components/controls";
 import { api } from "../lib/api";
@@ -563,6 +563,120 @@ function RecoveryUse({ workspace, back }: { workspace: WorkspaceInfo; back: (sta
   );
 }
 
+/** Import (Figma B9a, B9b): you export the passwords from the other browser yourself, then choose that file here. */
+const IMPORT_SOURCES = [
+  { id: "chrome", label: "Google Chrome", how: "Settings > Autofill and passwords > Google Password Manager > Settings > Export passwords" },
+  { id: "edge", label: "Microsoft Edge", how: "Settings > Passwords > ⋯ > Export passwords" },
+  { id: "firefox", label: "Firefox", how: "Passwords (about:logins) > ⋯ > Export passwords" },
+  { id: "other", label: "Another password manager", how: "1Password, Bitwarden or LastPass: its CSV export" },
+] as const;
+
+function ImportSheet({ workspace, signInDefault, close }: { workspace: WorkspaceInfo; signInDefault: boolean; close: (imported?: string) => void }) {
+  const [source, setSource] = useState<(typeof IMPORT_SOURCES)[number]["id"]>("chrome");
+  const [signIn, setSignIn] = useState(signInDefault);
+  const [deleteFile, setDeleteFile] = useState(true);
+  const [picked, setPicked] = useState<PasswordImportPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), [picked]);
+  const cancel = () => {
+    void api.browser.importCancel();
+    close();
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && cancel();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy]);
+  const choose = () => {
+    setBusy(true);
+    setError(null);
+    void api.browser
+      .importPick(workspace.id)
+      .then((p) => p && setPicked(p), (e) => setError(errorText(e)))
+      .finally(() => setBusy(false));
+  };
+  const count = picked ? picked.total - picked.already : 0;
+  const name = picked?.fileName ?? "the file";
+  const run = () => {
+    if (!picked) return;
+    setBusy(true);
+    setError(null);
+    void api.browser
+      .importRun(workspace.id, picked.token, { signIn, deleteFile })
+      .then(
+        (r) =>
+          close(
+            `${plural(r.added, "password")} imported${r.skipped ? `, ${r.skipped} already saved` : ""}.` +
+              (deleteFile ? (r.deleted ? ` ${name} is in the Recycle Bin.` : ` ${name} couldn't be deleted: delete it yourself.`) : ""),
+          ),
+        (e) => setError(errorText(e)),
+      )
+      .finally(() => setBusy(false));
+  };
+  const are = (n: number) => (n === 1 ? "is" : "are");
+  return (
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && !busy && cancel()}>
+      <div className="s-dialog" role="dialog" aria-modal="true" aria-labelledby="import-title">
+        <h2 id="import-title" ref={heading} tabIndex={-1}>Import passwords</h2>
+        {!picked ? (
+          <>
+            <p className="s-detail">{`Into the ${workspace.name} workspace. Browsers lock their saved passwords so only they can open them, so they come over as a file the browser exports for you.`}</p>
+            <div className="s-import-sources" role="radiogroup" aria-label="Where from">
+              {IMPORT_SOURCES.map((s) => (
+                <label key={s.id} className="s-import-source">
+                  <input type="radio" name="import-source" checked={source === s.id} onChange={() => setSource(s.id)} />
+                  <span className="s-text">
+                    <span className="s-label">{s.label}</span>
+                    <span className="s-detail">{s.how}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </>
+        ) : (
+          <p className="s-detail">
+            {`From ${picked.fileName} in ${picked.folder}: ${plural(picked.total, "password")}.`}
+            {picked.already ? ` ${picked.already} ${are(picked.already)} for sites already saved here and ${are(picked.already)} skipped.` : ""}
+            {picked.unreadable ? ` ${picked.unreadable} ${picked.unreadable === 1 ? "entry isn't a website sign-in" : "entries aren't website sign-ins"} and ${are(picked.unreadable)} left out.` : ""}
+          </p>
+        )}
+        <div className="s-dialog-option">
+          <div className="s-text">
+            <div className="s-label">Sign in automatically with these</div>
+            <div className="s-detail">Models never see them; the app fills them in.</div>
+          </div>
+          <Toggle label="Sign in automatically with these" checked={signIn} disabled={busy} onChange={setSignIn} />
+        </div>
+        {picked && (
+          <div className="s-dialog-option">
+            <div className="s-text">
+              <div className="s-label">{`Delete ${name} afterwards`}</div>
+              <div className="s-detail">To the Recycle Bin: it holds every password unencrypted.</div>
+            </div>
+            <Toggle label={`Delete ${name} afterwards`} checked={deleteFile} disabled={busy} onChange={setDeleteFile} />
+          </div>
+        )}
+        <p className="s-detail s-dialog-note">
+          {picked
+            ? "Encrypted with a key only your PCs have, then on your other PCs in this workspace (never in another workspace); GitHub only holds the scrambled file."
+            : "Then choose that file here. It holds every password unencrypted, so the app offers to delete it once they're in. Sites already saved are skipped."}
+        </p>
+        {error && <p className="s-detail" role="alert">{error}</p>}
+        <div className="s-actions-row">
+          <Button kind="plain" disabled={busy} onClick={cancel}>Cancel</Button>
+          {picked ? (
+            <Button kind="primary" disabled={busy || count < 1} onClick={run}>{count < 1 ? "Nothing new to import" : `Import ${plural(count, "password")}`}</Button>
+          ) : (
+            <Button kind="primary" disabled={busy} onClick={choose}>Choose the file…</Button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** Settings > Browser > <workspace> > Passwords (Figma B8): the switches, then every saved sign-in. */
 function PasswordSettings({ workspace, preferences, saving, save, back }: { workspace: WorkspaceInfo; preferences: BrowserPreferences; saving: boolean; save: (change: BrowserPreferenceChange) => Promise<boolean>; back: () => void }) {
   const [data, setData] = useState<{ available: boolean; logins: SavedLoginInfo[]; lock?: "hello" | "os" | null; error?: string } | null>(null);
@@ -573,6 +687,8 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
   const [sync, setSync] = useState<PasswordSyncStatus | null>(null);
   const [republishing, setRepublishing] = useState(false);
   const [republishError, setRepublishError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [imported, setImported] = useState<string | null>(null);
   const [view, setView] = useState<"main" | "recovery-new" | "recovery-use">("main");
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -723,6 +839,32 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
         ))}
         {data && !shown.length && <Row label={search.trim() ? "No saved password matches" : "No saved passwords yet"} detail={search.trim() ? undefined : "Sign in to a site in the built-in browser and the app offers to save it."} />}
       </Group>
+      {data?.available !== false && (
+        <Group title="Bring them over">
+          <button type="button" className="s-row s-link" onClick={() => (setImported(null), setImporting(true))}>
+            <div className="s-text">
+              <div className="s-label">Import passwords…</div>
+              <div className="s-detail">From a file Chrome, Edge, Firefox, 1Password, Bitwarden or LastPass exports</div>
+            </div>
+            <Value>{""}</Value>
+          </button>
+        </Group>
+      )}
+      {imported && <div className="s-detail" role="status">{imported}</div>}
+      {importing && (
+        <ImportSheet
+          workspace={workspace}
+          signInDefault={preferences.signInForModels}
+          close={(done) => {
+            setImporting(false);
+            if (done) {
+              setImported(done);
+              load();
+              if (!sync?.elsewhere) refresh();
+            }
+          }}
+        />
+      )}
       {(data?.error || (data?.logins.length ?? 0) > 0) && (
         <Group>
           <Row label="Reset saved passwords" detail="Starts again with none saved in this workspace on this PC. A file this PC can't open is kept aside, not deleted.">

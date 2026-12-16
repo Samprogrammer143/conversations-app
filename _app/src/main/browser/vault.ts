@@ -447,6 +447,50 @@ export class Vault {
     return { id, origin, username, created: meta!.created, used: meta!.used };
   }
 
+  /** How many of these are already saved here (same site and username): they're skipped. */
+  importPreview(entries: { origin: string; username: string }[]): { total: number; already: number } {
+    const have = new Set(this.list().logins.map((l) => `${l.origin}\u0000${l.username}`));
+    return { total: entries.length, already: entries.filter((e) => have.has(`${e.origin}\u0000${e.username}`)).length };
+  }
+
+  /** Saves a file's worth at once (B9b), skipping any already saved: one write, no prompt (sealing needs only the public key). */
+  async importMany(entries: { origin: string; username: string; password: string }[], preferHello: boolean): Promise<{ added: number; skipped: number }> {
+    if (!entries.length) return { added: 0, skipped: 0 };
+    let f = this.vault();
+    if (!f) {
+      const waiting = this.read();
+      const made = await this.create(preferHello);
+      if (waiting) {
+        made.pcId = waiting.pcId;
+        made.asking = waiting.asking ?? null;
+      }
+      f = this.vault() ?? made;
+    }
+    const L = this.listKey(f);
+    const have = new Set<string>();
+    for (const l of Object.values(f.logins)) {
+      const m = this.meta(L, l);
+      if (m) have.add(`${m.origin}\u0000${m.username}`);
+    }
+    const now = new Date().toISOString();
+    let added = 0;
+    let skipped = 0;
+    for (const e of entries) {
+      const key = `${e.origin}\u0000${e.username}`;
+      if (have.has(key) || !e.password) {
+        skipped++;
+        continue;
+      }
+      if (Object.keys(f.logins).length >= MAX_LOGINS) throw new Error("There are too many saved passwords.");
+      const id = newId();
+      f.logins[id] = this.sealLogin(f, L, id, { origin: e.origin, username: e.username, created: now, used: null }, e.password);
+      have.add(key);
+      added++;
+    }
+    this.write(f);
+    return { added, skipped };
+  }
+
   async reveal(id: string, reason: string): Promise<string> {
     const f = this.vault();
     const login = f?.logins[id];

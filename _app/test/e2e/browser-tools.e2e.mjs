@@ -499,6 +499,30 @@ try {
     await card2.getByRole("button", { name: "Approve Uni PC" }).click();
     await card2.waitFor({ state: "detached", timeout: 60_000 });
     const after = engine(["browser-read"]).files ?? {};
+    // Import (B9a, B9b): a file Chrome exported; the window never gets a password.
+    {
+      const csv = path.join(os.tmpdir(), `Chrome Passwords ${Date.now()}.csv`);
+      fs.writeFileSync(csv, "name,url,username,password,note\nimport-one,https://import-one.example/login,me@example.com,import-secret-1,\nimport-two,https://import-two.example,,import-secret-2,\n");
+      await app.evaluate(({ dialog }, file) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+      }, csv);
+      await st.getByRole("button", { name: /Import passwords/ }).click();
+      const dlg = st.getByRole("dialog", { name: "Import passwords" });
+      await dlg.waitFor();
+      check("Import explains each browser's own Export passwords", (await dlg.getByRole("radio").count()) === 4 && ((await dlg.textContent()) ?? "").includes("about:logins"));
+      await st.waitForTimeout(500);
+      await st.screenshot({ path: path.join(out, "browser-import-pick.png") });
+      await dlg.getByRole("button", { name: "Choose the file…" }).click();
+      await dlg.getByRole("button", { name: "Import 2 passwords" }).waitFor({ timeout: 20_000 });
+      const html = await st.content();
+      check("…the chosen file is counted in the window without any of its passwords", ((await dlg.textContent()) ?? "").includes("2 passwords") && !html.includes("import-secret"));
+      await st.screenshot({ path: path.join(out, "browser-import-chosen.png") });
+      await dlg.getByRole("button", { name: "Import 2 passwords" }).click();
+      await dlg.waitFor({ state: "detached", timeout: 20_000 });
+      const done = await st.getByRole("status").filter({ hasText: "imported" }).textContent();
+      check("…Import saves them and the file goes to the Recycle Bin", /2 passwords imported/.test(done ?? "") && !fs.existsSync(csv), done);
+      check("…and they're listed", (await st.getByText("import-one.example").count()) > 0);
+    }
     check("…Approve sends that PC the keys, sealed to what both PCs said", !!after[`grants/${friend.id}.json`] && !after[`requests/${friend.id}.json`] && !after[`answers/${friend.id}.json`], Object.keys(after).join(", "));
     await (await app.browserWindow(st)).evaluate((w) => w.close());
   }
