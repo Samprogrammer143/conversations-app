@@ -170,6 +170,15 @@ export interface ConversationsApi {
     passwords(workspaceId: string): Promise<{ available: boolean; logins: SavedLoginInfo[]; lock?: "hello" | "os" | null; error?: string }>;
     /** Starts again with nothing saved (a file this PC can't open is kept aside). */
     resetPasswords(workspaceId: string): Promise<boolean>;
+    /** Between the workspace's PCs (B13 to B16). Only the window's own workspace syncs; another says `elsewhere`. */
+    passwordSync(workspaceId: string): Promise<PasswordSyncStatus>;
+    passwordJoin(workspaceId: string): Promise<{ code: string; expires: number }>;
+    passwordApprove(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
+    passwordDecline(workspaceId: string, pcId: string): Promise<PasswordSyncStatus>;
+    passwordRecoveryNew(workspaceId: string): Promise<string[]>;
+    passwordRecoveryConfirm(workspaceId: string): Promise<PasswordSyncStatus>;
+    passwordRecoveryCancel(workspaceId: string): Promise<void>;
+    passwordRecoveryUse(workspaceId: string, words: string): Promise<PasswordSyncStatus>;
     forgetPassword(workspaceId: string, id: string): Promise<boolean>;
     /** The offer to save a password you just signed in with (B6): save it, never for this site, or not now. */
     answerSave(tabId: number, answer: "save" | "never" | "dismiss"): Promise<{ ok: boolean; err?: string }>;
@@ -318,6 +327,14 @@ export const CHANNELS = [
   "browser:passwords",
   "browser:forgetPassword",
   "browser:resetPasswords",
+  "browser:passwordSync",
+  "browser:passwordJoin",
+  "browser:passwordApprove",
+  "browser:passwordDecline",
+  "browser:passwordRecoveryNew",
+  "browser:passwordRecoveryConfirm",
+  "browser:passwordRecoveryCancel",
+  "browser:passwordRecoveryUse",
   "browser:answerSave",
   "browser:open",
   "browser:navigate",
@@ -366,6 +383,20 @@ export interface BrowserPreferences {
   /** Windows Hello before the app signs in for a model. */
   helloFirst: boolean;
   sites: { origin: string; access: "allow" | "block" }[];
+}
+
+/** Where a workspace's saved passwords stand between its PCs (B13, B14). `elsewhere`: open that workspace's window to sync them. */
+export interface PasswordSyncStatus {
+  elsewhere?: boolean;
+  joined: boolean;
+  othersHave: boolean;
+  pcs: string[];
+  requests: { pcId: string; name: string; code: string }[];
+  recovery: string | null;
+  waiting: number;
+  offline: boolean;
+  at: string | null;
+  error?: string;
 }
 
 /** A saved sign-in as the window may see it: never its password. */

@@ -58,6 +58,7 @@ import { browserHooks, ownerOf, registerChat, setBrowserPreferences, setToolServ
 import { readBrowserPreferences, updateBrowserPreferences } from "./browser/preferences";
 import { Vault, type Protector } from "./browser/vault";
 import { helloSign } from "./browser/hello";
+import { PasswordSync } from "./browser/vault-sync";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -505,9 +506,15 @@ const protector: Protector = {
   decrypt: (sealed) => safeStorage.decryptString(sealed),
 };
 const vaultFor = (dataDir: string) => new Vault(dataDir, protector, helloSign);
+/** This window's workspace's saved passwords, kept in step with its other PCs. */
+let passwordSync: PasswordSync | null = null;
 
 function registerBrowser() {
   setBrowserPreferences(() => readBrowserPreferences(currentWorkspace().dataDir));
+  passwordSync = new PasswordSync(() => vaultFor(currentWorkspace().dataDir), () => readBrowserPreferences(currentWorkspace().dataDir).helloFirst, () => thisMachine());
+  // Another PC asks for this workspace's passwords: said here; approved in Settings once its code matches.
+  passwordSync.on("request", (q: { name: string }) => broadcast("toast", { text: `${q.name} wants this workspace's saved passwords. Check its code in Settings > Browser > Passwords.` }));
+  passwordSync.start();
   const settingsWorkspace = (event: IpcMainInvokeEvent, id: unknown) => {
     if (event.sender !== settingsWin?.webContents || event.senderFrame !== settingsWin.webContents.mainFrame)
       throw new Error("Open Settings to change browser preferences.");
@@ -544,7 +551,50 @@ function registerBrowser() {
     vaultFor(settingsWorkspace(event, id).dataDir).reset();
     return true;
   });
-  ipcMain.handle("browser:forgetPassword", (event, id: unknown, loginId: unknown) => typeof loginId === "string" && loginId.length <= 64 && vaultFor(settingsWorkspace(event, id).dataDir).remove(loginId));
+  ipcMain.handle("browser:forgetPassword", (event, id: unknown, loginId: unknown) => {
+    const removed = typeof loginId === "string" && loginId.length <= 64 && vaultFor(settingsWorkspace(event, id).dataDir).remove(loginId);
+    if (removed) passwordSync?.schedule();
+    return removed;
+  });
+  // Between the workspace's PCs: only this window's own workspace (its sync engine) can do it.
+  const syncFor = (event: IpcMainInvokeEvent, id: unknown) => {
+    const w = settingsWorkspace(event, id);
+    return w.id === currentWorkspace().id ? passwordSync : null;
+  };
+  const elsewhere = { elsewhere: true, joined: false, othersHave: false, pcs: [], requests: [], recovery: null, waiting: 0, offline: false, at: null };
+  const pcIdOk = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{6,80}$/.test(v);
+  ipcMain.handle("browser:passwordSync", async (event, id: unknown) => (await syncFor(event, id)?.sync()) ?? elsewhere);
+  ipcMain.handle("browser:passwordJoin", async (event, id: unknown) => {
+    const s = syncFor(event, id);
+    if (!s) throw new Error("Open this workspace's window to bring its passwords here.");
+    return s.join();
+  });
+  ipcMain.handle("browser:passwordApprove", async (event, id: unknown, pcId: unknown) => {
+    const s = syncFor(event, id);
+    if (!s || !pcIdOk(pcId)) throw new Error("Open this workspace's window to approve another PC.");
+    return s.approve(pcId);
+  });
+  ipcMain.handle("browser:passwordDecline", async (event, id: unknown, pcId: unknown) => {
+    const s = syncFor(event, id);
+    if (!s || !pcIdOk(pcId)) throw new Error("Open this workspace's window to answer another PC.");
+    return s.decline(pcId);
+  });
+  ipcMain.handle("browser:passwordRecoveryNew", async (event, id: unknown) => {
+    const s = syncFor(event, id);
+    if (!s) throw new Error("Open this workspace's window to make its recovery phrase.");
+    return s.newRecovery();
+  });
+  ipcMain.handle("browser:passwordRecoveryConfirm", async (event, id: unknown) => {
+    const s = syncFor(event, id);
+    if (!s) throw new Error("Open this workspace's window to keep its recovery phrase.");
+    return s.confirmRecovery();
+  });
+  ipcMain.handle("browser:passwordRecoveryCancel", (event, id: unknown) => syncFor(event, id)?.cancelRecovery());
+  ipcMain.handle("browser:passwordRecoveryUse", async (event, id: unknown, words: unknown) => {
+    const s = syncFor(event, id);
+    if (!s || typeof words !== "string" || words.length > 1000) throw new Error("Open this workspace's window to use its recovery phrase.");
+    return s.useRecovery(words);
+  });
 
   const browserHandle = (channel: string, fn: (...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event, ...args) => {
@@ -561,8 +611,13 @@ function registerBrowser() {
   browserHandle("browser:reload", () => browser().reload());
   browserHandle("browser:select", (id: unknown) => (typeof id === "number" ? browser().select(id) : undefined));
   browserHandle("browser:close", (id: unknown) => (typeof id === "number" ? browser().close(id) : undefined));
-  browserHandle("browser:answerSave", (id: unknown, answer: unknown) =>
-    typeof id === "number" && (answer === "save" || answer === "never" || answer === "dismiss") ? browser().answerSave(id, answer) : { ok: false, err: "Invalid answer." });
+  browserHandle("browser:answerSave", async (id: unknown, answer: unknown) => {
+    if (typeof id !== "number" || (answer !== "save" && answer !== "never" && answer !== "dismiss")) return { ok: false, err: "Invalid answer." };
+    const r = await browser().answerSave(id, answer);
+    // A save (or a never) goes to the workspace's other PCs soon.
+    if (r.ok && answer !== "dismiss") passwordSync?.schedule();
+    return r;
+  });
   browserHandle("browser:setShown", (shown: unknown) => browser().setShown(shown === true));
   // The glowing logo's menu: take the tab over, hand it back, or stop the chat using it.
   browserHandle("browser:takeOver", (id: unknown) => (typeof id === "number" ? browser().takeOver(id) : undefined));

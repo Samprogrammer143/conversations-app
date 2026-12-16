@@ -6,6 +6,9 @@
 //   node test/e2e/browser-tools.e2e.mjs [screenshot folder]
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
@@ -336,6 +339,17 @@ try {
 
   // Passwords (Figma B6, B7): you sign in, the app offers to save; the model signs in without seeing it.
   await app.evaluate(() => globalThis.testBrowserResetPasswords());
+  // The sandbox repository starts clean too (a run before left its workspace's passwords there).
+  {
+    const sync = (args) => spawnSync(process.execPath, [path.join(root, "..", "_sync", "sync.mjs"), ...args, "--json"], { encoding: "utf8", env: launchEnv() });
+    const left = JSON.parse(sync(["browser-read"]).stdout.trim().split(/\r?\n/).pop() || "{}").files ?? {};
+    if (Object.keys(left).length) {
+      const file = path.join(os.tmpdir(), `browser-clean-${Date.now()}.json`);
+      fs.writeFileSync(file, JSON.stringify(Object.keys(left).map((p) => ({ path: p, value: null }))));
+      sync(["browser-write", "--file", file]);
+      fs.rmSync(file, { force: true });
+    }
+  }
   await win.evaluate((u) => window.conversations.browser.open(u), base + "/login");
   const loginTab = (await state()).activeId;
   await until(() => app.evaluate(({ webContents }, id) => webContents.fromId(id).getTitle() === "Sign in", loginTab));
@@ -399,6 +413,66 @@ try {
   check("on a page with no sign-in form nothing is filled", none?.isError === true, textOf(none));
   await app.evaluate(() => globalThis.testBrowserRelease("chat-signin"));
   await win.evaluate((id) => window.conversations.browser.close(id), signerTab);
+
+  // Between this workspace's PCs (B14, B15): the PCs, the recovery phrase, and a PC asking to be let in.
+  const engine = (args) => {
+    const r = spawnSync(process.execPath, [path.join(root, "..", "_sync", "sync.mjs"), ...args, "--json"], { encoding: "utf8", env: launchEnv() });
+    try { return JSON.parse(r.stdout.trim().split("\n").pop()); } catch { return { ok: false, err: r.stderr }; }
+  };
+  /** Another PC asking to be let in, as that PC would write it: its own key, and the code that key shows. */
+  const otherPc = (name) => {
+    const pub = generateKeyPairSync("x25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const n = createHash("sha256").update(`conversations pairing ${pub}`).digest().readUInt32BE(0) % 1_000_000;
+    const code = String(n).padStart(6, "0").replace(/^(\d{3})/, "$1 ");
+    const id = "pc" + Math.random().toString(36).slice(2, 12);
+    const file = path.join(os.tmpdir(), `browser-request-${id}.json`);
+    fs.writeFileSync(file, JSON.stringify([{ path: `requests/${id}.json`, value: { name, pub, at: new Date().toISOString() } }]));
+    const w = engine(["browser-write", "--file", file]);
+    fs.rmSync(file, { force: true });
+    return { id, code, ok: w.ok };
+  };
+  {
+    const opened = app.waitForEvent("window");
+    await win.evaluate(() => window.conversations.app.showSettings("browser"));
+    const st = await opened;
+    await st.locator(".s-browser-workspace").first().click();
+    await st.getByRole("button", { name: /^Passwords/ }).click();
+    await st.getByText("Synced between").waitFor({ timeout: 60_000 });
+    check("with a saved password, Passwords shows which PCs have them", (await st.locator(".s-row", { hasText: "PCs with these passwords" }).count()) === 1);
+    await st.getByRole("button", { name: /Recovery phrase/ }).click();
+    await st.locator("ol.s-words li").first().waitFor();
+    check("a new recovery phrase is 12 words, shown once", (await st.locator("ol.s-words li").count()) === 12);
+    await st.screenshot({ path: path.join(out, "browser-recovery-phrase.png") });
+    await st.getByRole("button", { name: "I've written them down" }).click();
+    await st.getByText("Synced between").waitFor();
+    check("…kept once you say you've written it down", !!(await until(async () => ((await st.locator(".s-row", { hasText: "Recovery phrase" }).textContent()) ?? "").includes("Set") || null)));
+    const files = engine(["browser-read"]).files ?? {};
+    check("…and the repository has it sealed (no word of it in plain text)", !!files["recovery.json"] && !JSON.stringify(files).includes("harbour lantern"));
+
+    const nosy = otherPc("Laptop");
+    await win.waitForTimeout(500);
+    await (await app.browserWindow(st)).evaluate((w) => w.reload());
+    await st.locator(".s-browser-workspace").first().click();
+    await st.getByRole("button", { name: /^Passwords/ }).click();
+    const card = st.locator(".s-group", { hasText: "Laptop wants this workspace's passwords" });
+    await card.waitFor({ timeout: 60_000 });
+    check("a PC asking to be let in shows the same code it shows itself", nosy.ok && (await card.locator(".s-code").textContent()) === nosy.code, `${await card.locator(".s-code").textContent()} vs ${nosy.code}`);
+    await st.screenshot({ path: path.join(out, "browser-pc-request.png") });
+    await card.getByRole("button", { name: "Not me" }).click();
+    await card.waitFor({ state: "detached", timeout: 60_000 });
+    check("…Not me sends it away", !engine(["browser-read"]).files?.[`requests/${nosy.id}.json`]);
+    const friend = otherPc("Uni PC");
+    await (await app.browserWindow(st)).evaluate((w) => w.reload());
+    await st.locator(".s-browser-workspace").first().click();
+    await st.getByRole("button", { name: /^Passwords/ }).click();
+    const card2 = st.locator(".s-group", { hasText: "Uni PC wants this workspace's passwords" });
+    await card2.waitFor({ timeout: 60_000 });
+    await card2.getByRole("button", { name: "Approve Uni PC" }).click();
+    await card2.waitFor({ state: "detached", timeout: 60_000 });
+    const after = engine(["browser-read"]).files ?? {};
+    check("…Approve sends that PC the keys, sealed to its own key", !!after[`grants/${friend.id}.json`] && !after[`requests/${friend.id}.json`], Object.keys(after).join(", "));
+    await (await app.browserWindow(st)).evaluate((w) => w.close());
+  }
 
   // A workspace is selected before its site settings are shown.
   const nextWindow = app.waitForEvent("window");

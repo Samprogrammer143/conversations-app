@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AppInfo, CodexAccount, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
-import type { BrowserPreferenceChange, BrowserPreferences, SavedLoginInfo } from "../../shared/api";
+import type { BrowserPreferenceChange, BrowserPreferences, PasswordSyncStatus, SavedLoginInfo } from "../../shared/api";
 import { Icon } from "../components/Icon";
 import { Button, Segmented, Toggle } from "../components/controls";
 import { api } from "../lib/api";
@@ -321,6 +321,181 @@ function when(iso: string): string {
   return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
+const errorText = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': Error: /, "");
+const minutes = (ms: number) => `${Math.max(0, Math.floor(ms / 60000))}:${String(Math.max(0, Math.floor((ms % 60000) / 1000))).padStart(2, "0")}`;
+
+/** This PC waits to be let in (Figma B13): its code, to check on a PC that has the passwords. */
+function JoinCard({ workspace, status, refresh }: { workspace: WorkspaceInfo; status: PasswordSyncStatus; refresh: () => void }) {
+  const [code, setCode] = useState<{ code: string; expires: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    let live = true;
+    const ask = () => void api.browser.passwordJoin(workspace.id).then((c) => live && (setCode(c), setError(null)), (e) => live && setError(errorText(e)));
+    ask();
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    // Looks for the other PC's answer every few seconds, and asks again when the code changes.
+    const poll = setInterval(refresh, 8000);
+    return () => {
+      live = false;
+      clearInterval(tick);
+      clearInterval(poll);
+    };
+  }, [workspace.id]);
+  useEffect(() => {
+    if (code && now > code.expires) void api.browser.passwordJoin(workspace.id).then(setCode, (e) => setError(errorText(e)));
+  }, [now > (code?.expires ?? Infinity)]);
+  const others = status.pcs.length ? status.pcs.join(" or ") : "another PC";
+  return (
+    <Group title="This PC doesn't have this workspace's passwords yet">
+      <div className="s-row s-pairing">
+        <div className="s-text">
+          <div className="s-label s-wrap">{`On a PC that has them, open Settings > Browser > ${workspace.name} > Passwords and approve this PC. Check that it shows the same code:`}</div>
+          <div className="s-code" aria-label={code ? `Code ${code.code.split("").join(" ")}` : "Making a code"}>{code?.code ?? "··· ···"}</div>
+          <div className="s-detail" role="status">
+            {error ?? (code ? `Waiting for ${others}  ·  this code changes in ${minutes(code.expires - now)}` : "Making a code…")}
+          </div>
+          {status.waiting > 0 && <div className="s-detail">{`${status.waiting} password${status.waiting === 1 ? "" : "s"} saved here will be added to the others once this PC is let in.`}</div>}
+        </div>
+      </div>
+    </Group>
+  );
+}
+
+/** A PC asks for the passwords (Figma B14): approve only if it shows the same code. */
+function RequestCard({ workspace, request, onDone }: { workspace: WorkspaceInfo; request: PasswordSyncStatus["requests"][number]; onDone: (s: PasswordSyncStatus) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const act = (f: () => Promise<PasswordSyncStatus>) => {
+    setBusy(true);
+    setError(null);
+    void f().then(onDone, (e) => setError(errorText(e))).finally(() => setBusy(false));
+  };
+  return (
+    <Group title={`${request.name} wants this workspace's passwords`}>
+      <div className="s-row s-pairing">
+        <div className="s-text">
+          <div className="s-label s-wrap">{`Approve only if ${request.name} shows this same code. It then gets every password saved in ${workspace.name}, sent encrypted, so GitHub can't read them.`}</div>
+          <div className="s-code">{request.code}</div>
+          {error && <div className="s-detail" role="alert">{error}</div>}
+          <div className="s-actions-row">
+            <Button disabled={busy} onClick={() => act(() => api.browser.passwordDecline(workspace.id, request.pcId))}>Not me</Button>
+            <Button kind="primary" disabled={busy} onClick={() => act(() => api.browser.passwordApprove(workspace.id, request.pcId))}>{`Approve ${request.name}`}</Button>
+          </div>
+        </div>
+      </div>
+    </Group>
+  );
+}
+
+/** The recovery phrase, shown once (Figma B15): kept only once you say you've written it down. */
+function RecoveryNew({ workspace, back }: { workspace: WorkspaceInfo; back: (status?: PasswordSyncStatus) => void }) {
+  const [words, setWords] = useState<string[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus();
+    void api.browser.passwordRecoveryNew(workspace.id).then(setWords, (e) => setError(errorText(e)));
+  }, [workspace.id]);
+  const later = () => void api.browser.passwordRecoveryCancel(workspace.id).then(() => back());
+  return (
+    <>
+      <div className="s-browser-heading">
+        <Button kind="plain" icon="chevron-left" aria-label="Back to passwords" onClick={later} />
+        <h2 ref={heading} tabIndex={-1}>{`${workspace.name}  ·  Recovery phrase`}</h2>
+      </div>
+      <Group title="Write these 12 words down">
+        <div className="s-row s-pairing">
+          <div className="s-text">
+            <div className="s-label s-wrap">A new PC can use them to get this workspace's passwords when none of your other PCs is on. Anyone who has them can too, so keep them somewhere safe and off this PC.</div>
+            {error && <div className="s-detail" role="alert">{error}</div>}
+            {words && (
+              <ol className="s-words" aria-label="Recovery phrase">
+                {words.map((w, i) => (
+                  <li key={i}>
+                    <span className="n">{i + 1}</span>
+                    <span>{w}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+            <div className="s-detail">They're shown once. You can make a new phrase later; the old one then stops working.</div>
+            <div className="s-actions-row">
+              <Button onClick={later}>Later</Button>
+              <Button kind="primary" disabled={!words} onClick={() => void api.browser.passwordRecoveryConfirm(workspace.id).then((s) => back(s), (e) => setError(errorText(e)))}>
+                I've written them down
+              </Button>
+            </div>
+          </div>
+        </div>
+      </Group>
+    </>
+  );
+}
+
+/** A new PC types the phrase in (Figma B16). */
+function RecoveryUse({ workspace, back }: { workspace: WorkspaceInfo; back: (status?: PasswordSyncStatus) => void }) {
+  const [words, setWords] = useState<string[]>(Array(12).fill(""));
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const boxes = useRef<(HTMLInputElement | null)[]>([]);
+  useEffect(() => boxes.current[0]?.focus(), []);
+  const set = (i: number, text: string) => {
+    const parts = text.trim().toLowerCase().replace(/[0-9.,;:()\-_]+/g, " ").split(/\s+/).filter(Boolean);
+    // A paste of the whole phrase fills every box.
+    if (parts.length > 1) {
+      const next = [...words];
+      parts.slice(0, 12 - i).forEach((p, k) => (next[i + k] = p));
+      setWords(next);
+      boxes.current[Math.min(11, i + parts.length)]?.focus();
+      return;
+    }
+    const next = [...words];
+    next[i] = text.trim().toLowerCase();
+    setWords(next);
+  };
+  const ready = words.every((w) => w);
+  return (
+    <>
+      <div className="s-browser-heading">
+        <Button kind="plain" icon="chevron-left" aria-label="Back to passwords" onClick={() => back()} />
+        <h2 tabIndex={-1}>{`${workspace.name}  ·  Use recovery phrase`}</h2>
+      </div>
+      <Group title="Type your 12 words, in order">
+        <form
+          className="s-row s-pairing"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!ready || busy) return;
+            setBusy(true);
+            setError(null);
+            void api.browser.passwordRecoveryUse(workspace.id, words.join(" ")).then((s) => back(s), (err) => setError(errorText(err))).finally(() => setBusy(false));
+          }}
+        >
+          <div className="s-text">
+            <ol className="s-words s-words-input">
+              {words.map((w, i) => (
+                <li key={i}>
+                  <span className="n">{i + 1}</span>
+                  <input ref={(el) => {
+                      boxes.current[i] = el;
+                    }} aria-label={`Word ${i + 1}`} value={w} autoComplete="off" spellCheck={false} onChange={(e) => set(i, e.target.value)} />
+                </li>
+              ))}
+            </ol>
+            <div className="s-detail">The words can be typed or pasted in one go. Five wrong tries in a row pause this for an hour.</div>
+            {error && <div className="s-detail" role="alert">{error}</div>}
+            <div className="s-actions-row">
+              <Button type="button" onClick={() => back()}>Approve from another PC instead</Button>
+              <Button type="submit" kind="primary" disabled={!ready || busy}>Unlock</Button>
+            </div>
+          </div>
+        </form>
+      </Group>
+    </>
+  );
+}
+
 /** Settings > Browser > <workspace> > Passwords (Figma B8): the switches, then every saved sign-in. */
 function PasswordSettings({ workspace, preferences, saving, save, back }: { workspace: WorkspaceInfo; preferences: BrowserPreferences; saving: boolean; save: (change: BrowserPreferenceChange) => Promise<boolean>; back: () => void }) {
   const [data, setData] = useState<{ available: boolean; logins: SavedLoginInfo[]; lock?: "hello" | "os" | null; error?: string } | null>(null);
@@ -328,10 +503,31 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
   const [removing, setRemoving] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
   const [lockError, setLockError] = useState<string | null>(null);
+  const [sync, setSync] = useState<PasswordSyncStatus | null>(null);
+  const [view, setView] = useState<"main" | "recovery-new" | "recovery-use">("main");
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus(), []);
+  useEffect(() => {
+    if (view === "main") heading.current?.focus();
+  }, [view]);
   const load = () => void api.browser.passwords(workspace.id).then(setData, () => setData({ available: true, logins: [], error: "The saved passwords couldn't be read." }));
-  useEffect(load, [workspace.id]);
+  const refresh = () => void api.browser.passwordSync(workspace.id).then((s) => (setSync(s), load()), () => {});
+  useEffect(() => {
+    load();
+    refresh();
+  }, [workspace.id]);
+  // While a PC asks to be let in, look again every few seconds.
+  useEffect(() => {
+    if (!sync?.requests.length) return;
+    const t = setInterval(refresh, 10_000);
+    return () => clearInterval(t);
+  }, [sync?.requests.length]);
+  const backFrom = (s?: PasswordSyncStatus) => {
+    if (s) setSync(s);
+    setView("main");
+    load();
+  };
+  if (view === "recovery-new") return <RecoveryNew workspace={workspace} back={backFrom} />;
+  if (view === "recovery-use") return <RecoveryUse workspace={workspace} back={backFrom} />;
   const shown = (data?.logins ?? []).filter((l) => !search.trim() || `${l.origin} ${l.username}`.toLowerCase().includes(search.trim().toLowerCase()));
   // An http site is marked: its password travels unencrypted, unlike the https one of the same name.
   const host = (origin: string) => (origin.startsWith("http://") ? `${origin.slice(7)} (not secure)` : origin.replace(/^https:\/\//, ""));
@@ -348,8 +544,26 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
         <Button kind="plain" icon="chevron-left" aria-label={`Back to ${workspace.name}`} onClick={back} />
         <h2 ref={heading} tabIndex={-1}>{`${workspace.name}  ·  Passwords`}</h2>
       </div>
-      <Group>
-        <Row label="Save passwords in the built-in browser" detail="Offered after you sign in. Encrypted on this PC.">
+      {sync?.elsewhere && <div className="s-detail">Open this workspace's window to sync its passwords with its other PCs.</div>}
+      {sync && !sync.elsewhere && !sync.joined && (
+        <>
+          <JoinCard workspace={workspace} status={sync} refresh={refresh} />
+          {sync.recovery && (
+            <Group>
+              <button type="button" className="s-row s-link" onClick={() => setView("recovery-use")}>
+                <div className="s-text">
+                  <div className="s-label">Use the recovery phrase instead</div>
+                  <div className="s-detail">When none of your other PCs is on.</div>
+                </div>
+                <Value>{""}</Value>
+              </button>
+            </Group>
+          )}
+        </>
+      )}
+      {sync?.joined && sync.requests.map((q) => <RequestCard key={q.pcId} workspace={workspace} request={q} onDone={(s) => setSync(s)} />)}
+      <Group title={sync && !sync.elsewhere && !sync.joined ? "Until then" : undefined}>
+        <Row label="Save passwords in the built-in browser" detail="Offered after you sign in. Encrypted, and on all your PCs in this workspace.">
           <Toggle label="Save passwords in the built-in browser" checked={preferences.savePasswords} disabled={saving} onChange={(value) => void save({ setting: "savePasswords", value })} />
         </Row>
         <Row label="Sign in for models" detail="After you confirm, the app fills a saved sign-in in for a model. They never see the password.">
@@ -371,6 +585,21 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
         )}
       </Group>
       {lockError && <div className="s-detail" role="alert">{lockError}</div>}
+      {sync?.joined && (data?.logins.length ?? 0) > 0 && (
+        <Group title="Synced between">
+          <Row label="PCs with these passwords" detail={sync.pcs.join(", ") || pcWord()}>
+            <Value chevron={null}>{String(Math.max(1, sync.pcs.length))}</Value>
+          </Row>
+          <button type="button" className="s-row s-link" onClick={() => setView("recovery-new")}>
+            <div className="s-text">
+              <div className="s-label">Recovery phrase</div>
+              <div className="s-detail">{sync.recovery ? "Lets a new PC in when none of these is on. Make a new one to replace it." : "Not set. Lets a new PC in when none of these is on."}</div>
+            </div>
+            <Value>{sync.recovery ? `Set ${when(sync.recovery).toLowerCase()}` : "Set up"}</Value>
+          </button>
+          {sync.offline && <Row label="Not synced just now" detail="Can't reach this workspace's repository: the next sync tries again." />}
+        </Group>
+      )}
       {data && !data.available && <div className="s-detail" role="alert">This {pcWord()} can't keep passwords encrypted right now, so none are saved.</div>}
       {data?.error && <div className="s-detail" role="alert">{data.error}</div>}
       <Group title={`Saved · ${data?.logins.length ?? 0}`}>
