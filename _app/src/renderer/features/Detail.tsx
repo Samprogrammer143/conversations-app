@@ -14,6 +14,7 @@ import { Transcript } from "./Transcript";
 import { McpPanel } from "./McpPanel";
 import { signInWorkspace } from "./Workspaces";
 import { slots } from "../lib/slots";
+import { allMenu, cycleIndex, cycleList, shortMenu, type Company } from "../lib/models";
 
 const MODES: { value: string; label: string; icon: string; hint: string }[] = [
   { value: "default", label: "Ask first", icon: "shield-check", hint: "Asks before each tool runs" },
@@ -436,12 +437,91 @@ function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value:
   );
 }
 
-/** The current models with what each is for, then the older versions on one line each. */
+const LOGO: Record<Company, string> = { Anthropic: "logo-claude", OpenAI: "logo-openai" };
+
+/**
+ * The model menu (Figma: "Codex (for review)" C2): each company's top three families grouped by
+ * ability, with the company under each name, then All models, which lists every version in the
+ * same groups on one line each, with a Back row.
+ */
 function ModelMenu({ models, value, onPick, onClose, anchor }: { models: ModelChoice[]; value: string | null; onPick: (v: string) => void; onClose: () => void; anchor: DOMRect }) {
-  const current = models.filter((m) => m.current);
-  const older = models.filter((m) => !m.current);
-  const items = [...current.map((m) => ({ value: m.value, label: m.label, hint: m.hint })), ...older.map((m, i) => ({ value: m.value, label: m.label, heading: i === 0 ? "Older models" : undefined }))];
-  return <ChoiceMenu items={items} value={value} onPick={onPick} onClose={onClose} anchor={anchor} />;
+  const ref = useRef<HTMLDivElement>(null);
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose();
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Esc in All models goes back to the short list first.
+      if (all) {
+        e.preventDefault();
+        setAll(false);
+      } else onClose();
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [onClose, all]);
+  const pick = (v: string) => {
+    onPick(v);
+    onClose();
+  };
+  const groups = all ? allMenu(models) : shortMenu(models);
+  const fallback = models.find((m) => m.value === "default");
+  const maxH = Math.max(160, anchor.top - 16);
+  return (
+    <div className="menu choice model-menu scroll" role="menu" aria-label={all ? "All models" : "Model"} ref={ref} style={{ left: anchor.left, bottom: window.innerHeight - anchor.top + 8, maxHeight: maxH }}>
+      {all && (
+        <>
+          <button type="button" role="menuitem" className="menu-item" onClick={() => setAll(false)}>
+            <Icon name="corner-down-left" />
+            <span>Back</span>
+          </button>
+          <div className="menu-sep" />
+          {fallback && (
+            <button type="button" role="menuitemradio" aria-checked={value === fallback.value} className="menu-item plain" onClick={() => pick(fallback.value)}>
+              <span className="text">{fallback.label}</span>
+              {value === fallback.value && <Icon name="check" className="trail" />}
+            </button>
+          )}
+        </>
+      )}
+      {groups.map((g, gi) => [
+        gi > 0 && <div key={`s-${g.tier}`} className="menu-sep" />,
+        <div key={`h-${g.tier}`} className="menu-heading">
+          {g.tier}
+        </div>,
+        ...g.models.map((m) =>
+          all ? (
+            <button key={m.value} type="button" role="menuitemradio" aria-checked={m.value === value} className="menu-item plain" onClick={() => pick(m.value)}>
+              <span className="text">{m.label}</span>
+              {m.value === value && <Icon name="check" className="trail" />}
+            </button>
+          ) : (
+            <button key={m.value} type="button" role="menuitemradio" aria-checked={m.value === value} className="menu-item two-line" onClick={() => pick(m.value)}>
+              <Icon name={m.value === value ? "check" : LOGO[m.company]} className={m.value === value ? "" : `logo ${LOGO[m.company]}`} />
+              <span className="text">
+                <span>{m.label}</span>
+                <span className="hint">{m.company}</span>
+              </span>
+            </button>
+          ),
+        ),
+      ])}
+      {!all && (
+        <>
+          <div className="menu-sep" />
+          <button type="button" role="menuitem" className="menu-item" onClick={() => setAll(true)}>
+            <Icon name="layers" />
+            <span>All models</span>
+            <Icon name="chevron-right" className="trail" />
+          </button>
+        </>
+      )}
+    </div>
+  );
 }
 
 /** The models Claude Code offers, asked once per window and kept. */
@@ -770,7 +850,7 @@ function Composer({
   const chosen = model ?? status?.model ?? lastModel;
   // The menu's own name for it ("Fable 5.1"); for a full id from a transcript, its short form.
   const shownModel = (chosen && models.find((m) => m.value === chosen)?.label) ?? modelLabel(chosen) ?? "Default model";
-  // Up and Down go round the current models, in the message box (while typing too) and anywhere
+  // Up and Down go round the short menu's models (lib/models), in the message box (while typing too) and anywhere
   // else in the window; Ctrl+M does at any time. A message over several lines keeps its cursor
   // keys, and a menu, a card or a list with its own arrows keeps them. Ctrl+M is Control on a
   // Mac too (Cmd+M minimises there), so Cmd with anything is never for this.
@@ -792,11 +872,11 @@ function Composer({
           if (lines > 1.5) return;
         } else if (a?.closest("input, select, textarea, [contenteditable], .rows, .sb-content, .agent-panel, [role=listbox], [role=menu]")) return;
       }
-      const list = models.filter((m) => m.current);
+      const list = cycleList(models);
       if (list.length < 2) return;
       e.preventDefault();
       const step = e.key === "ArrowUp" ? -1 : 1;
-      const i = list.findIndex((m) => m.value === chosen || m.label === shownModel);
+      const i = cycleIndex(list, chosen, shownModel);
       const next = list[i < 0 ? (step > 0 ? 0 : list.length - 1) : (i + step + list.length) % list.length];
       setPrefs(key, { model: next.value });
       // A live session switches now; otherwise the choice goes with the next message.

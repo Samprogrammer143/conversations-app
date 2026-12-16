@@ -9,39 +9,90 @@ import { pcWord } from "../lib/platform";
 import { chooseDraftFolder } from "./Detail";
 import { WorkspaceSwitcher } from "./Workspaces";
 import { TagDot, TagRenameInput } from "./Tags";
-import { ago, resetText, time24 } from "../lib/format";
+import { ago, resetDay, time24 } from "../lib/format";
 
 type Scope = ListQuery["scope"];
 
 const STALE_MS = 20 * 60_000;
 
-/** The plan's usage windows (session, week, Fable week), as /usage shows them. */
+/** A meter's name in the hover card: "Session", "Weekly", "Fable weekly". */
+const meterName = (key: string, label: string) => (key === "session" ? "Session" : key === "week" ? "Weekly" : `${label.replace(/^Weekly · /, "")} weekly`);
+
+interface PlanPill {
+  /** The account's name ("Claude"), the card's title. */
+  name: string;
+  logo: string;
+  usage: PlanUsage;
+}
+
+/**
+ * Plan usage under the sidebar (Figma: "Codex (for review)" C6, option A): one quiet pill per
+ * account, its logo and two hairline bars (the session on top, the nearest weekly limit under
+ * it), amber from 70% and red from 90%. Pointing at a pill, or focusing it, shows every limit
+ * with the day it resets.
+ */
 export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
   const [now, setNow] = useState(() => Date.now());
+  const [card, setCard] = useState<{ i: number; left: number; bottom: number } | null>(null);
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(t);
   }, []);
-  if (!usage?.meters.length) return null;
-  const stale = now - usage.at > STALE_MS;
-  const checked = stale ? ` · Last checked ${time24(new Date(usage.at).toISOString())}` : "";
+  const pills: PlanPill[] = usage?.meters.length ? [{ name: "Claude", logo: "logo-claude", usage }] : [];
+  if (!pills.length) return null;
+  const tone = (p: number) => (p >= 90 ? " hot" : p >= 70 ? " warm" : "");
+  const show = (i: number, el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    setCard({ i, left: Math.max(8, r.left), bottom: window.innerHeight - r.top + 8 });
+  };
+  const open = card ? pills[card.i] : null;
   return (
-    <div className={`sb-usage${stale ? " stale" : ""}`} role="group" aria-label="Plan usage">
-      {usage.meters.map((m) => {
-        const tone = m.percent >= 90 ? " hot" : m.percent >= 70 ? " warm" : "";
-        const reset = resetText(m.resetsAt, now);
-        return (
-          <div key={m.key} className="usage-meter" title={`${m.label}: ${m.percent}% used${reset ? `. ${reset}` : ""}${checked}`}>
-            <div className="usage-row">
-              <span className="usage-label ellipsis">{m.label}</span>
-              <span className="usage-pct">{m.percent}%</span>
+    <div className="sb-usage" role="group" aria-label="Plan usage">
+      <div className="usage-legend">Usage · Session · Weekly</div>
+      <div className="usage-pills">
+        {pills.map((p, i) => {
+          const session = p.usage.meters.find((m) => m.key === "session") ?? null;
+          const weeks = p.usage.meters.filter((m) => m.key !== "session");
+          const week = weeks.reduce<(typeof weeks)[number] | null>((a, m) => (!a || m.percent > a.percent ? m : a), null);
+          const stale = now - p.usage.at > STALE_MS;
+          const said = p.usage.meters.map((m) => `${meterName(m.key, m.label)} ${m.percent}%`).join(", ");
+          return (
+            <div
+              key={p.name}
+              className={`usage-pill${stale ? " stale" : ""}${card?.i === i ? " open" : ""}`}
+              tabIndex={0}
+              aria-label={`${p.name} usage: ${said}`}
+              onMouseEnter={(e) => show(i, e.currentTarget)}
+              onMouseLeave={() => setCard(null)}
+              onFocus={(e) => show(i, e.currentTarget)}
+              onBlur={() => setCard(null)}
+            >
+              <Icon name={p.logo} size={16} className={`usage-logo ${p.logo}`} />
+              <div className="usage-bars">
+                {[session, week].map((m, j) => (
+                  <div key={j} className="usage-track">
+                    {m && <div className={`usage-fill${tone(m.percent)}`} style={{ width: `${m.percent}%` }} />}
+                  </div>
+                ))}
+              </div>
             </div>
-            <div className="usage-track" role="progressbar" aria-label={m.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={m.percent} aria-valuetext={`${m.percent}% used${reset ? `, ${reset.toLowerCase()}` : ""}`}>
-              <div className={`usage-fill${tone}`} style={{ width: `${m.percent}%` }} />
-            </div>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
+      {open && card && (
+        <div className="usage-card" role="tooltip" style={{ left: card.left, bottom: card.bottom }}>
+          <div className="usage-card-title">{open.name}</div>
+          {(() => {
+            const top = open.usage.meters.reduce((a, m) => (m.percent > a.percent ? m : a), open.usage.meters[0]);
+            return open.usage.meters.map((m) => (
+              <div key={m.key} className={`usage-card-line${m === top && m.percent > 0 ? " strong" : ""}`}>
+                {meterName(m.key, m.label)} {m.percent}%{m.resetsAt ? ` · ${resetDay(m.resetsAt, now)}` : ""}
+              </div>
+            ));
+          })()}
+          {now - open.usage.at > STALE_MS && <div className="usage-card-line">Last checked {time24(new Date(open.usage.at).toISOString())}</div>}
+        </div>
+      )}
     </div>
   );
 }

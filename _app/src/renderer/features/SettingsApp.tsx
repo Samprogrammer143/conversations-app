@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { AppInfo, Settings, SidebarData, SyncStatus } from "../../shared/types";
+import type { AppInfo, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
 import { Icon } from "../components/Icon";
 import { Button, Segmented, Toggle } from "../components/controls";
 import { api } from "../lib/api";
@@ -7,16 +7,20 @@ import { bytes, plural } from "../lib/format";
 import { ctrlLabel, isMac, keyLabel } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { ISSUES_URL, reportProblemUrl } from "../../shared/links";
+import { SignInSheet, signInWorkspace } from "./Workspaces";
 
-type Section = "general" | "appearance" | "sync" | "folders" | "claude" | "shortcuts";
+type Section = "general" | "accounts" | "appearance" | "sync" | "folders" | "chats" | "shortcuts";
 const SECTIONS: { id: Section; label: string; icon: string }[] = [
   { id: "general", label: "General", icon: "settings" },
+  { id: "accounts", label: "Accounts", icon: "circle-user-round" },
   { id: "appearance", label: "Appearance", icon: "sun-moon" },
   { id: "sync", label: "Sync", icon: "refresh-cw" },
   { id: "folders", label: "Folders", icon: "folder" },
-  { id: "claude", label: "Claude Code", icon: "square-terminal" },
+  { id: "chats", label: "Chats", icon: "message-square" },
   { id: "shortcuts", label: "Shortcuts", icon: "keyboard" },
 ];
+// Links from before the Claude Code page became Chats.
+const OLD_SECTIONS: Record<string, Section> = { claude: "chats" };
 
 function Group({ title, children }: { title?: string; children: ReactNode }) {
   return (
@@ -39,9 +43,9 @@ function Row({ label, detail, children }: { label: string; detail?: string; chil
   );
 }
 
-function Value({ children, chevron = "right", title }: { children: ReactNode; chevron?: "right" | "down" | null; title?: string }) {
+function Value({ children, chevron = "right", title, keep }: { children: ReactNode; chevron?: "right" | "down" | null; title?: string; keep?: boolean }) {
   return (
-    <span className="s-value" title={title}>
+    <span className={`s-value${keep ? " keep" : ""}`} title={title}>
       <span>{children}</span>
       {chevron && <Icon name={chevron === "right" ? "chevron-right" : "chevron-down"} size={12} />}
     </span>
@@ -78,8 +82,66 @@ function MachineName({ name }: { name: string }) {
   );
 }
 
+/**
+ * Settings > Accounts (Figma: "Codex (for review)" C1): each workspace's sign-ins, then what is
+ * installed on this PC. Signing in uses the same sheet as the workspace switcher.
+ */
+function Accounts({ info }: { info: AppInfo }) {
+  const [list, setList] = useState<WorkspaceInfo[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<{ id: string; text: string } | null>(null);
+  useEffect(() => {
+    const load = () => void api.workspace.list().then((r) => setList(r.workspaces.filter((w) => w.setUp && !w.disconnected)));
+    load();
+    return api.on("workspaces-changed", load);
+  }, []);
+  const signOut = async (w: WorkspaceInfo) => {
+    setBusy(w.id);
+    setError(null);
+    const r = await api.workspace.signOut(w.id);
+    setBusy(null);
+    if (!r.ok) setError({ id: w.id, text: r.err ?? "Couldn't sign out" });
+  };
+  return (
+    <>
+      <p className="s-intro">Each workspace signs in to its own accounts. Chats run on your subscription, so nothing is billed per message.</p>
+      {(list ?? []).map((w) => (
+        <Group key={w.id} title={list && list.length > 1 ? `${w.name} workspace` : undefined}>
+          <div className="s-row">
+            <Icon name="logo-claude" size={20} className="s-logo logo-claude" />
+            <div className="s-text">
+              <div className="s-label">Claude</div>
+              <div className="s-detail">
+                {error?.id === w.id ? error.text : w.signedIn ? (w.account ?? "Signed in") : "Not signed in. Chats in this workspace can't use Claude until you sign in."}
+              </div>
+            </div>
+            {w.signedIn ? (
+              <Button kind="plain" disabled={busy === w.id} onClick={() => void signOut(w)}>
+                {busy === w.id ? "Signing out…" : "Sign out"}
+              </Button>
+            ) : (
+              <Button kind="primary" onClick={() => signInWorkspace({ id: w.id, name: w.name })}>
+                Sign in…
+              </Button>
+            )}
+          </div>
+        </Group>
+      ))}
+      <Group title={`Installed on this ${pcWord()}`}>
+        <Row label="Claude Code" detail={info.claude.path ?? "Install it with npm install -g @anthropic-ai/claude-code"}>
+          <Value chevron={null} keep>
+            {info.claude.found ? `Version ${info.claude.version ?? "?"}` : "Not found"}
+          </Value>
+        </Row>
+      </Group>
+      <SignInSheet />
+    </>
+  );
+}
+
 export function SettingsApp() {
-  const initial = (location.hash.split("/")[2] as Section) || "general";
+  const asked = location.hash.split("/")[2] ?? "";
+  const initial = (OLD_SECTIONS[asked] ?? asked) as Section;
   const [section, setSection] = useState<Section>(SECTIONS.some((s) => s.id === initial) ? initial : "general");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -234,15 +296,10 @@ export function SettingsApp() {
               ))}
             </Group>
           )}
-          {section === "claude" && (
+          {section === "accounts" && <Accounts info={info} />}
+          {section === "chats" && (
             <Group>
-              <Row label="Claude Code" detail={info.claude.path ?? "Install it with npm install -g @anthropic-ai/claude-code"}>
-                <Value chevron={null}>{info.claude.found ? `Version ${info.claude.version ?? "?"}` : "Not found"}</Value>
-              </Row>
-              <Row label="Signed in" detail={`Chats in the app use your own Claude Code login on this ${pcWord()}.`}>
-                <Value chevron={null}>{info.claude.signedIn ? "Yes" : info.claude.signedIn === false ? "No" : "Unknown"}</Value>
-              </Row>
-              <Row label="Ask before tools run" detail="New chats start in this mode. Bypassing permissions is not offered.">
+              <Row label="Ask before tools run" detail="New chats start in this mode, on any model. Bypassing permissions is not offered.">
                 <Segmented
                   label="Default permission mode"
                   value={settings.defaultPermissionMode}
@@ -257,7 +314,7 @@ export function SettingsApp() {
               </Row>
               {/* A Mac always has Terminal, which Open in CLI uses there: nothing to report. */}
               {!isMac() && (
-                <Row label="Windows Terminal" detail="Open in CLI uses it; without it, a command prompt opens instead.">
+                <Row label="Windows Terminal" detail="Open in CLI uses it; without it, a command prompt opens.">
                   <Value chevron={null}>{info.windowsTerminal ? "Found" : "Not found"}</Value>
                 </Row>
               )}

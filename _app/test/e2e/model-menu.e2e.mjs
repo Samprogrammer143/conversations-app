@@ -1,0 +1,92 @@
+// The model menu by ability and Settings > Accounts and Chats, in the sandbox with this
+// account's real model list. (Figma: "Codex (for review)" C1, C2, C7.)
+//   node test/e2e/model-menu.e2e.mjs <shots dir>
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { _electron as electron } from "playwright";
+import { launchEnv, sandboxEnv } from "../../scripts/dev-sandbox.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const out = path.resolve(process.argv[2] ?? path.join(root, "test-results"));
+fs.mkdirSync(out, { recursive: true });
+const settingsFile = path.join(sandboxEnv.CONVERSATIONS_DATA_DIR, "settings.json");
+const saved = fs.readFileSync(settingsFile, "utf8");
+let failed = 0;
+const check = (name, ok, detail = "") => {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
+  if (!ok) failed++;
+};
+
+fs.writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(saved), windowMaterial: "solid", welcomed: true }));
+const app = await electron.launch({ args: [root], cwd: root, env: launchEnv(), colorScheme: "light", timeout: 60_000 });
+try {
+  const win = await app.firstWindow();
+  win.on("pageerror", (e) => console.log(`[page:error] ${e.message}`));
+  await app.evaluate(({ BrowserWindow, nativeTheme }) => {
+    nativeTheme.themeSource = "light";
+    const w = BrowserWindow.getAllWindows()[0];
+    w.unmaximize();
+    w.setContentSize(1440, 900);
+    w.show();
+  });
+  await win.waitForSelector(".row", { timeout: 30_000 });
+  await win.locator(".row").first().click();
+  // Claude Code's own list arrives a moment after start.
+  await win.waitForTimeout(4000);
+
+  // 1. The short menu: ability groups, each company's top three, then All models.
+  await win.locator('button[aria-label="Model"]').click();
+  await win.waitForSelector(".model-menu");
+  const short = await win.evaluate(() => [...document.querySelectorAll(".model-menu > *")].map((e) => (e.classList.contains("menu-heading") ? `# ${e.textContent}` : e.classList.contains("menu-sep") ? "-" : e.querySelector(".text > span:first-child")?.textContent ?? e.textContent)).filter((x) => x !== "-"));
+  console.log(short.join(" | "));
+  const headings = short.filter((x) => x.startsWith("# "));
+  check("grouped by ability, most capable first", headings[0] === "# Most capable" && headings.every((h, i, a) => i === 0 || ["# Most capable", "# Strong", "# Balanced", "# Fastest", "# Other"].indexOf(h) > ["# Most capable", "# Strong", "# Balanced", "# Fastest", "# Other"].indexOf(a[i - 1])), headings.join(", "));
+  const names = short.filter((x) => !x.startsWith("# ") && x !== "All models");
+  check("three Claude models at most, each company named under it", names.length <= 3 && (await win.locator(".model-menu .hint", { hasText: "Anthropic" }).count()) === names.length, names.join(", "));
+  const fables = names.filter((n) => /^Fable /.test(n));
+  check("only the newest Fable is in the short list", fables.length <= 1, fables.join(", "));
+  check("All models is last", short[short.length - 1] === "All models");
+  await win.screenshot({ path: path.join(out, "1-model-menu.png") });
+
+  // 2. All models: every version, a Back row, Esc goes back first.
+  await win.locator(".model-menu .menu-item", { hasText: "All models" }).click();
+  await win.waitForSelector('.model-menu[aria-label="All models"]');
+  const all = await win.evaluate(() => [...document.querySelectorAll(".model-menu .menu-item .text")].map((e) => e.textContent));
+  console.log(all.join(" | "));
+  check("All models lists more than the short menu", all.length > names.length, String(all.length));
+  const fableVersions = all.filter((n) => /^Fable /.test(n));
+  check("newest version first within a family", fableVersions.length < 2 || fableVersions[0] === [...fableVersions].sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0], fableVersions.join(", "));
+  await win.screenshot({ path: path.join(out, "2-all-models.png") });
+  await win.keyboard.press("Escape");
+  await win.waitForTimeout(200);
+  check("Esc goes back to the short list", (await win.locator('.model-menu[aria-label="Model"]').count()) === 1);
+  await win.keyboard.press("Escape");
+  await win.waitForTimeout(200);
+  check("a second Esc closes it", (await win.locator(".model-menu").count()) === 0);
+
+  // 3. Settings > Accounts and Chats.
+  const before = app.windows().length;
+  await win.evaluate(() => window.conversations.app.showSettings("accounts"));
+  for (let i = 0; i < 40 && app.windows().length === before; i++) await win.waitForTimeout(250);
+  const settings = app.windows().find((w) => w !== win);
+  await settings.waitForSelector(".s-body");
+  await settings.waitForTimeout(1500);
+  const nav = await settings.evaluate(() => [...document.querySelectorAll(".s-nav .sb-label")].map((e) => e.textContent));
+  check("Accounts sits after General, and Chats replaces Claude Code", nav[1] === "Accounts" && nav.includes("Chats") && !nav.includes("Claude Code"), nav.join(", "));
+  check("Accounts shows the workspace's Claude sign-in", (await settings.locator(".s-row .logo-claude").count()) >= 1);
+  check("and what is installed", (await settings.locator(".s-label", { hasText: "Claude Code" }).count()) === 1);
+  const action = await settings.evaluate(() => [...document.querySelectorAll(".s-row .btn")].map((b) => b.textContent));
+  check("each sign-in has Sign out or Sign in…", action.length >= 1 && action.every((t) => t === "Sign out" || t === "Sign in…"), action.join(", "));
+  await settings.screenshot({ path: path.join(out, "3-accounts.png") });
+  await settings.locator(".s-nav .sb-item", { hasText: "Chats" }).click();
+  await settings.waitForTimeout(300);
+  check("Chats keeps the permission mode", (await settings.locator(".s-label", { hasText: "Ask before tools run" }).count()) === 1);
+  check("and no longer lists Claude Code's version or sign-in", (await settings.locator(".s-label", { hasText: "Signed in" }).count()) === 0);
+  await settings.screenshot({ path: path.join(out, "4-chats.png") });
+} finally {
+  await app.close();
+  fs.writeFileSync(settingsFile, saved);
+}
+console.log(failed ? `\n${failed} failed` : "\nall passed");
+process.exit(failed ? 1 : 0);

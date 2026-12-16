@@ -93,6 +93,18 @@ export function modelLabel(model: string | null | undefined): string | null {
 /** The separator between parts of a line ("Opus 5.5 · 14:41 · Home PC"), spaced as in the design. */
 export const SEP = "\u2002·\u2002";
 
+/** "resets today at 18:00", "resets tomorrow at 09:00", "resets Sat 20 Dec, 09:00": the day said in words (usage hover card). */
+export function resetDay(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return "";
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  if (at <= now) return "resets any moment";
+  const day = (t: number) => new Date(t).toDateString();
+  if (day(at) === day(now)) return `resets today at ${time24(iso)}`;
+  if (day(at) === day(now + DAY)) return `resets tomorrow at ${time24(iso)}`;
+  return `resets ${new Date(at).toLocaleDateString(LOCALE, { weekday: "short", day: "numeric", month: "short" })}, ${time24(iso)}`;
+}
+
 /** "Resets in 3 hr 48 min (21:39)" within a day, "Resets Sat 17 Oct, 19:59" beyond. */
 export function resetText(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return "";

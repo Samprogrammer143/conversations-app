@@ -242,3 +242,39 @@ function lastLine(out: string): string {
     .filter((l) => l && !/^Paste code|^Opening browser|^If the browser/i.test(l));
   return (lines.pop() ?? "").slice(0, 200);
 }
+
+// ------------------------------------------------------------ signing out
+
+/** Signs a workspace's Claude Code out (`claude auth logout`), within `timeoutMs`. */
+export function logout(w: Workspace, claudePath: string, timeoutMs = 15_000): Promise<{ ok: boolean; err?: string }> {
+  cancelLogin(w.id);
+  return new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    const finish = (r: { ok: boolean; err?: string }) => {
+      if (done) return;
+      done = true;
+      cache.delete(w.id);
+      resolve(r);
+    };
+    try {
+      const child = spawn(claudePath, ["auth", "logout"], { env: authEnv(w) as NodeJS.ProcessEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const timer = setTimeout(() => {
+        child.kill();
+        finish({ ok: false, err: "Claude Code didn't answer: try again" });
+      }, timeoutMs);
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (out += d));
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        finish({ ok: false, err: e.message });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        finish(code === 0 ? { ok: true } : { ok: false, err: lastLine(out) || `Claude Code ended with code ${code}` });
+      });
+    } catch (e) {
+      finish({ ok: false, err: (e as Error).message });
+    }
+  });
+}

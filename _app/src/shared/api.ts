@@ -138,6 +138,8 @@ export interface ConversationsApi {
     /** Hands over the code the sign-in page ends on. */
     signInCode(id: string, code: string): Promise<{ ok: boolean; err?: string; email?: string | null }>;
     signInCancel(id: string): Promise<void>;
+    /** Signs a workspace's Claude account out on this PC (Settings > Accounts). */
+    signOut(id: string): Promise<{ ok: boolean; err?: string }>;
     disconnect(id: string, force?: boolean): Promise<{ ok: boolean; err?: string; running?: number; switchedTo?: string }>;
     reconnect(id: string): Promise<{ ok: boolean; err?: string; synced?: boolean }>;
     rename(id: string, name: string): Promise<void>;
@@ -224,6 +226,7 @@ export const CHANNELS = [
   "workspace:rename",
   "workspace:signInCode",
   "workspace:signInCancel",
+  "workspace:signOut",
   "workspace:disconnect",
   "workspace:reconnect",
   "composer:load",

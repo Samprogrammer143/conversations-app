@@ -43,7 +43,7 @@ import { StartupQueue } from "./startup-queue";
 import { cleanStages, writeRunningMark } from "../shell/stages";
 import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
-import { authStatus, cancelAllLogins, cancelLogin, loginEnded, signingIn, startLogin, submitLoginCode } from "./auth";
+import { authStatus, cancelAllLogins, cancelLogin, loginEnded, logout, signingIn, startLogin, submitLoginCode } from "./auth";
 import { isMac, macAppMenu, macGitHubSignIn, setStartAtLogin, trayIconFile } from "./mac";
 import { showPointer } from "./pointer";
 import { useLoginShellPath } from "../shared/login-path";
@@ -889,6 +889,16 @@ function registerIpc() {
   });
   handle("workspace:signInCancel", (id: unknown) => {
     if (typeof id === "string") cancelLogin(id);
+  });
+  handle("workspace:signOut", async (id: unknown) => {
+    const w = listWorkspaces().workspaces.find((x) => x.id === id);
+    if (!isWorkspaceId(id) || !w) return { ok: false, err: "There's no such workspace" };
+    const claudePath = claudeInstall().path;
+    if (!claudePath) return { ok: false, err: `Claude Code isn't installed on this ${PC}` };
+    const r = await logout(w, claudePath);
+    log("app", r.ok ? `workspace ${w.id} signed out` : `sign-out of workspace ${w.id} failed: ${r.err}`);
+    broadcast("workspaces-changed", null);
+    return r;
   });
   // Leaves a workspace out of Conversations on this PC (its Claude Code chats stay as they
   // are). The one the app is in can go only when another one is there to switch to.

@@ -127,46 +127,72 @@ body.solid .sidebar,
   flex: none;
 }
 
-/* Plan usage: one thin bar per window, above the sync status. */
+/* Plan usage (Figma: "Codex (for review)" C6, option A): one quiet pill per account, above the sync status. */
 .sb-usage {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 10px 20px 4px;
+  gap: 6px;
+  padding: 8px 12px 4px;
   flex: none;
-  transition: opacity var(--dur-fast) var(--ease-out);
 }
-.sb-usage.stale {
+.usage-legend {
+  padding: 0 8px;
+  font: 400 11px/14px var(--font-ui);
+  color: var(--label-tertiary);
+}
+.usage-pills {
+  display: flex;
+  gap: 8px;
+}
+.usage-pill {
+  display: flex;
+  /* Half the width each, so one account's pill doesn't stretch across the sidebar. */
+  flex: 0 1 calc(50% - 4px);
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 7px 8px;
+  border-radius: var(--radius-md);
+  outline: none;
+  transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+.usage-pill:hover,
+.usage-pill.open,
+.usage-pill:focus-visible {
+  background: var(--fill-quaternary);
+}
+.usage-pill:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+.usage-pill.stale {
   opacity: 0.55;
 }
-.usage-row {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-.usage-label {
-  flex: 1 1 auto;
-  min-width: 0;
-  font: 400 12px/16px var(--font-ui);
-  color: var(--label-secondary);
-}
-.usage-pct {
+.usage-logo {
   flex: none;
-  font: 500 12px/16px var(--font-ui);
-  font-variant-numeric: tabular-nums;
+}
+.usage-logo.logo-claude {
+  color: var(--brand-assistant);
+}
+.usage-logo.logo-openai {
   color: var(--label-primary);
 }
+.usage-bars {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
 .usage-track {
-  height: 4px;
-  border-radius: 2px;
+  height: 3px;
+  border-radius: 1.5px;
   background: var(--fill-secondary);
   overflow: hidden;
 }
 .usage-fill {
   height: 100%;
   min-width: 2px;
-  border-radius: 2px;
+  border-radius: 1.5px;
   background: var(--bg-accent);
   transition: width 400ms var(--ease-out);
 }
@@ -175,6 +201,32 @@ body.solid .sidebar,
 }
 .usage-fill.hot {
   background: var(--status-danger);
+}
+.usage-card {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px 11px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: var(--elevation-popover), 0 0 0 0.5px var(--border-glass);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.usage-card-title {
+  font: 600 12px/16px var(--font-ui);
+  color: var(--label-primary);
+}
+.usage-card-line {
+  font: 400 12px/16px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--label-secondary);
+}
+.usage-card-line.strong {
+  font-weight: 500;
+  color: var(--label-primary);
 }
 
 .sb-footer {
@@ -281,7 +333,7 @@ body.solid .sidebar,
   z-index: 9;
   left: 20px;
   bottom: 20px;
-  width: 150px;
+  width: 200px;
   opacity: 0.6;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
@@ -289,19 +341,7 @@ body.solid .sidebar,
   opacity: 1;
 }
 .focus-usage .sb-usage {
-  gap: 7px;
   padding: 0;
-}
-.focus-usage .usage-label,
-.focus-usage .usage-pct {
-  font-size: 11px;
-  line-height: 14px;
-}
-.focus-usage .usage-row {
-  margin-bottom: 3px;
-}
-.focus-usage .usage-track {
-  height: 3px;
 }
 /* No room beside the chat in a narrower window: a thin line under it instead. */
 @media (max-width: 1099px) {
@@ -311,13 +351,10 @@ body.solid .sidebar,
     background: var(--bg-content);
   }
   .focus-usage .sb-usage {
-    flex-direction: row;
-    gap: 16px;
     padding: 4px 24px 8px;
   }
-  .focus-usage .usage-meter {
-    flex: 0 1 150px;
-    min-width: 0;
+  .focus-usage .usage-pills {
+    max-width: 320px;
   }
 }
 .app.collapsed .content {

@@ -30,7 +30,9 @@ try {
   check("Down, in the message box, goes to the next model", !!second && second !== first, `${first} -> ${second}`);
   await win.keyboard.press("ArrowUp");
   await win.waitForTimeout(200);
-  check("Up goes back", (await chip()) === first, await chip());
+  // An older version the short menu leaves out (Fable 5.1) comes back as its family's newest.
+  const back = await chip();
+  check("Up goes back", back === first || back.split(" ")[0] === first.split(" ")[0], `${first} -> ${back}`);
   const seen = new Set([first]);
   for (let i = 0; i < 12; i++) {
     await win.keyboard.press("ArrowDown");

@@ -93,6 +93,7 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       rename: (id, name) => invoke("workspace:rename", id, name),
       signInCode: (id, code) => invoke("workspace:signInCode", id, code),
       signInCancel: (id) => invoke("workspace:signInCancel", id),
+      signOut: (id) => invoke("workspace:signOut", id),
       disconnect: (id, force) => invoke("workspace:disconnect", id, force === true),
       reconnect: (id) => invoke("workspace:reconnect", id),
     },

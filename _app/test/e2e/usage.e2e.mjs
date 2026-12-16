@@ -1,5 +1,6 @@
-// Checks the usage meters under the sidebar in the sandbox, with the real numbers
-// Claude Code reports for this account, and saves light and dark pictures of them.
+// Checks the usage pill under the sidebar in the sandbox, with the real numbers Claude
+// Code reports for this account, and its hover card; saves light and dark pictures.
+// (Figma: "Codex (for review)" C6, option A.)
 //   node test/e2e/usage.e2e.mjs <shots dir>
 import fs from "node:fs";
 import path from "node:path";
@@ -26,26 +27,37 @@ for (const scheme of ["light", "dark"]) {
       w.show();
     });
     // The first reading is asked for a few seconds after start.
-    let meters = [];
-    for (let i = 0; i < 30 && meters.length < 3; i++) {
-      meters = await win.evaluate(() => [...document.querySelectorAll(".usage-meter")].map((m) => ({ label: m.querySelector(".usage-label")?.textContent, pct: m.querySelector(".usage-pct")?.textContent, now: m.querySelector(".usage-track")?.getAttribute("aria-valuenow"), width: m.querySelector(".usage-fill")?.style.width, title: m.getAttribute("title") })));
-      if (meters.length < 3) await win.waitForTimeout(1000);
+    let pill = null;
+    for (let i = 0; i < 30 && !pill; i++) {
+      pill = await win.evaluate(() => {
+        const p = document.querySelector(".usage-pill");
+        return p ? { label: p.getAttribute("aria-label"), bars: [...p.querySelectorAll(".usage-fill")].map((f) => f.style.width), logo: !!p.querySelector(".logo-claude") } : null;
+      });
+      if (!pill) await win.waitForTimeout(1000);
     }
     if (scheme === "light") {
-      console.log(JSON.stringify(meters, null, 1));
-      check("three meters show", meters.length >= 3, meters.map((m) => `${m.label} ${m.pct}`).join(" | "));
-      check("in order: session, all models, Fable", meters[0]?.label === "Current session" && meters[1]?.label === "Weekly · All models" && meters[2]?.label === "Weekly · Fable");
-      check("each bar matches its number", meters.every((m) => m.pct === `${m.now}%` && m.width === `${m.now}%`));
-      check("each says when it resets", meters.every((m) => /Resets /.test(m.title ?? "")));
-      const api = await win.evaluate(() => window.conversations.chat.usage());
-      check("the reading is kept for the next start", !!api?.meters?.length);
+      console.log(JSON.stringify(pill));
+      check("a Claude pill shows, with its logo", !!pill?.logo);
+      check("two bars: the session and the nearest weekly limit", pill?.bars.length === 2 && pill.bars.every((w) => /^\d+%$/.test(w)), pill?.bars.join(" "));
+      check("its label says every limit for screen readers", /Session \d+%/.test(pill?.label ?? "") && /Weekly \d+%/.test(pill?.label ?? ""));
+      check("the legend reads Usage · Session · Weekly", (await win.locator(".usage-legend").textContent()) === "Usage · Session · Weekly");
       const box = await win.evaluate(() => {
         const a = document.querySelector(".sb-usage").getBoundingClientRect();
         const b = document.querySelector(".sync-status").getBoundingClientRect();
         const s = document.querySelector(".sidebar").getBoundingClientRect();
-        return { usageBottom: a.bottom, syncTop: b.top, inside: a.left >= s.left && a.right <= s.right + 0.5, overflow: document.querySelector(".sb-usage").scrollWidth > document.querySelector(".sb-usage").clientWidth };
+        return { usageBottom: a.bottom, syncTop: b.top, inside: a.left >= s.left && a.right <= s.right + 0.5, height: Math.round(a.height) };
       });
-      check("sits above the sync status, inside the sidebar, without overflow", box.usageBottom <= box.syncTop + 1 && box.inside && !box.overflow, JSON.stringify(box));
+      check("sits above the sync status, inside the sidebar, and stays small", box.usageBottom <= box.syncTop + 1 && box.inside && box.height <= 64, JSON.stringify(box));
+      await win.hover(".usage-pill");
+      await win.waitForSelector(".usage-card");
+      const card = await win.evaluate(() => [...document.querySelectorAll(".usage-card > div")].map((d) => d.textContent));
+      console.log(JSON.stringify(card));
+      check("hovering shows every limit with the day it resets", card[0] === "Claude" && card.slice(1).some((l) => /resets (today|tomorrow|[A-Z][a-z]{2} \d+)/.test(l)));
+      check("one line, the nearest to its limit, is bold", (await win.locator(".usage-card-line.strong").count()) === 1);
+      await win.screenshot({ path: path.join(out, `usage-hover-${scheme}.png`) });
+      await win.mouse.move(700, 300);
+      await win.waitForTimeout(200);
+      check("the card goes when the pointer leaves", (await win.locator(".usage-card").count()) === 0);
     }
     // The sidebar is see-through (Mica), which a screenshot cannot capture; the
     // solid fallback shows the colours as they sit on the real backdrop.
@@ -53,10 +65,9 @@ for (const scheme of ["light", "dark"]) {
     await win.waitForTimeout(600);
     const sb = await win.evaluate(() => {
       const r = document.querySelector(".sidebar").getBoundingClientRect();
-      return { x: r.left, y: Math.max(0, r.bottom - 300), width: r.width, height: Math.min(300, r.height) };
+      return { x: r.left, y: Math.max(0, r.bottom - 200), width: r.width, height: Math.min(200, r.height) };
     });
     await win.screenshot({ path: path.join(out, `usage-${scheme}.png`), clip: sb });
-    await win.screenshot({ path: path.join(out, `usage-${scheme}-window.png`) });
   } finally {
     await app.close();
   }
