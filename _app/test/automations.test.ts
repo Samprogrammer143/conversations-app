@@ -25,6 +25,7 @@ function setup(over: Partial<RunnerDeps> = {}) {
     notify: (title, body) => notes.push(`${title}: ${body}`),
     changed: () => {},
     log: () => {},
+    settleMs: 0,
     ...over,
   };
   const r = new AutomationRunner(d);
@@ -104,19 +105,23 @@ describe("an automation's runs", () => {
     expect(notes).toEqual(["Morning build check needs your OK: Run npm test?"]);
   });
 
-  it("a run that stops tells you; a limit gets a moment to move to the other company first", async () => {
+  it("a run that stops tells you; at a limit it waits for the move to the other company", async () => {
     vi.useFakeTimers();
     const { r, a, statuses, notes } = setup();
     await r.run(a);
     r.onStatus("c1", st("thinking"));
     const limit = st("error", { error: { title: "Claude's usage limit is reached", body: "", kind: "limit" } });
     statuses.set("c1", limit);
+    let moved!: (m: string) => void;
+    r.switchPending("c1", new Promise<string>((ok) => (moved = ok)));
     r.onStatus("c1", limit);
-    await vi.advanceTimersByTimeAsync(3000);
-    // It moved and carries on.
+    // However long the move takes, the run isn't called stopped meanwhile.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(r.list().runs[0].state).toBe("running");
     r.switched("c1", "gpt-6-sol");
     statuses.set("c1", st("thinking"));
     r.onStatus("c1", st("thinking"));
+    moved("gpt-6-sol");
     await finished();
     expect(r.list().runs[0]).toMatchObject({ state: "running", switchedTo: "gpt-6-sol" });
     const err = st("error", { error: { title: "API error", body: "" } });
@@ -125,6 +130,78 @@ describe("an automation's runs", () => {
     await finished();
     expect(r.list().runs[0]).toMatchObject({ state: "failed", summary: "Stopped: API error" });
     expect(notes).toEqual(["Morning build check stopped: Stopped: API error"]);
+  });
+
+  it("a limit with no move coming (switch off, or nobody to go to) stops the run", async () => {
+    vi.useFakeTimers();
+    const { r, a, statuses } = setup();
+    await r.run(a);
+    r.onStatus("c1", st("thinking"));
+    const limit = st("error", { error: { title: "Claude's usage limit is reached", body: "", kind: "limit" } });
+    statuses.set("c1", limit);
+    r.onStatus("c1", limit);
+    await finished();
+    expect(r.list().runs[0].state).toBe("failed");
+  });
+
+  it("a run left going when the app closed is stopped on the next start, and the automation runs again", async () => {
+    const { r, a, d, set } = setup();
+    await r.run(a);
+    const again = new AutomationRunner(d);
+    expect(again.list().runs[0]).toMatchObject({ state: "failed", summary: "Stopped: the app closed during the run" });
+    set(new Date(2026, 11, 16, 8, 0, 30));
+    again.tick();
+    await new Promise((ok) => setTimeout(ok, 0));
+    expect(d.start).toHaveBeenCalledTimes(2);
+  });
+
+  it("when its time comes with the last run still going, that is noted", async () => {
+    const { r, a, set } = setup();
+    await r.run(a);
+    set(new Date(2026, 11, 16, 8, 0, 30));
+    r.tick();
+    await new Promise((ok) => setTimeout(ok, 0));
+    expect(r.list().runs.map((x) => [x.state, x.summary])).toEqual([
+      ["running", null],
+      ["skipped", "Skipped: the last run was still going"],
+    ]);
+  });
+
+  it("a turn over before its id was known still finishes the run", async () => {
+    vi.useFakeTimers();
+    const statuses = new Map<string, ChatStatus>();
+    let r!: AutomationRunner;
+    const t = setup({
+      status: (id) => statuses.get(id) ?? null,
+      // The chat works and finishes before start() hands back its id.
+      start: async () => {
+        r.onStatus("c1", st("thinking"));
+        statuses.set("c1", st("idle"));
+        r.onStatus("c1", st("idle"));
+        return { ok: true, conversationId: "c1" };
+      },
+    });
+    r = t.r;
+    await r.run(t.a);
+    await finished();
+    expect(r.list().runs[0]).toMatchObject({ state: "done", summary: "Fixed 2 failing tests" });
+  });
+
+  it("an idle chat that hasn't started its turn yet isn't taken as finished", async () => {
+    vi.useFakeTimers();
+    const statuses = new Map<string, ChatStatus>([["c1", st("idle")]]);
+    const { r, a } = setup({ status: (id) => statuses.get(id) ?? null });
+    await r.run(a);
+    await finished();
+    expect(r.list().runs[0].state).toBe("running");
+  });
+
+  it("nothing runs before the welcome is finished", () => {
+    const { r, d, set } = setup({ ready: () => false });
+    set(new Date(2026, 11, 16, 8, 0, 30));
+    r.tick();
+    expect(d.start).not.toHaveBeenCalled();
+    expect(r.list().runs).toEqual([]);
   });
 
   it("doesn't overlap itself, and says when it couldn't start", async () => {

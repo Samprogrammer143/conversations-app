@@ -49,6 +49,18 @@ export const REMOTE_CHANNELS = new Set([
   "chat:models",
   "chat:pending",
   "chat:usage",
+  // /mcp as a sheet; its sign-in opens on the phone and finishes by pasting the last address.
+  "chat:mcp",
+  "chat:mcpAction",
+  // ChatGPT's plan usage, beside Claude's, in the phone's Settings.
+  "codex:usage",
+  "codex:account",
+  // Its own copy: the bar, the review, merge and discard.
+  "copy:can",
+  "copy:get",
+  "copy:diff",
+  "copy:merge",
+  "copy:discard",
   "settings:get",
   "composer:load",
   "workspace:list",
@@ -62,6 +74,8 @@ export const REMOTE_CHANNELS = new Set([
  */
 export function remoteRefusal(channel: string, args: unknown[]): string | null {
   if (channel === "chat:commands" && args[2]) return "Commands in another folder are listed on the PC";
+  if (channel === "chat:mcp" && args[2]) return "Servers for another folder are listed on the PC";
+  if (channel === "copy:can" && args[1]) return "A chat in a new folder starts on the PC";
   if (channel === "chat:send") {
     const opts = (args[2] ?? {}) as { shell?: unknown; folder?: unknown };
     if (opts.shell) return "Shell commands only run from the PC";
@@ -71,7 +85,10 @@ export function remoteRefusal(channel: string, args: unknown[]): string | null {
 }
 
 /** What a phone hears. */
-export const REMOTE_EVENTS = new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed"]);
+export const REMOTE_EVENTS = new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed", "codex-usage", "codex-account", "model-switched", "copy-changed"]);
+
+/** A channel's phone version, when it has one (the same call, but nothing opens on the PC). */
+export const phoneVersion = (channel: string) => `${channel}#phone`;
 
 export interface PhoneRecord {
   id: string;
@@ -417,7 +434,7 @@ export class PhoneLink {
     } else if (m.k === "call" && typeof m.id === "string" && typeof m.ch === "string") {
       const reply = (r: { ok: boolean; value?: unknown; err?: string }) => link.send(from, { k: "ret", id: m.id, ...r });
       if (!this.sessions.has(from) || (m as { s?: unknown }).s !== this.sessions.get(from)) return void reply({ ok: false, err: "stale-session" });
-      const fn = REMOTE_CHANNELS.has(m.ch) ? this.o.handlers.get(m.ch) : undefined;
+      const fn = REMOTE_CHANNELS.has(m.ch) ? (this.o.handlers.get(phoneVersion(m.ch)) ?? this.o.handlers.get(m.ch)) : undefined;
       if (!fn) return void reply({ ok: false, err: `"${m.ch}" can't be used from a phone` });
       const args = Array.isArray(m.args) ? m.args : [];
       const refused = remoteRefusal(m.ch, args);

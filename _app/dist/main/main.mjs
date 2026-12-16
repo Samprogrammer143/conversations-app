@@ -5994,8 +5994,9 @@ function projectRoot(cwd) {
         const m = fs27.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
         if (m) {
           const gitdir = path27.resolve(dir, m[1]);
-          const common = fs27.readFileSync(path27.join(gitdir, "commondir"), "utf8").trim();
-          return path27.dirname(path27.resolve(gitdir, common));
+          const commondir = path27.join(gitdir, "commondir");
+          if (!fs27.existsSync(commondir)) return dir;
+          return path27.dirname(path27.resolve(gitdir, fs27.readFileSync(commondir, "utf8").trim()));
         }
       }
       return dir;
@@ -6018,7 +6019,8 @@ function sharedServers(cwd, configFile = claudeConfigFile(), env = process.env) 
   } catch {
   }
   const root = projectRoot(cwd);
-  const project = Object.entries(cfg.projects ?? {}).find(([k]) => sameFolder(k, root) || sameFolder(k, cwd))?.[1];
+  const entries = Object.entries(cfg.projects ?? {});
+  const project = (entries.find(([k]) => sameFolder(k, cwd)) ?? entries.find(([k]) => sameFolder(k, root)))?.[1];
   const readJson3 = (file4) => {
     try {
       return JSON.parse(fs27.readFileSync(file4, "utf8"));
@@ -6059,7 +6061,11 @@ function withShared(rows, shared) {
 function codexOwnServers(codexHome) {
   try {
     const toml = fs27.readFileSync(path27.join(codexHome, "config.toml"), "utf8");
-    return new Set([...toml.matchAll(/^\s*\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]/gm)].map((m) => m[1] ?? m[2]));
+    const names = /* @__PURE__ */ new Set();
+    for (const m of toml.matchAll(/^\s*\[?\s*mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))[\].]/gm)) names.add(m[1] ?? m[2]);
+    const inline = toml.match(/^\s*mcp_servers\s*=\s*\{([\s\S]*?)\}\s*\}?\s*$/m);
+    if (inline) for (const m of inline[1].matchAll(/(?:^|,|\{)\s*(?:"([^"]+)"|([A-Za-z0-9_-]+))\s*=\s*\{/g)) names.add(m[1] ?? m[2]);
+    return names;
   } catch {
     return /* @__PURE__ */ new Set();
   }
@@ -7901,15 +7907,20 @@ async function createCopy(cwd, firstWords, root = path34.join(appDataDir(), "cop
     fs33.rmSync(holder, { recursive: true, force: true });
     throw new Error(`Couldn't make its own copy: ${e.message}`);
   }
-  copyEnvFiles(repo, dir);
+  await copyEnvFiles(repo, dir);
   return { repo, path: dir, branch, base, baseCommit, createdAt: (/* @__PURE__ */ new Date()).toISOString(), state: "open" };
 }
-function copyEnvFiles(repo, dir) {
+async function copyEnvFiles(repo, dir) {
   try {
     for (const name of fs33.readdirSync(repo)) {
       if (!/^\.env(\..+)?$/.test(name) || fs33.existsSync(path34.join(dir, name))) continue;
       const from = path34.join(repo, name);
-      if (fs33.statSync(from).isFile()) fs33.copyFileSync(from, path34.join(dir, name));
+      if (!fs33.statSync(from).isFile()) continue;
+      const ignored = await git(repo, ["check-ignore", "-q", "--", name]).then(
+        () => true,
+        () => false
+      );
+      if (ignored) fs33.copyFileSync(from, path34.join(dir, name));
     }
   } catch (e) {
     log("copy", `couldn't copy the .env files: ${e.message}`);
@@ -7936,7 +7947,7 @@ async function takeSnapshot(copy) {
     const tree = (await git(copy.path, ["write-tree"], { env })).trim();
     const head = (await git(copy.path, ["rev-parse", "HEAD"])).trim();
     if ((await git(copy.path, ["rev-parse", "HEAD^{tree}"])).trim() === tree) return head;
-    return (await git(copy.path, ["commit-tree", tree, "-p", head, "-m", "Conversations: changes not yet committed"], { env: withIdentity(env) })).trim();
+    return (await withName((e) => git(copy.path, ["commit-tree", tree, "-p", head, "-m", "Conversations: changes not yet committed"], { env: { ...e, GIT_INDEX_FILE: index2 } }))).trim();
   } finally {
     fs33.rmSync(index2, { force: true });
   }
@@ -8011,12 +8022,17 @@ async function mergeCopy(copy, title) {
 }
 async function discardCopy(copy) {
   if (fs33.existsSync(copy.path)) {
-    const tip = await snapshot2(copy, true).catch(() => null);
-    if (tip) await git(copy.repo, ["update-ref", `refs/heads/${copy.branch}`, tip]).catch((e) => log("copy", `couldn't keep ${copy.branch}'s last changes: ${e.message}`));
+    try {
+      const tip = await snapshot2(copy, true);
+      await git(copy.repo, ["update-ref", `refs/heads/${copy.branch}`, tip]);
+    } catch (e) {
+      throw new Error(`Its changes couldn't be kept on ${copy.branch} (${e.message || "git failed"}), so nothing was discarded.`);
+    }
   }
   await removeCopy(copy, "keep");
 }
 async function removeCopy(copy, branch) {
+  snapshots.delete(copy.path);
   for (let i = 0; ; i++) {
     try {
       await git(copy.repo, ["worktree", "remove", "--force", copy.path], { timeoutMs: 12e4 });
@@ -8242,13 +8258,20 @@ var AutomationRunner = class {
   /** Approvals already told about, by request id. */
   told = /* @__PURE__ */ new Set();
   finishing = /* @__PURE__ */ new Map();
+  /** Chats seen working before a run knew its chat's id (its first statuses come first). */
+  busyEarly = /* @__PURE__ */ new Set();
+  /** A move to the other company at a usage limit, under way for a run's chat. */
+  switching = /* @__PURE__ */ new Map();
   now() {
     return this.d.now?.() ?? /* @__PURE__ */ new Date();
   }
   load() {
     try {
       const v = JSON.parse(fs34.readFileSync(this.d.file, "utf8"));
-      return { automations: Array.isArray(v.automations) ? v.automations : [], runs: Array.isArray(v.runs) ? v.runs : [] };
+      const runs = Array.isArray(v.runs) ? v.runs : [];
+      for (const r of runs)
+        if (r.state === "running" || r.state === "waiting") Object.assign(r, { state: "failed", endedAt: r.endedAt ?? (/* @__PURE__ */ new Date()).toISOString(), summary: "Stopped: the app closed during the run" });
+      return { automations: Array.isArray(v.automations) ? v.automations : [], runs };
     } catch {
       return { automations: [], runs: [] };
     }
@@ -8316,6 +8339,7 @@ var AutomationRunner = class {
   }
   /** Runs what is due now; notes as skipped what was due while the app was closed. */
   tick() {
+    if (this.d.ready && !this.d.ready()) return;
     const now = this.now();
     for (const a of this.data.automations) {
       if (a.paused || a.machine !== this.d.machine()) continue;
@@ -8327,7 +8351,13 @@ var AutomationRunner = class {
         this.data.runs.push({ id: randomUUID5(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
         this.d.log(`${a.name}: the ${due.toISOString()} run was missed (the app was closed)`);
         this.save();
-      } else void this.run(a, due);
+      } else
+        void this.run(a, due).then((r) => {
+          if ("err" in r) {
+            this.data.runs.push({ id: randomUUID5(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: "Skipped: the last run was still going", files: null, durationMs: null, switchedTo: null, reviewed: true });
+            this.save();
+          }
+        });
     }
   }
   /** Starts a run now (Run now, Test run, or its time came). */
@@ -8346,10 +8376,20 @@ var AutomationRunner = class {
     run3.conversationId = r.conversationId;
     this.d.log(`${a.name}: run started (${r.conversationId.slice(0, 8)})`);
     this.save();
+    if (this.busyEarly.delete(r.conversationId)) this.seenBusy.add(run3.id);
+    const now = this.d.status(r.conversationId);
+    if (now) this.onStatus(r.conversationId, now);
     return run3;
   }
   runFor(conversationId) {
     return this.data.runs.find((r) => r.conversationId === conversationId && (r.state === "running" || r.state === "waiting")) ?? null;
+  }
+  /** A run's chat stopped at a usage limit and may move to the other company: the run waits for that. */
+  switchPending(conversationId, done) {
+    if (!this.runFor(conversationId)) return;
+    const p = done.catch(() => {
+    }).finally(() => this.switching.delete(conversationId));
+    this.switching.set(conversationId, p);
   }
   /** The run's chat moved to the other company at a usage limit. */
   switched(conversationId, model) {
@@ -8361,7 +8401,13 @@ var AutomationRunner = class {
   /** Every chat's status: a run's chat working, waiting for you, or finished. */
   onStatus(conversationId, s) {
     const run3 = this.runFor(conversationId);
-    if (!run3) return;
+    if (!run3) {
+      if (conversationId && BUSY.has(s.state) && this.data.runs.some((r) => r.state === "running" && !r.conversationId)) {
+        this.busyEarly.add(conversationId);
+        if (this.busyEarly.size > 20) this.busyEarly.delete(this.busyEarly.values().next().value);
+      }
+      return;
+    }
     const a = this.get(run3.automationId);
     if (BUSY.has(s.state)) {
       this.seenBusy.add(run3.id);
@@ -8385,12 +8431,21 @@ var AutomationRunner = class {
       this.save();
     }
     if (!this.seenBusy.has(run3.id) || s.state !== "idle" && s.state !== "error") return;
-    const wait = s.state === "error" && s.error?.kind === "limit" ? 8e3 : 0;
-    const t = setTimeout(() => void this.finish(run3, conversationId), wait);
+    const atLimit = s.state === "error" && s.error?.kind === "limit";
+    const t = setTimeout(
+      () => {
+        const moving = this.switching.get(conversationId);
+        if (moving) void moving.then(() => this.finish(run3, conversationId));
+        else void this.finish(run3, conversationId);
+      },
+      atLimit ? 1500 : 0
+    );
     this.finishing.set(run3.id, t);
   }
   async finish(run3, conversationId) {
     this.finishing.delete(run3.id);
+    if (run3.state !== "running" && run3.state !== "waiting") return;
+    await new Promise((ok) => setTimeout(ok, this.d.settleMs ?? 600));
     const s = this.d.status(conversationId);
     if (s && (BUSY.has(s.state) || s.permission)) return;
     if (run3.state !== "running" && run3.state !== "waiting") return;
@@ -9110,6 +9165,18 @@ var REMOTE_CHANNELS = /* @__PURE__ */ new Set([
   "chat:models",
   "chat:pending",
   "chat:usage",
+  // /mcp as a sheet; its sign-in opens on the phone and finishes by pasting the last address.
+  "chat:mcp",
+  "chat:mcpAction",
+  // ChatGPT's plan usage, beside Claude's, in the phone's Settings.
+  "codex:usage",
+  "codex:account",
+  // Its own copy: the bar, the review, merge and discard.
+  "copy:can",
+  "copy:get",
+  "copy:diff",
+  "copy:merge",
+  "copy:discard",
   "settings:get",
   "composer:load",
   "workspace:list",
@@ -9117,6 +9184,8 @@ var REMOTE_CHANNELS = /* @__PURE__ */ new Set([
 ]);
 function remoteRefusal(channel, args) {
   if (channel === "chat:commands" && args[2]) return "Commands in another folder are listed on the PC";
+  if (channel === "chat:mcp" && args[2]) return "Servers for another folder are listed on the PC";
+  if (channel === "copy:can" && args[1]) return "A chat in a new folder starts on the PC";
   if (channel === "chat:send") {
     const opts = args[2] ?? {};
     if (opts.shell) return "Shell commands only run from the PC";
@@ -9124,7 +9193,8 @@ function remoteRefusal(channel, args) {
   }
   return null;
 }
-var REMOTE_EVENTS = /* @__PURE__ */ new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed"]);
+var REMOTE_EVENTS = /* @__PURE__ */ new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed", "codex-usage", "codex-account", "model-switched", "copy-changed"]);
+var phoneVersion = (channel) => `${channel}#phone`;
 var settingsPath = () => path37.join(appDataDir(), "phone-link-settings.json");
 function readJson2(p) {
   try {
@@ -9383,7 +9453,7 @@ var PhoneLink = class {
     } else if (m.k === "call" && typeof m.id === "string" && typeof m.ch === "string") {
       const reply = (r) => link.send(from, { k: "ret", id: m.id, ...r });
       if (!this.sessions.has(from) || m.s !== this.sessions.get(from)) return void reply({ ok: false, err: "stale-session" });
-      const fn = REMOTE_CHANNELS.has(m.ch) ? this.o.handlers.get(m.ch) : void 0;
+      const fn = REMOTE_CHANNELS.has(m.ch) ? this.o.handlers.get(phoneVersion(m.ch)) ?? this.o.handlers.get(m.ch) : void 0;
       if (!fn) return void reply({ ok: false, err: `"${m.ch}" can't be used from a phone` });
       const args = Array.isArray(m.args) ? m.args : [];
       const refused = remoteRefusal(m.ch, args);
@@ -9664,8 +9734,9 @@ function withOwnCopy(d) {
 var WORKING2 = /* @__PURE__ */ new Set(["starting", "thinking", "running-tool", "writing", "waiting-approval"]);
 var copyBusy = /* @__PURE__ */ new Set();
 var COPY_BUSY = "Its own copy is being merged or discarded. Send again in a moment.";
+var copySending = /* @__PURE__ */ new Set();
 async function withCopyHeld(id, busy, step) {
-  if (copyBusy.has(id)) return busy;
+  if (copyBusy.has(id) || copySending.has(id)) return busy;
   copyBusy.add(id);
   try {
     return await step();
@@ -9748,7 +9819,11 @@ function registerOwnCopy() {
     if (!c) return { ok: true };
     const busy = await freeCopy(id);
     if (busy) return { ok: false, err: busy };
-    await discardCopy(c);
+    try {
+      await discardCopy(c);
+    } catch (e) {
+      return { ok: false, err: e.message };
+    }
     saveCopy(id, { ...c, state: "discarded", endedAt: (/* @__PURE__ */ new Date()).toISOString() });
     moveTranscriptHome(id, c);
     log("copy", `${c.branch} discarded (its branch is kept)`);
@@ -9809,7 +9884,9 @@ var automations = {
     },
     notify: notifyRun,
     changed: () => broadcast("automations-changed", null),
-    log: (text) => log("auto", text)
+    log: (text) => log("auto", text),
+    // Nothing runs until the welcome (licence and terms) is finished.
+    ready: () => !needsWelcome()
   }),
   /** The automation a chat is a run of. */
   forChat(id) {
@@ -10656,8 +10733,15 @@ function registerIpc() {
     } catch (e) {
       log("chat", `chat links: ${e.message}`);
     }
+    if (id && copyBusy.has(id)) return { ok: false, err: COPY_BUSY };
     if (id) limits.sent(id);
-    const sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
+    if (id) copySending.add(id);
+    let sent;
+    try {
+      sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
+    } finally {
+      if (id) copySending.delete(id);
+    }
     if (copy) {
       if (sent.ok && sent.conversationId) {
         saveCopy(sent.conversationId, copy);
@@ -10714,7 +10798,21 @@ function registerIpc() {
       return { ok: false, live: false, servers: [], err: e.message.slice(0, 300) };
     }
   });
+  handle("chat:mcpAction#phone", async (rawId, name, action, opts) => {
+    const r = await mcpAction(rawId, name, action, opts);
+    return action === "signin" && r.ok && "url" in r && r.url ? { ...r, opened: false, onPhone: true } : r;
+  });
   handle("chat:mcpAction", async (rawId, name, action, opts) => {
+    const r = await mcpAction(rawId, name, action, opts);
+    if (action === "signin" && r.ok && "url" in r && r.url) {
+      const page = openableSignIn(r.url);
+      if (page) void shell2.openExternal(page).catch(() => {
+      });
+      return { ...r, opened: !!page };
+    }
+    return r;
+  });
+  async function mcpAction(rawId, name, action, opts) {
     if (!isUuid(rawId)) return { ok: false, err: BAD_ID };
     if (typeof name !== "string" || !/^[^\u0000-\u001f]{1,200}$/.test(name)) return { ok: false, err: "That isn't a server name" };
     if (!["reconnect", "enable", "disable", "signin", "callback", "signout"].includes(action)) return { ok: false, err: "Unknown action" };
@@ -10725,15 +10823,8 @@ function registerIpc() {
       effort: isEffort(opts?.effort) ? opts.effort : null,
       permissionMode: isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode
     };
-    const r = await chat.mcpAction(rawId, name, action, chatFolder(rawId, null, null).cwd, startWith, url);
-    if (action === "signin" && r.ok && r.url) {
-      const page = openableSignIn(r.url);
-      if (page) void shell2.openExternal(page).catch(() => {
-      });
-      return { ...r, opened: !!page };
-    }
-    return r;
-  });
+    return chat.mcpAction(rawId, name, action, chatFolder(rawId, null, null).cwd, startWith, url);
+  }
   handle("chat:setPermissionMode", (id, mode) => isUuid(id) && isPermissionMode(mode) ? chat.setPermissionMode(id, mode) : void 0);
   handle("chat:status", (id) => isUuid(id) ? chat.status(id) : null);
   handle("chat:agent", (id, agentId) => isUuid(id) && isAgentId(agentId) ? chat.agentDetail(id, agentId) : null);
@@ -11083,7 +11174,7 @@ void app4.whenReady().then(async () => {
     void markAppOwned(id);
   });
   chat.on("closed", () => scheduler?.retrySoon());
-  chat.on("limit", (id, model, mode, cwd) => void limits.atLimit(id, model, mode, cwd));
+  chat.on("limit", (id, model, mode, cwd) => automations.runner.switchPending(id, limits.atLimit(id, model, mode, cwd)));
   chat.on("changed", () => updateTrayBadge());
   chat.on("permission", (p) => {
     updateTrayBadge();

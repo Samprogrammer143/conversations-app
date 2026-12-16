@@ -172,6 +172,23 @@ describe("its own copy", () => {
     }
   });
 
+  it("never copies an .env file git would commit", async () => {
+    const { dir, root } = repo();
+    fs.writeFileSync(path.join(dir, ".env.production"), "SECRET=1\n");
+    const c = await createCopy(dir, "noenv", root);
+    expect(fs.existsSync(path.join(c.path, ".env.production"))).toBe(false);
+    expect(await copyChanges(c)).toEqual([]);
+  });
+
+  it("won't discard when its work can't be kept", async () => {
+    const { dir, root } = repo();
+    const c = await createCopy(dir, "keepme", root);
+    fs.writeFileSync(path.join(c.path, "readme.md"), "precious\n");
+    // A branch name git refuses to write: the rescue fails, so nothing is removed.
+    await expect(discardCopy({ ...c, branch: "bad..name" })).rejects.toThrow(/nothing was discarded/);
+    expect(fs.readFileSync(path.join(c.path, "readme.md"), "utf8")).toBe("precious\n");
+  });
+
   it("copies the project's .env files git doesn't keep", async () => {
     const { dir, root } = repo();
     fs.writeFileSync(path.join(dir, ".env.local"), "KEY=1\n");

@@ -23,6 +23,10 @@ export interface RunnerDeps {
   notify: (title: string, body: string, conversationId: string | null) => void;
   changed: () => void;
   log: (text: string) => void;
+  /** Runs may start (the welcome is finished); false holds them, and they are noted as skipped once late. */
+  ready?: () => boolean;
+  /** How long to let the transcript settle before reading the summary. */
+  settleMs?: number;
 }
 
 interface Stored {
@@ -43,6 +47,10 @@ export class AutomationRunner {
   /** Approvals already told about, by request id. */
   private told = new Set<string>();
   private finishing = new Map<string, NodeJS.Timeout>();
+  /** Chats seen working before a run knew its chat's id (its first statuses come first). */
+  private busyEarly = new Set<string>();
+  /** A move to the other company at a usage limit, under way for a run's chat. */
+  private switching = new Map<string, Promise<unknown>>();
 
   constructor(private d: RunnerDeps) {
     this.data = this.load();
@@ -55,7 +63,11 @@ export class AutomationRunner {
   private load(): Stored {
     try {
       const v = JSON.parse(fs.readFileSync(this.d.file, "utf8"));
-      return { automations: Array.isArray(v.automations) ? v.automations : [], runs: Array.isArray(v.runs) ? v.runs : [] };
+      const runs: AutomationRun[] = Array.isArray(v.runs) ? v.runs : [];
+      // Runs the app was closed during can't still be going: they stopped there.
+      for (const r of runs)
+        if (r.state === "running" || r.state === "waiting") Object.assign(r, { state: "failed", endedAt: r.endedAt ?? new Date().toISOString(), summary: "Stopped: the app closed during the run" });
+      return { automations: Array.isArray(v.automations) ? v.automations : [], runs };
     } catch {
       return { automations: [], runs: [] };
     }
@@ -137,6 +149,7 @@ export class AutomationRunner {
 
   /** Runs what is due now; notes as skipped what was due while the app was closed. */
   tick() {
+    if (this.d.ready && !this.d.ready()) return;
     const now = this.now();
     for (const a of this.data.automations) {
       if (a.paused || a.machine !== this.d.machine()) continue;
@@ -148,7 +161,14 @@ export class AutomationRunner {
         this.data.runs.push({ id: randomUUID(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
         this.d.log(`${a.name}: the ${due.toISOString()} run was missed (the app was closed)`);
         this.save();
-      } else void this.run(a, due);
+      } else
+        void this.run(a, due).then((r) => {
+          // Its last run is still going: this one is noted, not lost without a word.
+          if ("err" in r) {
+            this.data.runs.push({ id: randomUUID(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: "Skipped: the last run was still going", files: null, durationMs: null, switchedTo: null, reviewed: true });
+            this.save();
+          }
+        });
     }
   }
 
@@ -168,11 +188,23 @@ export class AutomationRunner {
     run.conversationId = r.conversationId;
     this.d.log(`${a.name}: run started (${r.conversationId.slice(0, 8)})`);
     this.save();
+    // The chat's first statuses can come before its id is known: if it was seen working, its turn
+    // has started (and may be over already).
+    if (this.busyEarly.delete(r.conversationId)) this.seenBusy.add(run.id);
+    const now = this.d.status(r.conversationId);
+    if (now) this.onStatus(r.conversationId, now);
     return run;
   }
 
   private runFor(conversationId: string) {
     return this.data.runs.find((r) => r.conversationId === conversationId && (r.state === "running" || r.state === "waiting")) ?? null;
+  }
+
+  /** A run's chat stopped at a usage limit and may move to the other company: the run waits for that. */
+  switchPending(conversationId: string, done: Promise<unknown>) {
+    if (!this.runFor(conversationId)) return;
+    const p = done.catch(() => {}).finally(() => this.switching.delete(conversationId));
+    this.switching.set(conversationId, p);
   }
 
   /** The run's chat moved to the other company at a usage limit. */
@@ -186,7 +218,14 @@ export class AutomationRunner {
   /** Every chat's status: a run's chat working, waiting for you, or finished. */
   onStatus(conversationId: string, s: ChatStatus) {
     const run = this.runFor(conversationId);
-    if (!run) return;
+    if (!run) {
+      // Perhaps a run's chat whose id isn't known yet: remembered for a moment (the newest few).
+      if (conversationId && BUSY.has(s.state) && this.data.runs.some((r) => r.state === "running" && !r.conversationId)) {
+        this.busyEarly.add(conversationId);
+        if (this.busyEarly.size > 20) this.busyEarly.delete(this.busyEarly.values().next().value!);
+      }
+      return;
+    }
     const a = this.get(run.automationId);
     if (BUSY.has(s.state)) {
       this.seenBusy.add(run.id);
@@ -211,14 +250,24 @@ export class AutomationRunner {
       this.save();
     }
     if (!this.seenBusy.has(run.id) || (s.state !== "idle" && s.state !== "error")) return;
-    // A limit may move the chat to the other company in a moment: give it that moment.
-    const wait = s.state === "error" && s.error?.kind === "limit" ? 8000 : 0;
-    const t = setTimeout(() => void this.finish(run, conversationId), wait);
+    // A limit may move the chat to the other company: the run waits for that move to settle.
+    const atLimit = s.state === "error" && s.error?.kind === "limit";
+    const t = setTimeout(
+      () => {
+        const moving = this.switching.get(conversationId);
+        if (moving) void moving.then(() => this.finish(run, conversationId));
+        else void this.finish(run, conversationId);
+      },
+      atLimit ? 1500 : 0,
+    );
     this.finishing.set(run.id, t);
   }
 
   private async finish(run: AutomationRun, conversationId: string) {
     this.finishing.delete(run.id);
+    if (run.state !== "running" && run.state !== "waiting") return;
+    // Claude Code may still be writing the last reply to the transcript.
+    await new Promise((ok) => setTimeout(ok, this.d.settleMs ?? 600));
     const s = this.d.status(conversationId);
     if (s && (BUSY.has(s.state) || s.permission)) return;
     if (run.state !== "running" && run.state !== "waiting") return;

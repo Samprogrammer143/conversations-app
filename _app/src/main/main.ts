@@ -346,10 +346,12 @@ const WORKING = new Set(["starting", "thinking", "running-tool", "writing", "wai
 /** Chats whose copy is being merged or discarded: nothing is sent to them meanwhile. */
 const copyBusy = new Set<string>();
 const COPY_BUSY = "Its own copy is being merged or discarded. Send again in a moment.";
+/** Chats with a message on its way (between the check and the session taking it). */
+const copySending = new Set<string>();
 
 /** One merge or discard at a time per chat, with sending held off while it runs. */
 async function withCopyHeld<T>(id: string, busy: T, step: () => Promise<T>): Promise<T> {
-  if (copyBusy.has(id)) return busy;
+  if (copyBusy.has(id) || copySending.has(id)) return busy;
   copyBusy.add(id);
   try {
     return await step();
@@ -440,7 +442,11 @@ function registerOwnCopy() {
     if (!c) return { ok: true };
     const busy = await freeCopy(id as string);
     if (busy) return { ok: false, err: busy };
-    await discardCopy(c);
+    try {
+      await discardCopy(c);
+    } catch (e) {
+      return { ok: false, err: (e as Error).message };
+    }
     saveCopy(id as string, { ...c, state: "discarded", endedAt: new Date().toISOString() });
     moveTranscriptHome(id as string, c);
     log("copy", `${c.branch} discarded (its branch is kept)`);
@@ -508,6 +514,8 @@ const automations = {
     notify: notifyRun,
     changed: () => broadcast("automations-changed", null),
     log: (text) => log("auto", text),
+    // Nothing runs until the welcome (licence and terms) is finished.
+    ready: () => !needsWelcome(),
   }),
   /** The automation a chat is a run of. */
   forChat(id: string): Automation | null {
@@ -1510,9 +1518,17 @@ function registerIpc() {
     } catch (e) {
       log("chat", `chat links: ${(e as Error).message}`);
     }
+    // A merge or discard may have started while this one was getting ready: it waits for that.
+    if (id && copyBusy.has(id)) return { ok: false, err: COPY_BUSY };
     // You sent something: the app may move this chat at a limit again.
     if (id) limits.sent(id);
-    const sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
+    if (id) copySending.add(id);
+    let sent: Awaited<ReturnType<typeof chat.send>>;
+    try {
+      sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
+    } finally {
+      if (id) copySending.delete(id);
+    }
     if (copy) {
       if (sent.ok && sent.conversationId) {
         saveCopy(sent.conversationId, copy);
@@ -1575,7 +1591,22 @@ function registerIpc() {
       return { ok: false, live: false, servers: [], err: (e as Error).message.slice(0, 300) };
     }
   });
+  // From the phone: the sign-in page opens there, not on this PC; it finishes by pasting its last address.
+  handle("chat:mcpAction#phone", async (rawId: unknown, name: unknown, action: unknown, opts?: { model?: unknown; effort?: unknown; permissionMode?: unknown; url?: unknown }) => {
+    const r = await mcpAction(rawId, name, action, opts);
+    return action === "signin" && r.ok && "url" in r && r.url ? { ...r, opened: false, onPhone: true } : r;
+  });
   handle("chat:mcpAction", async (rawId: unknown, name: unknown, action: unknown, opts?: { model?: unknown; effort?: unknown; permissionMode?: unknown; url?: unknown }) => {
+    const r = await mcpAction(rawId, name, action, opts);
+    // The provider's sign-in page opens in the browser: a secure page, or one on this PC (a local server's own).
+    if (action === "signin" && r.ok && "url" in r && r.url) {
+      const page = openableSignIn(r.url);
+      if (page) void shell.openExternal(page).catch(() => {});
+      return { ...r, opened: !!page };
+    }
+    return r;
+  });
+  async function mcpAction(rawId: unknown, name: unknown, action: unknown, opts?: { model?: unknown; effort?: unknown; permissionMode?: unknown; url?: unknown }) {
     if (!isUuid(rawId)) return { ok: false, err: BAD_ID };
     if (typeof name !== "string" || !/^[^\u0000-\u001f]{1,200}$/.test(name)) return { ok: false, err: "That isn't a server name" };
     if (!["reconnect", "enable", "disable", "signin", "callback", "signout"].includes(action as string)) return { ok: false, err: "Unknown action" };
@@ -1588,15 +1619,8 @@ function registerIpc() {
       effort: isEffort(opts?.effort) ? opts.effort : null,
       permissionMode: isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode,
     };
-    const r = await chat.mcpAction(rawId, name, action as McpAction, chatFolder(rawId, null, null).cwd, startWith, url);
-    // The provider's sign-in page opens in the browser: a secure page, or one on this PC (a local server's own).
-    if (action === "signin" && r.ok && r.url) {
-      const page = openableSignIn(r.url);
-      if (page) void shell.openExternal(page).catch(() => {});
-      return { ...r, opened: !!page };
-    }
-    return r;
-  });
+    return chat.mcpAction(rawId, name, action as McpAction, chatFolder(rawId, null, null).cwd, startWith, url);
+  }
   handle("chat:setPermissionMode", (id: unknown, mode: unknown) => (isUuid(id) && isPermissionMode(mode) ? chat.setPermissionMode(id, mode) : undefined));
   handle("chat:status", (id: unknown) => (isUuid(id) ? chat.status(id) : null));
   handle("chat:agent", (id: unknown, agentId: unknown) => (isUuid(id) && isAgentId(agentId) ? chat.agentDetail(id, agentId) : null));
@@ -2033,7 +2057,7 @@ void app.whenReady().then(async () => {
   });
   // pull-all leaves conversations the app has open alone; once one closes, it is brought up to date.
   chat.on("closed", () => scheduler?.retrySoon());
-  chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => void limits.atLimit(id, model, mode, cwd));
+  chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => automations.runner.switchPending(id, limits.atLimit(id, model, mode, cwd)));
   chat.on("changed", () => updateTrayBadge());
   chat.on("permission", (p) => {
     updateTrayBadge();

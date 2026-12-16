@@ -8,6 +8,7 @@ import { control, copyText, setWorkspaceName, useBack, usePhone, useWorkspaceNam
 import { CodeToCopy } from "./code";
 import { useCallback } from "react";
 import { GITHUB_MARK } from "./Setup";
+import { PhoneUsage } from "./usage";
 
 const pcIcon = (name: string) => (/laptop|macbook/i.test(name) ? "laptop" : "monitor");
 
@@ -568,6 +569,7 @@ export function PhoneSettings({ onClose }: { onClose: () => void }) {
         <h1>Settings</h1>
       </div>
       <div className="phone-screen-body">
+        <PhoneUsage />
         <div className="settings-group">
           <div className="label">Notify me when</div>
           <div className="card">

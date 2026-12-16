@@ -152,6 +152,10 @@ try {
   const awakeRow = await until(() => phone.evaluate(() => document.querySelector(".phone-settings button[role=switch][aria-label^='Keep']:not([disabled])") ? true : null), 15_000);
   await phone.screenshot({ path: path.join(out, "phone-settings.png") });
   check("settings show the PC's keep-awake switch", !!awakeRow);
+  // Plan usage (P3): Claude's plan, and ChatGPT's when Codex has one, each limit with its bar.
+  const usage = await until(() => phone.evaluate(() => (document.querySelector(".phone-usage") ? [...document.querySelectorAll(".phone-usage .name")].map((n) => n.textContent).join(",") : null)), 15_000);
+  check("settings show plan usage, a bar per limit", !!usage && (await phone.locator(".phone-usage .usage-bar").count()) >= 1, String(usage));
+  await phone.screenshot({ path: path.join(out, "phone-settings-usage.png") });
   await phone.click(".phone-settings button[role=switch][aria-label^='Keep']");
   const awake = await until(async () => {
     try {
@@ -248,12 +252,43 @@ try {
   check("the + button attaches a photo from the phone", !!attached, `${attached} attached`);
   await phone.locator(".attach-chip .remove").first().click().catch(() => {});
 
+  // The model (P1, P2): the chip keeps its name; tapped, a sheet by ability, saying what switching does.
+  const chipLabel = await phone.evaluate(() => {
+    const l = document.querySelector('.chip[aria-label="Model"] .chip-label');
+    return l && l.getBoundingClientRect().width > 0 ? l.textContent : null;
+  });
+  check("the model chip shows the model's name", !!chipLabel, String(chipLabel));
+  await phone.click('.chip[aria-label="Model"]');
+  const sheet = await until(() => phone.evaluate(() => (document.querySelector(".menu.model-menu") ? [...document.querySelectorAll(".menu.model-menu .menu-heading")].map((h) => h.textContent) : null)), 10_000);
+  // After its opening fade.
+  await phone.waitForTimeout(600);
+  await phone.screenshot({ path: path.join(out, "phone-model-sheet.png") });
+  const sheetBox = await phone.evaluate(() => {
+    const r = document.querySelector(".menu.model-menu")?.getBoundingClientRect();
+    return r ? { left: Math.round(r.left), bottom: Math.round(r.bottom), w: Math.round(r.width), vw: window.innerWidth, vh: window.innerHeight } : null;
+  });
+  check("the model sheet is grouped by ability", !!sheet && sheet.includes("Most capable"), JSON.stringify(sheet));
+  check("…and is a bottom sheet across the screen", !!sheetBox && sheetBox.left === 0 && Math.abs(sheetBox.w - sheetBox.vw) <= 1 && Math.abs(sheetBox.bottom - sheetBox.vh) <= 1, JSON.stringify(sheetBox));
+  // Closed by tapping the chat behind it (Esc is Back on the phone).
+  await phone.mouse.click(200, 160);
+  await phone.waitForTimeout(400);
+  check("tapping outside closes it", (await phone.locator(".menu.model-menu").count()) === 0);
+
+  // /mcp from the phone (P4/P5): the chat's servers; nothing for another folder.
+  const openId = await phone.evaluate(() => window.conversations.list.conversations({ scope: { kind: "all" }, filter: "all" }).then((r) => r.rows[0]?.id ?? null));
+  const mcpFolder = await phone.evaluate((id) => window.conversations.chat.mcp(id, null, "C:\\Windows").then((r) => JSON.stringify(r).slice(0, 80), (e) => e.message), openId);
+  check("/mcp for another folder is refused", /listed on the PC/.test(mcpFolder), mcpFolder);
+  const gptUsage = await phone.evaluate(() => window.conversations.codex.usage().then(() => "ok", (e) => e.message));
+  check("ChatGPT's usage can be read from the phone", gptUsage === "ok", gptUsage);
+
   await phone.click("button[aria-label=More]").catch(() => {});
   await phone.waitForTimeout(500);
   await phone.screenshot({ path: path.join(out, "phone-menu.png") });
   await phone.keyboard.press("Escape");
 
   // Back to the front after being away: the phone greets the PC again and the open chat reads its status afresh.
+  // (From the chat: back to the list first, where the chat is opened again.)
+  if (!(await phone.locator(".row").count())) await phone.click(".detail-toolbar.with-back button").catch(() => {});
   await phone.locator(".row").first().click();
   await phone.waitForTimeout(1500);
   const caughtUp = await phone.evaluate(

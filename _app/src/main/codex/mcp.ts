@@ -96,8 +96,10 @@ export function projectRoot(cwd: string): string {
         const m = fs.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
         if (m) {
           const gitdir = path.resolve(dir, m[1]);
-          const common = fs.readFileSync(path.join(gitdir, "commondir"), "utf8").trim();
-          return path.dirname(path.resolve(gitdir, common));
+          // A submodule's .git points at its own repository (no commondir): it is its own project.
+          const commondir = path.join(gitdir, "commondir");
+          if (!fs.existsSync(commondir)) return dir;
+          return path.dirname(path.resolve(gitdir, fs.readFileSync(commondir, "utf8").trim()));
         }
       }
       return dir;
@@ -133,7 +135,9 @@ export function sharedServers(cwd: string, configFile = claudeConfigFile(), env:
   } catch {}
   // In its own copy, the project's settings are the project's.
   const root = projectRoot(cwd);
-  const project = Object.entries(cfg.projects ?? {}).find(([k]) => sameFolder(k, root) || sameFolder(k, cwd))?.[1];
+  // The folder itself first, then (in its own copy) the project's.
+  const entries = Object.entries(cfg.projects ?? {});
+  const project = (entries.find(([k]) => sameFolder(k, cwd)) ?? entries.find(([k]) => sameFolder(k, root)))?.[1];
   const readJson = (file: string) => {
     try {
       return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -189,7 +193,13 @@ export function withShared(rows: McpServerInfo[], shared: SharedServers | null):
 export function codexOwnServers(codexHome: string): Set<string> {
   try {
     const toml = fs.readFileSync(path.join(codexHome, "config.toml"), "utf8");
-    return new Set([...toml.matchAll(/^\s*\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]/gm)].map((m) => m[1] ?? m[2]));
+    const names = new Set<string>();
+    // [mcp_servers.x] tables, and dotted keys (mcp_servers.x.command = …).
+    for (const m of toml.matchAll(/^\s*\[?\s*mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))[\].]/gm)) names.add(m[1] ?? m[2]);
+    // An inline table: mcp_servers = { x = { … }, "y" = { … } }.
+    const inline = toml.match(/^\s*mcp_servers\s*=\s*\{([\s\S]*?)\}\s*\}?\s*$/m);
+    if (inline) for (const m of inline[1].matchAll(/(?:^|,|\{)\s*(?:"([^"]+)"|([A-Za-z0-9_-]+))\s*=\s*\{/g)) names.add(m[1] ?? m[2]);
+    return names;
   } catch {
     return new Set();
   }

@@ -2046,3 +2046,14 @@
 .auto-actions .spacer {
   flex: 1;
 }
+/* The automation open (buttons, so aria-current rather than a listbox's aria-selected). */
+.auto-rows .row[aria-current="true"] {
+  background: var(--fill-selected);
+}
+.auto-rows:focus-within .row[aria-current="true"] {
+  background: var(--bg-accent);
+  color: var(--label-on-accent);
+}
+.auto-rows:focus-within .row[aria-current="true"] :is(.row-time, .row-preview, .row-meta, .row-where .dot, .row-where .icon, .live) {
+  color: var(--label-on-accent);
+}

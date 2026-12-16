@@ -59,6 +59,8 @@ type Signing = {
   callbackExpected: boolean;
   /** The page opened in the browser by itself (otherwise the link is shown to open or copy). */
   opened: boolean;
+  /** Signing in from the phone: the browser there ends on a page that can't load; its address is pasted here. */
+  onPhone?: boolean;
   since: number;
   /** The server has been seen not connected since this sign-in began (so "connected" means it worked). */
   sawOther: boolean;
@@ -256,7 +258,10 @@ export function McpPanel({
       return void load();
     }
     const now = r.servers?.find((x) => x.name === s.name);
-    setSigning({ name: s.name, url: r.url, callbackExpected: !!r.callbackExpected, opened: r.opened !== false, since: Date.now(), sawOther: !!now && now.status !== "connected", startError: now?.error ?? null });
+    // On the phone the page opens here, in the phone's browser; it ends on an address to paste back.
+    const onPhone = (r as { onPhone?: boolean }).onPhone === true;
+    if (onPhone) void api.app.openExternal(r.url);
+    setSigning({ name: s.name, url: r.url, callbackExpected: !!r.callbackExpected || onPhone, opened: onPhone || r.opened !== false, onPhone, since: Date.now(), sawOther: !!now && now.status !== "connected", startError: now?.error ?? null });
   };
 
   /** The browser ended on an error page: its address finishes the sign-in. */
@@ -356,9 +361,9 @@ export function McpPanel({
                     {signing.callbackExpected ? (
                       <>
                         <p>
-                          <Spinner size={12} /> {signing.opened ? `Finish signing in to ${s.name} in your browser. This updates by itself.` : `This sign-in page isn't secure, so it wasn't opened. Copy the link into your browser if you trust it.`}
+                          <Spinner size={12} /> {signing.onPhone ? `${s.name}'s sign-in opened in your browser. When you've approved it, the browser ends on a page that can't load. That's expected: copy that page's address and paste it here, and the PC finishes the sign-in.` : signing.opened ? `Finish signing in to ${s.name} in your browser. This updates by itself.` : `This sign-in page isn't secure, so it wasn't opened. Copy the link into your browser if you trust it.`}
                         </p>
-                        <p className="mcp-hint">If the browser ends on an error page instead, paste its address here:</p>
+                        {!signing.onPhone && <p className="mcp-hint">If the browser ends on an error page instead, paste its address here:</p>}
                         <div className="mcp-paste">
                           <input
                             type="text"

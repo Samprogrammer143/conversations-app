@@ -420,3 +420,29 @@ body[data-platform="android"] .content.stacked {
   font: 13px/18px var(--font-ui);
   color: var(--label-secondary);
 }
+
+/* The model sheet (Figma P2): a title, the chat dimmed behind it. */
+body[data-platform="android"] .menu.model-menu {
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.32), 0 -8px 40px var(--shadow-strong);
+  padding-top: 16px;
+}
+body[data-platform="android"] .menu.model-menu[aria-label="Model"]::before {
+  content: "Model";
+  display: block;
+  padding: 0 16px 6px;
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-primary);
+}
+body[data-platform="android"] .menu.model-menu .menu-note {
+  padding: 8px 16px 0;
+  font: 400 13px/18px var(--font-ui);
+}
+/* The model chip keeps its name (P1): "GPT-6 Sol" with its company's mark. */
+body[data-platform="android"] .composer-controls .chip[aria-label="Model"] {
+  width: auto;
+  padding: 0 12px 0 10px;
+  gap: 6px;
+}
+body[data-platform="android"] .composer-controls .chip[aria-label="Model"] .chip-label {
+  display: inline;
+}

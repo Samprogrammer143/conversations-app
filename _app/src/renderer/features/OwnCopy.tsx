@@ -83,7 +83,7 @@ export function OwnCopyBar({ id, copy, status, modelLabel, model, onChanged }: {
   const discard = () => {
     setDiscarding(true);
     toast({
-      text: "Own copy discarded",
+      text: "Own copy discarded. Its work stays on its branch.",
       icon: "check",
       actionLabel: "Undo",
       durationMs: 10_000,

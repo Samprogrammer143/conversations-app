@@ -123,7 +123,7 @@ export function AutomationList({ showSidebarToggle, onOpen }: { showSidebarToggl
           ]}
         />
       </div>
-      <div className="rows scroll auto-rows" role="listbox" aria-label="Automations">
+      <div className="rows scroll auto-rows" aria-label="Automations">
         {data && !list.length ? (
           <div className="empty">
             <span className="empty-tile" aria-hidden>
@@ -143,7 +143,7 @@ export function AutomationList({ showSidebarToggle, onOpen }: { showSidebarToggl
               review.map((r) => {
                 const a = list.find((x) => x.id === r.automationId);
                 return (
-                  <div key={r.id} className="row is-updated" role="option" aria-selected={false} tabIndex={0} onClick={() => openRun(r)} onKeyDown={(e) => e.key === "Enter" && openRun(r)}>
+                  <div key={r.id} className="row is-updated" role="button" tabIndex={0} onClick={() => openRun(r)} onKeyDown={(e) => e.key === "Enter" && openRun(r)}>
                     <span className="row-gutter">
                       <span className="unread" aria-label="To review" />
                     </span>
@@ -174,8 +174,9 @@ export function AutomationList({ showSidebarToggle, onOpen }: { showSidebarToggl
                 <div
                   key={a.id}
                   className="row"
-                  role="option"
-                  aria-selected={selected === a.id}
+                  role="button"
+                  aria-pressed={selected === a.id}
+                  aria-current={selected === a.id || undefined}
                   tabIndex={0}
                   onClick={() => {
                     select(a.id);

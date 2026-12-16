@@ -171,7 +171,7 @@ export async function createCopy(cwd: string, firstWords: string, root = path.jo
     fs.rmSync(holder, { recursive: true, force: true });
     throw new Error(`Couldn't make its own copy: ${(e as Error).message}`);
   }
-  copyEnvFiles(repo, dir);
+  await copyEnvFiles(repo, dir);
   return { repo, path: dir, branch, base, baseCommit, createdAt: new Date().toISOString(), state: "open" };
 }
 
@@ -179,12 +179,18 @@ export async function createCopy(cwd: string, firstWords: string, root = path.jo
  * The project's .env files that git doesn't keep (.env, .env.local…), so builds and tests run in
  * the copy too. Other ignored files (node_modules) aren't copied: the chat installs them.
  */
-export function copyEnvFiles(repo: string, dir: string) {
+export async function copyEnvFiles(repo: string, dir: string) {
   try {
     for (const name of fs.readdirSync(repo)) {
       if (!/^\.env(\..+)?$/.test(name) || fs.existsSync(path.join(dir, name))) continue;
       const from = path.join(repo, name);
-      if (fs.statSync(from).isFile()) fs.copyFileSync(from, path.join(dir, name));
+      if (!fs.statSync(from).isFile()) continue;
+      // Only ones git ignores: anything else would be committed and merged with its secrets.
+      const ignored = await git(repo, ["check-ignore", "-q", "--", name]).then(
+        () => true,
+        () => false,
+      );
+      if (ignored) fs.copyFileSync(from, path.join(dir, name));
     }
   } catch (e) {
     log("copy", `couldn't copy the .env files: ${(e as Error).message}`);
@@ -218,7 +224,7 @@ async function takeSnapshot(copy: OwnCopy): Promise<string> {
     const tree = (await git(copy.path, ["write-tree"], { env })).trim();
     const head = (await git(copy.path, ["rev-parse", "HEAD"])).trim();
     if ((await git(copy.path, ["rev-parse", "HEAD^{tree}"])).trim() === tree) return head;
-    return (await git(copy.path, ["commit-tree", tree, "-p", head, "-m", "Conversations: changes not yet committed"], { env: withIdentity(env) })).trim();
+    return (await withName((e) => git(copy.path, ["commit-tree", tree, "-p", head, "-m", "Conversations: changes not yet committed"], { env: { ...e, GIT_INDEX_FILE: index } }))).trim();
   } finally {
     fs.rmSync(index, { force: true });
   }
@@ -326,8 +332,13 @@ export async function mergeCopy(copy: OwnCopy, title: string): Promise<MergeResu
  */
 export async function discardCopy(copy: OwnCopy): Promise<void> {
   if (fs.existsSync(copy.path)) {
-    const tip = await snapshot(copy, true).catch(() => null);
-    if (tip) await git(copy.repo, ["update-ref", `refs/heads/${copy.branch}`, tip]).catch((e: Error) => log("copy", `couldn't keep ${copy.branch}'s last changes: ${e.message}`));
+    // Its work goes onto its branch first; if that can't be done, nothing is removed.
+    try {
+      const tip = await snapshot(copy, true);
+      await git(copy.repo, ["update-ref", `refs/heads/${copy.branch}`, tip]);
+    } catch (e) {
+      throw new Error(`Its changes couldn't be kept on ${copy.branch} (${(e as Error).message || "git failed"}), so nothing was discarded.`);
+    }
   }
   await removeCopy(copy, "keep");
 }
@@ -337,6 +348,7 @@ export async function discardCopy(copy: OwnCopy): Promise<void> {
  * (discarded: kept as a rescue), or "delete" (a copy made for a chat that never started).
  */
 export async function removeCopy(copy: OwnCopy, branch: "merged" | "keep" | "delete"): Promise<void> {
+  snapshots.delete(copy.path);
   // A session that just stopped can hold the folder for a moment on Windows: a few tries.
   for (let i = 0; ; i++) {
     try {

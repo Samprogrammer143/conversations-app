@@ -50,6 +50,15 @@ describe("as Claude Code reads its config", () => {
 });
 
 describe("the servers a chat in a folder has", () => {
+  it("a submodule is its own project, not its parent's", () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "parent-"));
+    const sub = path.join(parent, "sub");
+    fs.mkdirSync(path.join(parent, ".git", "modules", "sub"), { recursive: true });
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(sub, ".git"), "gitdir: ../.git/modules/sub\n");
+    expect(path.resolve(projectRoot(sub))).toBe(path.resolve(sub));
+  });
+
   it("in its own copy (a worktree), the project's own settings", () => {
     const { cwd, file } = project((c: string) => ({ projects: { [c]: { mcpServers: { local: { command: "l" } } } } }));
     // A worktree: .git is a file pointing into the project's .git/worktrees/<n>.
@@ -106,6 +115,8 @@ describe("Codex's own servers", () => {
     expect([...own].sort()).toEqual(["github", "my-db"]);
     expect(Object.keys(withoutOwn({ github: { command: "a" }, figma: { url: "f" } }, own))).toEqual(["figma"]);
     expect(codexOwnServers(path.join(home, "missing")).size).toBe(0);
+    fs.writeFileSync(path.join(home, "config.toml"), 'mcp_servers.dotted.command = "d"\nmcp_servers = { inl = { command = "i" }, "q-x" = { url = "u" } }\n');
+    expect([...codexOwnServers(home)].sort()).toEqual(["dotted", "inl", "q-x"]);
   });
 });
 
