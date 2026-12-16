@@ -101,6 +101,15 @@ export function sharedInstructions(cwd: string, home = os.homedir()): string {
   return parts.length ? `The user keeps these instructions for Claude Code; follow them too.\n\n${parts.join("\n\n")}` : "";
 }
 
+/** A message handed to a running turn, until Codex takes it in. */
+interface Steered {
+  clientId: string;
+  turnId: string;
+  text: string;
+  attachments: Attachment[];
+  context?: string;
+}
+
 interface ServerApproval {
   rpcId: number | string;
   method: string;
@@ -145,6 +154,14 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   private ended = false;
   private created = false;
   private queue: { text: string; attachments: Attachment[]; context?: string }[] = [];
+  /** Messages handed to the running turn (turn/steer) that Codex hasn't taken in yet, in order. */
+  private steered: Steered[] = [];
+  /** Steers go one after another. */
+  private steering: Promise<void> = Promise.resolve();
+  /** The turn a message couldn't join: later ones wait for the next turn, so they stay in order. */
+  private steerRefused: string | null = null;
+  /** Stop was pressed and the turn is ending: new messages wait. */
+  private stopping = false;
   private pending: Pending[] = [];
   /** The files each file change in progress touches (from item/started), to judge its approval by. */
   private changes = new Map<string, string[]>();
@@ -183,18 +200,28 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   send(text: string, attachments: Attachment[] = [], context?: string) {
     if (this.ended) return;
     if (this.busy) {
-      // A turn is under way: the message joins it, as a follow-up does with Claude. Only while
-      // one is still starting (no turn yet) does it wait for the next turn.
-      if (this.turnId && !this.starting && this.threadId && this.threadServer?.alive && this.writer) return void this.steer(text, attachments, context);
-      this.enqueue(text, attachments, context);
+      // A turn is under way: the message joins it, as a follow-up does with Claude. While a turn
+      // is still starting, while Stop is ending it, or once a message couldn't join this turn,
+      // it waits for the next turn instead (so messages keep their order).
+      const canJoin = this.turnId && !this.starting && !this.stopping && this.steerRefused !== this.turnId && this.threadId && this.threadServer?.alive;
+      if (canJoin) {
+        const msg = { clientId: randomUUID(), turnId: this.turnId!, text, attachments, context };
+        this.steered.push(msg);
+        this.showQueued();
+        // One at a time, in the order sent.
+        this.steering = this.steering.then(() => this.steer(msg));
+        return;
+      }
+      this.queue.push({ text, attachments, context });
+      this.showQueued();
       return;
     }
     void this.runTurn(text, attachments, context);
   }
 
-  private enqueue(text: string, attachments: Attachment[], context?: string) {
-    this.queue.push({ text, attachments, context });
-    this.set({ queued: this.queue.map((q) => q.text) });
+  /** What's waiting at the bottom of the chat: messages Codex hasn't taken into its turn yet, then the queue. */
+  private showQueued() {
+    this.set({ queued: [...this.steered.map((m) => m.text), ...this.queue.map((q) => q.text)] });
   }
 
   /** What Codex is given for a message: your words (and the app's note, which isn't written as yours) and images. */
@@ -202,22 +229,55 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     return [{ type: "text", text: context ? `${text}\n\n${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "image", url: `data:${a.mediaType};base64,${a.data}` }))];
   }
 
-  /** Adds a message to the turn Codex is working on (turn/steer); if that turn has just ended, it starts the next one. */
-  private async steer(text: string, attachments: Attachment[], context?: string) {
-    const server = this.threadServer!, threadId = this.threadId!, turnId = this.turnId!;
+  /**
+   * Hands a message to the turn Codex is working on (turn/steer). It is written to the transcript
+   * only when Codex takes it in (its userMessage item), so it sits in the right place; what the
+   * turn never took goes next, or back to the message box if the turn was stopped or failed.
+   */
+  private async steer(msg: Steered) {
+    if (!this.steered.includes(msg)) return; // the turn ended first and dealt with it
+    if (this.turnId !== msg.turnId || this.stopping || !this.threadServer?.alive) return this.notJoined(msg);
     try {
-      await server.request("turn/steer", { threadId, expectedTurnId: turnId, input: this.inputFor(text, attachments, context) });
+      await this.threadServer.request("turn/steer", { threadId: this.threadId, expectedTurnId: msg.turnId, input: this.inputFor(msg.text, msg.attachments, msg.context), clientUserMessageId: msg.clientId });
     } catch (e) {
-      log("codex", `the message couldn't join the turn, so it goes next: ${(e as Error).message}`);
-      if (this.ended) return;
-      if (this.busy) this.enqueue(text, attachments, context);
-      else void this.runTurn(text, attachments, context);
-      return;
+      log("codex", `a message couldn't join the turn, so it goes next: ${(e as Error).message}`);
+      this.steerRefused = msg.turnId;
+      this.notJoined(msg);
     }
-    // Codex has it: it goes into the transcript as yours, and the thread's place moves past it.
-    if (!this.writer || this.ended) return;
-    this.write([this.writer.user(text, attachments)]);
-    if (this.id) saveLink(this.id, { threadId, seenUuid: this.writer.last });
+  }
+
+  /** A message that didn't get into its turn: still running, it goes next; otherwise the turn's end already dealt with it. */
+  private notJoined(msg: Steered) {
+    const i = this.steered.indexOf(msg);
+    if (i < 0) return;
+    this.steered.splice(i, 1);
+    if (this.turnId === msg.turnId) {
+      this.queue.push({ text: msg.text, attachments: msg.attachments, context: msg.context });
+      this.showQueued();
+    }
+  }
+
+  /** Codex took a message into its turn: now it goes into the transcript, where it was read. */
+  private tookIn(item: Record<string, unknown>) {
+    const content = Array.isArray(item.content) ? (item.content as { type?: string; text?: string }[]) : [];
+    const first = content.find((c) => c.type === "text")?.text ?? "";
+    const i = typeof item.clientId === "string" && item.clientId ? this.steered.findIndex((m) => m.clientId === item.clientId) : this.steered.findIndex((m) => (m.context ? `${m.text}\n\n${m.context}` : m.text) === first);
+    if (i < 0 || !this.writer) return;
+    const [msg] = this.steered.splice(i, 1);
+    this.write([this.writer.user(msg.text, msg.attachments)]);
+    if (this.id && this.threadId) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer.last });
+    this.showQueued();
+  }
+
+  /** At a turn's end, the messages it never took: next in line (it finished), or back to you (stopped, failed). */
+  private leftovers(goNext: boolean) {
+    const left = this.steered.splice(0);
+    this.steerRefused = null;
+    this.stopping = false;
+    if (!left.length) return;
+    const items = left.map((m) => ({ text: m.text, attachments: m.attachments, context: m.context }));
+    if (goNext) this.queue.unshift(...items);
+    else this.emit("returned", items.map(({ text, attachments }) => ({ text, attachments })));
   }
 
   /** One message: Codex brought up to date, your message written to the transcript, the turn started. */
@@ -368,6 +428,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       case "item/completed": {
         if (item?.type === "fileChange") this.changes.delete(String(item.id ?? ""));
         if (!item || !this.writer) return;
+        if (item.type === "userMessage") return this.tookIn(item);
         if (item.type === "agentMessage") {
           const text = String(item.text ?? "").trim();
           if (text) this.write([this.writer.assistantText(text)]);
@@ -420,9 +481,12 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       this.set({ state: "error", activity: null, permission: null, streamingText: "", error: limit ?? { title: "Codex stopped", body: msg } });
       if (limit) this.emit("limit", msg);
       // Messages waiting behind a failed turn go back to the message box.
+      this.leftovers(false);
       this.returnQueue();
       return;
     }
+    // Messages sent before Stop that the turn never read go back to you; after a finished turn, they go next.
+    this.leftovers(turn.status !== "interrupted");
     this.set({ state: "idle", activity: null, permission: null, streamingText: "", queued: this.queue.map((q) => q.text) });
     const next = this.queue.shift();
     if (next) {
@@ -455,6 +519,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         : (limit ?? { title: /isn't installed/.test(e.message) ? "Codex isn't installed" : "Codex stopped", body: e.message }),
     });
     if (limit) this.emit("limit", e.message);
+    this.leftovers(false);
     this.returnQueue();
     // A new chat that never got going ends here, so whoever waits for it hears at once.
     if (!this.created) {
@@ -610,6 +675,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     }
     this.returnQueue();
     this.answerPending("deny");
+    // The turn is ending: messages sent from now on wait for the next one.
+    if (this.turnId) this.stopping = true;
     if (!this.turnId) {
       // Still starting: the start sees the token and stops before writing anything.
       if (!this.starting && this.busy) this.set({ state: "idle", activity: null, permission: null, streamingText: "" });

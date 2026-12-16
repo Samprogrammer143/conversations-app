@@ -101,22 +101,65 @@ describe("a Codex chat", () => {
     }
   });
 
-  it("adds a message sent while it works to the running turn (turn/steer), written as yours", async () => {
+  it("adds messages sent while it works to the running turn, written when Codex takes them, in order", async () => {
     const s = session();
     try {
       s.start("slow");
       await until(s, () => !!(s as unknown as { turnId: string | null }).turnId);
       s.send("one more thing");
-      await until(s, () => sent("turn/steer").length === 1);
-      const steer = sent("turn/steer")[0].params;
-      expect(steer).toMatchObject({ expectedTurnId: (s as unknown as { turnId: string }).turnId, input: [{ type: "text", text: "one more thing" }] });
-      await until(s, () => texts((s as unknown as { file: string }).file).includes("user:one more thing"));
-      expect(s.status.queued).toEqual([]);
+      s.send("and another");
+      expect(s.status.queued).toEqual(["one more thing", "and another"]);
+      await until(s, () => sent("turn/steer").length === 2);
+      expect(sent("turn/steer").map((r) => r.params.input[0].text)).toEqual(["one more thing", "and another"]);
+      await until(s, () => s.status.queued.length === 0);
+      const t = texts((s as unknown as { file: string }).file);
+      expect(t.indexOf("user:one more thing")).toBeLessThan(t.indexOf("user:and another"));
       expect(sent("turn/start")).toHaveLength(1);
     } finally {
       await s.interrupt();
       s.close();
     }
+  });
+
+  it("gives back a message the turn never took when Stop ends it", async () => {
+    const s = session();
+    const returned: string[] = [];
+    s.on("returned", (items: { text: string }[]) => returned.push(...items.map((x) => x.text)));
+    s.start("slow");
+    await until(s, () => !!(s as unknown as { turnId: string | null }).turnId);
+    s.send("ignored by the turn");
+    await until(s, () => sent("turn/steer").length === 1);
+    await s.interrupt();
+    await until(s, idle(s));
+    expect(returned).toEqual(["ignored by the turn"]);
+    expect(texts((s as unknown as { file: string }).file)).not.toContain("user:ignored by the turn");
+    expect(sent("turn/start")).toHaveLength(1);
+    s.close();
+  });
+
+  it("a message sent while Stop is ending the turn waits, and isn't handed to the ending turn", async () => {
+    const s = session();
+    s.start("slow");
+    await until(s, () => !!(s as unknown as { turnId: string | null }).turnId);
+    const stopping = s.interrupt();
+    s.send("after stop");
+    await stopping;
+    await until(s, () => sent("turn/start").length === 2);
+    expect(sent("turn/steer")).toHaveLength(0);
+    await until(s, idle(s));
+    expect(texts((s as unknown as { file: string }).file)).toContain("user:after stop");
+    s.close();
+  });
+
+  it("a message that can't join (the turn just ended) goes next, once", async () => {
+    const s = session();
+    s.start("first");
+    await until(s, () => !!(s as unknown as { turnId: string | null }).turnId);
+    s.send("late");
+    await until(s, idle(s));
+    await until(s, () => texts((s as unknown as { file: string }).file).includes("assistant:echo: late"));
+    expect(texts((s as unknown as { file: string }).file).filter((x) => x === "user:late")).toHaveLength(1);
+    s.close();
   });
 
   it("queues a message sent while it works, and runs it after", async () => {

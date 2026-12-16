@@ -19,6 +19,8 @@ const waiting = new Map();
 const active = new Map();
 // Turns Codex has started and not yet completed (a steer is only taken by one of these).
 const live = new Set();
+// A Stop that arrived before the turn got going: it ends as soon as it does.
+const stopAsked = new Set();
 const ask = (method, params) =>
   new Promise((resolve) => {
     const id = nextServerId++;
@@ -50,7 +52,7 @@ async function runTurn(threadId, turnId, text) {
     await sleep(50);
     process.exit(3);
   } else if (text === "slow") {
-    await new Promise((r) => active.set(turnId, r));
+    if (!stopAsked.has(turnId)) await new Promise((r) => active.set(turnId, r));
     live.delete(turnId);
     note("turn/completed", { threadId, turn: { id: turnId, status: "interrupted" } });
     return;
@@ -94,10 +96,14 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     case "turn/steer":
       // A message added to the turn that is running (only that turn).
       if (!live.has(p.expectedTurnId)) return send({ id: m.id, error: { code: -32600, message: "no active turn" } });
-      return reply({ turnId: p.expectedTurnId });
+      reply({ turnId: p.expectedTurnId });
+      // Codex takes it in a moment later (its userMessage item); "ignored" ones never are.
+      if (!(p.input?.[0]?.text ?? "").startsWith("ignored")) setTimeout(() => note("item/completed", { threadId: p.threadId, turnId: p.expectedTurnId, item: { type: "userMessage", id: "u-" + (nextServerId++), clientId: p.clientUserMessageId ?? null, content: p.input } }), 30);
+      return;
     case "turn/interrupt":
       reply({});
-      active.get(p.turnId)?.();
+      if (active.has(p.turnId)) active.get(p.turnId)();
+      else stopAsked.add(p.turnId);
       return;
     case "model/list":
       return reply({ data: [{ model: "gpt-6-luna", displayName: "GPT-6-Luna", description: "Fast" }] });
