@@ -100,6 +100,24 @@ describe("a Codex chat", () => {
     }
   });
 
+  it("adds a message sent while it works to the running turn (turn/steer), written as yours", async () => {
+    const s = session();
+    try {
+      s.start("slow");
+      await until(s, () => !!(s as unknown as { turnId: string | null }).turnId);
+      s.send("one more thing");
+      await until(s, () => sent("turn/steer").length === 1);
+      const steer = sent("turn/steer")[0].params;
+      expect(steer).toMatchObject({ expectedTurnId: (s as unknown as { turnId: string }).turnId, input: [{ type: "text", text: "one more thing" }] });
+      await until(s, () => texts((s as unknown as { file: string }).file).includes("user:one more thing"));
+      expect(s.status.queued).toEqual([]);
+      expect(sent("turn/start")).toHaveLength(1);
+    } finally {
+      await s.interrupt();
+      s.close();
+    }
+  });
+
   it("queues a message sent while it works, and runs it after", async () => {
     const s = session();
     s.start("first");

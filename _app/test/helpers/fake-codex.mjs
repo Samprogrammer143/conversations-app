@@ -17,6 +17,8 @@ let threads = 0;
 let turns = 0;
 const waiting = new Map();
 const active = new Map();
+// Turns Codex has started and not yet completed (a steer is only taken by one of these).
+const live = new Set();
 const ask = (method, params) =>
   new Promise((resolve) => {
     const id = nextServerId++;
@@ -49,11 +51,13 @@ async function runTurn(threadId, turnId, text) {
     process.exit(3);
   } else if (text === "slow") {
     await new Promise((r) => active.set(turnId, r));
+    live.delete(turnId);
     note("turn/completed", { threadId, turn: { id: turnId, status: "interrupted" } });
     return;
   }
   note("item/agentMessage/delta", { threadId, turnId, itemId: "m", delta: "echo" });
   item({ type: "agentMessage", id: `msg-${turnId}`, text: `echo: ${text}` });
+  live.delete(turnId);
   note("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
 }
 
@@ -82,10 +86,15 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       return reply({});
     case "turn/start": {
       const turnId = `turn-${++turns}`;
+      live.add(turnId);
       reply({ turn: { id: turnId, status: "inProgress" } });
       void runTurn(p.threadId, turnId, p.input?.[0]?.text ?? "");
       return;
     }
+    case "turn/steer":
+      // A message added to the turn that is running (only that turn).
+      if (!live.has(p.expectedTurnId)) return send({ id: m.id, error: { code: -32600, message: "no active turn" } });
+      return reply({ turnId: p.expectedTurnId });
     case "turn/interrupt":
       reply({});
       active.get(p.turnId)?.();
