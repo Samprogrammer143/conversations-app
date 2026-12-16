@@ -31,7 +31,7 @@ const pages = {
   "/login": `<!doctype html><title>Sign in</title><form id="f"><input id="email" type="email" autocomplete="username" placeholder="Email"><input id="pw" type="password" autocomplete="current-password" placeholder="Password"><button id="go" type="submit">Sign in</button></form>
     <script>document.getElementById("f").addEventListener("submit", (e) => {
       e.preventDefault();
-      const ok = document.getElementById("pw").value === "correct-horse";
+      const ok = document.getElementById("pw").value === "correct-horse!(1)";
       document.title = ok ? "Welcome back " + document.getElementById("email").value : "Wrong password";
       if (ok) { document.getElementById("f").remove(); history.pushState({}, "", "/login?done=" + Date.now()); }
     });</script>`,
@@ -360,7 +360,7 @@ try {
   await win.waitForTimeout(2500);
   const wrongTitle = await app.evaluate(({ webContents }, id) => webContents.fromId(id).getTitle(), loginTab);
   check("a wrong password (the form is still there) is never offered for saving", wrongTitle === "Wrong password" && !(await state()).tabs.find((t) => t.id === loginTab)?.saveOffer, wrongTitle);
-  await signInAsYou("correct-horse");
+  await signInAsYou("correct-horse!(1)");
   const offer = await until(async () => (await state()).tabs.find((t) => t.id === loginTab)?.saveOffer ?? null);
   check("after you sign in, the app offers to save the password (no password in the window's state)", offer?.username === "sam@example.com" && offer?.update === false && !JSON.stringify(await state()).includes("correct-horse"), JSON.stringify(offer));
   await win.locator(".save-offer").waitFor();

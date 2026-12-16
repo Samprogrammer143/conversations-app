@@ -106,7 +106,7 @@ export class BrowserPane extends EventEmitter {
   private candidate = new Map<number, { origin: string; username: string; password: string; at: number; seq: number; url: string }>();
   private noticeTimers = new Map<number, NodeJS.Timeout>();
   /** For a little while after a fill: the password's forms in an address, and the site it may be posted to. */
-  private fillGuards = new Map<number, { forms: string[]; origin: string; until: number }>();
+  private fillGuards = new Map<number, { password: string; origin: string; until: number }>();
   /** A page load stopped because the model wasn't allowed there (said in its next result). */
   private blockedNav = new Map<number, string>();
   /** Tabs drawn just out of sight for screenshots: place() leaves them be. */
@@ -635,17 +635,38 @@ export class BrowserPane extends EventEmitter {
 
   /** For ten seconds after a fill, requests from this tab can't carry the password in their address, nor post it elsewhere. */
   private guardFill(id: number, origin: string, password: string) {
-    const forms = password.length >= 4 ? [...new Set([password, encodeURIComponent(password), encodeURIComponent(password).replace(/%20/g, "+")])] : [];
-    this.fillGuards.set(id, { forms, origin, until: Date.now() + 10_000 });
-    // The request guard ends after ten seconds; the redaction lasts until the tab next commits a page.
-    const done = () => this.fillGuards.delete(id);
-    this.tabs.get(id)?.view.webContents.once("did-navigate", done);
+    const guard = { password: password.length >= 4 ? password : "", origin, until: Date.now() + 10_000 };
+    this.fillGuards.set(id, guard);
+    // Requests are guarded for the full ten seconds (whatever pages come and go meanwhile); an
+    // address that still shows a stopped request is blanked for a minute.
+    setTimeout(() => this.fillGuards.get(id) === guard && this.fillGuards.delete(id), 60_000);
+  }
+
+  /** Whether an address carries the password in any form a browser writes it (decoded first, never guessed encodings). */
+  private static carries(text: string, password: string): boolean {
+    if (!password) return false;
+    if (text.includes(password)) return true;
+    const decoded = (s: string) => {
+      try {
+        return decodeURIComponent(s.replace(/\+/g, " "));
+      } catch {
+        return s;
+      }
+    };
+    if (decoded(text).includes(password)) return true;
+    try {
+      const u = new URL(text);
+      for (const v of u.searchParams.values()) if (v.includes(password)) return true;
+      return decoded(u.pathname).includes(password) || decoded(u.hash).includes(password);
+    } catch {
+      return false;
+    }
   }
 
   private carriesPassword(id: number, url: string, method: string): boolean {
     const g = this.fillGuards.get(id);
     if (!g || g.until < Date.now()) return false;
-    if (g.forms.some((f) => url.includes(f))) return true;
+    if (BrowserPane.carries(url, g.password)) return true;
     return method.toUpperCase() === "POST" && browserOrigin(url) !== g.origin;
   }
 
@@ -665,7 +686,13 @@ export class BrowserPane extends EventEmitter {
   /** An address or title as a model may see it: a password just filled in never in it (a stopped request's address can still show). */
   private redact(id: number, text: string): string {
     const g = this.fillGuards.get(id);
-    return g ? g.forms.reduce((t, f) => t.split(f).join("[password]"), text) : text;
+    if (!g || !BrowserPane.carries(text, g.password)) return text;
+    try {
+      const u = new URL(text);
+      return `${u.origin}${u.pathname} (the rest of this address is hidden: it held a password)`;
+    } catch {
+      return "(hidden: it held a password)";
+    }
   }
 
   private allowedForModel(id: number, url: string): boolean {
