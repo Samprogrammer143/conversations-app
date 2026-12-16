@@ -1712,6 +1712,12 @@
   font: 400 13px/18px var(--font-ui);
   color: var(--label-secondary);
 }
+/* Shared through the app's hub, then the chat's own (Figma C9). */
+.mcp-group {
+  padding: 10px 16px 4px;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
 .mcp-foot {
   padding: 8px 16px 10px;
   font: 400 12px/16px var(--font-ui);

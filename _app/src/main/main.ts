@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
 import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import type { EditField, EditValue } from "../shared/api";
-import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, OwnCopyState, Settings } from "../shared/types";
+import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, Settings } from "../shared/types";
 import { IndexService } from "./index/service";
 import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sidebarData, type PendingEdits, type QueryContext } from "./index/queries";
 import { readDevices } from "./sync/repo-read";
@@ -62,6 +62,8 @@ import { helloSign } from "./browser/hello";
 import { PasswordSync } from "./browser/vault-sync";
 import { readExport, type ImportedLogin } from "./browser/import";
 import { GOOGLE_ADD_URL, googleAccounts, googleSignOut } from "./browser/google";
+import { McpHub } from "./mcp-hub/hub";
+import { currentHub, setHub } from "./mcp-hub";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
 import { lastReplyLine } from "./automations/last-reply";
@@ -1903,6 +1905,27 @@ function registerIpc() {
     const { id, cwd } = chatFolder(rawId, projectId, folder);
     return chat.commands(id, cwd);
   });
+  // The MCP hub (Figma C9): one sign-in per shared web server, kept on this PC, for Claude and
+  // Codex both. A sign-in finished (or a server asking for one) reconnects it in every open chat.
+  {
+    const hub = new McpHub(() => currentWorkspace().dataDir, protector);
+    hub.on("changed", (name: string) => void chat.reconnectEverywhere(name));
+    void hub.start().then(() => setHub(hub), (e) => log("mcp", `hub didn't start: ${(e as Error).message}`));
+  }
+  /** The panel's rows with the hub's say for the servers shared through it. */
+  const withHub = <T extends { servers?: McpServerInfo[] }>(r: T): T => {
+    const hub = currentHub();
+    if (!hub || !r.servers) return r;
+    return {
+      ...r,
+      servers: r.servers.map((row) => {
+        const h = hub.byName(row.name);
+        if (!h) return row;
+        const state = hub.state(h.id);
+        return { ...row, scope: "hub", ...(state === "needs-sign-in" ? { status: "needs-auth" as const, error: null } : {}) };
+      }),
+    };
+  };
   // /mcp: the chat's MCP servers, and reconnect / enable / disable in its running session.
   handle("chat:mcp", async (rawId: unknown, projectId: unknown, folder: unknown, opts?: { model?: unknown; effort?: unknown; permissionMode?: unknown; noStart?: unknown }) => {
     const { id, cwd } = chatFolder(rawId, projectId, folder);
@@ -1911,7 +1934,7 @@ function registerIpc() {
     const effort = isEffort(opts?.effort) ? opts.effort : null;
     const permissionMode = isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode;
     try {
-      return { ok: true, ...(await chat.mcp(id, cwd, { model, effort, permissionMode }, { noStart: opts?.noStart === true })) };
+      return withHub({ ok: true, ...(await chat.mcp(id, cwd, { model, effort, permissionMode }, { noStart: opts?.noStart === true })) });
     } catch (e) {
       return { ok: false, live: false, servers: [], err: (e as Error).message.slice(0, 300) };
     }
@@ -1951,8 +1974,28 @@ function registerIpc() {
       effort: isEffort(opts?.effort) ? opts.effort : null,
       permissionMode: isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode,
     };
-    const r = await chat.mcpAction(rawId, name, action as McpAction, chatFolder(rawId, null, null).cwd, startWith, url);
     const key = `${rawId}:${name}`;
+    // A server shared through the hub: its sign-in is the hub's, for Claude and Codex both.
+    const hub = currentHub();
+    if (hub?.byName(name) && (action === "signin" || action === "signout" || action === "callback")) {
+      try {
+        if (action === "signin") {
+          const started = await hub.signIn(name);
+          callbacks.set(key, expectedCallback(started.url));
+          return { ok: true, url: started.url, callbackExpected: true };
+        }
+        if (action === "signout") {
+          hub.signOut(name);
+          return withHub(await chat.mcpAction(rawId, name, "reconnect", chatFolder(rawId, null, null).cwd, startWith));
+        }
+        if (!isExpectedCallback(callbacks.get(key), url!)) return { ok: false, err: "That isn't the address this sign-in comes back to. Paste the address the browser ended on, or try Sign in again." };
+        callbacks.delete(key);
+        return openCallback(url!);
+      } catch (e) {
+        return { ok: false, err: (e as Error).message.slice(0, 300) };
+      }
+    }
+    const r = withHub(await chat.mcpAction(rawId, name, action as McpAction, chatFolder(rawId, null, null).cwd, startWith, url));
     // Where this sign-in will come back to: the only address the PC will open for it later.
     const authUrl = (r as { url?: string | null }).url;
     if (action === "signin" && r.ok && authUrl) callbacks.set(key, expectedCallback(authUrl));

@@ -3,6 +3,7 @@
 // changes all apply to the same live session.
 
 import { BROWSER_SERVER, browserForModels, registerChat } from "../browser/owners";
+import { hubServers } from "../mcp-hub";
 import type { BrowserApproval } from "../browser/pane";
 import fs from "node:fs";
 import path from "node:path";
@@ -326,7 +327,12 @@ export class ChatSession extends EventEmitter {
         additionalDirectories: [refsDir()],
         // The built-in browser (Settings > Browser), and the same Claude in Chrome integration a
         // terminal session has (`claude --chrome`) unless you turned that off.
-        ...(browserTools ? { mcpServers: { [BROWSER_SERVER]: { type: "http" as const, url: browserTools } } } : {}),
+        // Web servers shared with Codex go through the app's hub (one sign-in for both, Figma C9):
+        // under their own names, so they replace the same servers from Claude's settings.
+        mcpServers: {
+          ...Object.fromEntries(Object.entries(hubServers(this.cwd)).map(([name, url]) => [name, { type: "http" as const, url }])),
+          ...(browserTools ? { [BROWSER_SERVER]: { type: "http" as const, url: browserTools } } : {}),
+        },
         ...(browserForModels().chromeForClaude ? { extraArgs: { chrome: null } } : {}),
         env,
         canUseTool: (toolName, input, o) => this.askPermission(toolName, input, o),

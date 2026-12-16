@@ -3,7 +3,7 @@
 // terminal), Reconnect, Turn on and off, and a server's details (its tools, where it is
 // set up, Sign out and Sign in again).
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { Effort, McpServerInfo } from "../../shared/types";
 import { Icon } from "../components/Icon";
 import { IconButton, Spinner } from "../components/controls";
@@ -30,6 +30,7 @@ const WHERE: Record<string, string> = {
   claudeai: "claude.ai connector",
   plugin: "A plugin",
   sdk: "The app",
+  hub: "Your settings, signed in to once in the app: Claude and Codex both use it",
   enterprise: "Your organisation",
   managed: "Your organisation",
 };
@@ -314,11 +315,16 @@ export function McpPanel({
         ) : data.servers.length === 0 ? (
           <div className="mcp-empty">No MCP servers are set up for this folder.</div>
         ) : (
-          data.servers.map((s) => {
+          // Shared through the app's hub first (Figma C9): one sign-in, Claude and Codex both.
+          [...data.servers].sort((a, b) => Number(b.scope === "hub") - Number(a.scope === "hub")).map((s, i, rows) => {
             const expanded = open === s.name;
             const waiting = signing?.name === s.name;
+            const shared = rows.some((r) => r.scope === "hub");
+            const heading = !shared ? null : i === 0 ? (s.scope === "hub" ? "Shared" : null) : rows[i - 1].scope === "hub" && s.scope !== "hub" ? "This chat's own" : null;
             return (
-              <div className="mcp-item" key={s.name} data-open={expanded || undefined}>
+              <Fragment key={s.name}>
+              {heading && <div className="mcp-group">{heading}</div>}
+              <div className="mcp-item" data-open={expanded || undefined}>
                 <div className="mcp-row" data-status={s.status}>
                   <button type="button" className="mcp-expand" aria-expanded={expanded} aria-label={`${s.name} details`} onClick={(e) => {
                       setOpen(expanded ? null : s.name);
@@ -464,10 +470,12 @@ export function McpPanel({
                   </div>
                 )}
               </div>
+              </Fragment>
             );
           })
         )}
       </div>
+      {data?.servers.some((s) => s.scope === "hub") && <div className="mcp-foot">Conversations keeps the shared servers' sign-ins on this {pcWord()} and renews them. Claude and Codex both connect through it, so one sign-in covers both.</div>}
       {data && !data.live && data.servers.length > 0 && <div className="mcp-foot">{data.note ? `${data.note} This is what it would have.` : "This new chat hasn’t started yet, so this is what it will have. Its servers connect when you send the first message."}</div>}
     </div>
   );

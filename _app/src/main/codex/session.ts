@@ -31,6 +31,7 @@ import type { AppServer } from "./rpc";
 import { codexInstall } from "./locate";
 import { codexModels } from "./models";
 import { codexOwnServers, sharedServers, toPanelRows, withoutOwn, withShared } from "./mcp";
+import { throughHub } from "../mcp-hub";
 import type { McpServerInfo } from "../../shared/types";
 import { log } from "../log";
 import { projectsDir } from "../paths";
@@ -399,7 +400,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
       developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
-      config: threadConfig(this.effort, { ...(codexSharing.tools ? withoutOwn(sharedServers(this.cwd).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))) : {}), ...this.browserServer() }),
+      config: threadConfig(this.effort, { ...(codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))), this.cwd) : {}), ...this.browserServer() }),
     };
     if (link) {
       try {
