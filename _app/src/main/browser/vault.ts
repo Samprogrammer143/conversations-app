@@ -13,9 +13,10 @@
 //
 // Anyone who can write to the repository (a model on one of the PCs, say) is assumed hostile:
 // - A PC that has the workspace's keys never takes others: changed keys are reported, not used.
-// - A new PC is let in by comparing a 6-digit code shown on both PCs, made from a random number
-//   each PC adds, the new PC's committed to before it sees the other's (as Bluetooth pairing
-//   does): someone in between gets one guess in a million, never more. You confirm on both.
+// - A new PC is let in by comparing a code of four words (from BIP39's list of 2048) shown on
+//   both PCs, made from a random number each PC adds, the new PC's committed to before it sees
+//   the other's (as Bluetooth pairing does): someone in between gets one guess in about 17
+//   million million (2^44), never more. You confirm on both.
 // - Every shared file is signed with L; one that isn't is ignored.
 // Passwords never leave the main process except into the page's own field when the app fills it
 // in; a model is never given one.
@@ -24,6 +25,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { constants, createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, privateDecrypt, publicEncrypt, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { newPhrase, phraseKey, readPhrase } from "./words";
+import { wordlist as BIP39 } from "@scure/bip39/wordlists/english.js";
 import type { ImportedLogin } from "./import";
 
 export interface SavedLoginInfo {
@@ -236,11 +238,14 @@ const fresh = (at: unknown, windowMs = JOIN_VALID_MS) => {
 const nameOf = (v: unknown) => (str(v, 200) ? v.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮]/g, "").trim().slice(0, 40) : "") || "Another PC";
 const eq = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-/** The 6-digit code both PCs show: made from both PCs' keys and both their numbers. */
+/**
+ * The code both PCs show: four words from BIP39's English list of 2048 (11 bits each, 44 in
+ * all), made from both PCs' keys and both their numbers.
+ */
 export function pairingCode(askerPub: string, answerPub: string, askerNonce: string, answerNonce: string): string {
-  const n = createHash("sha256").update(`conversations pairing|${askerPub}|${answerPub}|${askerNonce}|${answerNonce}`).digest().readUInt32BE(0) % 1_000_000;
-  const s = String(n).padStart(6, "0");
-  return `${s.slice(0, 3)} ${s.slice(3)}`;
+  const h = createHash("sha256").update(`conversations pairing words|${askerPub}|${answerPub}|${askerNonce}|${answerNonce}`).digest();
+  const bits = h.readBigUInt64BE(0) >> 20n;
+  return [3, 2, 1, 0].map((i) => BIP39[Number((bits >> BigInt(i * 11)) & 2047n)]).join(" ");
 }
 const commitment = (pub: string, nonce: string) => createHash("sha256").update(`conversations pairing commit|${pub}|${nonce}`).digest("hex");
 /** The key a grant is sealed with: both PCs' shared secret and everything they said to each other. */

@@ -56,7 +56,7 @@ async function pair(home: Vault, laptop: Vault, shared: Folder) {
   const step = await laptop.joinStep(shared.files, true);
   shared.apply(step.changes);
   const code = step.state!.code!;
-  expect(code).toMatch(/^\d{3} \d{3}$/);
+  expect(code).toMatch(/^[a-z]+( [a-z]+){3}$/);
   expect(sync(home, shared, "Home PC").requests[0].code).toBe(code);
   laptop.confirmJoin(code);
   shared.apply(await home.approve(id, code, shared.files));
@@ -120,7 +120,7 @@ describe("saved passwords between PCs", () => {
     // The attacker reveals; Home PC shows a code, but the laptop never shows that one.
     shared.files[`reveals/${id}.json`] = { nonce: evilNonce, for: evilPub, at: new Date().toISOString() };
     const homeCode = sync(home, shared, "Home PC").requests[0].code;
-    expect(homeCode).toMatch(/^\d{3} \d{3}$/);
+    expect(homeCode).toMatch(/^[a-z]+( [a-z]+){3}$/);
     expect((await laptop.joinStep(shared.files, true)).state?.code).toBeNull();
   });
 
@@ -137,7 +137,7 @@ describe("saved passwords between PCs", () => {
     shared.files[`answers/${id}.json`] = { by: "evil", name: "Home PC", pub: x25519(), nonce: randomBytes(16).toString("base64"), for: (ask.changes[0].value as { pub: string }).pub, at: new Date().toISOString() };
     const step = await laptop.joinStep(shared.files, true);
     shared.apply(step.changes);
-    expect(step.state?.code).toMatch(/^\d{3} \d{3}$/);
+    expect(step.state?.code).toMatch(/^[a-z]+( [a-z]+){3}$/);
     // Home PC sees it's being answered elsewhere: no code to compare, and it can't approve.
     const seen = sync(home, shared, "Home PC").requests[0];
     expect(seen).toMatchObject({ code: null, answeredElsewhere: true });

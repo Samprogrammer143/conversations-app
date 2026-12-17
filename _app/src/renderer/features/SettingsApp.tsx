@@ -370,7 +370,7 @@ function JoinCard({ workspace, status, setStatus }: { workspace: WorkspaceInfo; 
                 ? `Check that ${join!.answeredBy ?? "the other PC"} shows this same code, then say so here and approve it there.`
                 : `Now approve this PC on ${join!.answeredBy ?? "the other PC"}. The passwords arrive a few seconds after.`}
           </div>
-          <div className="s-code" aria-label={join?.code ? `Code ${join.code.replace(/\s/g, "").split("").join(" ")}` : "No code yet"}>{join?.code ?? "··· ···"}</div>
+          <div className="s-code" aria-label={join?.code ? `Code: ${join.code}` : "No code yet"}>{join?.code ?? "··· ··· ··· ···"}</div>
           <div className="s-detail" role="status" ref={statusLine} tabIndex={-1}>
             {error ??
               (stage === "waiting"
@@ -425,7 +425,7 @@ function RequestCard({ workspace, request, onDone }: { workspace: WorkspaceInfo;
               : `Approve only if ${request.name} shows this same code. It then gets every password saved in ${workspace.name}, sent encrypted, so GitHub can't read them.`}
           </div>
           {!request.answeredElsewhere && (
-            <div className="s-code" aria-label={request.code ? `Code ${request.code.replace(/\s/g, "").split("").join(" ")}` : "No code yet"}>{request.code ?? "··· ···"}</div>
+            <div className="s-code" aria-label={request.code ? `Code: ${request.code}` : "No code yet"}>{request.code ?? "··· ··· ··· ···"}</div>
           )}
           {!request.answeredElsewhere && (
             <div className="s-detail" role="status" ref={statusLine} tabIndex={-1}>

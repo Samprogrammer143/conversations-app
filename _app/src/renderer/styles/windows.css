@@ -333,9 +333,10 @@ body[data-window="flyout"] {
 .s-wrap {
   white-space: normal;
 }
+/* The pairing code: four words, as easy to compare aloud as by eye. */
 .s-code {
-  font: 600 30px/40px var(--font-ui);
-  letter-spacing: 6px;
+  font: 600 22px/32px var(--font-ui);
+  word-spacing: 10px;
   color: var(--label-primary);
 }
 .s-actions-row {

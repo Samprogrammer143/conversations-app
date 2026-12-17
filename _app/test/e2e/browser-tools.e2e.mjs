@@ -489,7 +489,7 @@ try {
     const nosyCode = await nosy.reveal();
     const shownCode = await until(async () => {
       const t = await card.locator(".s-code").textContent();
-      return t && /^\d{3} \d{3}$/.test(t) ? t : null;
+      return t && /^[a-z]+( [a-z]+){3}$/.test(t) ? t : null;
     }, 60_000);
     check("…once it is answered and reveals its number, both PCs show the same code", nosy.ok && !!nosyCode && shownCode === nosyCode, `${shownCode} vs ${nosyCode}`);
     await st.screenshot({ path: path.join(out, "browser-pc-request.png") });

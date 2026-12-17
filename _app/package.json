@@ -138,5 +138,8 @@
         ]
       }
     ]
+  },
+  "dependencies": {
+    "@scure/bip39": "^2.5.0"
   }
 }
