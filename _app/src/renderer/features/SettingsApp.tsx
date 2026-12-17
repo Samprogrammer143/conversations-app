@@ -1607,9 +1607,10 @@ export function SettingsApp() {
   const ws = workspaces?.list.find((w) => w.id === (wsId ?? workspaces.current)) ?? workspaces?.list.find((w) => w.id === workspaces.current) ?? null;
   const elsewhere = !!ws && !!workspaces && ws.id !== workspaces.current;
   const [importingChats, setImportingChats] = useState(false);
-  useEffect(() => setImported(null), [ws?.id]);
   const [imported, setImported] = useState<string | null>(null);
   const importRow = useRef<HTMLButtonElement>(null);
+  // A result for one workspace isn't shown under another.
+  useEffect(() => setImported(null), [ws?.id]);
 
   useEffect(() => {
     void api.settings.get().then(setSettings);

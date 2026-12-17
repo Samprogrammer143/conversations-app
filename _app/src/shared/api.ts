@@ -189,7 +189,7 @@ export interface ConversationsApi {
     state(): Promise<BrowserState>;
     preferences(workspaceId: string): Promise<BrowserPreferences>;
     configure(workspaceId: string, change: BrowserPreferenceChange): Promise<BrowserPreferences>;
-    /** Settings > Browser > Passwords: a workspace's saved sign-ins (no passwords), and removing one. */
+    /** Settings > PCs & security: a workspace's saved sign-ins (no passwords), and removing one. */
     passwords(workspaceId: string): Promise<{ available: boolean; logins: SavedLoginInfo[]; lock?: "hello" | "os" | null; error?: string }>;
     /** Starts again with nothing saved (a file this PC can't open is kept aside). */
     resetPasswords(workspaceId: string): Promise<boolean>;
