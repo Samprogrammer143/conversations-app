@@ -2003,6 +2003,16 @@ export function announceDevice() {
 // _devices/phones/<id>.json (each phone a PC has allowed). Only these names can be written.
 const DEVICES_FILE = /^(relay\.json|keys\/[a-z0-9-]{1,80}\.json|(phones|requests)\/[A-Za-z0-9_-]{6,64}\.json)$/;
 
+/** Whether anything (a file, or a link even to nowhere) is at this path. */
+function there(p) {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Writes (value) or removes (null) files under _devices, then commits and pushes them. */
 export function writeDevicesFiles(changes, message) {
   if (!Array.isArray(changes) || !changes.length) return { ok: false, err: "nothing to write" };
@@ -2014,13 +2024,17 @@ export function writeDevicesFiles(changes, message) {
     const rels = [];
     for (const c of changes) {
       const p = path.join(REPO_DIR, "_devices", ...c.path.split("/"));
-      if (c.value === null || c.value === undefined) fs.rmSync(p, { force: true });
-      else {
+      if (c.value === null || c.value === undefined) {
+        // Removing what isn't there changes nothing (and git refuses to add a path it never had).
+        if (!there(p)) continue;
+        fs.rmSync(p, { force: true });
+      } else {
         fs.mkdirSync(path.dirname(p), { recursive: true });
         writeJson(p, c.value);
       }
       rels.push(path.relative(REPO_DIR, p));
     }
+    if (!rels.length) return { ok: true };
     return commitAndPush(typeof message === "string" && message ? message.slice(0, 200) : "Devices: phone link", rels);
   });
 }
@@ -2097,11 +2111,15 @@ export function writeBrowserFiles(changes, message) {
         skipped.push(c.path);
         continue;
       }
+      const was = there(p);
       try {
         if (fs.lstatSync(p).isSymbolicLink()) fs.rmSync(p, { force: true });
       } catch {}
-      if (c.value === null || c.value === undefined) fs.rmSync(p, { force: true });
-      else {
+      if (c.value === null || c.value === undefined) {
+        // Removing what isn't there changes nothing (and git refuses to add a path it never had).
+        if (!was) continue;
+        fs.rmSync(p, { force: true });
+      } else {
         fs.mkdirSync(path.dirname(p), { recursive: true });
         writeJson(p, c.value);
       }

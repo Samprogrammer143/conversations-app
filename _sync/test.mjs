@@ -1690,6 +1690,11 @@ console.log(JSON.stringify({ ...r, asked }));`;
   const rk = jsonOf(run(A, ["browser-read", "--json"]));
   check("browser: keys made once are never replaced by a write marked only-if-absent", once?.ok === true && once.skipped?.includes("keys.json") && rk?.files?.["keys.json"]?.pub === "PUBKEY", JSON.stringify(once));
   check("browser: pairing answers and reveals are carried", rk?.files?.["answers/pc-0000001.json"]?.pub === "P" && rk?.files?.["reveals/pc-0000001.json"]?.nonce === "N", JSON.stringify(rk));
+  // A PC asking to be let in clears an old answer it never had: that removal is skipped, the request still goes up.
+  fs.writeFileSync(changes, JSON.stringify([{ path: "answers/pc-0000002.json", value: null }, { path: "requests/pc-0000002.json", value: { name: "PC-B" } }]));
+  const ask = jsonOf(run(B, ["browser-write", "--file", changes, "--message", "a PC asks for the saved passwords", "--json"]));
+  const ra2 = jsonOf(run(A, ["browser-read", "--json"]));
+  check("browser: removing a file that isn't there doesn't stop the rest of the write", ask?.ok === true && ra2?.files?.["requests/pc-0000002.json"]?.name === "PC-B" && !ra2?.files?.["answers/pc-0000002.json"], JSON.stringify(ask));
 }
 
 for (const x of results) console.log(`${x.ok ? "PASS" : "FAIL"}  ${x.name}${x.ok || !x.detail ? "" : `\n      ${String(x.detail).trim().slice(0, 500).replace(/\n/g, "\n      ")}`}`);
