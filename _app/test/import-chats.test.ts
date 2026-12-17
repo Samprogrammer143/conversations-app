@@ -54,6 +54,11 @@ function codexList(home: string, rows: { id: string; file: string; title?: strin
   db.close();
 }
 
+/** Where a chat was written (the project folder's name depends on the system the tests run on). */
+const written = (to: string, id: string) => {
+  const hit = fs.readdirSync(path.join(to, "projects"), { recursive: true }).map(String).find((f) => f.endsWith(`${id}.jsonl`));
+  return hit ? path.join(to, "projects", hit) : path.join(to, "projects", "(none)", `${id}.jsonl`);
+};
 const titleOf = (file: string) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.type === "ai-title")?.aiTitle;
 
 describe("importing earlier chats", () => {
@@ -78,7 +83,7 @@ describe("importing earlier chats", () => {
     ]);
     const to = path.join(root, "w");
     expect(await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from: { codexSessions: sessions } })).toEqual({ claude: 0, codex: 4, skipped: 0 });
-    const out = (id: string) => path.join(to, "projects", "C--work-site", `${id}.jsonl`);
+    const out = (id: string) => written(to, id);
     expect(titleOf(out(ID1))).toBe("Exclusive Gulets SEO");
     expect(titleOf(out(ID2))).toBe("Exclusive Wallet CRM");
     expect(titleOf(out(ID5))).toBe("Kept elsewhere");
@@ -96,7 +101,7 @@ describe("importing earlier chats", () => {
     const to = path.join(root, "w");
     const from = { codexSessions: sessions };
     await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from });
-    const out = (id: string) => path.join(to, "projects", "C--work-site", `${id}.jsonl`);
+    const out = (id: string) => written(to, id);
     fs.appendFileSync(out(ID2), line({ type: "custom-title", customTitle: "My own name", sessionId: ID2 }) + "\n");
     fs.writeFileSync(path.join(home, "session_index.jsonl"), line({ id: ID1, thread_name: "Review reported issues" }) + "\n" + line({ id: ID2, thread_name: "Codex's name" }) + "\n");
     expect(await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from })).toEqual({ claude: 0, codex: 0, skipped: 0 });
@@ -129,8 +134,8 @@ describe("importing earlier chats", () => {
     expect(plan.codex?.chats).toBe(1);
     const to = path.join(root, "w");
     expect(await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from: { codexSessions: sessions } })).toEqual({ claude: 0, codex: 1, skipped: 0 });
-    expect(titleOf(path.join(to, "projects", "C--work-site", `${ID1}.jsonl`))).toBe("Newer name");
-    expect(fs.existsSync(path.join(to, "projects", "C--work-site", `${ID3}.jsonl`))).toBe(false);
+    expect(titleOf(written(to, ID1))).toBe("Newer name");
+    expect(fs.existsSync(written(to, ID3))).toBe(false);
     // Without Codex's list, the same file isn't taken as a chat you typed in (the start shows nothing typed).
     expect((await importPlan({ codexSessions: path.join(root, "copy") })).codex).toBeNull();
   });
