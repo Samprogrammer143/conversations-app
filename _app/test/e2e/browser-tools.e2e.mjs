@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
 import { launchEnv } from "../../scripts/dev-sandbox.mjs";
+import { wordlist as BIP39 } from "@scure/bip39/wordlists/english.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const out = path.resolve(process.argv[2] ?? path.join(root, "test-results"));
@@ -446,8 +447,9 @@ try {
       const answer = await until(() => engine(["browser-read"]).files?.[`answers/${id}.json`] ?? null, 60_000);
       if (!answer || answer.for !== pub) return null;
       upload([{ path: `reveals/${id}.json`, value: { nonce, for: pub, at: new Date().toISOString() } }]);
-      const n = createHash("sha256").update(`conversations pairing|${pub}|${answer.pub}|${nonce}|${answer.nonce}`).digest().readUInt32BE(0) % 1_000_000;
-      return String(n).padStart(6, "0").replace(/^(\d{3})/, "$1 ");
+      // The same four words the app shows (vault.ts pairingCode).
+      const bits = createHash("sha256").update(`conversations pairing words|${pub}|${answer.pub}|${nonce}|${answer.nonce}`).digest().readBigUInt64BE(0) >> 20n;
+      return [3, 2, 1, 0].map((i) => BIP39[Number((bits >> BigInt(i * 11)) & 2047n)]).join(" ");
     };
     return { id, ok, reveal };
   };

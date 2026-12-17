@@ -749,7 +749,8 @@ function registerBrowser() {
     if (!s) throw new Error("Open this workspace's window to bring its passwords here.");
     return s.join();
   });
-  const codeOk = (v: unknown): v is string => typeof v === "string" && /^\d{3} \d{3}$/.test(v);
+  // The four-word pairing code (BIP39 words, lower case, one space between).
+  const codeOk = (v: unknown): v is string => typeof v === "string" && /^[a-z]{3,8}( [a-z]{3,8}){3}$/.test(v);
   ipcMain.handle("browser:passwordJoinConfirm", async (event, id: unknown, code: unknown) => {
     const s = syncFor(event, id);
     if (!s || !codeOk(code)) throw new Error("Open this workspace's window to bring its passwords here.");
