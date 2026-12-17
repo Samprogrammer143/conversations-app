@@ -2836,13 +2836,22 @@ function createMainWindow(files2, { show }) {
   win.on("moved", persist);
   win.on("maximize", persist);
   win.on("unmaximize", persist);
+  win.webContents.on("did-navigate", () => setBrowserCaption(win, false));
+  win.webContents.on("render-process-gone", () => setBrowserCaption(win, false));
   return win;
+}
+var browserCaption = /* @__PURE__ */ new WeakSet();
+function setBrowserCaption(win, open2) {
+  if (open2) browserCaption.add(win);
+  else browserCaption.delete(win);
+  setTitleBarColors(win);
 }
 function setTitleBarColors(win, colors) {
   if (isMac) return;
   const c = themeColors();
+  const background = colors?.background ?? (browserCaption.has(win) ? c.window : c.content);
   try {
-    win.setTitleBarOverlay({ color: colors?.background ?? c.content, symbolColor: colors?.symbols ?? c.symbols, height: 52 });
+    win.setTitleBarOverlay({ color: background, symbolColor: colors?.symbols ?? c.symbols, height: 52 });
   } catch {
   }
 }
@@ -15852,9 +15861,15 @@ function registerIpc() {
   ipcMain.on("window:flyoutHeight", (_e, height) => {
     if (flyout && tray && Number.isFinite(height)) placeFlyout(flyout, tray.getBounds(), Math.max(160, Math.min(640, Math.round(height))));
   });
+  ipcMain.on("window:browserCaption", (e, open2) => {
+    const w = BrowserWindow3.fromWebContents(e.sender);
+    if (w) setBrowserCaption(w, open2 === true);
+  });
   ipcMain.on("window:titleBarColors", (e, colors) => {
     const w = BrowserWindow3.fromWebContents(e.sender);
-    if (w) setTitleBarColors(w, colors);
+    const hex = (v) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v.trim());
+    const c = colors;
+    if (w) setTitleBarColors(w, c && hex(c.background) && hex(c.symbols) ? { background: String(c.background).trim(), symbols: String(c.symbols).trim() } : void 0);
   });
 }
 var lastRaisedAt = 0;
