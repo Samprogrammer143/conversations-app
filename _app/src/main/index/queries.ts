@@ -306,7 +306,7 @@ function levenshtein(a: string, b: string): number {
   return prev[n];
 }
 
-export function search(db: DatabaseSync, text: string, ctx: QueryContext, { includeTools = false, limit = 20 } = {}): SearchResult {
+export function search(db: DatabaseSync, text: string, ctx: QueryContext, { includeTools = false, limit = 20, suggest = true } = {}): SearchResult {
   const t0 = performance.now();
   const q = ftsQuery(text);
   const rows = allRows(db, ctx);
@@ -347,7 +347,7 @@ export function search(db: DatabaseSync, text: string, ctx: QueryContext, { incl
   const out = [...titleFirst, ...rest].slice(0, limit);
 
   let suggestion: SearchResult["suggestion"] = null;
-  if (!out.length && q) {
+  if (!out.length && q && suggest) {
     const word = text.trim().toLowerCase().split(/\s+/).pop() ?? "";
     if (word.length >= 3) {
       const candidates = db.prepare("SELECT term, doc FROM fts_vocab WHERE term >= ? AND term < ? AND length(term) BETWEEN ? AND ?").all(word[0], String.fromCharCode(word.charCodeAt(0) + 1), word.length - 2, word.length + 2) as { term: string; doc: number }[];
@@ -358,7 +358,8 @@ export function search(db: DatabaseSync, text: string, ctx: QueryContext, { incl
         if (!best || d < best.d || (d === best.d && c.doc > best.doc)) best = { term: c.term, doc: c.doc, d };
       }
       if (best) {
-        const again = search(db, best.term, ctx, { includeTools, limit: 200 });
+        // (A suggestion is tried once: one that finds nothing either doesn't suggest another.)
+        const again = search(db, best.term, ctx, { includeTools, limit: 200, suggest: false });
         if (again.hits.length) suggestion = { text: best.term, count: again.hits.length };
       }
     }
