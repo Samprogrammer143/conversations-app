@@ -47,13 +47,18 @@ export const POINT_TARGET = (x: number, y: number) => String.raw`(() => {
   if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return null;
   const hit = document.elementFromPoint(x, y);
   if (!hit || hit === document.documentElement || hit === document.body) return null;
-  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, label, summary, [role], [onclick], [tabindex], [contenteditable=""], [contenteditable=true]';
-  const el = hit.closest(sel) || hit;
+  // The nearest thing you act on (as browser_read lists them), never a whole dialog or row.
+  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, summary, label, [role=button], [role=link], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=option], [role=checkbox], [role=radio], [role=switch], [role=slider], [role=treeitem], [contenteditable=""], [contenteditable=true]';
+  const canvas = hit.closest("canvas");
+  const el = canvas || hit.closest(sel) || hit;
   const refs = window.__cvRefs || (window.__cvRefs = []);
-  const at = refs.indexOf(el);
-  if (at >= 0) return at + 1;
-  refs.push(el);
-  return refs.length;
+  let at = refs.indexOf(el);
+  if (at < 0) {
+    if (refs.length >= 1000) refs.splice(400, refs.length - 400);
+    refs.push(el);
+    at = refs.length - 1;
+  }
+  return { ref: at + 1, canvas: !!canvas };
 })()`;
 
 /** Where a numbered element is now (scrolled into view first), in the view's coordinates. */

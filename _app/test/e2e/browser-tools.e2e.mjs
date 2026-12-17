@@ -658,6 +658,9 @@ try {
   const ran = await call(ptUrl, "browser_run_script", { script: "return 2 + 3" });
   const asked18 = await app.evaluate(({}, i) => globalThis.testBrowserAsked(i), "chat-points");
   check("with scripts on, one runs after asking and showing the code", !ran?.isError && /"result":"5"/.test(textOf(ran)) && asked18.some((a) => /^Run a script on/.test(a.title)), textOf(ran));
+  await win.waitForTimeout(1500);
+  const afterScript = textOf(await call(ptUrl, "browser_read"));
+  check("…and the tab reloads after it (nothing a script left behind stays)", afterScript.startsWith("Big\n"), afterScript.slice(0, 60));
   await call(ptUrl, "browser_open", { url: `${other}/form` });
   const pwScript = await call(ptUrl, "browser_run_script", { script: "return 1" });
   check("…but never on a page with a password field", pwScript?.isError === true && /sign-in or payment field/.test(textOf(pwScript)), textOf(pwScript));

@@ -88,7 +88,7 @@ async function runToolNow(pane: BrowserPane, key: string, owner: AgentOwner, nam
       case "browser_drag":
         return text(await pane.agentDrag(key, owner, { x: Number(args.fromX), y: Number(args.fromY) }, { x: Number(args.toX), y: Number(args.toY) }));
       case "browser_run_script":
-        if (typeof args.script !== "string" || !args.script.trim() || args.script.length > 20_000) return refused("Give a script of up to 20,000 characters.");
+        if (typeof args.script !== "string" || !args.script.trim() || args.script.length > 4000) return refused("Give a script of up to 4,000 characters (the user reads all of it before it runs).");
         return text(await pane.agentScript(key, owner, args.script));
       case "browser_screenshot":
         return { content: [{ type: "image", data: await pane.agentScreenshot(key, owner), mimeType: "image/png" }] };

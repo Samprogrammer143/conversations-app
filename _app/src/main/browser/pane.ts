@@ -132,7 +132,9 @@ export function heldOpening(url: string, visited: Set<string>, allowed: boolean)
     decoded = decodeURIComponent(where);
   } catch {}
   const pieces = decoded.split(/[/?&#=;,+:\s]+/);
-  const secretLike = pieces.some((piece) => piece.length >= 24 && /\d/.test(piece) && /[a-z]/i.test(piece) && !/^[a-z]+(-[a-z]+)*$/i.test(piece));
+  const secretLike = pieces.some(
+    (piece) => (piece.length >= 24 && /\d/.test(piece) && /[a-z]/i.test(piece) && !/^[a-z]+(-[a-z]+)*$/i.test(piece)) || /^\d{20,}$/.test(piece) || /^[a-z]{40,}$/i.test(piece),
+  );
   if (secretLike || where.length > 600) return "its address carries something that looks like a key or private data to a site this chat hasn't been allowed";
   return null;
 }
@@ -161,6 +163,9 @@ export function heldOnAuto(name: string, pageUrl: string, destination: string): 
   }
   return null;
 }
+
+/** Where the page is scrolled and how big it is: a screenshot's positions hold only while this is unchanged. */
+const VIEW_STATE = "[Math.round(scrollX), Math.round(scrollY), innerWidth, innerHeight].join(',')";
 
 /** The largest file a model may upload (GitHub's own limit for a release file is 2 GB). */
 const MAX_UPLOAD = 2 * 1024 ** 3;
@@ -302,7 +307,7 @@ export class BrowserPane extends EventEmitter {
   private lastTab = new Map<string, number>();
   private permittedOrigins = new Map<number, Set<string>>();
   /** Each tab's last screenshot: its address and how many page pixels one of its pixels is. */
-  private shots = new Map<number, { url: string; scale: number }>();
+  private shots = new Map<number, { url: string; scale: number; view: string }>();
   /** Hosts each model's tab has opened (an address with data to a new one asks first). */
   private visitedHosts = new Map<number, Set<string>>();
   /** A sign-in you just made, waiting for your answer to the offer to save it (the password stays here). */
@@ -1193,31 +1198,59 @@ export class BrowserPane extends EventEmitter {
     return this.result(id, wc);
   }
 
-  /** A point on the tab's last screenshot as page pixels (refused without one of this page). */
-  private pagePoint(id: number, wc: WebContents, x: number, y: number) {
+  /**
+   * A point on the tab's last screenshot as page pixels: refused without one of this page as it
+   * is now (scrolled or resized since, the picture no longer shows what's there).
+   */
+  private async pagePoint(id: number, wc: WebContents, x: number, y: number) {
     const shot = this.shots.get(id);
     if (!shot || shot.url !== wc.getURL()) throw new AgentRefused("Take a screenshot of this page first (browser_screenshot): positions are on that picture.");
+    const now = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: VIEW_STATE }]).catch(() => "")) as string;
+    if (now !== shot.view) throw new AgentRefused("The page has scrolled or changed size since the screenshot: take a new one.");
     if (![x, y].every((n) => Number.isFinite(n) && n >= 0 && n < 20_000)) throw new AgentRefused("Give a position on the screenshot.");
     return { x: x * shot.scale, y: y * shot.scale };
   }
 
-  /** Clicks what's at a point of the last screenshot: the element there, with every check a numbered click gets. */
-  async agentClickAt(key: string, owner: AgentOwner, x: number, y: number) {
-    const { id, wc } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
-    const p = this.pagePoint(id, wc, x, y);
-    const ref = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(p.x, p.y) }]).catch(() => null)) as number | null;
-    if (!ref) throw new AgentRefused("There's nothing to click there (or it's inside another site's frame).");
-    return this.agentClick(key, owner, ref);
+  /** A page point where the window's input goes (page zoom applied). */
+  private inputPoint(wc: WebContents, p: { x: number; y: number }) {
+    const z = wc.getZoomFactor() || 1;
+    return { x: Math.round(p.x * z), y: Math.round(p.y * z) };
   }
 
-  /** Moves the pointer over a point of the last screenshot (menus that open on hover); looking only, no card. */
+  /** Clicks what's at a point of the last screenshot: the element there, with every check a numbered click gets. */
+  async agentClickAt(key: string, owner: AgentOwner, x: number, y: number) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    const p = await this.pagePoint(id, wc, x, y);
+    const hit = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(p.x, p.y) }]).catch(() => null)) as { ref: number; canvas: boolean } | null;
+    if (!hit) throw new AgentRefused("There's nothing to click there (or it's inside another site's frame).");
+    if (!hit.canvas) return this.agentClick(key, owner, hit.ref);
+    // A canvas (a map, a drawing, a game): clicked at the point itself, asking as an unlabelled click does.
+    await this.actHere(key, owner, signal, id, wc);
+    const url = wc.getURL();
+    await this.approveAct(key, owner, signal, { title: `Click the canvas on ${hostOf(url)} at ${Math.round(x)}, ${Math.round(y)}?`, body: url }, "it has no label to check");
+    this.stillUsable(key, id, signal);
+    this.requireActable(id, wc);
+    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    await this.pagePoint(id, wc, x, y);
+    const at = this.inputPoint(wc, p);
+    this.agentState(id, "working", "clicking");
+    wc.sendInputEvent({ type: "mouseMove", ...at });
+    wc.sendInputEvent({ type: "mouseDown", ...at, button: "left", clickCount: 1 });
+    wc.sendInputEvent({ type: "mouseUp", ...at, button: "left", clickCount: 1 });
+    await new Promise((r) => setTimeout(r, 300));
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  /** Moves the pointer over a point of the last screenshot (menus that open on hover), on a site it may act on. */
   async agentHover(key: string, owner: AgentOwner, x: number, y: number) {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireApprovedPage(id, wc);
-    const p = this.pagePoint(id, wc, x, y);
+    if (!this.actable(id, wc.getURL())) throw new AgentRefused("Hovering works on sites it may act on: click something there first (you'll be asked), or read the page instead.");
+    const p = await this.pagePoint(id, wc, x, y);
     this.agentState(id, "working", "pointing");
-    wc.sendInputEvent({ type: "mouseMove", x: Math.round(p.x), y: Math.round(p.y) });
+    wc.sendInputEvent({ type: "mouseMove", ...this.inputPoint(wc, p) });
     await new Promise((r) => setTimeout(r, 300));
     this.stillUsable(key, id, signal);
     return this.result(id, wc);
@@ -1227,23 +1260,31 @@ export class BrowserPane extends EventEmitter {
   async agentDrag(key: string, owner: AgentOwner, from: { x: number; y: number }, to: { x: number; y: number }) {
     const { id, wc, signal } = this.usable(key, owner);
     await this.actHere(key, owner, signal, id, wc);
-    const a = this.pagePoint(id, wc, from.x, from.y);
-    const b = this.pagePoint(id, wc, to.x, to.y);
-    const ref = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(a.x, a.y) }]).catch(() => null)) as number | null;
-    if (!ref) throw new AgentRefused("There's nothing to drag there.");
-    const target = await this.prepareTarget(wc, ref);
+    const a = await this.pagePoint(id, wc, from.x, from.y);
+    const b = await this.pagePoint(id, wc, to.x, to.y);
+    const src = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(a.x, a.y) }]).catch(() => null)) as { ref: number } | null;
+    if (!src) throw new AgentRefused("There's nothing to drag there.");
+    const target = await this.prepareTarget(wc, src.ref);
     if (target.secret) throw new AgentRefused(PASSWORD_REFUSAL);
+    const dst = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(b.x, b.y) }]).catch(() => null)) as { ref: number } | null;
+    const onto = dst ? await this.prepareTarget(wc, dst.ref) : null;
     const url = wc.getURL();
-    await this.approveAct(key, owner, signal, { title: "Drag " + (target.name || "the " + target.type) + " on " + hostOf(url) + "?", body: url }, target.name.trim() ? heldOnAuto(target.name, url, "") : "it has no label to check");
+    // Always asks (Auto too), naming what's dragged and where it's dropped: a drop can move, file or delete.
+    await this.approve(key, owner, signal, {
+      title: `Drag ${target.name || "the " + target.type} onto ${onto?.name || "the spot at " + Math.round(to.x) + ", " + Math.round(to.y)} on ${hostOf(url)}?`,
+      body: url,
+      why: "Dragging always asks: where something is dropped decides what happens to it.",
+    });
     this.stillUsable(key, id, signal);
     this.requireActable(id, wc);
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    await this.pagePoint(id, wc, from.x, from.y);
     this.agentState(id, "working", "dragging");
-    const at = (p: { x: number; y: number }) => ({ x: Math.round(p.x), y: Math.round(p.y) });
+    const at = (p: { x: number; y: number }) => this.inputPoint(wc, p);
     wc.sendInputEvent({ type: "mouseMove", ...at(a) });
     wc.sendInputEvent({ type: "mouseDown", ...at(a), button: "left", clickCount: 1 });
     for (let i = 1; i <= 10; i++) {
-      wc.sendInputEvent({ type: "mouseMove", x: Math.round(a.x + ((b.x - a.x) * i) / 10), y: Math.round(a.y + ((b.y - a.y) * i) / 10), button: "left" } as Electron.MouseInputEvent);
+      wc.sendInputEvent({ type: "mouseMove", ...at({ x: a.x + ((b.x - a.x) * i) / 10, y: a.y + ((b.y - a.y) * i) / 10 }), button: "left" } as Electron.MouseInputEvent);
       await new Promise((r) => setTimeout(r, 16));
     }
     wc.sendInputEvent({ type: "mouseUp", ...at(b), button: "left", clickCount: 1 });
@@ -1271,28 +1312,36 @@ export class BrowserPane extends EventEmitter {
       where = u.pathname + u.search + u.hash;
     } catch {}
     if (HELD_PAGES.some(([re]) => re.test(where))) throw new AgentRefused("Scripts never run on payment, account or compose pages.");
-    let saved = false;
+    // Fails closed: if the saved passwords can't be checked, the script doesn't run.
+    let saved = true;
     try {
-      saved = !!origin && !!this.vault()?.available && this.vault()!.forOrigin(origin).length > 0;
+      const v = this.vault();
+      saved = !origin || (!!v && v.available && v.forOrigin(origin).length > 0);
+      if (v && !v.available) saved = false;
     } catch {}
-    if (saved) throw new AgentRefused("Scripts never run on a site with a saved password.");
+    if (saved) throw new AgentRefused("Scripts never run on a site with a saved password (or when the saved passwords can't be checked).");
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(script))
+      throw new AgentRefused("The script has hidden or direction-changing characters, so it isn't shown or run. Write it in plain text.");
     const clean = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false);
     if (clean !== true) throw new AgentRefused("Scripts never run on a page showing a sign-in or payment field.");
     await this.approve(key, owner, signal, {
       title: "Run a script on " + hostOf(url) + "?",
-      body: `${url}\n\n${script.length > 4000 ? script.slice(0, 4000) + "\n…" : script}`,
-      why: "A script can do anything this page can, signed in as you. Read it before allowing; it always asks.",
+      body: `${url}\n\n${script}`,
+      why: "A script can do anything this page can, signed in as you. Read all of it before allowing; it always asks, and the tab reloads after it.",
     });
     this.stillUsable(key, id, signal);
+    if (!this.preferences().allowScripts) throw new AgentRefused("Running scripts was turned off meanwhile.");
     this.requireActable(id, wc);
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked, so the script didn't run.");
     if ((await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false)) !== true) throw new AgentRefused("The page now shows a sign-in or payment field, so the script didn't run.");
     this.agentState(id, "working", "running a script");
     let t: NodeJS.Timeout | undefined;
+    let timedOut = false;
     try {
       const value = await Promise.race([
-        wc.executeJavaScript(`(async () => {\n${script}\n})()`, true),
-        new Promise<never>((_, no) => (t = setTimeout(() => no(new Error("the script took longer than 20 seconds")), 20_000))),
+        // (No user gesture: a script can't open pop-ups or start what needs one.)
+        wc.executeJavaScript(`(async () => {\n${script}\n})()`, false),
+        new Promise<never>((_, no) => (t = setTimeout(() => ((timedOut = true), no(new Error("the script took longer than 20 seconds"))), 20_000))),
       ]);
       let out: string;
       try {
@@ -1305,6 +1354,12 @@ export class BrowserPane extends EventEmitter {
       throw new AgentRefused(`The script failed: ${(e as Error).message}`);
     } finally {
       clearTimeout(t);
+      // Nothing a script left behind (a timer, a watcher on a field) outlives it: the page is
+      // loaded afresh, and one still running is stopped first.
+      if (!wc.isDestroyed()) {
+        if (timedOut) wc.forcefullyCrashRenderer();
+        setTimeout(() => !wc.isDestroyed() && wc.reload(), timedOut ? 300 : 0);
+      }
     }
   }
 
@@ -1509,8 +1564,9 @@ export class BrowserPane extends EventEmitter {
     await canCapture();
     if (img.getSize().width > 1280) img = img.resize({ width: 1280 });
     // Positions on this picture, for browser_click_at and the rest, map back to the page with this.
-    const cssWidth = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: "innerWidth" }]).catch(() => 0)) as number;
-    if (cssWidth > 0 && img.getSize().width > 0) this.shots.set(id, { url: wc.getURL(), scale: cssWidth / img.getSize().width });
+    const seen = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: VIEW_STATE }]).catch(() => "")) as string;
+    const cssWidth = Number(seen.split(",")[2]);
+    if (cssWidth > 0 && img.getSize().width > 0) this.shots.set(id, { url: wc.getURL(), scale: cssWidth / img.getSize().width, view: seen });
     return img.toPNG().toString("base64");
   }
 

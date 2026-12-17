@@ -753,6 +753,7 @@ function registerBrowser() {
   const codeOk = (v: unknown): v is string => typeof v === "string" && /^[a-z]{3,8}( [a-z]{3,8}){3}$/.test(v);
   ipcMain.handle("browser:passwordJoinConfirm", async (event, id: unknown, code: unknown) => {
     const s = syncFor(event, id);
+    if (typeof code === "string" && /^\d{3} \d{3}$/.test(code)) throw new Error("The other PC shows a code of digits: it has an older version. Update both PCs to the same version, then try again.");
     if (!s || !codeOk(code)) throw new Error("Open this workspace's window to bring its passwords here.");
     return s.confirmJoin(code);
   });
@@ -768,6 +769,7 @@ function registerBrowser() {
   });
   ipcMain.handle("browser:passwordApprove", async (event, id: unknown, pcId: unknown, code: unknown) => {
     const s = syncFor(event, id);
+    if (typeof code === "string" && /^\d{3} \d{3}$/.test(code)) throw new Error("That PC shows a code of digits: it has an older version. Update both PCs to the same version, then try again.");
     if (!s || !pcIdOk(pcId) || !codeOk(code)) throw new Error("Open this workspace's window to approve another PC.");
     return s.approve(pcId, code);
   });

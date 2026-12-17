@@ -1098,7 +1098,7 @@ const DANGERS = {
   allowScripts: {
     title: "Let models run scripts?",
     why: "Not recommended. A script can do anything the page can, signed in as you: read what's on it, change it, and send it anywhere. The checks on clicks and typing don't see what a script does.",
-    still: "A script always asks first and shows you its code. It never runs on a page showing a sign-in or payment field, on a site with a saved password, or on payment and account pages.",
+    still: "A script always asks first and shows you all its code, and the tab reloads after it. It never runs on a page showing a sign-in or payment field, on a site with a saved password, or on payment and account pages. What it does while it runs isn't checked the way clicks and typing are.",
   },
 } as const;
 
