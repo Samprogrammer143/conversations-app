@@ -33,7 +33,7 @@ const pages = {
     <a href="/two">Second page</a>`,
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
   "/upload": `<!doctype html><title>Upload</title><form><label class="drop">Attach files<input type="file" style="display:none" onchange="document.title='Got ' + this.files[0].name + ' ' + this.files[0].size"></label></form>`,
-  "/files": `<!doctype html><title>Files</title><div role="option" tabindex="0" onclick="document.title='Selected'" ondblclick="document.title='Opened file'">Conversations app</div><div role="button" tabindex="0" ondblclick="document.title='Opened row'">Padlock, Design file</div><button ondblclick="document.title='Opened by button'">Open copy</button><button aria-pressed="false">Bold</button><a href="/two">Guide</a><form method="post" action="/pay"><button onclick="event.preventDefault(); document.title=document.title+' Paid'">Pay now</button></form><input type="checkbox" aria-label="Remember"><div role="switch" tabindex="0" aria-checked="false">Dark mode</div>`,
+  "/files": `<!doctype html><title>Files</title><div role="option" tabindex="0" onclick="document.title='Selected'" ondblclick="document.title='Opened file'">Conversations app</div><div role="button" tabindex="0" ondblclick="document.title='Opened row'">Padlock, Design file</div><button ondblclick="document.title='Opened by button'">Open copy</button><button onclick="document.title=document.title+' Added'">Add to cart</button><button aria-pressed="false">Bold</button><a href="/two">Guide</a><form method="post" action="/pay"><button onclick="event.preventDefault(); document.title=document.title+' Paid'">Pay now</button></form><input type="checkbox" aria-label="Remember"><div role="switch" tabindex="0" aria-checked="false">Dark mode</div>`,
   "/canvas": `<!doctype html><title>Canvas</title><canvas style="position:fixed;left:0;top:0;width:60vw;height:60vh" onclick="document.title='Canvas once'" ondblclick="document.title='Canvas double'"></canvas>`,
   "/big": `<!doctype html><title>Big</title><button style="position:fixed;left:0;top:0;width:60vw;height:60vh" onclick="document.title='Big clicked'">Big</button><input id="r" type="range" min="0" max="100" value="0" style="position:fixed;left:10px;bottom:20px;width:300px" oninput="document.title='Range ' + this.value">`,
   "/shop": `<!doctype html><title>Shop</title><button onclick="document.title='Looked'">Show details</button><button onclick="document.title='Paid'">Pay now</button><button aria-expanded="false" aria-controls="more" onclick="this.setAttribute('aria-expanded','true')">More</button><div id="more"></div><a href="/two" onclick="event.preventDefault(); document.title='Ran'">Read the guide</a><a href="/logout">Sign out</a><form method="post"><a href="/two">Guide in a form</a></form><button aria-expanded="false" onclick="document.title='Gone'">Options</button>`,
@@ -678,15 +678,13 @@ try {
   check("a click selects a file; a double-click opens it", /Selected/.test(textOf(once)) && /Opened file/.test(textOf(twice)), `${textOf(once).slice(0, 40)} / ${textOf(twice).slice(0, 40)}`);
   const refOf = (name) => call(ptUrl, "browser_read").then((r) => JSON.parse(textOf(r).slice(textOf(r).indexOf("["))).find((i) => i.name === name)?.ref);
   const doubles = [];
-  for (const name of ["Guide", "Pay now", "Remember", "Dark mode", "Bold"]) doubles.push(await call(ptUrl, "browser_click", { ref: await refOf(name), double: true }));
-  check("a double-click on a link, a form's button or a box is refused (it would act twice)", doubles.every((d) => d?.isError === true) && /browser_open instead \(http/.test(textOf(doubles[0])) && doubles.slice(1).every((d) => /plain items/.test(textOf(d))) && !/Paid/.test(textOf(await call(ptUrl, "browser_read"))), doubles.map(textOf).join(" | ").slice(0, 300));
+  for (const name of ["Guide", "Pay now", "Remember", "Dark mode", "Bold", "Add to cart"]) doubles.push(await call(ptUrl, "browser_click", { ref: await refOf(name), double: true }));
+  check("a double-click on a link, a form's button or a box is refused (it would act twice)", doubles.every((d) => d?.isError === true) && /browser_open instead \(http/.test(textOf(doubles[0])) && doubles.slice(1, -1).every((d) => /plain items/.test(textOf(d))) && /do it twice/.test(textOf(doubles.at(-1))) && !/Paid|Added/.test(textOf(await call(ptUrl, "browser_read"))), textOf(doubles.at(-1)).slice(0, 300));
   const row = await call(ptUrl, "browser_click", { ref: await refOf("Padlock, Design file"), double: true });
   check("…but a row marked as a button (a file, as on Figma) double-clicks", /Opened row/.test(textOf(row)), textOf(row).slice(0, 80));
-  await hold("chat-points");
-  const btn = call(ptUrl, "browser_click", { ref: await refOf("Open copy"), double: true });
-  const btnCard = await pending("chat-points");
-  await app.evaluate(() => globalThis.testBrowserAnswer("chat-points", true));
-  check("…and a real button double-clicks only after asking, even on Auto", /^Double-click Open copy/.test(btnCard?.title ?? "") && /Opened by button/.test(textOf(await btn)), JSON.stringify(btnCard));
+  const askedBefore = (await askedOf("chat-points")).length;
+  const btn = await call(ptUrl, "browser_click", { ref: await refOf("Open copy"), double: true });
+  check("…and so does a real button outside a form (Figma's file rows are these), without a card on Auto", /Opened by button/.test(textOf(btn)) && (await askedOf("chat-points")).length === askedBefore, textOf(btn).slice(0, 80));
   await call(ptUrl, "browser_open", { url: `${other}/canvas` });
   await call(ptUrl, "browser_screenshot");
   const canvasTwice = await call(ptUrl, "browser_click_at", { x: 20, y: 20, double: true });

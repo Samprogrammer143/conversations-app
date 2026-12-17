@@ -1165,6 +1165,9 @@ export class BrowserPane extends EventEmitter {
       throw new AgentRefused(`This is a link: open its address with browser_open instead (${this.redact(id, target.destination)}).`);
     if (double && (target.facts?.link || target.facts?.formSends || target.facts?.toggles || /^(a|checkbox|radio|select-one|select-multiple|file)$/i.test(target.type) || (target.facts?.inForm && /^(submit|image|reset)$/i.test(target.type))))
       throw new AgentRefused("Double-click is for plain items such as a file in a list. Use a single click for form buttons and boxes.");
+    // A button named for an action (add, buy, like, follow, send…) would do it twice: a single click is meant.
+    if (double && /^(add|buy|order|book|like|unlike|follow|unfollow|vote|upvote|downvote|send|post|reply|share|subscribe|join|submit|save|star|pin|apply|accept|confirm|pay|checkout)\b/i.test(target.name.trim()))
+      throw new AgentRefused("This button does something when clicked: a double-click would do it twice. Use a single click.");
     const looking = !double && this.looking(id, owner, target);
     if (!looking) {
       await this.actHere(key, owner, signal, id, wc);
@@ -1172,12 +1175,10 @@ export class BrowserPane extends EventEmitter {
     }
     const at = await this.locate(wc, ref);
     if (target.destination) this.requireSite(target.destination);
-    // (A real button double-clicked runs twice, so that asks even on Auto; a row marked as a button doesn't.)
-    const twice = double && /^(submit|button|image|reset)$/i.test(target.type) ? "a double-click runs this button twice" : null;
     await this.approveAct(key, owner, signal, {
       title: (double ? "Double-click " : "Click ") + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
       body: target.destination ? wc.getURL() + "\n" + target.destination : wc.getURL(),
-    }, [twice, target.name.trim() ? heldOnAuto(`${target.name} ${target.facts?.formSends && /submit|image/i.test(target.type) ? target.facts.formWords : ""}`, wc.getURL(), target.destination) ?? (target.facts?.formSends && /submit|image/i.test(target.type) ? "this sends a form" : null) : "it has no label to check"].filter(Boolean).join("; ") || null);
+    }, target.name.trim() ? heldOnAuto(`${target.name} ${target.facts?.formSends && /submit|image/i.test(target.type) ? target.facts.formWords : ""}`, wc.getURL(), target.destination) ?? (target.facts?.formSends && /submit|image/i.test(target.type) ? "this sends a form" : null) : "it has no label to check");
     this.stillUsable(key, id, signal);
     await this.show(id, wc, at, double ? "double-clicking" : "clicking", at.name);
     this.stillUsable(key, id, signal);
