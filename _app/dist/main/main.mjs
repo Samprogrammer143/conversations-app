@@ -670,10 +670,10 @@ function writeLauncher(w) {
 }
 
 // src/main/main.ts
-import fs45 from "node:fs";
+import fs46 from "node:fs";
 import { execFile as execFile5, spawn as spawn13 } from "node:child_process";
-import os24 from "node:os";
-import path43 from "node:path";
+import os25 from "node:os";
+import path44 from "node:path";
 import { randomUUID as randomUUID11 } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
@@ -4025,9 +4025,9 @@ async function discover(serverUrl) {
   }
   const issuer = Array.isArray(prm?.authorization_servers) && https(prm.authorization_servers[0], allowLocal) ? prm.authorization_servers[0] : url.origin;
   const is = new URL(issuer);
-  const path44 = is.pathname === "/" ? "" : is.pathname.replace(/\/$/, "");
+  const path45 = is.pathname === "/" ? "" : is.pathname.replace(/\/$/, "");
   let meta = null;
-  for (const candidate of [`${is.origin}/.well-known/oauth-authorization-server${path44}`, `${is.origin}/.well-known/openid-configuration${path44}`, `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`]) {
+  for (const candidate of [`${is.origin}/.well-known/oauth-authorization-server${path45}`, `${is.origin}/.well-known/openid-configuration${path45}`, `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`]) {
     meta = await json(candidate, void 0, allowLocal).catch(() => null);
     if (meta) break;
   }
@@ -5857,7 +5857,9 @@ var ChatSession = class extends EventEmitter5 {
   /** Browser actions were stopped by switching to Plan (and come back when you leave it). */
   browserPlanPaused = false;
   set(patch) {
+    const was = this.busy;
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
+    if (!was && this.busy && !this.stopping && !this.stopped && !this.browserPlanPaused && this.status.permissionMode !== "plan") this.browserLink?.resume();
     this.touch();
     this.emit("status", this.status);
   }
@@ -9514,8 +9516,12 @@ var LimitSwitcher = class {
 };
 
 // src/main/browser/pane.ts
-import { WebContentsView, session as electronSession } from "electron";
+import { app as app4, WebContentsView, session as electronSession } from "electron";
 import { EventEmitter as EventEmitter10 } from "node:events";
+import fs39 from "node:fs";
+import os23 from "node:os";
+import path39 from "node:path";
+import { createHash as createHash5, randomBytes as randomBytes5 } from "node:crypto";
 
 // src/main/browser/vault.ts
 import fs38 from "node:fs";
@@ -10791,7 +10797,7 @@ var SECRET_FIELD = String.raw`
 var READ_PAGE = String.raw`(() => {
   ${SECRET_FIELD}
   const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
-  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [role=option], [contenteditable=""], [contenteditable=true], summary';
+  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [role=option], [contenteditable=""], [contenteditable=true], summary, label:has(input[type=file])';
   const els = [...document.querySelectorAll(sel)].filter(vis).slice(0, 400);
   window.__cvRefs = els;
   const name = (el) => (el.getAttribute("aria-label") || el.innerText || el.value && !secretField(el) && el.value || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("alt") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 120);
@@ -10887,6 +10893,22 @@ var PREPARE_TARGET = (ref) => String.raw`(() => {
     formWords: form ? [...form.querySelectorAll("button,input[type=submit],input[type=image]")].map((b) => clean(b.innerText || b.value || b.getAttribute("aria-label") || b.alt)).join(" ").slice(0, 300) : "",
   };
   return { ...description, facts };
+})()`;
+var MARK_UPLOAD = (ref, nonce) => String.raw`(() => {
+  ${TARGET_STATE}
+  const ref = ${ref};
+  if (!confirmed(ref)) return "changed";
+  const el = target(ref);
+  const only = (scope) => { const all = scope ? [...scope.querySelectorAll("input[type=file]")] : []; return all.length === 1 ? all[0] : null; };
+  const input = el.matches("input[type=file]") ? el : only(el) || (el.htmlFor ? document.getElementById(el.htmlFor) : null) || only(el.closest("form"));
+  if (!input || !input.matches("input[type=file]") || input.disabled) return null;
+  // null: only whether there is one (before you're asked); a nonce: marked for the app (after).
+  const nonce = ${JSON.stringify(nonce)};
+  if (nonce) {
+    document.querySelectorAll("[data-cv-upload]").forEach((n) => n.removeAttribute("data-cv-upload"));
+    input.setAttribute("data-cv-upload", nonce);
+  }
+  return { multiple: !!input.multiple, accept: input.accept || "" };
 })()`;
 var CLICK_TARGET = (ref) => String.raw`(() => {
   ${TARGET_STATE}
@@ -11131,6 +11153,100 @@ function heldOnAuto(name, pageUrl, destination) {
   }
   return null;
 }
+var MAX_UPLOAD = 2 * 1024 ** 3;
+var SNAPSHOTS = path39.join(os23.tmpdir(), "conversations-uploads");
+function fileHash(file4) {
+  return new Promise((ok, no) => {
+    const h = createHash5("sha256");
+    fs39.createReadStream(file4).on("data", (c) => h.update(c)).on("error", no).on("end", () => ok(h.digest("hex")));
+  });
+}
+async function uploadSnapshot(real) {
+  try {
+    for (const d of fs39.readdirSync(SNAPSHOTS)) {
+      const full = path39.join(SNAPSHOTS, d);
+      if (Date.now() - fs39.statSync(full).mtimeMs > 864e5) fs39.rmSync(full, { recursive: true, force: true });
+    }
+  } catch {
+  }
+  const dir = path39.join(SNAPSHOTS, randomBytes5(8).toString("hex"));
+  await fs39.promises.mkdir(dir, { recursive: true });
+  const file4 = path39.join(dir, path39.basename(real));
+  const drop = () => {
+    try {
+      fs39.chmodSync(file4, 384);
+    } catch {
+    }
+    fs39.rmSync(dir, { recursive: true, force: true });
+  };
+  try {
+    await fs39.promises.copyFile(real, file4, fs39.constants.COPYFILE_EXCL);
+    await fs39.promises.chmod(file4, 256);
+    return { file: file4, hash: await fileHash(file4), drop };
+  } catch (e) {
+    drop();
+    throw e;
+  }
+}
+function uploadPathRefused(file4, platform = process.platform) {
+  if (platform === "win32") {
+    const p = file4.replace(/\//g, "\\");
+    if (!/^[A-Za-z]:\\/.test(p)) return "only a file on this PC's own drives can be uploaded (a full path like C:\\Users\\...)";
+    if (p.indexOf(":", 2) !== -1) return "that path names a hidden part of a file";
+    return null;
+  }
+  return file4.startsWith("/") && !file4.startsWith("//") ? null : "give the file's full path";
+}
+function uploadRefused(real, appData, home = os23.homedir()) {
+  const lower = path39.resolve(real).toLowerCase();
+  const h = home.toLowerCase();
+  const inside = (dir) => {
+    const d = dir.toLowerCase();
+    return lower === d || lower.startsWith(d + path39.sep);
+  };
+  const under = (...parts) => path39.join(h, ...parts);
+  const folders3 = [
+    under(".ssh"),
+    under(".gnupg"),
+    under(".aws"),
+    under(".azure"),
+    under(".kube"),
+    under(".docker"),
+    under(".terraform.d"),
+    under(".m2"),
+    under(".cargo"),
+    under(".claude"),
+    under(".codex"),
+    under(".config", "gh"),
+    under(".config", "gcloud"),
+    under(".config", "google-chrome"),
+    under(".config", "chromium"),
+    under(".mozilla"),
+    under("appdata", "roaming", "microsoft", "credentials"),
+    under("appdata", "local", "microsoft", "credentials"),
+    under("appdata", "roaming", "microsoft", "protect"),
+    under("appdata", "local", "google", "chrome", "user data"),
+    under("appdata", "local", "microsoft", "edge", "user data"),
+    under("appdata", "local", "bravesoftware"),
+    under("appdata", "roaming", "mozilla"),
+    under("appdata", "roaming", "gcloud"),
+    under("appdata", "roaming", "github cli"),
+    under("appdata", "local", "claude-conversation-sync"),
+    under("appdata", "local", "conversations-app"),
+    under("appdata", "local", "conversations-app-runtime"),
+    under("library", "keychains"),
+    under("library", "application support", "google", "chrome"),
+    under("library", "application support", "firefox"),
+    under("library", "cookies"),
+    appData
+  ];
+  if (folders3.some(inside) || /[\\/]\.claude-[^\\/]+([\\/]|$)/i.test(lower)) return "it is in a folder that holds keys, sign-ins or the app's own data";
+  const name = path39.basename(lower);
+  if (/^(\.env(\..*)?|\.npmrc|\.netrc|\.pypirc|\.pgpass|\.vault-token|\.git-credentials|\.claude\.json|id_[a-z0-9]+(\.pub)?|known_hosts|wallet\.dat|login data|cookies|.*credential.*|.*secret.*|.*\.(pem|key|p12|pfx|kdbx|keychain|ppk|asc|gpg|ovpn))$/.test(name))
+    return "its name says it holds a key or secret";
+  return null;
+}
+var shownName = (name) => name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
 var AgentRefused = class extends Error {
 };
 var OPENAI = /^(gpt-|o\d|codex)/i;
@@ -11162,6 +11278,11 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
     this.session.on("select-serial-port", (e, _l, _wc, done) => (e.preventDefault(), done("")));
     this.session.on("select-usb-device", (e, _d, done) => (e.preventDefault(), done()));
     this.session.on("will-download", (e) => e.preventDefault());
+    app4.on("child-process-gone", (_e, d) => {
+      if (d.type !== "GPU") return;
+      log("browser", `the graphics process stopped (${d.reason}); tabs reconnect`);
+      setTimeout(() => this.reattach(), 1e3);
+    });
   }
   win;
   preferences;
@@ -11279,6 +11400,15 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
   }
   /** What a page may not do: open windows of its own (they open as tabs here), or leave the web. */
   guard(wc) {
+    const crashes = [];
+    wc.on("render-process-gone", (_e, d) => {
+      log("browser", `a tab's page stopped (${d.reason}, exit ${d.exitCode})`);
+      const now = Date.now();
+      while (crashes.length && now - crashes[0] > 6e4) crashes.shift();
+      crashes.push(now);
+      if (d.reason !== "clean-exit" && d.reason !== "killed" && crashes.length <= 2 && !wc.isDestroyed()) setTimeout(() => !wc.isDestroyed() && wc.reload(), 500);
+    });
+    wc.on("unresponsive", () => log("browser", "a tab's page isn't responding"));
     wc.setWindowOpenHandler(({ url, disposition }) => {
       const owner = this.owners.get(wc.id);
       if (!isPageUrl(url) || owner && !owner.takenOver) return { action: "deny" };
@@ -11375,6 +11505,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
   }
   reload() {
     this.manualControl();
+    this.reattach();
     this.active()?.reload();
   }
   forgetTab(id) {
@@ -11411,23 +11542,36 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
     return { x: 0, y: 0, width: Math.round((b?.width ?? 1280) * zoom), height: Math.round((b?.height ?? 800) * zoom) };
   }
   /** The active tab where the placeholder is; every other tab out of the window. */
-  place() {
+  /** Every tab out of the window and back in, drawn again (after the graphics process restarted). */
+  reattach() {
+    const win = this.win();
+    if (!win || win.isDestroyed()) return;
+    for (const { view } of this.tabs.values()) {
+      if (win.contentView.children.includes(view)) win.contentView.removeChildView(view);
+    }
+    this.place(true);
+    for (const { view } of this.tabs.values()) view.webContents.invalidate();
+  }
+  /** `redraw`: the window has just come back (its pages may have dropped their last picture while away). */
+  place(redraw = false) {
     const win = this.win();
     if (!win || win.isDestroyed()) return;
     const zoom = win.webContents.getZoomFactor();
     if (!this.watched.has(win)) {
       this.watched.add(win);
-      for (const ev of ["hide", "show", "minimize", "restore"]) win.on(ev, () => this.place());
+      for (const ev of ["hide", "show", "minimize", "restore"]) win.on(ev, () => this.place(ev === "show" || ev === "restore"));
     }
     const away = !win.isVisible() || win.isMinimized();
     for (const { view } of this.tabs.values()) view.webContents.audioMuted = away;
     for (const [id, { view }] of this.tabs) {
       const on = id === this.activeId && this.shown && !!this.bounds;
       if (on) {
-        if (!win.contentView.children.includes(view)) win.contentView.addChildView(view);
+        const joining = !win.contentView.children.includes(view);
+        if (joining) win.contentView.addChildView(view);
         const b = this.bounds;
         view.setBounds({ x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.round(b.width * zoom), height: Math.round(b.height * zoom) });
         view.setVisible(true);
+        if (joining || redraw) view.webContents.invalidate();
       } else if (!this.capturing.has(id) && win.contentView.children.includes(view)) {
         view.setVisible(false);
         win.contentView.removeChildView(view);
@@ -11954,6 +12098,96 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     this.stillUsable(key, id, signal);
     return { url: wc.getURL(), title: wc.getTitle() };
   }
+  /**
+   * Puts a file from this PC into a page's file field (an upload). Always asks first, on every
+   * setting (Auto and "act on any site" included), naming the file, its size and the site; never
+   * a file from a folder of keys or sign-ins, or one named like a secret.
+   */
+  async agentUpload(key, owner, ref, file4) {
+    const { id, wc, signal } = this.usable(key, owner);
+    await this.actHere(key, owner, signal, id, wc);
+    if (typeof file4 !== "string") throw new AgentRefused("Give the file's full path.");
+    const bad = uploadPathRefused(file4);
+    if (bad) throw new AgentRefused(`That can't be uploaded: ${bad}.`);
+    let real;
+    let st;
+    try {
+      real = fs39.realpathSync.native(file4);
+      st = fs39.statSync(real);
+    } catch {
+      throw new AgentRefused("There's no such file on this PC.");
+    }
+    if (!st.isFile()) throw new AgentRefused("That is a folder, not a file.");
+    if (st.size > MAX_UPLOAD) throw new AgentRefused("That file is larger than 2 GB.");
+    const home = fs39.realpathSync.native(os23.homedir());
+    const no = uploadPathRefused(real) ?? [appDataDir(), app4.getPath("userData")].map((d) => uploadRefused(real, fs39.existsSync(d) ? fs39.realpathSync.native(d) : d, home)).find(Boolean);
+    if (no) throw new AgentRefused(`The app never uploads that file: ${no}. Ask the user to upload it themselves if they mean to.`);
+    const target = await this.prepareTarget(wc, ref);
+    const at = await this.locate(wc, ref);
+    const found = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, null) }]).catch(() => "changed");
+    if (found === "changed") throw new AgentRefused("The page changed. Read it again.");
+    if (!found) throw new AgentRefused("That isn't a file field, or a button that opens one. Read the page again and use the field or the attach button.");
+    let snap;
+    try {
+      snap = await uploadSnapshot(real);
+    } catch (e) {
+      throw new AgentRefused(`The file couldn't be read (${e.message}).`);
+    }
+    let handed = false;
+    const mb = st.size >= 1024 * 1024 ? `${(st.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(st.size / 1024))} KB`;
+    const shelf = ["documents", "downloads", "desktop"].some((d) => real.toLowerCase().startsWith(path39.join(home, d).toLowerCase() + path39.sep) || real.toLowerCase().startsWith(path39.join(home, d).toLowerCase() + " "));
+    try {
+      await this.approve(key, owner, signal, {
+        title: `Upload ${shownName(path39.basename(real))} (${mb}) to ${hostOf(wc.getURL())}?`,
+        body: `${shownName(real)}
+
+${wc.getURL()}`,
+        why: `Uploading a file from this ${process.platform === "darwin" ? "Mac" : "PC"} always asks, on every setting.${shelf ? "" : " It isn't in Documents, Downloads or Desktop: check it's the file you mean."}`
+      });
+      this.stillUsable(key, id, signal);
+      this.requireActable(id, wc);
+      await this.show(id, wc, at, "uploading to", target.name || "the file field");
+      const nonce = randomBytes5(12).toString("hex");
+      const marked = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, nonce) }]).catch(() => "changed");
+      if (!marked || marked === "changed") throw new AgentRefused("The page changed while you were asked. Read it again.");
+      const dbg = wc.debugger;
+      const attached = dbg.isAttached();
+      const cdp = (method, params) => {
+        let t;
+        return Promise.race([dbg.sendCommand(method, params), new Promise((_, no2) => t = setTimeout(() => no2(new Error("the page didn't answer")), 1e4))]).finally(() => clearTimeout(t));
+      };
+      try {
+        if (!attached) {
+          try {
+            dbg.attach("1.3");
+          } catch (e) {
+            throw new AgentRefused(`The file couldn't be given to the page: close the developer tools on this tab, then try again (${e.message}).`);
+          }
+        }
+        const { root } = await cdp("DOM.getDocument", { depth: 0 });
+        const { nodeIds } = await cdp("DOM.querySelectorAll", { nodeId: root.nodeId, selector: `[data-cv-upload]` });
+        if (nodeIds.length !== 1) throw new AgentRefused("The page has more than one field marked for this upload, so nothing was uploaded. Read it again.");
+        const { nodeIds: ours } = await cdp("DOM.querySelectorAll", { nodeId: root.nodeId, selector: `input[type=file][data-cv-upload="${nonce}"]` });
+        if (ours.length !== 1 || ours[0] !== nodeIds[0]) throw new AgentRefused("The file field changed. Read the page again.");
+        this.stillUsable(key, id, signal);
+        if (await fileHash(snap.file) !== snap.hash) throw new AgentRefused("The copy of the file changed after you said yes, so nothing was uploaded.");
+        await cdp("DOM.setFileInputFiles", { nodeId: ours[0], files: [snap.file] });
+        handed = true;
+      } catch (e) {
+        if (e instanceof AgentRefused) throw e;
+        throw new AgentRefused(`The file couldn't be given to the page (${e.message}).`);
+      } finally {
+        if (!attached && dbg.isAttached()) dbg.detach();
+        await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: `document.querySelectorAll("[data-cv-upload]").forEach((n) => n.removeAttribute("data-cv-upload"))` }]).catch(() => {
+        });
+      }
+    } finally {
+      if (!handed) snap.drop();
+    }
+    await new Promise((r) => setTimeout(r, 400));
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
   async agentScreenshot(key, owner) {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireApprovedPage(id, wc);
@@ -11986,8 +12220,19 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
       let t;
       return Promise.race([p, new Promise((_, no) => t = setTimeout(() => no(new Error("the page didn't draw in time")), 1e4))]).finally(() => clearTimeout(t));
     };
+    const capture = async () => {
+      try {
+        const first = await timeout(wc.capturePage());
+        if (!first.isEmpty()) return first;
+      } catch (e) {
+        if (/didn't draw in time/.test(e.message)) throw e;
+      }
+      wc.invalidate();
+      await new Promise((r) => setTimeout(r, 250));
+      return await timeout(wc.capturePage());
+    };
     let img;
-    if (inWindow || !win) img = await timeout(wc.capturePage());
+    if (inWindow || !win) img = await capture();
     else {
       const size = this.offstage();
       this.capturing.add(id);
@@ -11996,7 +12241,7 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
       view.setVisible(true);
       try {
         await new Promise((r) => setTimeout(r, 150));
-        img = await timeout(wc.capturePage());
+        img = await capture();
       } finally {
         this.capturing.delete(id);
         if (this.tabs.has(id) && !win.isDestroyed() && !(id === this.activeId && this.shown && this.bounds)) {
@@ -12060,7 +12305,7 @@ var hostOf = (u) => {
 
 // src/main/browser/tools.ts
 import http2 from "node:http";
-import { randomBytes as randomBytes5 } from "node:crypto";
+import { randomBytes as randomBytes6 } from "node:crypto";
 var TOOLS = [
   { name: "browser_open", description: "Open a web page in the user's built-in browser (beside the chat), in this chat's own tab. Signed in as the user on sites they use. Returns the page's title and address.", inputSchema: { type: "object", properties: { url: { type: "string", description: "An http or https address." } }, required: ["url"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_read", description: "Read the page in this chat's tab: its text, and the links, buttons and fields on it, each with a number (ref) to use with browser_click and browser_type. Read again after the page changes.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } },
@@ -12070,6 +12315,7 @@ var TOOLS = [
   { name: "browser_scroll", description: "Scroll the page up or down by most of a screen.", inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["up", "down"] } }, required: ["direction"] }, annotations: { readOnlyHint: true, openWorldHint: true } },
   { name: "browser_back", description: "Go back to the previous page in this chat's tab.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "browser_sign_in", description: "Sign in to the site in this chat's tab with the user's saved password: the app fills the sign-in form in and sends it (after the user confirms with Windows Hello or the approval card). You never see the password. Use it when the page asks you to sign in; if nothing is saved, ask the user to sign in.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
+  { name: "browser_upload", description: "Upload a file from this PC into the page: give the file field's number from browser_read, or the button that opens it (Attach, Upload, a drop area), and the file's full path. The user is always asked first. Files in folders of keys or sign-ins, and ones named like secrets (.env, .pem, keys), are refused.", inputSchema: { type: "object", properties: { ref: { type: "number" }, path: { type: "string", description: "The file's full path on this PC." } }, required: ["ref", "path"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_screenshot", description: "See the page in this chat's tab as an image (when its text isn't enough).", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } }
 ];
 var queues = /* @__PURE__ */ new Map();
@@ -12119,6 +12365,9 @@ ${JSON.stringify(r.items)}`);
         return text(await pane.agentBack(key, owner));
       case "browser_sign_in":
         return text(await pane.agentSignIn(key, owner));
+      case "browser_upload":
+        if (typeof args.path !== "string" || !args.path || args.path.length > 1e3) return refused("Give the file's full path.");
+        return text(await pane.agentUpload(key, owner, ref(), args.path));
       case "browser_screenshot":
         return { content: [{ type: "image", data: await pane.agentScreenshot(key, owner), mimeType: "image/png" }] };
       default:
@@ -12133,7 +12382,7 @@ function isRecord(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 async function startToolServer(pane, owners2, version) {
-  const secret = randomBytes5(24).toString("base64url");
+  const secret = randomBytes6(24).toString("base64url");
   const server = http2.createServer((req, res) => {
     const respond = (status, body) => {
       if (res.destroyed) return;
@@ -12211,7 +12460,7 @@ async function startToolServer(pane, owners2, version) {
 
 // src/main/browser/hello.ts
 import { execFile as execFile4 } from "node:child_process";
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 var KEY_NAME = "Conversations saved passwords";
 var WINDOWS_BUFFER_METHODS = `
 $ErrorActionPreference = 'Stop'
@@ -12281,7 +12530,7 @@ function parseHelloReply(reply) {
 function helloSign(challenge, reason) {
   const fake = process.env.CONVERSATIONS_TEST_HELLO;
   if (fake === "refused" || fake === "unavailable") return Promise.resolve(fake);
-  if (fake === "verified") return Promise.resolve(createHash5("sha256").update("test-hello").update(challenge).digest());
+  if (fake === "verified") return Promise.resolve(createHash6("sha256").update("test-hello").update(challenge).digest());
   if (process.platform !== "win32") return Promise.resolve("unavailable");
   const encoded = Buffer.from(SCRIPT, "utf16le").toString("base64");
   const env = { ...process.env, CV_HELLO_KEY: KEY_NAME, CV_HELLO_CHALLENGE: challenge.toString("base64"), CV_HELLO_REASON: reason.slice(0, 200) };
@@ -12298,8 +12547,8 @@ function helloSign(challenge, reason) {
 }
 
 // src/main/browser/vault-sync.ts
-import fs39 from "node:fs";
-import path39 from "node:path";
+import fs40 from "node:fs";
+import path40 from "node:path";
 import { randomUUID as randomUUID9 } from "node:crypto";
 import { EventEmitter as EventEmitter11 } from "node:events";
 var EVERY_MS = 5 * 6e4;
@@ -12353,16 +12602,16 @@ var PasswordSync = class extends EventEmitter11 {
   }
   async write(changes, message) {
     if (!changes.length) return true;
-    const dir = path39.join(this.dataDir(), "tmp");
-    fs39.mkdirSync(dir, { recursive: true });
-    const file4 = path39.join(dir, `browser-${randomUUID9()}.json`);
-    fs39.writeFileSync(file4, JSON.stringify(changes), { mode: 384 });
+    const dir = path40.join(this.dataDir(), "tmp");
+    fs40.mkdirSync(dir, { recursive: true });
+    const file4 = path40.join(dir, `browser-${randomUUID9()}.json`);
+    fs40.writeFileSync(file4, JSON.stringify(changes), { mode: 384 });
     try {
       const r = await runEngineSerial(["browser-write", "--file", file4, "--message", message, "--json"], { timeoutMs: 2 * 6e4 });
       if (!r.json?.ok) log("browser", `saved passwords didn't sync: ${r.json?.err ?? r.stderr.slice(0, 200)}`);
       return !!r.json?.ok;
     } finally {
-      fs39.rmSync(file4, { force: true });
+      fs40.rmSync(file4, { force: true });
     }
   }
   /** One sync: this PC's request moved on (if it's asking), then saves and removals both ways. One at a time. */
@@ -12460,8 +12709,8 @@ var PasswordSync = class extends EventEmitter11 {
 };
 
 // src/main/browser/import.ts
-import fs40 from "node:fs";
-import { createHash as createHash6 } from "node:crypto";
+import fs41 from "node:fs";
+import { createHash as createHash7 } from "node:crypto";
 var MAX_ROWS = 5e4;
 function parseCsv(text) {
   const rows = [];
@@ -12555,27 +12804,27 @@ function readExport(text) {
 }
 var fileStamp = (st) => [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs].join(":");
 function unchangedExport(file4, stamp) {
-  const current = fs40.lstatSync(file4, { throwIfNoEntry: false });
+  const current = fs41.lstatSync(file4, { throwIfNoEntry: false });
   return !!current?.isFile() && fileStamp(current) === stamp;
 }
 function readFile(file4, expected) {
-  if (!fs40.statSync(file4).isFile()) throw new Error("Choose a regular CSV file.");
-  const fd = fs40.openSync(file4, fs40.constants.O_RDONLY | (fs40.constants.O_NONBLOCK ?? 0));
+  if (!fs41.statSync(file4).isFile()) throw new Error("Choose a regular CSV file.");
+  const fd = fs41.openSync(file4, fs41.constants.O_RDONLY | (fs41.constants.O_NONBLOCK ?? 0));
   try {
-    const st = fs40.fstatSync(fd);
+    const st = fs41.fstatSync(fd);
     if (!st.isFile()) throw new Error("Choose a regular CSV file.");
     if (st.size > 20 * 1024 * 1024) throw new Error("That file is too large to be an exported password file.");
     const buffer = Buffer.alloc(st.size + 1);
     try {
       let used = 0;
       while (used < buffer.length) {
-        const n = fs40.readSync(fd, buffer, used, buffer.length - used, null);
+        const n = fs41.readSync(fd, buffer, used, buffer.length - used, null);
         if (!n) break;
         used += n;
       }
       if (used !== st.size) throw new Error("The file changed while it was being read. Choose it again.");
       const bytes = buffer.subarray(0, used);
-      const fingerprint = createHash6("sha256").update(bytes).digest("hex");
+      const fingerprint = createHash7("sha256").update(bytes).digest("hex");
       if (expected !== void 0 && fingerprint !== expected) throw new Error("The file changed after preview. Cancel and choose it again.");
       const parsed = readExport(bytes.toString("utf8"));
       if (!parsed.logins.length) throw new Error("No sign-ins with a website and a password were found in that file.");
@@ -12584,7 +12833,7 @@ function readFile(file4, expected) {
       buffer.fill(0);
     }
   } finally {
-    fs40.closeSync(fd);
+    fs41.closeSync(fd);
   }
 }
 function previewExport(file4, vault) {
@@ -12685,8 +12934,8 @@ async function openCallback(url, fetcher = fetch, timeoutMs = 15e3) {
 }
 
 // src/main/automations/runner.ts
-import fs41 from "node:fs";
-import path40 from "node:path";
+import fs42 from "node:fs";
+import path41 from "node:path";
 import { randomUUID as randomUUID10 } from "node:crypto";
 
 // src/shared/schedule.ts
@@ -12771,7 +13020,7 @@ var AutomationRunner = class {
   }
   load() {
     try {
-      const v = JSON.parse(fs41.readFileSync(this.d.file, "utf8"));
+      const v = JSON.parse(fs42.readFileSync(this.d.file, "utf8"));
       const runs = Array.isArray(v.runs) ? v.runs : [];
       for (const r of runs)
         if (r.state === "running" || r.state === "waiting") Object.assign(r, { state: "failed", endedAt: r.endedAt ?? (/* @__PURE__ */ new Date()).toISOString(), summary: "Stopped: the app closed during the run" });
@@ -12783,10 +13032,10 @@ var AutomationRunner = class {
   save() {
     this.data.runs = this.data.runs.slice(-KEEP_RUNS);
     try {
-      fs41.mkdirSync(path40.dirname(this.d.file), { recursive: true });
+      fs42.mkdirSync(path41.dirname(this.d.file), { recursive: true });
       const tmp = `${this.d.file}.${process.pid}.tmp`;
-      fs41.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
-      fs41.renameSync(tmp, this.d.file);
+      fs42.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
+      fs42.renameSync(tmp, this.d.file);
     } catch (e) {
       this.d.log(`couldn't save the automations: ${e.message}`);
     }
@@ -12969,21 +13218,21 @@ var AutomationRunner = class {
 };
 
 // src/main/automations/last-reply.ts
-import fs42 from "node:fs";
+import fs43 from "node:fs";
 var TAIL = 256 * 1024;
 function lastReplyLine(file4) {
   if (!file4) return null;
   let text;
   try {
-    const fd = fs42.openSync(file4, "r");
+    const fd = fs43.openSync(file4, "r");
     try {
-      const size = fs42.fstatSync(fd).size;
+      const size = fs43.fstatSync(fd).size;
       const start = Math.max(0, size - TAIL);
       const buf = Buffer.alloc(size - start);
-      fs42.readSync(fd, buf, 0, buf.length, start);
+      fs43.readSync(fd, buf, 0, buf.length, start);
       text = buf.toString("utf8");
     } finally {
-      fs42.closeSync(fd);
+      fs43.closeSync(fd);
     }
   } catch {
     return null;
@@ -13222,12 +13471,12 @@ function logout(w, claudePath, timeoutMs = 15e3, argv = ["auth", "logout"]) {
 
 // src/shared/login-path.ts
 import { spawn as spawn12 } from "node:child_process";
-import fs43 from "node:fs";
-import os23 from "node:os";
-import path41 from "node:path";
+import fs44 from "node:fs";
+import os24 from "node:os";
+import path42 from "node:path";
 var MARK = "__CONVERSATIONS_PATH__";
-function usualMacFolders(home = os23.homedir()) {
-  return ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", path41.posix.join(home, ".local", "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+function usualMacFolders(home = os24.homedir()) {
+  return ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", path42.posix.join(home, ".local", "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 }
 function parseShellPath(out) {
   const start = out.indexOf(MARK);
@@ -13240,7 +13489,7 @@ function mergePath(shellPath, current, usual) {
   const parts = [...(shellPath ?? "").split(":"), ...(current ?? "").split(":"), ...usual];
   return [...new Set(parts.map((p) => p.trim()).filter(Boolean))].join(":");
 }
-function readLoginShellPath(shell3 = process.env.SHELL && fs43.existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/zsh", timeoutMs = 1e4) {
+function readLoginShellPath(shell3 = process.env.SHELL && fs44.existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/zsh", timeoutMs = 1e4) {
   return new Promise((resolve) => {
     let out = "";
     let done = false;
@@ -13285,7 +13534,7 @@ function useLoginShellPath(cacheFile) {
   const given = process.env.PATH;
   let remembered = null;
   try {
-    if (cacheFile) remembered = JSON.parse(fs43.readFileSync(cacheFile, "utf8"))?.path ?? null;
+    if (cacheFile) remembered = JSON.parse(fs44.readFileSync(cacheFile, "utf8"))?.path ?? null;
   } catch {
   }
   process.env.PATH = mergePath(remembered, given, usualMacFolders());
@@ -13294,16 +13543,16 @@ function useLoginShellPath(cacheFile) {
     process.env.PATH = mergePath(fresh2, given, usualMacFolders());
     if (!cacheFile) return;
     try {
-      fs43.mkdirSync(path41.dirname(cacheFile), { recursive: true });
-      fs43.writeFileSync(cacheFile, JSON.stringify({ path: fresh2, at: (/* @__PURE__ */ new Date()).toISOString() }));
+      fs44.mkdirSync(path42.dirname(cacheFile), { recursive: true });
+      fs44.writeFileSync(cacheFile, JSON.stringify({ path: fresh2, at: (/* @__PURE__ */ new Date()).toISOString() }));
     } catch {
     }
   });
 }
 
 // src/main/remote/phone-link.ts
-import fs44 from "node:fs";
-import path42 from "node:path";
+import fs45 from "node:fs";
+import path43 from "node:path";
 
 // src/shared/relay-crypto.ts
 var subtle = () => globalThis.crypto.subtle;
@@ -13699,29 +13948,29 @@ function remoteRefusal(channel, args) {
 }
 var REMOTE_EVENTS = /* @__PURE__ */ new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed", "codex-usage", "codex-account", "model-switched", "copy-changed"]);
 var phoneVersion = (channel) => `${channel}#phone`;
-var settingsPath = () => path42.join(appDataDir(), "phone-link-settings.json");
+var settingsPath = () => path43.join(appDataDir(), "phone-link-settings.json");
 function readJson2(p) {
   try {
-    return JSON.parse(fs44.readFileSync(p, "utf8"));
+    return JSON.parse(fs45.readFileSync(p, "utf8"));
   } catch {
     return null;
   }
 }
 function thisPc() {
-  const c = readJson2(path42.join(syncDir(), "config.json")) ?? {};
+  const c = readJson2(path43.join(syncDir(), "config.json")) ?? {};
   return { name: c.machine || (process.env.COMPUTERNAME ?? "This PC"), slug: c.slug ?? null };
 }
-var devicesDir = () => path42.join(repoDir(), "_devices");
+var devicesDir = () => path43.join(repoDir(), "_devices");
 function readRelayConfig() {
-  const c = readJson2(path42.join(devicesDir(), "relay.json"));
+  const c = readJson2(path43.join(devicesDir(), "relay.json"));
   return c && typeof c.url === "string" && typeof c.room === "string" ? c : null;
 }
 function readPhones() {
-  const dir = path42.join(devicesDir(), "phones");
+  const dir = path43.join(devicesDir(), "phones");
   const out = [];
   try {
-    for (const f of fs44.readdirSync(dir)) {
-      const r = f.endsWith(".json") ? readJson2(path42.join(dir, f)) : null;
+    for (const f of fs45.readdirSync(dir)) {
+      const r = f.endsWith(".json") ? readJson2(path43.join(dir, f)) : null;
       if (r && typeof r.id === "string" && typeof r.key === "string" && f === `${r.id}.json`) out.push(r);
     }
   } catch {
@@ -13737,24 +13986,24 @@ async function readRequestFresh(id) {
   const r = await runEngineSerial(["devices-read", "--json", "--fresh", "--path", `requests/${id}.json`]);
   return r.json?.ok ? r.json.value ?? null : null;
 }
-var trustPath = () => path42.join(appDataDir(), "phone-link-trust.json");
+var trustPath = () => path43.join(appDataDir(), "phone-link-trust.json");
 function loadTrust() {
   const t = readJson2(trustPath());
   return { trusted: Array.isArray(t?.trusted) ? t.trusted : [], removed: Array.isArray(t?.removed) ? t.removed : [] };
 }
 function saveTrust(t) {
-  fs44.writeFileSync(trustPath(), JSON.stringify(t, null, 2));
+  fs45.writeFileSync(trustPath(), JSON.stringify(t, null, 2));
 }
 function cleanName(name) {
   const s = String(name ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
   return s || "Phone";
 }
 async function identity() {
-  const p = path42.join(appDataDir(), "phone-link-key.json");
+  const p = path43.join(appDataDir(), "phone-link-key.json");
   let s = readJson2(p);
   if (!s || s.v !== 1) {
     s = await newIdentity();
-    fs44.writeFileSync(p, JSON.stringify(s), { mode: 384 });
+    fs45.writeFileSync(p, JSON.stringify(s), { mode: 384 });
   }
   return loadIdentity(s);
 }
@@ -13805,7 +14054,7 @@ var PhoneLink = class {
   async request(id) {
     if ((this.noRequestUntil.get(id) ?? 0) > Date.now()) return null;
     let req;
-    if (Date.now() - this.lastRequestFetch < 15e3) req = readJson2(path42.join(devicesDir(), "requests", `${id}.json`));
+    if (Date.now() - this.lastRequestFetch < 15e3) req = readJson2(path43.join(devicesDir(), "requests", `${id}.json`));
     else {
       this.lastRequestFetch = Date.now();
       req = await readRequestFresh(id);
@@ -13836,7 +14085,7 @@ var PhoneLink = class {
   }
   setKeepAwake(on) {
     this.settings = { ...this.settings, keepAwake: on };
-    fs44.writeFileSync(settingsPath(), JSON.stringify(this.settings, null, 2));
+    fs45.writeFileSync(settingsPath(), JSON.stringify(this.settings, null, 2));
     this.o.onKeepAwake?.(on);
   }
   async start() {
@@ -13853,7 +14102,7 @@ var PhoneLink = class {
         writes.push({ path: "relay.json", value: cfg });
       }
       if (pc.slug) {
-        const mine = readJson2(path42.join(devicesDir(), "keys", `${pc.slug}.json`));
+        const mine = readJson2(path43.join(devicesDir(), "keys", `${pc.slug}.json`));
         if (mine?.key !== this.me.publicKey) writes.push({ path: `keys/${pc.slug}.json`, value: { name: pc.name, key: this.me.publicKey, device: this.me.id } });
       }
       if (writes.length) {
@@ -14027,29 +14276,29 @@ var PhoneLink = class {
 };
 
 // src/main/main.ts
-void useLoginShellPath(path43.join(appDataDir(), "login-path.json"));
+void useLoginShellPath(path44.join(appDataDir(), "login-path.json"));
 process.on("uncaughtException", (e) => log("app", `uncaught exception: ${e?.stack || e}`));
 process.on("unhandledRejection", (e) => log("app", `unhandled rejection: ${e?.stack || e}`));
-var HERE = path43.dirname(fileURLToPath(import.meta.url));
-var DIST = path43.resolve(HERE, "..");
+var HERE = path44.dirname(fileURLToPath(import.meta.url));
+var DIST = path44.resolve(HERE, "..");
 var files = {
-  preload: path43.join(DIST, "preload", "preload.cjs"),
-  page: process.env.CONVERSATIONS_DEV_URL || path43.join(DIST, "renderer", "index.html")
+  preload: path44.join(DIST, "preload", "preload.cjs"),
+  page: process.env.CONVERSATIONS_DEV_URL || path44.join(DIST, "renderer", "index.html")
 };
-var RESOURCES = app5.isPackaged ? process.resourcesPath : path43.resolve(DIST, "..", "resources");
+var RESOURCES = app5.isPackaged ? process.resourcesPath : path44.resolve(DIST, "..", "resources");
 var iconFile = (name) => {
-  const own = path43.join(DIST, "icons", name);
-  return !DIST.includes("app.asar") && fs45.existsSync(own) ? own : path43.join(RESOURCES, name);
+  const own = path44.join(DIST, "icons", name);
+  return !DIST.includes("app.asar") && fs46.existsSync(own) ? own : path44.join(RESOURCES, name);
 };
 files.icon = iconFile("icon.ico");
 var APP_VERSION = (() => {
   try {
-    return JSON.parse(fs45.readFileSync(path43.join(DIST, "app.json"), "utf8")).version || app5.getVersion();
+    return JSON.parse(fs46.readFileSync(path44.join(DIST, "app.json"), "utf8")).version || app5.getVersion();
   } catch {
     return app5.getVersion();
   }
 })();
-if (process.env.CONVERSATIONS_DATA_DIR || isMac2) app5.setPath("userData", path43.join(appDataDir(), "electron"));
+if (process.env.CONVERSATIONS_DATA_DIR || isMac2) app5.setPath("userData", path44.join(appDataDir(), "electron"));
 if (!app5.requestSingleInstanceLock()) {
   app5.quit();
   process.exit(0);
@@ -14064,7 +14313,7 @@ markOpen(currentWorkspace().id);
   const home = codexHomeFor(currentWorkspace());
   if (home) {
     try {
-      fs45.mkdirSync(home, { recursive: true });
+      fs46.mkdirSync(home, { recursive: true });
     } catch {
     }
   }
@@ -14087,16 +14336,16 @@ var pending = overlay.pending;
 function localTranscript(id) {
   if (!index.ready) return null;
   const p = index.db.prepare("SELECT local_path FROM conversations WHERE id = ?").get(id)?.local_path ?? null;
-  if (p && fs45.existsSync(p)) return p;
+  if (p && fs46.existsSync(p)) return p;
   const c = copyFor(id);
-  const moved = c ? path43.join(projectsDir(), encodeCwd(c.repo), `${id}.jsonl`) : null;
-  return moved && fs45.existsSync(moved) ? moved : p;
+  const moved = c ? path44.join(projectsDir(), encodeCwd(c.repo), `${id}.jsonl`) : null;
+  return moved && fs46.existsSync(moved) ? moved : p;
 }
 function recordedCwdOnThisPc(id) {
   if (!index.ready) return null;
   const cwd = index.db.prepare("SELECT cwd FROM conversations WHERE id = ?").get(id)?.cwd ?? null;
   try {
-    return cwd && fs45.statSync(cwd).isDirectory() ? cwd : null;
+    return cwd && fs46.statSync(cwd).isDirectory() ? cwd : null;
   } catch {
     return null;
   }
@@ -14131,13 +14380,13 @@ var chat = new ChatManager({
   syncBeforeResume: prepareResume,
   terminalHas: (id) => isOpenInTerminal(id)
 });
-var ownedFile = () => path43.join(appDataDir(), "app-owned.json");
+var ownedFile = () => path44.join(appDataDir(), "app-owned.json");
 var ownedMarked = null;
 var ownedMarking = /* @__PURE__ */ new Set();
 async function markAppOwned(id) {
   if (!ownedMarked) {
     try {
-      const v = JSON.parse(fs45.readFileSync(ownedFile(), "utf8"));
+      const v = JSON.parse(fs46.readFileSync(ownedFile(), "utf8"));
       ownedMarked = new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
     } catch {
       ownedMarked = /* @__PURE__ */ new Set();
@@ -14151,8 +14400,8 @@ async function markAppOwned(id) {
     if (r.ok && !r.json?.nothing) {
       ownedMarked.add(id);
       const tmp = `${ownedFile()}.${process.pid}.tmp`;
-      fs45.writeFileSync(tmp, JSON.stringify([...ownedMarked]));
-      fs45.renameSync(tmp, ownedFile());
+      fs46.writeFileSync(tmp, JSON.stringify([...ownedMarked]));
+      fs46.renameSync(tmp, ownedFile());
     } else log("chat", `couldn't mark ${id.slice(0, 8)} as an app conversation: ${r.json?.nothing ? "the sync engine doesn't know the field yet" : r.stderr.split("\n")[0]}`);
   } catch (e) {
     log("chat", `marking ${id.slice(0, 8)} failed: ${e.message}`);
@@ -14190,7 +14439,7 @@ function inferredFolders() {
     for (const r of rows) {
       if (map[r.p]) continue;
       try {
-        if (fs45.statSync(r.cwd).isDirectory()) map[r.p] = r.cwd;
+        if (fs46.statSync(r.cwd).isDirectory()) map[r.p] = r.cwd;
       } catch {
       }
     }
@@ -14240,7 +14489,7 @@ function withOwnCopy(d) {
   const c = d ? openCopy(d.row.id) : null;
   if (!d || !c) return d;
   const parts = d.subtitle.split("  \xB7  ");
-  parts.splice(1, 1, `Own copy of ${path43.basename(c.repo)}`, `branch ${c.branch}`);
+  parts.splice(1, 1, `Own copy of ${path44.basename(c.repo)}`, `branch ${c.branch}`);
   return { ...d, row: { ...d.row, ownCopy: true }, subtitle: parts.join("  \xB7  "), folder: c.path, canContinue: true };
 }
 var WORKING2 = /* @__PURE__ */ new Set(["starting", "thinking", "running-tool", "writing", "waiting-approval"]);
@@ -14257,16 +14506,16 @@ async function withCopyHeld(id, busy, step) {
   }
 }
 function moveTranscriptHome(id, c) {
-  const from = path43.join(projectsDir(), encodeCwd(c.path));
-  const to = path43.join(projectsDir(), encodeCwd(c.repo));
+  const from = path44.join(projectsDir(), encodeCwd(c.path));
+  const to = path44.join(projectsDir(), encodeCwd(c.repo));
   try {
-    fs45.mkdirSync(to, { recursive: true });
+    fs46.mkdirSync(to, { recursive: true });
     for (const name of [`${id}.jsonl`, id]) {
-      const src = path43.join(from, name);
-      if (!fs45.existsSync(src) || fs45.existsSync(path43.join(to, name))) continue;
-      fs45.renameSync(src, path43.join(to, name));
+      const src = path44.join(from, name);
+      if (!fs46.existsSync(src) || fs46.existsSync(path44.join(to, name))) continue;
+      fs46.renameSync(src, path44.join(to, name));
     }
-    if (fs45.existsSync(from) && !fs45.readdirSync(from).length) fs45.rmdirSync(from);
+    if (fs46.existsSync(from) && !fs46.readdirSync(from).length) fs46.rmdirSync(from);
   } catch (e) {
     log("copy", `couldn't move ${id.slice(0, 8)}'s transcript to ${c.repo}: ${e.message}`);
   }
@@ -14288,8 +14537,8 @@ function registerOwnCopy() {
     if (!isUuid(id)) return null;
     const c = copyFor(id);
     if (!c) return null;
-    const base = { state: c.state, branch: c.branch, base: c.base, project: path43.basename(c.repo), endedAt: c.endedAt ?? null, fileCount: c.files ?? null };
-    if (c.state !== "open" || !fs45.existsSync(c.path)) return { ...base, files: null, mergesCleanly: null, conflicts: [] };
+    const base = { state: c.state, branch: c.branch, base: c.base, project: path44.basename(c.repo), endedAt: c.endedAt ?? null, fileCount: c.files ?? null };
+    if (c.state !== "open" || !fs46.existsSync(c.path)) return { ...base, files: null, mergesCleanly: null, conflicts: [] };
     try {
       const [files2, check] = await Promise.all([copyChanges(c), checkMerge(c)]);
       return { ...base, files: files2, mergesCleanly: check.clean, conflicts: check.conflicts };
@@ -14434,7 +14683,7 @@ function registerBrowser() {
     const token2 = randomUUID11();
     pendingImports.set(token2, { workspaceId: workspace.id, file: file4, fingerprint, stamp, timer: setTimeout(() => pendingImports.delete(token2), 10 * 6e4) });
     if (settingsWin && !settingsWin.listeners("closed").includes(dropImports)) settingsWin.once("closed", dropImports);
-    return { token: token2, fileName: path43.basename(file4), folder: path43.basename(path43.dirname(file4)), ...preview };
+    return { token: token2, fileName: path44.basename(file4), folder: path44.basename(path44.dirname(file4)), ...preview };
   });
   ipcMain.handle("browser:importRun", async (event, id, token2, options) => {
     const workspace = settingsWorkspace(event, id);
@@ -14477,12 +14726,12 @@ function registerBrowser() {
   ipcMain.handle("browser:exportPasswords", async (event, id) => {
     const workspace = settingsWorkspace(event, id);
     const safeName = workspace.name.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 60) || "Workspace";
-    const picked = await dialog3.showSaveDialog(settingsWin, { title: "Export saved passwords", defaultPath: path43.join(app5.getPath("downloads"), `${safeName} passwords.csv`), filters: [{ name: "CSV", extensions: ["csv"] }] });
+    const picked = await dialog3.showSaveDialog(settingsWin, { title: "Export saved passwords", defaultPath: path44.join(app5.getPath("downloads"), `${safeName} passwords.csv`), filters: [{ name: "CSV", extensions: ["csv"] }] });
     if (picked.canceled || !picked.filePath) return null;
     const out = await vaultFor(workspace.dataDir).exportCsv();
-    fs45.writeFileSync(picked.filePath, out.csv);
+    fs46.writeFileSync(picked.filePath, out.csv);
     out.csv = "";
-    return { count: out.count, damaged: out.damaged, fileName: path43.basename(picked.filePath) };
+    return { count: out.count, damaged: out.damaged, fileName: path44.basename(picked.filePath) };
   });
   setChatKeys(() => readBrowserPreferences(currentWorkspace().dataDir).keysToChats ? vaultFor(currentWorkspace().dataDir).chatSecrets() : {});
   const keysChanged = (workspaceId) => {
@@ -14538,9 +14787,9 @@ function registerBrowser() {
     const picked = await dialog3.showOpenDialog(settingsWin, { title: "Choose a .env file", properties: ["openFile", "showHiddenFiles"], filters: [{ name: "Environment files", extensions: ["env", "txt", "*"] }] });
     const file4 = picked.filePaths[0];
     if (picked.canceled || !file4) return null;
-    const st = fs45.statSync(file4);
+    const st = fs46.statSync(file4);
     if (!st.isFile() || st.size > 1024 * 1024) throw new Error("That file is too large to be a .env file.");
-    const pairs = parseEnvFile(fs45.readFileSync(file4, "utf8"));
+    const pairs = parseEnvFile(fs46.readFileSync(file4, "utf8"));
     const vault = vaultFor(workspace.dataDir);
     const preferHello = readBrowserPreferences(workspace.dataDir).helloFirst;
     const had = new Map(vault.secretList().map((k) => [k.name.toLowerCase(), k.chats]));
@@ -14553,7 +14802,7 @@ function registerBrowser() {
       saved++;
     }
     if (saved) keysChanged(workspace.id);
-    return { saved, added, fileName: path43.basename(file4) };
+    return { saved, added, fileName: path44.basename(file4) };
   });
   ipcMain.handle("browser:googleAccounts", async (event, id) => {
     const accounts = await googleAccounts(settingsWorkspace(event, id).id);
@@ -14725,7 +14974,7 @@ function registerBrowser() {
 }
 async function startAutomation(a) {
   let cwd = a.folder && isUsableFolder(a.folder) ? a.folder : a.projectId ? folders2()[a.projectId] ?? null : null;
-  if (!cwd || !fs45.existsSync(cwd)) return { ok: false, err: `${a.projectId?.split("/").pop() ?? "Its project"} has no folder on this ${PC}` };
+  if (!cwd || !fs46.existsSync(cwd)) return { ok: false, err: `${a.projectId?.split("/").pop() ?? "Its project"} has no folder on this ${PC}` };
   let copy = null;
   if (a.ownCopy) {
     try {
@@ -14764,7 +15013,7 @@ function notifyRun(title, body, conversationId) {
 }
 var automations = {
   runner: new AutomationRunner({
-    file: path43.join(appDataDir(), "automations.json"),
+    file: path44.join(appDataDir(), "automations.json"),
     machine: () => thisMachine(),
     start: (a) => startAutomation(a),
     status: (id) => chat.status(id),
@@ -14924,7 +15173,7 @@ function makeMain(show) {
 }
 function appIcon(name) {
   const p = iconFile(name);
-  return fs45.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
+  return fs46.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
 }
 function toggleFlyout() {
   if (!tray) return;
@@ -15010,7 +15259,7 @@ async function retrySdk() {
 function checkForUpdate() {
   refreshAppRepo();
   void retrySdk();
-  const source2 = fs45.existsSync(path43.join(appRepoDir(), ".git")) ? appRepoDir() : baseRepoDir();
+  const source2 = fs46.existsSync(path44.join(appRepoDir(), ".git")) ? appRepoDir() : baseRepoDir();
   return new Promise(
     (done) => execFile5("git", ["-C", source2, "show", "HEAD:_app/dist/app.json"], { windowsHide: true, timeout: 2e4 }, (err, stdout) => {
       done();
@@ -15070,7 +15319,7 @@ function quit() {
 var loginChoiceFile = () => sharedDataFile("start-at-login.json");
 function sharedStartAtLogin() {
   try {
-    const v = JSON.parse(fs45.readFileSync(loginChoiceFile(), "utf8"))?.on;
+    const v = JSON.parse(fs46.readFileSync(loginChoiceFile(), "utf8"))?.on;
     return typeof v === "boolean" ? v : null;
   } catch {
     return null;
@@ -15080,8 +15329,8 @@ function saveStartAtLogin(on) {
   try {
     const f = loginChoiceFile();
     const tmp = `${f}.${process.pid}.tmp`;
-    fs45.writeFileSync(tmp, JSON.stringify({ on }));
-    fs45.renameSync(tmp, f);
+    fs46.writeFileSync(tmp, JSON.stringify({ on }));
+    fs46.renameSync(tmp, f);
   } catch (e) {
     log("app", `could not keep the start-at-login choice: ${e.message}`);
   }
@@ -15235,7 +15484,7 @@ Only allow your own phone, and only if it shows the same code.`,
 var BAD_ID = "That conversation id isn't valid";
 function isUsableFolder(p) {
   try {
-    return path43.isAbsolute(p) && fs45.statSync(p).isDirectory();
+    return path44.isAbsolute(p) && fs46.statSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -15262,7 +15511,7 @@ function registerIpc() {
   handle("app:openExternal", (url) => typeof url === "string" && /^https?:\/\//.test(url) ? shell2.openExternal(url) : void 0);
   handle("app:openPath", (p) => {
     try {
-      if (typeof p === "string" && path43.isAbsolute(p) && fs45.statSync(p).isDirectory()) return shell2.openPath(p);
+      if (typeof p === "string" && path44.isAbsolute(p) && fs46.statSync(p).isDirectory()) return shell2.openPath(p);
     } catch {
     }
     return "Only folders can be opened";
@@ -15425,7 +15674,7 @@ function registerIpc() {
     return r;
   });
   handle("codex:usage", () => codexUsage());
-  handle("codex:claudeOnly", () => sharedServers(os24.homedir()).claudeOnly);
+  handle("codex:claudeOnly", () => sharedServers(os25.homedir()).claudeOnly);
   const signingOut = /* @__PURE__ */ new Set();
   handle("workspace:signOut", async (id, confirmed) => {
     if (!isWorkspaceId(id)) return { ok: false, err: "There's no such workspace" };
@@ -15455,7 +15704,7 @@ function registerIpc() {
     const forWindow = workspacesForWindow().workspaces;
     const next = all.find((w) => w.id !== id && !w.disconnected && forWindow.some((f) => f.id === w.id && f.setUp));
     if (!next) return { ok: false, err: "Add another workspace first: Conversations needs one to show" };
-    if (id === "main" && !fs45.existsSync(path43.join(appRepoDir(), ".git"))) return { ok: false, err: `This ${PC} still gets the app's updates through this workspace: it can be disconnected after its next update` };
+    if (id === "main" && !fs46.existsSync(path44.join(appRepoDir(), ".git"))) return { ok: false, err: `This ${PC} still gets the app's updates through this workspace: it can be disconnected after its next update` };
     if (id !== currentWorkspace().id) {
       if (openElsewhere(id)) return { ok: false, err: `${target.name} is open in another window. Quit it there first: right-click its tray icon, then Quit ${target.name}.` };
       setDisconnected(id, true);
@@ -15484,7 +15733,7 @@ function registerIpc() {
     log("app", `reconnected workspace ${id}`);
     broadcast("workspaces-changed", null);
     const w = listWorkspaces().workspaces.find((x) => x.id === id);
-    return { ok: true, synced: !!w && fs45.existsSync(path43.join(w.syncHome, "config.json")) };
+    return { ok: true, synced: !!w && fs46.existsSync(path44.join(w.syncHome, "config.json")) };
   });
   handle("workspace:rename", (id, name) => {
     if (!isWorkspaceId(id) || typeof name !== "string" || !name.trim()) return;
@@ -15509,14 +15758,14 @@ function registerIpc() {
     const images = [];
     const paths = [];
     for (const p of r.filePaths) {
-      const type = IMAGE_TYPES[path43.extname(p).toLowerCase()];
+      const type = IMAGE_TYPES[path44.extname(p).toLowerCase()];
       let size = 0;
       try {
-        size = fs45.statSync(p).size;
+        size = fs46.statSync(p).size;
       } catch {
         continue;
       }
-      if (type && size <= MAX_PICKED_IMAGE_BYTES) images.push({ name: path43.basename(p), mediaType: type, data: fs45.readFileSync(p).toString("base64") });
+      if (type && size <= MAX_PICKED_IMAGE_BYTES) images.push({ name: path44.basename(p), mediaType: type, data: fs46.readFileSync(p).toString("base64") });
       else paths.push(p);
     }
     return { images, paths };
@@ -15589,7 +15838,7 @@ function registerIpc() {
   handle("sync:now", () => scheduler.syncNow());
   handle("sync:signIn", () => isMac2 ? macGitHubSignIn() : scheduler.signIn());
   handle("sync:setPaused", (paused) => scheduler.setPaused(paused === true));
-  handle("sync:openLog", () => shell2.openPath(path43.join(syncDir(), "sync.log")));
+  handle("sync:openLog", () => shell2.openPath(path44.join(syncDir(), "sync.log")));
   handle("sync:setUploadQuiet", (seconds) => scheduler.setUploadQuiet(typeof seconds === "number" ? seconds : NaN));
   handle("cli:open", async (id) => {
     if (!isUuid(id)) return { ok: false, message: BAD_ID };
@@ -15632,12 +15881,12 @@ function registerIpc() {
       const d = conversationDetail(index.db, id, ctx(), folders2());
       if (!d) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
       const own = copyFor(id);
-      cwd = openCopy(id)?.path ?? (own && fs45.existsSync(own.repo) ? own.repo : d.folder);
-      if (!cwd || !fs45.existsSync(cwd)) {
+      cwd = openCopy(id)?.path ?? (own && fs46.existsSync(own.repo) ? own.repo : d.folder);
+      if (!cwd || !fs46.existsSync(cwd)) {
         const local2 = localTranscript(id);
         cwd = local2 ? folderForTranscript(local2, []) : null;
       }
-      if (!cwd || !fs45.existsSync(cwd)) {
+      if (!cwd || !fs46.existsSync(cwd)) {
         cwd = await chooseFolder(mainWin, d.row.projectLabel);
         if (!cwd) return { ok: false, err: `Chat needs a folder to work in on this ${PC}` };
         pickedFolder = { id, folder: cwd, at: Date.now() };
@@ -15729,7 +15978,7 @@ function registerIpc() {
       const d = conversationDetail(index.db, id, ctx(), folders2());
       cwd = d?.folder ?? d?.row.cwd ?? null;
     } else if (isProjectId(projectId)) cwd = folders2()[projectId] ?? null;
-    if (!cwd || !fs45.existsSync(cwd)) cwd = app5.getPath("home");
+    if (!cwd || !fs46.existsSync(cwd)) cwd = app5.getPath("home");
     return { id, cwd };
   };
   handle("chat:commands", (rawId, projectId, folder) => {
@@ -16083,7 +16332,7 @@ void app5.whenReady().then(async () => {
   registerIpc();
   log("app", `starting ${APP_VERSION} on ${thisMachine()}; data in ${appDataDir()}`);
   try {
-    await index.start(path43.join(HERE, "index-worker.mjs"));
+    await index.start(path44.join(HERE, "index-worker.mjs"));
     index.watchLive(liveConversationIds);
   } catch (e) {
     log("index", `the index is not available: ${e.stack || e}`);
@@ -16129,7 +16378,7 @@ void app5.whenReady().then(async () => {
   setTimeout(checkForUpdate, 15e3).unref();
   setInterval(checkForUpdate, 2 * 6e4).unref();
   const mainHere = listWorkspaces().workspaces[0];
-  if (currentWorkspace().id !== "main" && !mainHere.disconnected && fs45.existsSync(path43.join(mainHere.syncHome, "config.json"))) {
+  if (currentWorkspace().id !== "main" && !mainHere.disconnected && fs46.existsSync(path44.join(mainHere.syncHome, "config.json"))) {
     const keepMainCurrent = () => {
       const open2 = openNow();
       if (open2.includes("main") || open2.some((id) => id < currentWorkspace().id)) return;
@@ -16231,7 +16480,7 @@ void app5.whenReady().then(async () => {
   }
   secondInstances.finish();
   powerMonitor.on("resume", () => markingOpen && markOpen(currentWorkspace().id));
-  fs45.watchFile(registryPath(), { interval: 2e3 }, () => {
+  fs46.watchFile(registryPath(), { interval: 2e3 }, () => {
     broadcast("workspaces-changed", null);
     refreshLabels();
   });
