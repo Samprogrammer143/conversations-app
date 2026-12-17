@@ -150,6 +150,8 @@ export const PREPARE_TARGET = (ref: number | null) => String.raw`(() => {
   // (These are clicked, so the page's code does run: what they're called is still checked on Auto.)
   const panel = el.hasAttribute("aria-controls") && el.getAttribute("role") !== "menuitem" && (el.getAttribute("role") === "tab" || el.hasAttribute("aria-expanded"));
   facts.viewOnly = !form && (facts.link || el.tagName === "SUMMARY" || panel);
+  // Something a second click would undo or repeat (a box, a switch, a link, a tab): no double-click.
+  facts.toggles = /^(checkbox|switch|radio|link|tab|menuitemcheckbox|menuitemradio)$/.test(el.getAttribute("role") || "");
   return { ...description, facts };
 })()`;
 
@@ -176,14 +178,28 @@ export const MARK_UPLOAD = (ref: number, nonce: string | null) => String.raw`(()
 })()`;
 
 /** Activate the confirmed node directly, so layout shifts cannot redirect a click. */
-export const CLICK_TARGET = (ref: number) => String.raw`(() => {
+export const CLICK_TARGET = (ref: number, double = false) => String.raw`(() => {
   ${TARGET_STATE}
   const ref = ${ref};
   if (!confirmed(ref)) return "changed";
   const el = target(ref);
   if (covered(el)) return "covered";
   if (secretField(el) || el.type === "file") return "sensitive";
-  el.click();
+  if (!${double}) {
+    el.click();
+    return "ok";
+  }
+  // A double-click (a file in a list opens on one): what a mouse sends, twice, then dblclick.
+  const r = el.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
+  for (const detail of [1, 2]) {
+    el.dispatchEvent(new PointerEvent("pointerdown", { ...at, detail, buttons: 1, pointerType: "mouse", isPrimary: true }));
+    el.dispatchEvent(new MouseEvent("mousedown", { ...at, detail, buttons: 1 }));
+    el.dispatchEvent(new PointerEvent("pointerup", { ...at, detail, pointerType: "mouse", isPrimary: true }));
+    el.dispatchEvent(new MouseEvent("mouseup", { ...at, detail }));
+    el.dispatchEvent(new MouseEvent("click", { ...at, detail }));
+  }
+  el.dispatchEvent(new MouseEvent("dblclick", { ...at, detail: 2 }));
   return "ok";
 })()`;
 

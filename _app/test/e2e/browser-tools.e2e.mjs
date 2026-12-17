@@ -33,6 +33,8 @@ const pages = {
     <a href="/two">Second page</a>`,
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
   "/upload": `<!doctype html><title>Upload</title><form><label class="drop">Attach files<input type="file" style="display:none" onchange="document.title='Got ' + this.files[0].name + ' ' + this.files[0].size"></label></form>`,
+  "/files": `<!doctype html><title>Files</title><div role="option" tabindex="0" onclick="document.title='Selected'" ondblclick="document.title='Opened file'">Conversations app</div><a href="/two">Guide</a><button onclick="document.title=document.title+' Paid'">Pay now</button><input type="checkbox" aria-label="Remember"><div role="switch" tabindex="0" aria-checked="false">Dark mode</div>`,
+  "/canvas": `<!doctype html><title>Canvas</title><canvas style="position:fixed;left:0;top:0;width:60vw;height:60vh" onclick="document.title='Canvas once'" ondblclick="document.title='Canvas double'"></canvas>`,
   "/big": `<!doctype html><title>Big</title><button style="position:fixed;left:0;top:0;width:60vw;height:60vh" onclick="document.title='Big clicked'">Big</button><input id="r" type="range" min="0" max="100" value="0" style="position:fixed;left:10px;bottom:20px;width:300px" oninput="document.title='Range ' + this.value">`,
   "/shop": `<!doctype html><title>Shop</title><button onclick="document.title='Looked'">Show details</button><button onclick="document.title='Paid'">Pay now</button><button aria-expanded="false" aria-controls="more" onclick="this.setAttribute('aria-expanded','true')">More</button><div id="more"></div><a href="/two" onclick="event.preventDefault(); document.title='Ran'">Read the guide</a><a href="/logout">Sign out</a><form method="post"><a href="/two">Guide in a form</a></form><button aria-expanded="false" onclick="document.title='Gone'">Options</button>`,
   "/login": `<!doctype html><title>Sign in</title><form id="f"><input id="email" type="email" autocomplete="username" placeholder="Email"><input id="pw" type="password" autocomplete="current-password" placeholder="Password"><button id="go" type="submit">Sign in</button></form>
@@ -668,6 +670,22 @@ try {
   await call(ptUrl, "browser_screenshot");
   const at = await call(ptUrl, "browser_click_at", { x: 20, y: 20 });
   check("a click at a position clicks what's there (on Auto, after letting it act on the site)", !at?.isError && /Big clicked/.test(textOf(at)) && (await app.evaluate(({}, i) => globalThis.testBrowserAsked(i), "chat-points")).some((a) => /^Click and type on 127/.test(a.title)), textOf(at));
+  // Double-clicks: a file in a list (by its number) and a canvas (at a position, as real input).
+  await call(ptUrl, "browser_open", { url: `${other}/files` });
+  const fileRef = () => call(ptUrl, "browser_read").then((r) => JSON.parse(textOf(r).slice(textOf(r).indexOf("["))).find((i) => i.name === "Conversations app")?.ref);
+  const once = await call(ptUrl, "browser_click", { ref: await fileRef() });
+  const twice = await call(ptUrl, "browser_click", { ref: await fileRef(), double: true });
+  check("a click selects a file; a double-click opens it", /Selected/.test(textOf(once)) && /Opened file/.test(textOf(twice)), `${textOf(once).slice(0, 40)} / ${textOf(twice).slice(0, 40)}`);
+  const refOf = (name) => call(ptUrl, "browser_read").then((r) => JSON.parse(textOf(r).slice(textOf(r).indexOf("["))).find((i) => i.name === name)?.ref);
+  const doubles = [];
+  for (const name of ["Guide", "Pay now", "Remember", "Dark mode"]) doubles.push(await call(ptUrl, "browser_click", { ref: await refOf(name), double: true }));
+  check("a double-click on a link, a button or a box is refused (it would act twice)", doubles.every((d) => d?.isError === true && /plain items/.test(textOf(d))) && !/Paid/.test(textOf(await call(ptUrl, "browser_read"))), doubles.map(textOf).join(" | ").slice(0, 200));
+  await call(ptUrl, "browser_open", { url: `${other}/canvas` });
+  await call(ptUrl, "browser_screenshot");
+  const canvasTwice = await call(ptUrl, "browser_click_at", { x: 20, y: 20, double: true });
+  check("a double-click at a position reaches a canvas as one", /Canvas double/.test(textOf(canvasTwice)), textOf(canvasTwice).slice(0, 60));
+  check("…and the model's own presses don't count as you taking the tab over", (await tabOf("chat-points"))?.agent?.state !== "paused" && !(await call(ptUrl, "browser_read"))?.isError);
+  await call(ptUrl, "browser_open", { url: `${other}/big` });
   const offScript = await call(ptUrl, "browser_run_script", { script: "return document.title" });
   check("scripts are refused while they're off", offScript?.isError === true && /off in this workspace/.test(textOf(offScript)), textOf(offScript));
   await app.evaluate(() => globalThis.testBrowserPrefs({ setting: "allowScripts", value: true }));

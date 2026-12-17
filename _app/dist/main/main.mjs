@@ -1445,7 +1445,7 @@ function levenshtein(a, b) {
   }
   return prev[n];
 }
-function search(db, text, ctx2, { includeTools = false, limit = 20 } = {}) {
+function search(db, text, ctx2, { includeTools = false, limit = 20, suggest = true } = {}) {
   const t0 = performance.now();
   const q = ftsQuery(text);
   const rows = allRows(db, ctx2);
@@ -1484,7 +1484,7 @@ function search(db, text, ctx2, { includeTools = false, limit = 20 } = {}) {
   const rest = hits.filter((h) => h.field !== "title").sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
   const out = [...titleFirst, ...rest].slice(0, limit);
   let suggestion = null;
-  if (!out.length && q) {
+  if (!out.length && q && suggest) {
     const word = text.trim().toLowerCase().split(/\s+/).pop() ?? "";
     if (word.length >= 3) {
       const candidates = db.prepare("SELECT term, doc FROM fts_vocab WHERE term >= ? AND term < ? AND length(term) BETWEEN ? AND ?").all(word[0], String.fromCharCode(word.charCodeAt(0) + 1), word.length - 2, word.length + 2);
@@ -1495,7 +1495,7 @@ function search(db, text, ctx2, { includeTools = false, limit = 20 } = {}) {
         if (!best || d < best.d || d === best.d && c.doc > best.doc) best = { term: c.term, doc: c.doc, d };
       }
       if (best) {
-        const again = search(db, best.term, ctx2, { includeTools, limit: 200 });
+        const again = search(db, best.term, ctx2, { includeTools, limit: 200, suggest: false });
         if (again.hits.length) suggestion = { text: best.term, count: again.hits.length };
       }
     }
@@ -12967,6 +12967,8 @@ var PREPARE_TARGET = (ref) => String.raw`(() => {
   // (These are clicked, so the page's code does run: what they're called is still checked on Auto.)
   const panel = el.hasAttribute("aria-controls") && el.getAttribute("role") !== "menuitem" && (el.getAttribute("role") === "tab" || el.hasAttribute("aria-expanded"));
   facts.viewOnly = !form && (facts.link || el.tagName === "SUMMARY" || panel);
+  // Something a second click would undo or repeat (a box, a switch, a link, a tab): no double-click.
+  facts.toggles = /^(checkbox|switch|radio|link|tab|menuitemcheckbox|menuitemradio)$/.test(el.getAttribute("role") || "");
   return { ...description, facts };
 })()`;
 var MARK_UPLOAD = (ref, nonce) => String.raw`(() => {
@@ -12985,14 +12987,28 @@ var MARK_UPLOAD = (ref, nonce) => String.raw`(() => {
   }
   return { multiple: !!input.multiple, accept: input.accept || "" };
 })()`;
-var CLICK_TARGET = (ref) => String.raw`(() => {
+var CLICK_TARGET = (ref, double = false) => String.raw`(() => {
   ${TARGET_STATE}
   const ref = ${ref};
   if (!confirmed(ref)) return "changed";
   const el = target(ref);
   if (covered(el)) return "covered";
   if (secretField(el) || el.type === "file") return "sensitive";
-  el.click();
+  if (!${double}) {
+    el.click();
+    return "ok";
+  }
+  // A double-click (a file in a list opens on one): what a mouse sends, twice, then dblclick.
+  const r = el.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
+  for (const detail of [1, 2]) {
+    el.dispatchEvent(new PointerEvent("pointerdown", { ...at, detail, buttons: 1, pointerType: "mouse", isPrimary: true }));
+    el.dispatchEvent(new MouseEvent("mousedown", { ...at, detail, buttons: 1 }));
+    el.dispatchEvent(new PointerEvent("pointerup", { ...at, detail, pointerType: "mouse", isPrimary: true }));
+    el.dispatchEvent(new MouseEvent("mouseup", { ...at, detail }));
+    el.dispatchEvent(new MouseEvent("click", { ...at, detail }));
+  }
+  el.dispatchEvent(new MouseEvent("dblclick", { ...at, detail: 2 }));
   return "ok";
 })()`;
 var TYPE_FOCUSED = (text, ref) => String.raw`(() => {
@@ -13462,6 +13478,11 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
     });
     wc.on("before-mouse-event", (_e, mouse) => {
       if (mouse.type !== "mouseDown") return;
+      const own = this.ownPresses.get(id);
+      if (own && own.count > 0 && own.until > Date.now()) {
+        own.count--;
+        return;
+      }
       this.userActed(id);
       this.lookForLogin(id, 1500, true);
     });
@@ -13909,6 +13930,13 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     if (_BrowserPane.carries(url, g.password)) return true;
     return method.toUpperCase() === "POST" && browserOrigin(url) !== g.origin;
   }
+  /** Presses a model sends with real input (a canvas, a drag), so they aren't taken for yours. */
+  ownPresses = /* @__PURE__ */ new Map();
+  press(id, wc, event) {
+    const own = this.ownPresses.get(id);
+    this.ownPresses.set(id, { count: (own && own.until > Date.now() ? own.count : 0) + 1, until: Date.now() + 500 });
+    wc.sendInputEvent(event);
+  }
   /** You clicked or typed in a model's tab. */
   userActed(id) {
     const o = this.owners.get(id);
@@ -14093,11 +14121,13 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SHOW_ACTION(at, `${who} \xB7 ${action}`, color) }]).catch(() => {
     });
   }
-  async agentClick(key, owner, ref) {
+  async agentClick(key, owner, ref, double = false) {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireApprovedPage(id, wc);
     let target = await this.prepareTarget(wc, ref);
-    const looking = this.looking(id, owner, target);
+    if (double && (target.facts?.link || target.facts?.formSends || target.facts?.toggles || /^(a|button|submit|image|reset|checkbox|radio|select-one|select-multiple|file)$/i.test(target.type)))
+      throw new AgentRefused("Double-click is for plain items such as a file in a list. Use a single click for links, buttons and boxes.");
+    const looking = !double && this.looking(id, owner, target);
     if (!looking) {
       await this.actHere(key, owner, signal, id, wc);
       target = await this.prepareTarget(wc, ref);
@@ -14105,11 +14135,11 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     const at = await this.locate(wc, ref);
     if (target.destination) this.requireSite(target.destination);
     await this.approveAct(key, owner, signal, {
-      title: "Click " + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
+      title: (double ? "Double-click " : "Click ") + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
       body: target.destination ? wc.getURL() + "\n" + target.destination : wc.getURL()
     }, target.name.trim() ? heldOnAuto(`${target.name} ${target.facts?.formSends && /submit|image/i.test(target.type) ? target.facts.formWords : ""}`, wc.getURL(), target.destination) ?? (target.facts?.formSends && /submit|image/i.test(target.type) ? "this sends a form" : null) : "it has no label to check");
     this.stillUsable(key, id, signal);
-    await this.show(id, wc, at, "clicking", at.name);
+    await this.show(id, wc, at, double ? "double-clicking" : "clicking", at.name);
     this.stillUsable(key, id, signal);
     if (looking) this.requireApprovedPage(id, wc);
     else this.requireActable(id, wc);
@@ -14118,7 +14148,7 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
       this.grantSite(id, target.destination);
       void wc.loadURL(target.destination).catch(() => {
       });
-    } else await this.performTo(id, wc, target.destination, CLICK_TARGET(ref));
+    } else await this.performTo(id, wc, target.destination, CLICK_TARGET(ref, double));
     await new Promise((r) => setTimeout(r, 400));
     await this.settled(wc);
     this.stillUsable(key, id, signal);
@@ -14193,25 +14223,27 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     return { x: Math.round(p.x * z), y: Math.round(p.y * z) };
   }
   /** Clicks what's at a point of the last screenshot: the element there, with every check a numbered click gets. */
-  async agentClickAt(key, owner, x, y) {
+  async agentClickAt(key, owner, x, y, double = false) {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireApprovedPage(id, wc);
     const p = await this.pagePoint(id, wc, x, y);
     const hit = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(p.x, p.y) }]).catch(() => null);
     if (!hit) throw new AgentRefused("There's nothing to click there (or it's inside another site's frame).");
-    if (!hit.canvas) return this.agentClick(key, owner, hit.ref);
+    if (!hit.canvas) return this.agentClick(key, owner, hit.ref, double);
     await this.actHere(key, owner, signal, id, wc);
     const url = wc.getURL();
-    await this.approveAct(key, owner, signal, { title: `Click the canvas on ${hostOf(url)} at ${Math.round(x)}, ${Math.round(y)}?`, body: url }, "it has no label to check");
+    await this.approveAct(key, owner, signal, { title: `${double ? "Double-click" : "Click"} the canvas on ${hostOf(url)} at ${Math.round(x)}, ${Math.round(y)}?`, body: url }, "it has no label to check");
     this.stillUsable(key, id, signal);
     this.requireActable(id, wc);
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
     await this.pagePoint(id, wc, x, y);
     const at = this.inputPoint(wc, p);
-    this.agentState(id, "working", "clicking");
+    this.agentState(id, "working", double ? "double-clicking" : "clicking");
     wc.sendInputEvent({ type: "mouseMove", ...at });
-    wc.sendInputEvent({ type: "mouseDown", ...at, button: "left", clickCount: 1 });
-    wc.sendInputEvent({ type: "mouseUp", ...at, button: "left", clickCount: 1 });
+    for (const clickCount of double ? [1, 2] : [1]) {
+      this.press(id, wc, { type: "mouseDown", ...at, button: "left", clickCount });
+      wc.sendInputEvent({ type: "mouseUp", ...at, button: "left", clickCount });
+    }
     await new Promise((r) => setTimeout(r, 300));
     this.stillUsable(key, id, signal);
     return this.result(id, wc);
@@ -14253,7 +14285,7 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     this.agentState(id, "working", "dragging");
     const at = (p) => this.inputPoint(wc, p);
     wc.sendInputEvent({ type: "mouseMove", ...at(a) });
-    wc.sendInputEvent({ type: "mouseDown", ...at(a), button: "left", clickCount: 1 });
+    this.press(id, wc, { type: "mouseDown", ...at(a), button: "left", clickCount: 1 });
     for (let i = 1; i <= 10; i++) {
       wc.sendInputEvent({ type: "mouseMove", ...at({ x: a.x + (b.x - a.x) * i / 10, y: a.y + (b.y - a.y) * i / 10 }), button: "left" });
       await new Promise((r) => setTimeout(r, 16));
@@ -14583,14 +14615,14 @@ import { randomBytes as randomBytes6 } from "node:crypto";
 var TOOLS = [
   { name: "browser_open", description: "Open a web page in the user's built-in browser (beside the chat), in this chat's own tab. Signed in as the user on sites they use. Returns the page's title and address.", inputSchema: { type: "object", properties: { url: { type: "string", description: "An http or https address." } }, required: ["url"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_read", description: "Read the page in this chat's tab: its text, and the links, buttons and fields on it, each with a number (ref) to use with browser_click and browser_type. Read again after the page changes.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } },
-  { name: "browser_click", description: "Click an element by its number from browser_read. The user sees a ring and a cursor on it.", inputSchema: { type: "object", properties: { ref: { type: "number" } }, required: ["ref"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_click", description: "Click an element by its number from browser_read (double: true to double-click, for what opens that way, such as a file in a list). The user sees a ring and a cursor on it. For a link, browser_open on its href does the same with less to check.", inputSchema: { type: "object", properties: { ref: { type: "number" }, double: { type: "boolean" } }, required: ["ref"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_type", description: "Type text into a field by its number from browser_read, replacing what was there; submit presses Enter after. Password fields are refused: the app fills those in itself.", inputSchema: { type: "object", properties: { ref: { type: "number" }, text: { type: "string" }, submit: { type: "boolean" } }, required: ["ref", "text"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_press", description: "Press a key in the page: Enter, Tab, Escape, Backspace, Delete, arrows, PageUp, PageDown, Home, End or Space.", inputSchema: { type: "object", properties: { key: { type: "string" } }, required: ["key"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_scroll", description: "Scroll the page up or down by most of a screen.", inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["up", "down"] } }, required: ["direction"] }, annotations: { readOnlyHint: true, openWorldHint: true } },
   { name: "browser_back", description: "Go back to the previous page in this chat's tab.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "browser_sign_in", description: "Sign in to the site in this chat's tab with the user's saved password: the app fills the sign-in form in and sends it (after the user confirms with Windows Hello or the approval card). You never see the password. Use it when the page asks you to sign in; if nothing is saved, ask the user to sign in.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "browser_upload", description: "Upload a file from this PC into the page: give the file field's number from browser_read, or the button that opens it (Attach, Upload, a drop area), and the file's full path. The user is always asked first. Files in folders of keys or sign-ins, and ones named like secrets (.env, .pem, keys), are refused.", inputSchema: { type: "object", properties: { ref: { type: "number" }, path: { type: "string", description: "The file's full path on this PC." } }, required: ["ref", "path"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
-  { name: "browser_click_at", description: "Click at a position on this tab's last screenshot (x, y in the screenshot's pixels), for what browser_read doesn't list (pop-up menus, canvases). Take a screenshot first. The same checks as browser_click apply to what's there.", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, required: ["x", "y"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_click_at", description: "Click at a position on this tab's last screenshot (x, y in the screenshot's pixels), for what browser_read doesn't list (pop-up menus, canvases); double: true to double-click. Take a screenshot first. The same checks as browser_click apply to what's there.", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" }, double: { type: "boolean" } }, required: ["x", "y"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_hover", description: "Move the pointer to a position on this tab's last screenshot (menus that open on hover). Take a screenshot first.", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, required: ["x", "y"] }, annotations: { readOnlyHint: true, openWorldHint: true } },
   { name: "browser_drag", description: "Drag from one position on this tab's last screenshot to another (sliders, reordering). Take a screenshot first.", inputSchema: { type: "object", properties: { fromX: { type: "number" }, fromY: { type: "number" }, toX: { type: "number" }, toY: { type: "number" } }, required: ["fromX", "fromY", "toX", "toY"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_run_script", description: "Run JavaScript in the page and get its result (the body of an async function: use return). Only if the user turned scripts on in Settings > Browser; never on pages with sign-in or payment fields, sites with a saved password, or payment and account pages; the user is always asked first and sees the script. Prefer the other tools.", inputSchema: { type: "object", properties: { script: { type: "string" } }, required: ["script"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
@@ -14630,7 +14662,7 @@ Elements (ref, role, name):
 ${JSON.stringify(r.items)}`);
       }
       case "browser_click":
-        return text(await pane.agentClick(key, owner, ref()));
+        return text(await pane.agentClick(key, owner, ref(), args.double === true));
       case "browser_type":
         if (typeof args.text !== "string" || args.text.length > 1e4) return refused("Use up to 10,000 characters of text.");
         return text(await pane.agentType(key, owner, ref(), args.text, args.submit === true));
@@ -14647,7 +14679,7 @@ ${JSON.stringify(r.items)}`);
         if (typeof args.path !== "string" || !args.path || args.path.length > 1e3) return refused("Give the file's full path.");
         return text(await pane.agentUpload(key, owner, ref(), args.path));
       case "browser_click_at":
-        return text(await pane.agentClickAt(key, owner, Number(args.x), Number(args.y)));
+        return text(await pane.agentClickAt(key, owner, Number(args.x), Number(args.y), args.double === true));
       case "browser_hover":
         return text(await pane.agentHover(key, owner, Number(args.x), Number(args.y)));
       case "browser_drag":
@@ -14710,7 +14742,7 @@ async function startToolServer(pane, owners2, version) {
         const ok = (result) => respond(200, { jsonrpc: "2.0", id, result });
         switch (method) {
           case "initialize":
-            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: 'This is the browser built into the Conversations app, shown beside this chat: it is the one the user means by "the browser". Use it for any web page unless the user names Chrome or Claude in Chrome. Saved sign-ins are filled in for you (browser_sign_in); you never see passwords.' });
+            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: `This is the browser built into the Conversations app, shown beside this chat: it is the one the user means by "the browser". Use it for any web page unless the user names Chrome or Claude in Chrome. Saved sign-ins are filled in for you (browser_sign_in); you never see passwords. To be quick: read a page once and work from what it lists; open a link's href with browser_open rather than clicking it; a screenshot only when the text isn't enough; double-click (double: true) what opens that way, such as files in a list.` });
           case "ping":
             return ok({});
           case "tools/list":

@@ -96,6 +96,7 @@ export interface TargetFacts {
   formWords: string;
   link?: boolean;
   viewOnly?: boolean;
+  toggles?: boolean;
 }
 
 /** Typing, or pressing Enter, on Auto: why it asks, or null. */
@@ -430,9 +431,15 @@ export class BrowserPane extends EventEmitter {
       this.userActed(id);
       if (input.key === "Enter") this.lookForLogin(id, 1500, true);
     });
-    // You clicked or typed in a model's tab: it's yours now (the model never sends input events).
+    // You clicked or typed in a model's tab: it's yours now. (A model's own presses, at a
+    // position or dragging, are counted as they're sent and don't count as yours.)
     wc.on("before-mouse-event", (_e, mouse) => {
       if (mouse.type !== "mouseDown") return;
+      const own = this.ownPresses.get(id);
+      if (own && own.count > 0 && own.until > Date.now()) {
+        own.count--;
+        return;
+      }
       this.userActed(id);
       this.lookForLogin(id, 1500, true);
     });
@@ -929,6 +936,14 @@ export class BrowserPane extends EventEmitter {
     return method.toUpperCase() === "POST" && browserOrigin(url) !== g.origin;
   }
 
+  /** Presses a model sends with real input (a canvas, a drag), so they aren't taken for yours. */
+  private ownPresses = new Map<number, { count: number; until: number }>();
+  private press(id: number, wc: WebContents, event: Electron.MouseInputEvent) {
+    const own = this.ownPresses.get(id);
+    this.ownPresses.set(id, { count: (own && own.until > Date.now() ? own.count : 0) + 1, until: Date.now() + 500 });
+    wc.sendInputEvent(event);
+  }
+
   /** You clicked or typed in a model's tab. */
   private userActed(id: number) {
     const o = this.owners.get(id);
@@ -1135,14 +1150,18 @@ export class BrowserPane extends EventEmitter {
     await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SHOW_ACTION(at, `${who} · ${action}`, color) }]).catch(() => {});
   }
 
-  async agentClick(key: string, owner: AgentOwner, ref: number) {
+  async agentClick(key: string, owner: AgentOwner, ref: number, double = false) {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireApprovedPage(id, wc);
     let target = await this.prepareTarget(wc, ref);
     // On Auto, following a link or opening a tab or section on a site it may only read is just
     // looking: no card to act there, and acting isn't granted. (A link's address is opened, as
     // browser_open would, rather than clicked, so none of the page's own code runs.)
-    const looking = this.looking(id, owner, target);
+    // A double-click is for plain items (a file in a list, a row): on a link, a button or a box
+    // it would act twice (a form sent twice, a box ticked and unticked).
+    if (double && (target.facts?.link || target.facts?.formSends || target.facts?.toggles || /^(a|button|submit|image|reset|checkbox|radio|select-one|select-multiple|file)$/i.test(target.type)))
+      throw new AgentRefused("Double-click is for plain items such as a file in a list. Use a single click for links, buttons and boxes.");
+    const looking = !double && this.looking(id, owner, target);
     if (!looking) {
       await this.actHere(key, owner, signal, id, wc);
       target = await this.prepareTarget(wc, ref);
@@ -1150,11 +1169,11 @@ export class BrowserPane extends EventEmitter {
     const at = await this.locate(wc, ref);
     if (target.destination) this.requireSite(target.destination);
     await this.approveAct(key, owner, signal, {
-      title: "Click " + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
+      title: (double ? "Double-click " : "Click ") + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
       body: target.destination ? wc.getURL() + "\n" + target.destination : wc.getURL(),
     }, target.name.trim() ? heldOnAuto(`${target.name} ${target.facts?.formSends && /submit|image/i.test(target.type) ? target.facts.formWords : ""}`, wc.getURL(), target.destination) ?? (target.facts?.formSends && /submit|image/i.test(target.type) ? "this sends a form" : null) : "it has no label to check");
     this.stillUsable(key, id, signal);
-    await this.show(id, wc, at, "clicking", at.name);
+    await this.show(id, wc, at, double ? "double-clicking" : "clicking", at.name);
     this.stillUsable(key, id, signal);
     if (looking) this.requireApprovedPage(id, wc);
     else this.requireActable(id, wc);
@@ -1162,7 +1181,7 @@ export class BrowserPane extends EventEmitter {
     if (looking && target.facts?.link && target.destination) {
       this.grantSite(id, target.destination);
       void wc.loadURL(target.destination).catch(() => {});
-    } else await this.performTo(id, wc, target.destination, CLICK_TARGET(ref));
+    } else await this.performTo(id, wc, target.destination, CLICK_TARGET(ref, double));
     await new Promise((r) => setTimeout(r, 400));
     await this.settled(wc);
     this.stillUsable(key, id, signal);
@@ -1242,26 +1261,29 @@ export class BrowserPane extends EventEmitter {
   }
 
   /** Clicks what's at a point of the last screenshot: the element there, with every check a numbered click gets. */
-  async agentClickAt(key: string, owner: AgentOwner, x: number, y: number) {
+  async agentClickAt(key: string, owner: AgentOwner, x: number, y: number, double = false) {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireApprovedPage(id, wc);
     const p = await this.pagePoint(id, wc, x, y);
     const hit = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(p.x, p.y) }]).catch(() => null)) as { ref: number; canvas: boolean } | null;
     if (!hit) throw new AgentRefused("There's nothing to click there (or it's inside another site's frame).");
-    if (!hit.canvas) return this.agentClick(key, owner, hit.ref);
+    if (!hit.canvas) return this.agentClick(key, owner, hit.ref, double);
     // A canvas (a map, a drawing, a game): clicked at the point itself, asking as an unlabelled click does.
     await this.actHere(key, owner, signal, id, wc);
     const url = wc.getURL();
-    await this.approveAct(key, owner, signal, { title: `Click the canvas on ${hostOf(url)} at ${Math.round(x)}, ${Math.round(y)}?`, body: url }, "it has no label to check");
+    await this.approveAct(key, owner, signal, { title: `${double ? "Double-click" : "Click"} the canvas on ${hostOf(url)} at ${Math.round(x)}, ${Math.round(y)}?`, body: url }, "it has no label to check");
     this.stillUsable(key, id, signal);
     this.requireActable(id, wc);
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
     await this.pagePoint(id, wc, x, y);
     const at = this.inputPoint(wc, p);
-    this.agentState(id, "working", "clicking");
+    this.agentState(id, "working", double ? "double-clicking" : "clicking");
     wc.sendInputEvent({ type: "mouseMove", ...at });
-    wc.sendInputEvent({ type: "mouseDown", ...at, button: "left", clickCount: 1 });
-    wc.sendInputEvent({ type: "mouseUp", ...at, button: "left", clickCount: 1 });
+    // (A double-click's second press isn't checked again: it is one gesture, as a mouse sends it.)
+    for (const clickCount of double ? [1, 2] : [1]) {
+      this.press(id, wc, { type: "mouseDown", ...at, button: "left", clickCount });
+      wc.sendInputEvent({ type: "mouseUp", ...at, button: "left", clickCount });
+    }
     await new Promise((r) => setTimeout(r, 300));
     this.stillUsable(key, id, signal);
     return this.result(id, wc);
@@ -1306,7 +1328,7 @@ export class BrowserPane extends EventEmitter {
     this.agentState(id, "working", "dragging");
     const at = (p: { x: number; y: number }) => this.inputPoint(wc, p);
     wc.sendInputEvent({ type: "mouseMove", ...at(a) });
-    wc.sendInputEvent({ type: "mouseDown", ...at(a), button: "left", clickCount: 1 });
+    this.press(id, wc, { type: "mouseDown", ...at(a), button: "left", clickCount: 1 });
     for (let i = 1; i <= 10; i++) {
       wc.sendInputEvent({ type: "mouseMove", ...at({ x: a.x + ((b.x - a.x) * i) / 10, y: a.y + ((b.y - a.y) * i) / 10 }), button: "left" } as Electron.MouseInputEvent);
       await new Promise((r) => setTimeout(r, 16));
