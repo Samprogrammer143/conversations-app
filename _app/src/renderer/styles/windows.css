@@ -142,29 +142,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* A native drop-down list (Windows draws the list) that looks like a value. */
-.s-select {
-  position: relative;
-}
-.s-select select {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  padding: 0 16px 0 0;
-  margin-right: -16px;
-  font: inherit;
-  color: inherit;
-  text-align: right;
-  text-align-last: right;
-  cursor: default;
-}
-.s-select select:focus-visible {
-  border-radius: 4px;
-  box-shadow: 0 0 0 1px var(--bg-sunken), 0 0 0 3px var(--focus-ring);
-}
-.s-select .icon {
-  pointer-events: none;
-}
 .s-actions {
   display: flex;
   align-items: center;

@@ -1,7 +1,8 @@
 // A choice from a short list, in the app's own menu (Figma "Menus (for review)" M1, M2), never the
 // system's drop-down: the value shows with a chevron; the menu opens under it (over it when
 // there's no room), the current choice ticked, grouped under headings when the options say so.
-// Keyboard: Enter, Space or Down opens; Up and Down move; a letter jumps; Enter picks; Escape closes.
+// Keyboard, as a system list: Enter, Space or Down opens; Up and Down move; typing jumps (closed,
+// it chooses); Enter picks; Escape closes. Scrolling what's under it closes it.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
@@ -18,25 +19,30 @@ let nextId = 0;
 export function Picker<T extends string | number>({ label, value, options, onChange, display, className, disabled }: { label: string; value: T; options: PickerOption<T>[]; onChange: (value: T) => void; display?: string; className?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const [place, setPlace] = useState<CSSProperties>({ visibility: "hidden" });
+  const [place, setPlace] = useState<CSSProperties | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const typed = useRef({ text: "", at: 0 });
   const [id] = useState(() => `picker-${++nextId}`);
   const chosen = options.findIndex((o) => o.value === value);
   const shown = display ?? options[chosen]?.label ?? String(value);
 
   const close = (refocus: boolean) => {
     setOpen(false);
+    setPlace(null);
     if (refocus) button.current?.focus();
   };
-  const pick = (i: number) => {
+  const choose = (i: number) => {
     const o = options[i];
-    close(true);
     if (o && o.value !== value) onChange(o.value);
+  };
+  const pick = (i: number) => {
+    close(true);
+    choose(i);
   };
   const openAt = (i: number) => {
     setActive(Math.max(0, i));
-    setPlace({ visibility: "hidden" });
+    setPlace(null);
     setOpen(true);
   };
 
@@ -49,36 +55,57 @@ export function Picker<T extends string | number>({ label, value, options, onCha
     const below = window.innerHeight - r.bottom - 12;
     const above = r.top - 12;
     const up = h > below && above > below;
-    const room = up ? above : below;
     const left = Math.max(8, Math.min(r.right + 8 - w, window.innerWidth - w - 8));
-    setPlace({ left, maxHeight: room, ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) });
+    setPlace({ left, maxHeight: up ? above : below, ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) });
   }, [open, options.length]);
 
   useEffect(() => {
-    if (!open) return;
-    menu.current?.querySelector<HTMLElement>(`[data-i="${active}"]`)?.scrollIntoView({ block: "nearest" });
+    if (open && place) menu.current?.querySelector<HTMLElement>(`[data-i="${active}"]`)?.scrollIntoView({ block: "nearest" });
   }, [open, active, place]);
 
-  // A click anywhere else, or the window moving under it, closes it.
+  // A click anywhere else, scrolling what's under it, or the window moving closes it.
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => !menu.current?.contains(e.target as Node) && !button.current?.contains(e.target as Node) && close(false);
+    const scrolled = (e: Event) => !menu.current?.contains(e.target as Node) && close(false);
     const gone = () => close(false);
     document.addEventListener("mousedown", away, true);
+    document.addEventListener("scroll", scrolled, true);
     window.addEventListener("resize", gone);
     window.addEventListener("blur", gone);
     return () => {
       document.removeEventListener("mousedown", away, true);
+      document.removeEventListener("scroll", scrolled, true);
       window.removeEventListener("resize", gone);
       window.removeEventListener("blur", gone);
     };
   }, [open]);
 
+  /** Letters typed within half a second make one search ("1" then "2" finds 12). */
+  const search = (key: string, from: number): number => {
+    const now = Date.now();
+    const t = typed.current;
+    t.text = now - t.at < 500 ? t.text + key.toLowerCase() : key.toLowerCase();
+    t.at = now;
+    const n = options.length;
+    // The same letter again moves on; a longer search starts from where it is.
+    const start = t.text.length === 1 ? 1 : 0;
+    for (let step = start; step < n + start; step++) {
+      const i = (from + step) % n;
+      if (options[i].label.toLowerCase().startsWith(t.text)) return i;
+    }
+    return -1;
+  };
+
   const onKey = (e: React.KeyboardEvent) => {
+    const letter = e.key.length === 1 && /\S/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey;
     if (!open) {
       if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(e.key)) {
         e.preventDefault();
         openAt(chosen);
+      } else if (letter) {
+        const i = search(e.key, Math.max(0, chosen));
+        if (i >= 0) choose(i);
       }
       return;
     }
@@ -96,14 +123,27 @@ export function Picker<T extends string | number>({ label, value, options, onCha
     } else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       pick(active);
-    } else if (e.key.length === 1 && /\S/.test(e.key)) {
-      const k = e.key.toLowerCase();
-      const n = options.length;
-      for (let step = 1; step <= n; step++) {
-        const i = (active + step) % n;
-        if (options[i].label.toLowerCase().startsWith(k)) return setActive(i);
-      }
+    } else if (letter) {
+      const i = search(e.key, active);
+      if (i >= 0) setActive(i);
     }
+  };
+
+  // Options in runs: each heading's own group (so a screen reader says which group an option is in).
+  const runs: { group?: string; items: number[] }[] = [];
+  options.forEach((o, i) => {
+    const last = runs[runs.length - 1];
+    if (last && last.group === o.group) last.items.push(i);
+    else runs.push({ group: o.group, items: [i] });
+  });
+  const option = (i: number) => {
+    const o = options[i];
+    return (
+      <div key={String(o.value)} id={`${id}-${i}`} data-i={i} role="option" aria-selected={o.value === value} className="menu-item" data-active={i === active} onMouseMove={() => i !== active && setActive(i)} onClick={() => pick(i)}>
+        <span className="picker-check">{o.value === value && <Icon name="check" size={14} />}</span>
+        <span className="picker-label">{o.label}</span>
+      </div>
+    );
   };
 
   return (
@@ -111,8 +151,9 @@ export function Picker<T extends string | number>({ label, value, options, onCha
       <button
         ref={button}
         type="button"
+        role="combobox"
         className={`picker${className ? ` ${className}` : ""}`}
-        aria-label={`${label}: ${shown}`}
+        aria-label={label}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
@@ -126,23 +167,20 @@ export function Picker<T extends string | number>({ label, value, options, onCha
       </button>
       {open &&
         createPortal(
-          <div ref={menu} id={id} className="menu picker-menu" role="listbox" aria-label={label} style={place} onMouseDown={(e) => e.preventDefault()}>
-            {options.map((o, i) => (
-              <div key={String(o.value)}>
-                {o.group && o.group !== options[i - 1]?.group && (
-                  <>
-                    {i > 0 && <div className="menu-sep" role="presentation" />}
-                    <div className="menu-heading" role="presentation">
-                      {o.group}
-                    </div>
-                  </>
-                )}
-                <div id={`${id}-${i}`} data-i={i} role="option" aria-selected={o.value === value} className="menu-item" data-active={i === active} onMouseMove={() => i !== active && setActive(i)} onClick={() => pick(i)}>
-                  <span className="picker-check">{o.value === value && <Icon name="check" size={14} />}</span>
-                  <span className="picker-label">{o.label}</span>
+          <div ref={menu} id={id} className="menu picker-menu" role="listbox" aria-label={label} style={place ?? { visibility: "hidden", left: -9999, top: 0 }} onMouseDown={(e) => e.preventDefault()}>
+            {runs.map((run, r) =>
+              run.group ? (
+                <div key={`g${r}`} role="group" aria-labelledby={`${id}-g${r}`}>
+                  {r > 0 && <div className="menu-sep" role="presentation" />}
+                  <div className="menu-heading" id={`${id}-g${r}`} role="presentation">
+                    {run.group}
+                  </div>
+                  {run.items.map(option)}
                 </div>
-              </div>
-            ))}
+              ) : (
+                run.items.map(option)
+              ),
+            )}
           </div>,
           document.body,
         )}

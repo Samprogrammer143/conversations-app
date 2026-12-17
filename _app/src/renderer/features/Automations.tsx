@@ -10,7 +10,7 @@ import { Button, GlassCircle, IconButton, Segmented, Toggle, ToolbarButton } fro
 import { api } from "../lib/api";
 import { modelLabel, plural, SEP, time24 } from "../lib/format";
 import { keyLabel } from "../lib/keys";
-import { allMenu, DEFAULT_MODEL, matchingModel } from "../lib/models";
+import { allMenu, DEFAULT_MODEL, isChosen, matchingModel } from "../lib/models";
 import { Picker, type PickerOption } from "../components/Picker";
 import { useStore } from "../lib/store";
 
@@ -360,14 +360,18 @@ export function AutomationDetail({ onBack }: { narrow: boolean; onBack?: () => v
 
 // ------------------------------------------------------------------ new / edit
 
-/** The models as the Model menu shows them: Default first, then by ability (M1). */
-function modelOptions(models: ModelChoice[], current: string): PickerOption<string>[] {
+/**
+ * The models as the Model menu shows them: Default first, then by ability (M1), and the one in
+ * the menu that is the saved model (an alias like "opus" ticks its own row, not a second one).
+ */
+function modelMenu(models: ModelChoice[], current: string): { options: PickerOption<string>[]; value: string } {
   const out: PickerOption<string>[] = [];
   const def = models.find((m) => m.value === DEFAULT_MODEL);
   if (def) out.push({ value: def.value, label: def.label });
   for (const g of allMenu(models)) for (const m of g.models) out.push({ value: m.value, label: m.label, group: g.tier });
-  if (!out.some((o) => o.value === current)) out.unshift({ value: current, label: modelLabel(current) ?? current });
-  return out;
+  const row = out.find((o) => o.value === current) ?? models.find((m) => out.some((o) => o.value === m.value) && isChosen(m, current, models));
+  if (row) return { options: out, value: row.value };
+  return { options: [{ value: current, label: modelLabel(current) ?? current }, ...out], value: current };
 }
 
 function useModelList(): ModelChoice[] {
@@ -480,7 +484,7 @@ export function AutomationSheet({ initial, onClose }: { initial?: Automation; on
           <div className="auto-row static">
             <span className="k">Model</span>
             <span className="v">
-              <Picker label="Model" value={f.model} options={modelOptions(models, f.model)} onChange={(model) => set({ model })} />
+              <Picker label="Model" {...modelMenu(models, f.model)} onChange={(model) => set({ model })} />
             </span>
           </div>
           <div className="auto-row static">

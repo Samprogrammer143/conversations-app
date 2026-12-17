@@ -305,6 +305,11 @@
 .picker-menu .menu-item {
   cursor: default;
 }
+/* The pointer moves the highlight itself (data-active), so hover alone never paints a second row. */
+.picker-menu .menu-item:hover:not([data-active="true"]) {
+  background: transparent;
+  color: inherit;
+}
 .picker-menu .menu-heading {
   padding-left: 32px;
 }

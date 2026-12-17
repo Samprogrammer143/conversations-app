@@ -1967,13 +1967,16 @@
 .auto-row:not(.static):hover {
   background: var(--fill-tertiary);
 }
-.auto-row select,
+.auto-row .picker,
 .auto-row input[type="time"] {
   font: 400 13px/18px var(--font-ui);
   color: var(--label-secondary);
   background: transparent;
   border: none;
   text-align: right;
+}
+.auto-row .picker:hover {
+  background: var(--fill-quaternary);
 }
 .auto-run .text {
   flex: 1 1 auto;

@@ -1552,6 +1552,8 @@ export function SettingsApp() {
                           { value: 60, label: "After 1 minute of quiet" },
                           { value: 120, label: "After 2 minutes of quiet" },
                           { value: 300, label: "After 5 minutes of quiet" },
+                          // Another time, set elsewhere: shown as what it is.
+                          ...([60, 120, 300].includes(sync.uploadQuietSeconds) ? [] : [{ value: sync.uploadQuietSeconds, label: `After ${sync.uploadQuietSeconds} seconds of quiet` }]),
                         ]}
                         onChange={(v) => {
                           // On failure the list snaps back to what the engine reports.
