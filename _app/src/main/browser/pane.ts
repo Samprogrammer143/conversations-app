@@ -158,27 +158,71 @@ export function heldOnAuto(name: string, pageUrl: string, destination: string): 
 /** The largest file a model may upload (GitHub's own limit for a release file is 2 GB). */
 const MAX_UPLOAD = 2 * 1024 ** 3;
 
+/** Where uploads are copied before the card (the page reads the copy, so the file can't change after you say yes). */
+const SNAPSHOTS = path.join(os.tmpdir(), "conversations-uploads");
+
+/** A private copy of the file under its own name, taken now; copies older than a day are cleared. */
+function uploadSnapshot(real: string): string {
+  try {
+    for (const d of fs.readdirSync(SNAPSHOTS)) {
+      const full = path.join(SNAPSHOTS, d);
+      if (Date.now() - fs.statSync(full).mtimeMs > 86_400_000) fs.rmSync(full, { recursive: true, force: true });
+    }
+  } catch {}
+  const dir = path.join(SNAPSHOTS, randomBytes(8).toString("hex"));
+  fs.mkdirSync(dir, { recursive: true });
+  const copy = path.join(dir, path.basename(real));
+  fs.copyFileSync(real, copy, fs.constants.COPYFILE_EXCL);
+  return copy;
+}
+
+/**
+ * Why a path may not even be looked at, or null. Only a plain local path: never a network share
+ * (opening one sends the user's Windows sign-in to it), a device path, or a file's hidden stream.
+ */
+export function uploadPathRefused(file: string, platform = process.platform): string | null {
+  if (platform === "win32") {
+    const p = file.replace(/\//g, "\\");
+    if (!/^[A-Za-z]:\\/.test(p)) return "only a file on this PC's own drives can be uploaded (a full path like C:\\Users\\...)";
+    if (p.indexOf(":", 2) !== -1) return "that path names a hidden part of a file";
+    return null;
+  }
+  return file.startsWith("/") && !file.startsWith("//") ? null : "give the file's full path";
+}
+
 /**
  * Why a file may never be uploaded by a model, or null: anything in a folder that holds keys,
- * sign-ins or the app's own data, and files that are keys or secrets by their name.
+ * sign-ins, browser profiles or the app's own data, and files that are keys or secrets by their
+ * name. `real` is the file's real path (long names, links followed); `home` the same for the
+ * home folder. A list can't know every secret: the card, naming the file, is what decides.
  */
-export function uploadRefused(file: string, appData: string): string | null {
-  const real = path.resolve(file);
-  const lower = real.toLowerCase();
-  const home = os.homedir().toLowerCase();
-  const inside = (dir: string) => lower === dir.toLowerCase() || lower.startsWith(dir.toLowerCase() + path.sep);
+export function uploadRefused(real: string, appData: string, home = os.homedir()): string | null {
+  const lower = path.resolve(real).toLowerCase();
+  const h = home.toLowerCase();
+  const inside = (dir: string) => {
+    const d = dir.toLowerCase();
+    return lower === d || lower.startsWith(d + path.sep);
+  };
+  const under = (...parts: string[]) => path.join(h, ...parts);
   const folders = [
-    path.join(home, ".ssh"), path.join(home, ".gnupg"), path.join(home, ".aws"), path.join(home, ".azure"), path.join(home, ".kube"), path.join(home, ".docker"),
-    path.join(home, ".claude"), path.join(home, ".codex"), path.join(home, ".config", "gh"), path.join(home, ".git-credentials"),
-    path.join(home, "appdata", "roaming", "microsoft", "credentials"), path.join(home, "appdata", "local", "microsoft", "credentials"),
-    path.join(home, "appdata", "local", "claude-conversation-sync"), path.join(home, "appdata", "local", "conversations-app"),
-    path.join(home, "library", "keychains"), appData,
+    under(".ssh"), under(".gnupg"), under(".aws"), under(".azure"), under(".kube"), under(".docker"), under(".terraform.d"), under(".m2"), under(".cargo"),
+    under(".claude"), under(".codex"), under(".config", "gh"), under(".config", "gcloud"), under(".config", "google-chrome"), under(".config", "chromium"), under(".mozilla"),
+    under("appdata", "roaming", "microsoft", "credentials"), under("appdata", "local", "microsoft", "credentials"), under("appdata", "roaming", "microsoft", "protect"),
+    under("appdata", "local", "google", "chrome", "user data"), under("appdata", "local", "microsoft", "edge", "user data"), under("appdata", "local", "bravesoftware"),
+    under("appdata", "roaming", "mozilla"), under("appdata", "roaming", "gcloud"), under("appdata", "roaming", "github cli"),
+    under("appdata", "local", "claude-conversation-sync"), under("appdata", "local", "conversations-app"), under("appdata", "local", "conversations-app-runtime"),
+    under("library", "keychains"), under("library", "application support", "google", "chrome"), under("library", "application support", "firefox"), under("library", "cookies"),
+    appData,
   ];
-  if (folders.some(inside) || /[\\/]\.claude-[^\\/]+[\\/]/i.test(real)) return "it is in a folder that holds keys, sign-ins or the app's own data";
+  if (folders.some(inside) || /[\\/]\.claude-[^\\/]+([\\/]|$)/i.test(lower)) return "it is in a folder that holds keys, sign-ins or the app's own data";
   const name = path.basename(lower);
-  if (/^(\.env(\..*)?|\.npmrc|\.netrc|\.pypirc|id_[a-z0-9]+(\.pub)?|known_hosts|credentials(\.json)?|.*\.(pem|key|p12|pfx|kdbx|keychain|ppk|asc|gpg))$/.test(name)) return "its name says it holds a key or secret";
+  if (/^(\.env(\..*)?|\.npmrc|\.netrc|\.pypirc|\.pgpass|\.vault-token|\.git-credentials|\.claude\.json|id_[a-z0-9]+(\.pub)?|known_hosts|wallet\.dat|login data|cookies|.*credential.*|.*secret.*|.*\.(pem|key|p12|pfx|kdbx|keychain|ppk|asc|gpg|ovpn))$/.test(name))
+    return "its name says it holds a key or secret";
   return null;
 }
+
+/** A file name as the card shows it: no characters that could make it read as another (a reversed extension). */
+const shownName = (name: string) => name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
 
 /** Thrown to a model's tool call: the reason goes back to it as the tool's error. */
 export class AgentRefused extends Error {}
@@ -269,6 +313,13 @@ export class BrowserPane extends EventEmitter {
     this.session.on("select-usb-device", (e, _d, done) => (e.preventDefault(), done()));
     // Downloads aren't part of this browser yet: refused, not saved anywhere.
     this.session.on("will-download", (e) => e.preventDefault());
+    // Chromium's graphics process restarting can leave a page's view with nothing to draw into
+    // (it stays white, even reloaded): noted, and every tab joins the window again to reconnect.
+    app.on("child-process-gone", (_e, d) => {
+      if (d.type !== "GPU") return;
+      log("browser", `the graphics process stopped (${d.reason}); tabs reconnect`);
+      setTimeout(() => this.reattach(), 1000);
+    });
   }
 
   get partition(): Session {
@@ -367,9 +418,14 @@ export class BrowserPane extends EventEmitter {
   /** What a page may not do: open windows of its own (they open as tabs here), or leave the web. */
   private guard(wc: WebContents) {
     // A tab whose page crashed shows white: noted, and loaded again (not after it was closed on purpose).
+    // Twice a minute at most: a page that crashes as it loads isn't loaded for ever.
+    const crashes: number[] = [];
     wc.on("render-process-gone", (_e, d) => {
       log("browser", `a tab's page stopped (${d.reason}, exit ${d.exitCode})`);
-      if (d.reason !== "clean-exit" && !wc.isDestroyed()) setTimeout(() => !wc.isDestroyed() && wc.reload(), 500);
+      const now = Date.now();
+      while (crashes.length && now - crashes[0] > 60_000) crashes.shift();
+      crashes.push(now);
+      if (d.reason !== "clean-exit" && d.reason !== "killed" && crashes.length <= 2 && !wc.isDestroyed()) setTimeout(() => !wc.isDestroyed() && wc.reload(), 500);
     });
     wc.on("unresponsive", () => log("browser", "a tab's page isn't responding"));
     wc.setWindowOpenHandler(({ url, disposition }) => {
@@ -479,6 +535,8 @@ export class BrowserPane extends EventEmitter {
   }
   reload() {
     this.manualControl();
+    // Reload also reconnects the tab to the window, which mends a view left white by the graphics process.
+    this.reattach();
     this.active()?.reload();
   }
 
@@ -522,6 +580,17 @@ export class BrowserPane extends EventEmitter {
   }
 
   /** The active tab where the placeholder is; every other tab out of the window. */
+  /** Every tab out of the window and back in, drawn again (after the graphics process restarted). */
+  private reattach() {
+    const win = this.win();
+    if (!win || win.isDestroyed()) return;
+    for (const { view } of this.tabs.values()) {
+      if (win.contentView.children.includes(view)) win.contentView.removeChildView(view);
+    }
+    this.place(true);
+    for (const { view } of this.tabs.values()) view.webContents.invalidate();
+  }
+
   /** `redraw`: the window has just come back (its pages may have dropped their last picture while away). */
   private place(redraw = false) {
     const win = this.win();
@@ -1128,42 +1197,72 @@ export class BrowserPane extends EventEmitter {
   async agentUpload(key: string, owner: AgentOwner, ref: number, file: string) {
     const { id, wc, signal } = this.usable(key, owner);
     await this.actHere(key, owner, signal, id, wc);
-    if (typeof file !== "string" || !path.isAbsolute(file)) throw new AgentRefused("Give the file's full path.");
+    if (typeof file !== "string") throw new AgentRefused("Give the file's full path.");
+    // Before anything touches the path: only a plain local file (never a share or a hidden stream).
+    const bad = uploadPathRefused(file);
+    if (bad) throw new AgentRefused(`That can't be uploaded: ${bad}.`);
+    let real: string;
     let st: fs.Stats;
     try {
-      st = fs.statSync(file);
+      // The real path, short names (CODING~1) made long and links followed, so no other name gets past the checks.
+      real = fs.realpathSync.native(file);
+      st = fs.statSync(real);
     } catch {
       throw new AgentRefused("There's no such file on this PC.");
     }
     if (!st.isFile()) throw new AgentRefused("That is a folder, not a file.");
     if (st.size > MAX_UPLOAD) throw new AgentRefused("That file is larger than 2 GB.");
-    const real = fs.realpathSync(file);
-    const no = [appDataDir(), app.getPath("userData")].map((d) => uploadRefused(real, d) ?? uploadRefused(file, d)).find(Boolean);
+    const home = fs.realpathSync.native(os.homedir());
+    const no = uploadPathRefused(real) ?? [appDataDir(), app.getPath("userData")].map((d) => uploadRefused(real, fs.existsSync(d) ? fs.realpathSync.native(d) : d, home)).find(Boolean);
     if (no) throw new AgentRefused(`The app never uploads that file: ${no}. Ask the user to upload it themselves if they mean to.`);
     const target = await this.prepareTarget(wc, ref);
     const at = await this.locate(wc, ref);
-    const nonce = randomBytes(12).toString("hex");
-    const marked = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, nonce) }]).catch(() => "changed")) as unknown;
-    if (marked === "changed") throw new AgentRefused("The page changed. Read it again.");
-    if (!marked) throw new AgentRefused("That isn't a file field, or a button that opens one. Read the page again and use the field or the attach button.");
+    const found = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, null) }]).catch(() => "changed")) as unknown;
+    if (found === "changed") throw new AgentRefused("The page changed. Read it again.");
+    if (!found) throw new AgentRefused("That isn't a file field, or a button that opens one. Read the page again and use the field or the attach button.");
+    // A private copy, taken now: the page gets exactly the file the card names, even if it changes after.
+    const snapshot = uploadSnapshot(real);
     const mb = st.size >= 1024 * 1024 ? `${(st.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(st.size / 1024))} KB`;
+    const shelf = ["documents", "downloads", "desktop", "pictures", "videos", "music", "onedrive"].some((d) => real.toLowerCase().startsWith(path.join(home, d).toLowerCase() + path.sep) || real.toLowerCase().startsWith(path.join(home, d).toLowerCase() + " "));
     // Always asks: a file leaves this PC.
-    await this.approve(key, owner, signal, {
-      title: `Upload ${path.basename(real)} (${mb}) to ${hostOf(wc.getURL())}?`,
-      body: `${real}\n\n${wc.getURL()}`,
-      why: `Uploading a file from this ${process.platform === "darwin" ? "Mac" : "PC"} always asks, on every setting.`,
-    });
+    try {
+      await this.approve(key, owner, signal, {
+        title: `Upload ${shownName(path.basename(real))} (${mb}) to ${hostOf(wc.getURL())}?`,
+        body: `${shownName(real)}\n\n${wc.getURL()}`,
+        why: `Uploading a file from this ${process.platform === "darwin" ? "Mac" : "PC"} always asks, on every setting.${shelf ? "" : " It isn't in Documents, Downloads or Desktop: check it's the file you mean."}`,
+      });
+    } catch (e) {
+      fs.rmSync(path.dirname(snapshot), { recursive: true, force: true });
+      throw e;
+    }
     this.stillUsable(key, id, signal);
     this.requireActable(id, wc);
     await this.show(id, wc, at, "uploading to", target.name || "the file field");
+    // Marked only now (the page can't have copied the mark onto a field of its own), and exactly one.
+    const nonce = randomBytes(12).toString("hex");
+    const marked = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, nonce) }]).catch(() => "changed")) as unknown;
+    if (!marked || marked === "changed") throw new AgentRefused("The page changed while you were asked. Read it again.");
     const dbg = wc.debugger;
     const attached = dbg.isAttached();
+    const cdp = <T,>(method: string, params: object) => {
+      let t: NodeJS.Timeout | undefined;
+      return Promise.race([dbg.sendCommand(method, params) as Promise<T>, new Promise<never>((_, no) => (t = setTimeout(() => no(new Error("the page didn't answer")), 10_000)))]).finally(() => clearTimeout(t));
+    };
     try {
-      if (!attached) dbg.attach("1.3");
-      const { root } = (await dbg.sendCommand("DOM.getDocument", { depth: 0 })) as { root: { nodeId: number } };
-      const { nodeId } = (await dbg.sendCommand("DOM.querySelector", { nodeId: root.nodeId, selector: `input[type=file][data-cv-upload="${nonce}"]` })) as { nodeId: number };
-      if (!nodeId) throw new AgentRefused("The file field went away. Read the page again.");
-      await dbg.sendCommand("DOM.setFileInputFiles", { nodeId, files: [real] });
+      if (!attached) {
+        try {
+          dbg.attach("1.3");
+        } catch (e) {
+          throw new AgentRefused(`The file couldn't be given to the page: close the developer tools on this tab, then try again (${(e as Error).message}).`);
+        }
+      }
+      const { root } = await cdp<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 0 });
+      const { nodeIds } = await cdp<{ nodeIds: number[] }>("DOM.querySelectorAll", { nodeId: root.nodeId, selector: `[data-cv-upload]` });
+      if (nodeIds.length !== 1) throw new AgentRefused("The page has more than one field marked for this upload, so nothing was uploaded. Read it again.");
+      const { nodeIds: ours } = await cdp<{ nodeIds: number[] }>("DOM.querySelectorAll", { nodeId: root.nodeId, selector: `input[type=file][data-cv-upload="${nonce}"]` });
+      if (ours.length !== 1 || ours[0] !== nodeIds[0]) throw new AgentRefused("The file field changed. Read the page again.");
+      this.stillUsable(key, id, signal);
+      await cdp("DOM.setFileInputFiles", { nodeId: ours[0], files: [snapshot] });
     } catch (e) {
       if (e instanceof AgentRefused) throw e;
       throw new AgentRefused(`The file couldn't be given to the page (${(e as Error).message}).`);
@@ -1220,13 +1319,14 @@ export class BrowserPane extends EventEmitter {
     // draw again, and tried once more.
     const capture = async () => {
       try {
-        return await timeout(wc.capturePage());
+        const first = await timeout(wc.capturePage());
+        if (!first.isEmpty()) return first;
       } catch (e) {
         if (/didn't draw in time/.test((e as Error).message)) throw e;
-        wc.invalidate();
-        await new Promise((r) => setTimeout(r, 250));
-        return await timeout(wc.capturePage());
       }
+      wc.invalidate();
+      await new Promise((r) => setTimeout(r, 250));
+      return await timeout(wc.capturePage());
     };
     let img: Electron.NativeImage;
     if (inWindow || !win) img = await capture();

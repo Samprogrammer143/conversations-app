@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { heldOnAuto, heldOpening, heldTyping, uploadRefused } from "../src/main/browser/pane";
+import { heldOnAuto, heldOpening, heldTyping, uploadPathRefused, uploadRefused } from "../src/main/browser/pane";
 
 const page = "https://example.com/products/42";
 
@@ -68,5 +68,23 @@ describe("held on Auto", () => {
     for (const f of [path.join(home, ".ssh", "id_ed25519"), path.join(home, ".claude", "x.json"), path.join(home, ".claude-abc", "projects", "a.jsonl"), path.join(data, "browser-passwords.json"), path.join(home, "AppData", "Local", "claude-conversation-sync", "repo", "a.md")])
       expect(uploadRefused(f, data)).toMatch(/folder/);
     for (const f of [".env", ".env.local", "server.pem", "my.key", "id_rsa", "vault.kdbx", ".npmrc"]) expect(uploadRefused(path.join(home, "Desktop", f), data)).toMatch(/name/);
+  });
+
+  it("only looks at plain local paths: no shares, devices or hidden streams", () => {
+    expect(uploadPathRefused(String.raw`C:\Users\me\Documents\a.zip`, "win32")).toBeNull();
+    expect(uploadPathRefused("C:/Users/me/a.zip", "win32")).toBeNull();
+    for (const p of [String.raw`\\evil.com@SSL\x`, String.raw`\\attacker\share\x`, String.raw`\\?\C:\x`, String.raw`\\.\PhysicalDrive0`, String.raw`relative\a.txt`, String.raw`C:\a\.env::$DATA`, String.raw`C:\a\b.txt:secret`])
+      expect(uploadPathRefused(p, "win32")).not.toBeNull();
+    expect(uploadPathRefused("/Users/me/a.zip", "darwin")).toBeNull();
+    expect(uploadPathRefused("//server/share/a", "darwin")).not.toBeNull();
+  });
+
+  it("refuses Claude's sign-in file and browser profiles too", () => {
+    const home = os.homedir();
+    const data = path.join(home, "AppData", "Local", "Conversations");
+    expect(uploadRefused(path.join(home, ".claude", ".credentials.json"), data, home)).not.toBeNull();
+    expect(uploadRefused(path.join(home, ".claude.json"), data, home)).not.toBeNull();
+    expect(uploadRefused(path.join(home, "AppData", "Local", "Google", "Chrome", "User Data", "Default", "Login Data"), data, home)).not.toBeNull();
+    expect(uploadRefused(path.join(home, "Desktop", "vpn.ovpn"), data, home)).not.toBeNull();
   });
 });

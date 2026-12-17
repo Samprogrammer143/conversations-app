@@ -128,17 +128,20 @@ export const PREPARE_TARGET = (ref: number | null) => String.raw`(() => {
  * to, or the only one in its form or drop area), marked with `nonce` so the app can hand it the
  * file; null when there's none.
  */
-export const MARK_UPLOAD = (ref: number, nonce: string) => String.raw`(() => {
+export const MARK_UPLOAD = (ref: number, nonce: string | null) => String.raw`(() => {
   ${TARGET_STATE}
   const ref = ${ref};
   if (!confirmed(ref)) return "changed";
   const el = target(ref);
   const only = (scope) => { const all = scope ? [...scope.querySelectorAll("input[type=file]")] : []; return all.length === 1 ? all[0] : null; };
-  const input = el.matches("input[type=file]") ? el
-    : only(el) || (el.htmlFor ? document.getElementById(el.htmlFor) : null) || only(el.closest("form")) || only(el.closest("[class*=drop], [class*=upload], [class*=attach]"));
+  const input = el.matches("input[type=file]") ? el : only(el) || (el.htmlFor ? document.getElementById(el.htmlFor) : null) || only(el.closest("form"));
   if (!input || !input.matches("input[type=file]") || input.disabled) return null;
-  document.querySelectorAll("[data-cv-upload]").forEach((n) => n.removeAttribute("data-cv-upload"));
-  input.setAttribute("data-cv-upload", ${JSON.stringify(nonce)});
+  // null: only whether there is one (before you're asked); a nonce: marked for the app (after).
+  const nonce = ${JSON.stringify(nonce)};
+  if (nonce) {
+    document.querySelectorAll("[data-cv-upload]").forEach((n) => n.removeAttribute("data-cv-upload"));
+    input.setAttribute("data-cv-upload", nonce);
+  }
   return { multiple: !!input.multiple, accept: input.accept || "" };
 })()`;
 
