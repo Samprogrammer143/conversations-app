@@ -22,6 +22,11 @@ export class PasswordSync extends EventEmitter {
   private soon: NodeJS.Timeout | null = null;
   /** Requests already told about (so each is announced once while it stands). */
   private announced = new Set<string>();
+  /**
+   * Taking this workspace's passwords failed (Windows Hello cancelled, or they wouldn't open): not
+   * tried again by itself (each try asks Windows Hello), only when you act in Settings.
+   */
+  private joinHeld: string | null = null;
   /** A recovery phrase shown but not yet confirmed as written down: uploaded only then. */
   private pendingRecovery: { change: Change; dataDir: string } | null = null;
 
@@ -84,8 +89,11 @@ export class PasswordSync extends EventEmitter {
     }
   }
 
-  /** One sync: this PC's request moved on (if it's asking), then saves and removals both ways. One at a time. */
-  sync(): Promise<PasswordStatus> {
+  /** One sync: this PC's request moved on (if it's asking), then saves and removals both ways. One at a time. `byYou`: you acted in Settings. */
+  sync(byYou = false): Promise<PasswordStatus> {
+    // You acted while a sync was already going (past the point it looks at your request): one more after it.
+    if (byYou && this.running) return this.running.catch(() => undefined).then(() => this.sync(true));
+    if (byYou) this.joinHeld = null;
     if (!this.running)
       this.running = this.syncNow().finally(() => {
         this.running = null;
@@ -99,9 +107,19 @@ export class PasswordSync extends EventEmitter {
     let r = await this.read();
     if (!r.ok) return (this.last = { ...this.last, offline: true, error: r.err });
     try {
-      const step = await vault.joinStep(r.files, this.preferHello());
+      let step: Awaited<ReturnType<Vault["joinStep"]>> = { changes: [], state: vault.joinStatus(), joined: false };
+      if (!this.joinHeld) {
+        try {
+          step = await vault.joinStep(r.files, this.preferHello());
+        } catch (e) {
+          this.joinHeld = (e as Error).message;
+          log("browser", `saved passwords: taking them failed (${this.joinHeld}); not tried again until you do in Settings`);
+          return (this.last = { ...this.last, error: `${this.joinHeld} Ask again in Settings > PCs & security to try once more.` });
+        }
+      }
       if (step.changes.length) {
-        await this.write(step.changes, step.joined ? "this PC let in" : "a PC asks for the saved passwords");
+        const label = step.joined ? "this PC let in" : step.changes.some((c) => c.path.startsWith("reveals/")) ? "this PC's half of the four words" : "a PC asks for the saved passwords";
+        await this.write(step.changes, label);
         r = await this.read();
       }
       const m = vault.merge(r.files, this.pcName());
@@ -125,7 +143,7 @@ export class PasswordSync extends EventEmitter {
   async join(): Promise<PasswordStatus> {
     const ask = this.vault().joinRequest(this.pcName());
     if (ask.changes.length && !(await this.write(ask.changes, "a PC asks for the saved passwords"))) throw new Error("Can't reach this workspace's repository right now.");
-    return this.sync();
+    return this.sync(true);
   }
 
   /** Someone replaced the workspace's keys in the repository: this PC's go back (Settings, on the warning). */
@@ -139,7 +157,7 @@ export class PasswordSync extends EventEmitter {
   /** You've checked: the other PC shows the same code. Its grant is taken once it comes. */
   async confirmJoin(code: string): Promise<PasswordStatus> {
     this.vault().confirmJoin(code);
-    return this.sync();
+    return this.sync(true);
   }
 
   /** This PC answers a PC that asks (on opening its card): both PCs show a code once its number is in. */

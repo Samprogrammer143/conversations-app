@@ -41,6 +41,8 @@ export interface Protector {
   available(): boolean;
   encrypt(plain: string): Buffer;
   decrypt(sealed: Buffer): string;
+  /** A value sealed the old way, sealed again the current way (null: it's current, or can't be opened here). */
+  reseal?(sealed: Buffer): Buffer | null;
 }
 
 /** Windows Hello: a signature over `challenge` that only you can make (the same every time for the same challenge), or why there isn't one. */
@@ -285,12 +287,56 @@ export class Vault {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw new VaultUnavailable("The saved passwords couldn't be read.");
     }
+    let f: Local;
     try {
-      const f = JSON.parse(text) as Local;
+      f = JSON.parse(text) as Local;
       if (f.v !== 4) throw new Error("old");
-      return f;
     } catch {
       throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Passwords.");
+    }
+    this.resealOld(f, text);
+    return f;
+  }
+
+  /**
+   * What this PC's own lock sealed the old way (one lock per workspace's window) is sealed again
+   * with the lock every window shares, so any window can open it from now on. Only what this
+   * window can open; the rest waits for the window that sealed it.
+   */
+  private resealOld(f: Local, text: string) {
+    const reseal = this.protector.reseal?.bind(this.protector);
+    if (!reseal) return;
+    let changed = false;
+    const again = (v: string | undefined): string | undefined => {
+      if (!v) return v;
+      const next = reseal(Buffer.from(v, "base64"));
+      if (!next) return v;
+      changed = true;
+      return next.toString("base64");
+    };
+    f.listKey = again(f.listKey) ?? f.listKey;
+    if (f.lock === "os") f.lockData = again(f.lockData) ?? f.lockData;
+    if (f.asking) {
+      f.asking.priv = again(f.asking.priv) ?? f.asking.priv;
+      f.asking.nonce = again(f.asking.nonce) ?? f.asking.nonce;
+    }
+    for (const a of Object.values(f.answering ?? {})) a.priv = again(a.priv) ?? a.priv;
+    if (!changed) return;
+    try {
+      // Only over the file as it was read: a change another window made meanwhile is never lost.
+      if (fs.readFileSync(this.file(), "utf8") === text) this.write(f);
+    } catch {
+      // Not written now (the file is busy): sealed again next time.
+    }
+  }
+
+  /** Where this PC's own request stands, for Settings (null: not asking, or it can't be read here). */
+  joinStatus(): JoinState | null {
+    try {
+      const f = this.read();
+      return f?.asking ? this.joinState(f) : null;
+    } catch {
+      return null;
     }
   }
 
@@ -959,7 +1005,16 @@ export class Vault {
     const holder = this.read() ?? this.blank();
     let a = holder.asking;
     const changes: Change[] = [];
-    if (!a || !fresh(a.created, JOIN_VALID_MS - 60_000)) {
+    // A request this window can't open (another window made it with its own lock) is made again.
+    let readable = true;
+    if (a)
+      try {
+        this.protector.decrypt(Buffer.from(a.priv, "base64"));
+        this.protector.decrypt(Buffer.from(a.nonce, "base64"));
+      } catch {
+        readable = false;
+      }
+    if (!a || !readable || !fresh(a.created, JOIN_VALID_MS - 60_000)) {
       const { publicKey, privateKey } = generateKeyPairSync("x25519");
       const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
       const nonce = randomBytes(16).toString("base64");

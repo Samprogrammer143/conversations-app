@@ -5,6 +5,7 @@
 
 // First: the workspace this app runs in decides every folder the rest of it reads.
 import { askedFor, baseEngine, baseEnv, baseRepoDir, currentWorkspace, engineOverridden, folders as workspaceFolders, isWorkspaceId, listWorkspaces, markRelaunch, prepareSwitch, registryPath, renameWorkspace, setDisconnected, sharedDataFile } from "./workspace";
+import { dpapiWrap, safeStorageWrap, sharedProtector } from "./shared-lock";
 import { dropMark, leftOpen, MARK_EVERY_MS, markOpen, openElsewhere, openNow, startArgs, unmarkOpen } from "./open-windows";
 import { shareWorkspace, isRemote, launcherPath, setUpWorkspace, workspacesForWindow, writeLauncher } from "./workspace-actions";
 import fs from "node:fs";
@@ -508,11 +509,18 @@ function browser(): BrowserPane {
 }
 
 /** The operating system's encryption for this user (Windows: DPAPI), which seals each workspace's password key. */
-const protector: Protector = {
+/** This window's own lock (the old way: each workspace's window had its own). */
+const ownLock: Protector = {
   available: () => safeStorage.isEncryptionAvailable(),
   encrypt: (plain) => safeStorage.encryptString(plain),
   decrypt: (sealed) => safeStorage.decryptString(sealed),
 };
+/** The lock every workspace's window on this PC shares (see shared-lock.ts). */
+const protector = sharedProtector(sharedDataFile("shared-lock.bin"), process.platform === "win32" ? dpapiWrap() : safeStorageWrap(safeStorage), ownLock, (why) =>
+  log("browser", `the lock every workspace shares couldn't be used (${why}); this window's own lock is used for new values`),
+);
+// Ready before anything needs it (opening it asks Windows, which takes a moment): never on the way.
+app.whenReady().then(() => setTimeout(() => void protector.warm(), 3000));
 const vaultFor = (dataDir: string) => new Vault(dataDir, protector, helloSign);
 /** This window's workspace's saved passwords, kept in step with its other PCs. */
 let passwordSync: PasswordSync | null = null;
