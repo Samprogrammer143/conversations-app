@@ -29,7 +29,7 @@ const REMOTE = path.join(T, "remote.git");
 gitq(["init", "-q", "--bare", "-b", "main", REMOTE], T);
 gitq(["config", "core.longpaths", "true"], REMOTE);
 const seed = path.join(T, "seed");
-gitq(["-c", "core.longpaths=true", "clone", "-q", REMOTE, seed], T);
+gitq(["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, seed], T);
 fs.writeFileSync(path.join(seed, ".gitattributes"), "* -text\n");
 fs.mkdirSync(path.join(seed, "C--Users-Old-Path-website"), { recursive: true });
 fs.writeFileSync(path.join(seed, "C--Users-Old-Path-website", "old.jsonl"), "{}\n");
@@ -72,7 +72,7 @@ const remoteFile = (key, id, name = "transcript.jsonl") => {
   // indexer, can make a local clone fail with "failed to copy file" for a moment.)
   for (let tries = 1; ; tries++) {
     fs.rmSync(c, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    const r = sh("git", ["-c", "core.longpaths=true", "clone", "-q", REMOTE, c], { cwd: T, allowFail: true });
+    const r = sh("git", ["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, c], { cwd: T, allowFail: true });
     if (r.status === 0) break;
     if (tries >= 3 || !/failed to copy file|Permission denied|being used by another process/i.test(r.stderr)) throw new Error(`git clone failed: ${r.stderr}`);
     sleep(500);
@@ -268,7 +268,7 @@ const D = pc("pcD");
 const legacy = path.join(D.claude, "conversation-sync");
 fs.mkdirSync(legacy, { recursive: true });
 fs.writeFileSync(path.join(legacy, "config.json"), JSON.stringify({ remote: REMOTE, machine: "PC-D" }));
-gitq(["-c", "core.longpaths=true", "clone", "-q", REMOTE, path.join(legacy, "repo")], T);
+gitq(["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, path.join(legacy, "repo")], T);
 r = run(D, ["where"]);
 check("an old install is still found where it is", r.stdout.trim().toLowerCase() === legacy.toLowerCase(), r.stdout);
 fs.writeFileSync(path.join(D.claude, "settings.json"), JSON.stringify({ model: "keep-me", hooks: { Stop: [{ hooks: [{ type: "command", command: `node "${legacy.replace(/\\/g, "/")}/repo/_sync/sync.mjs" hook stop` }] }] } }));
@@ -723,7 +723,7 @@ check("M11: other conversations keep uploading", r43b.status === 0 && !!remoteFi
   // An older engine's single file beside the parts (a PC not yet updated): merged in, then gone.
   const old = path.join(T, "oldpc");
   fs.rmSync(old, { recursive: true, force: true });
-  gitq(["-c", "core.longpaths=true", "clone", "-q", REMOTE, old], T);
+  gitq(["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, old], T);
   fs.writeFileSync(path.join(old, "website", P, "transcript.jsonl"), line("from a PC on the old sync", PA, P));
   gitq(["add", "-A"], old);
   gitq(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "old engine"], old);
@@ -747,7 +747,7 @@ check("M11: other conversations keep uploading", r43b.status === 0 && !!remoteFi
   // Its list of parts damaged on GitHub: the parts there are joined, so nothing only GitHub had is lost.
   const dmg = path.join(T, "dmgpc");
   fs.rmSync(dmg, { recursive: true, force: true });
-  gitq(["-c", "core.longpaths=true", "clone", "-q", REMOTE, dmg], T);
+  gitq(["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, dmg], T);
   fs.appendFileSync(path.join(dmg, "website", P, man.parts[man.parts.length - 1].file.replace(/\d{3}/, String(man.parts.length).padStart(3, "0"))), line("only GitHub has this", PA, P));
   fs.writeFileSync(path.join(dmg, "website", P, "transcript.parts.json"), "{ not json");
   gitq(["add", "-A"], dmg);
@@ -791,7 +791,7 @@ const lj44 = jsonOf(run(L2, ["list", "--json"]));
 check("slugs: PCs called Laptop and laptop keep separate edit logs", s1?.pushed && s2?.pushed && String(l2slug).startsWith("laptop-") && logs44.includes("laptop.jsonl") && logs44.includes(`${l2slug}.jsonl`) && lj44?.state?.[X44]?.pinned === true && lj44?.state?.[X44]?.archived === true, JSON.stringify({ s1, s2, l2slug, logs44 }));
 
 const evilClone = path.join(T, "evil");
-gitq(["-c", "core.longpaths=true", "clone", "-q", REMOTE, evilClone], T);
+gitq(["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, evilClone], T);
 fs.mkdirSync(path.join(evilClone, "_state"), { recursive: true });
 fs.writeFileSync(path.join(evilClone, "_state", "evil.jsonl"), JSON.stringify({ hlc: "999999999999999-0000-evil", pc: "evil", at: new Date().toISOString(), session: "..\\..\\history", field: "deleted", value: true }) + "\n");
 gitq(["add", "."], evilClone);
@@ -905,7 +905,7 @@ const HH = path.join(T, "pcH-home");
 const HL = path.join(HH, ...LOCAL_REL);
 const HS = path.join(HL, "claude-conversation-sync");
 fs.mkdirSync(HS, { recursive: true });
-gitq(["-c", "core.longpaths=true", "clone", "-q", REMOTE, path.join(HS, "repo")], T);
+gitq(["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, path.join(HS, "repo")], T);
 fs.writeFileSync(path.join(HS, "config.json"), JSON.stringify({ remote: REMOTE, machine: "PC-H" }));
 const envH = { ...baseEnv, USERPROFILE: HH, HOME: HH, LOCALAPPDATA: HL, CLAUDE_CONFIG_DIR: path.join(HH, ".claude") };
 delete envH.CLAUDE_SYNC_HOME;
@@ -1057,7 +1057,7 @@ const dated52 = after52c.filter((f) => f !== path.basename(bakFirst));
 check("N12: running install again never replaces the first settings backup", i52a.status === 0 && i52b.status === 0 && bak52.includes("keep-one") && fs.readFileSync(bakFirst, "utf8") === bak52 && after52b.length === 1, after52b.join(", ") + i52b.stdout + i52b.stderr);
 check("N12: a later change to the settings gets a dated backup of its own", i52c.status === 0 && dated52.length === 1 && fs.readFileSync(path.join(HH, ".claude", dated52[0]), "utf8").includes("keep-two") && readJsonT(SH)?.model === "keep-two", after52c.join(", "));
 const other52 = path.join(T, "other52");
-gitq(["-c", "core.longpaths=true", "clone", "-q", REMOTE, other52], T);
+gitq(["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, other52], T);
 fs.writeFileSync(path.join(other52, "n12.txt"), "a newer version on GitHub\n");
 gitq(["add", "."], other52);
 gitq(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "n12"], other52);
@@ -1156,7 +1156,7 @@ const HI = path.join(T, "pcI56-home");
 const HIL = path.join(HI, ...LOCAL_REL);
 const HIS = path.join(HIL, "claude-conversation-sync");
 fs.mkdirSync(HIS, { recursive: true });
-gitq(["-c", "core.longpaths=true", "clone", "-q", REMOTE, path.join(HIS, "repo")], T);
+gitq(["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, path.join(HIS, "repo")], T);
 gitq(["config", "user.name", "i"], path.join(HIS, "repo"));
 gitq(["config", "user.email", "i@i"], path.join(HIS, "repo"));
 fs.writeFileSync(path.join(HIS, "config.json"), JSON.stringify({ remote: REMOTE, machine: "PC-I56" }));
@@ -1203,7 +1203,7 @@ fs.appendFileSync(TA57, line("X second", PA, X57));
 // clean-up of the working copy keeps it): writing the file throws in the middle of the upload.
 const evil57 = path.join(T, "evil57");
 fs.rmSync(evil57, { recursive: true, force: true });
-gitq(["-c", "core.longpaths=true", "clone", "-q", REMOTE, evil57], T);
+gitq(["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, evil57], T);
 const metaDir57 = path.join(evil57, "website", X57, "meta.json");
 fs.rmSync(metaDir57, { force: true });
 fs.mkdirSync(metaDir57);
@@ -1606,7 +1606,7 @@ console.log(JSON.stringify({ ...r, asked }));`;
   write(P, PP, pb, line("P's other chat", PP, pb), 11);
   run(P, ["setup", "--remote", REMOTE, "--machine", "PC-P"]);
   const other = path.join(T, "other63");
-  gitq(["-c", "core.longpaths=true", "clone", "-q", REMOTE, other], T);
+  gitq(["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, other], T);
   fs.mkdirSync(path.join(other, "notes", pa), { recursive: true });
   fs.writeFileSync(path.join(other, "notes", pa, "transcript.jsonl"), line("the other PC's line", PP, pa));
   gitq(["add", "."], other);
