@@ -1,7 +1,7 @@
 # The app's tests, on GitHub's Macs (free for a public repository) and on Windows, and the
 # Mac version built and tested there. Runs on pushes to main and the mac branch, on pull
-# requests, and by hand. Only on main, and only once every test has passed on the commit,
-# does it change anything anyone has: the release branch, which every installed app updates
+# requests, and by hand. Only on main, and only once the tests have passed on the commit (see
+# release for when GitHub has no Apple silicon Mac), does it change anything anyone has: the release branch, which every installed app updates
 # from (release, at the end), and the Mac app zips the Terminal set-up downloads (publish-mac).
 # Everything it makes (test results, screenshots, the app zips) is kept as the run's
 # artifacts for a week.
@@ -217,19 +217,64 @@ jobs:
   # (the engine's refreshApp), moved up to this commit once every test above has passed on
   # it. So a push to main reaches nobody untested. Only ever forward, as the apps only ever
   # fast-forward: to take a change back, revert it on main and let the tests pass. A run for
-  # a commit the branch already has (a rerun of an older one) changes nothing. If GitHub had
-  # no Mac free and a test job failed for that, re-run the failed jobs.
+  # a commit the branch already has (a rerun of an older one) changes nothing.
+  #
+  # Windows and the Intel Mac must pass. The Apple silicon Mac must too whenever GitHub gives
+  # it a machine: a failure there stops the release. GitHub is often short of those, so if it
+  # is still waiting 30 minutes after the others passed (or GitHub called it off before it
+  # started), the release goes ahead without it, and the Mac downloads are left as they were.
   release:
-    needs: [mac, windows]
+    needs: [windows]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 230
     permissions:
       contents: write
+      actions: read
     # current: the release branch is at this very commit now (publish-mac goes by it).
+    # arm: the Apple silicon Mac ran and passed (so there are tested zips for both Macs).
     outputs:
       current: ${{ steps.move.outputs.current }}
+      arm: ${{ steps.macs.outputs.arm }}
     steps:
+      - name: Wait for the Macs' tests
+        id: macs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Each job's latest attempt (so a re-run of only the failed jobs still sees the ones
+          # that passed before).
+          jobs() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" --jq '.jobs[] | "\(.name)|\(.status) \(.conclusion // "none") \(.steps | length)"'; }
+          started=$(date +%s); deadline=""; missing=0
+          while :; do
+            all="$(jobs || true)"
+            read -r is ic _ <<<"$(grep -F 'mac (macos-15-intel)|' <<<"$all" | cut -d'|' -f2)"
+            read -r as ac asteps <<<"$(grep -F 'mac (macos-15)|' <<<"$all" | cut -d'|' -f2)"
+            echo "Intel Mac: ${is:-?} ${ic:-}; Apple silicon Mac: ${as:-?} ${ac:-}"
+            if [ -z "$is" ] || [ -z "$as" ]; then
+              missing=$((missing + 1))
+              [ "$missing" -lt 4 ] || { echo "The Macs' test jobs weren't found in this run (renamed?)."; exit 1; }
+              sleep 30; continue
+            fi
+            missing=0
+            if [ "$is" = completed ] && [ "$ic" != success ]; then echo "The Intel Mac's tests: $ic."; exit 1; fi
+            if [ "$is" != completed ] && [ "$is" != in_progress ] && [ "$(date +%s)" -ge $((started + 5400)) ]; then echo "No Intel Mac from GitHub after 90 minutes: not released. Re-run the failed jobs later."; exit 1; fi
+            if [ "$as" = completed ]; then
+              if [ "$ac" = success ]; then arm=true
+              elif [ "$ac" = cancelled ] && [ "$asteps" = 0 ]; then arm=false; echo "GitHub called off the Apple silicon Mac before it started."
+              else echo "The Apple silicon Mac's tests: $ac."; exit 1; fi
+              [ "$is" = completed ] && break
+            elif [ "$is" = completed ] && [ "$as" != in_progress ]; then
+              deadline=${deadline:-$(( $(date +%s) + 1800 ))}
+              if [ "$(date +%s)" -ge "$deadline" ]; then arm=false; echo "No Apple silicon Mac from GitHub after 30 minutes: releasing without it."; break; fi
+            fi
+            sleep 30
+          done
+          echo "arm=$arm" >> "$GITHUB_OUTPUT"
+          if [ "$arm" = false ]; then
+            echo "Released without the Apple silicon Mac's tests (GitHub had none free). If it runs later and fails, the run goes red after the release: revert on main. The Mac downloads were left as they were." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -257,10 +302,11 @@ jobs:
   # so the Windows download link (releases/latest/download/...) can't change. (The app's code
   # updates itself from the release branch, so what's in these zips, Electron's shell,
   # rarely changes.) Only when the release branch is at this commit: a re-run of an older
-  # run never puts older zips back over newer ones.
+  # run never puts older zips back over newer ones. Not when the Apple silicon Mac didn't run
+  # (there is no tested zip for it): the downloads stay as they were.
   publish-mac:
     needs: [release]
-    if: needs.release.outputs.current == 'true'
+    if: needs.release.outputs.current == 'true' && needs.release.outputs.arm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

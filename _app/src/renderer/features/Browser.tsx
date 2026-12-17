@@ -150,7 +150,9 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const r = rectOf(spot.current);
-        if (r) root.setProperty("--browser-left", `${Math.round(r.x)}px`);
+        // (With too little room beside it, toasts stay centred: one over the page hides it a while.)
+        if (r && r.x >= 280) root.setProperty("--browser-left", `${Math.round(r.x)}px`);
+        else root.removeProperty("--browser-left");
         const b = r && !covered(r) ? r : null;
         const k = JSON.stringify(b);
         if (k === last) return;

@@ -174,6 +174,7 @@ try {
   for (const t of (await win.evaluate(() => window.conversations.browser.state())).tabs) await win.evaluate((id) => window.conversations.browser.close(id), t.id);
   await win.waitForTimeout(400);
   check("closing every tab closes the browser", (await win.locator(".browser-pane").count()) === 0 && (await win.locator(".browser-chip").count()) === 0);
+  check("…and toasts centre on the window again", (await win.evaluate(() => document.documentElement.style.getPropertyValue("--browser-left"))) === "");
 } catch (e) {
   check("no unexpected error", false, e.stack);
 } finally {
