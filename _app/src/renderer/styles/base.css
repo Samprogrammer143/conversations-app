@@ -422,7 +422,7 @@ a:focus-visible {
   background: transparent;
   box-shadow: none;
 }
-.segment {
+.segmented.has-thumb .segment {
   transition: color var(--dur-medium) var(--ease-out);
 }
 

@@ -521,7 +521,7 @@ function registerBrowser() {
   setBrowserPreferences(() => readBrowserPreferences(currentWorkspace().dataDir));
   passwordSync = new PasswordSync(() => vaultFor(currentWorkspace().dataDir), () => readBrowserPreferences(currentWorkspace().dataDir).helloFirst, () => thisMachine(), () => currentWorkspace().dataDir);
   // Another PC asks for this workspace's passwords: said here; approved in Settings once its code matches.
-  passwordSync.on("request", (q: { name: string }) => broadcast("toast", { text: `${q.name} wants this workspace's saved passwords. Check its code in Settings > Browser > Passwords.` }));
+  passwordSync.on("request", (q: { name: string }) => broadcast("toast", { text: `${q.name} wants this workspace's saved passwords. Compare its four words in Settings > PCs & security.` }));
   passwordSync.start();
   const settingsWorkspace = (event: IpcMainInvokeEvent, id: unknown) => {
     if (event.sender !== settingsWin?.webContents || event.senderFrame !== settingsWin.webContents.mainFrame)

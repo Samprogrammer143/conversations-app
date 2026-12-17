@@ -55,10 +55,11 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
   useLayoutEffect(() => {
     const place = () => {
       const el = box.current?.querySelector<HTMLElement>('[aria-selected="true"]');
-      setThumb(el ? { width: el.offsetWidth, transform: `translateX(${el.offsetLeft}px)` } : null);
+      // Not laid out yet (hidden): no pill, so the chosen option shows the usual way until it is.
+      setThumb(el && el.offsetWidth > 0 ? { width: el.offsetWidth, transform: `translateX(${el.offsetLeft}px)` } : null);
     };
     place();
-    // No slide the first time it's placed (or when the labels' sizes change), only when the choice does.
+    // No slide the first time it's placed; after that it slides to wherever the chosen option is.
     const ro = new ResizeObserver(place);
     if (box.current) ro.observe(box.current);
     const t = requestAnimationFrame(() => setReady(true));

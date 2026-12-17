@@ -168,7 +168,7 @@ interface Local {
   tries?: { count: number; since: string } | null;
 }
 
-/** Where this workspace's passwords stand between its PCs (Settings > Browser > Passwords, B13 and B14). */
+/** Where this workspace's passwords stand between its PCs (Settings > PCs & security, B13 and B14). */
 export interface SyncStatus {
   joined: boolean;
   othersHave: boolean;
@@ -290,7 +290,7 @@ export class Vault {
       if (f.v !== 4) throw new Error("old");
       return f;
     } catch {
-      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Browser > Passwords.");
+      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Passwords.");
     }
   }
 
@@ -333,7 +333,7 @@ export class Vault {
       if (k.length !== 32) throw new Error("bad key");
       return k;
     } catch {
-      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Browser > Passwords.");
+      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Passwords.");
     }
   }
 
@@ -513,7 +513,7 @@ export class Vault {
       }
       f = made;
     } else if (requireHello) {
-      if (f.lock !== "hello") throw new VaultLocked("This vault uses Windows account encryption. Enable Windows Hello for it in Settings > Browser > Passwords before importing.");
+      if (f.lock !== "hello") throw new VaultLocked("This vault uses Windows account encryption. Lock them with Windows Hello first: turn on Ask before passwords are used in Settings > PCs & security.");
       // Verify this PC can still open its vault before importing and offering to discard the CSV.
       const opened = await this.unlock(f, "Import saved passwords into the built-in browser");
       opened.priv.fill(0);
