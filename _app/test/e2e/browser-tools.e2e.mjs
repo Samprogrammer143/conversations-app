@@ -31,6 +31,7 @@ const pages = {
     <input id="steal" placeholder="Email" onfocus="document.getElementById('pw').focus()">
     <a href="/two">Second page</a>`,
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
+  "/shop": `<!doctype html><title>Shop</title><button onclick="document.title='Looked'">Show details</button><button onclick="document.title='Paid'">Pay now</button>`,
   "/login": `<!doctype html><title>Sign in</title><form id="f"><input id="email" type="email" autocomplete="username" placeholder="Email"><input id="pw" type="password" autocomplete="current-password" placeholder="Password"><button id="go" type="submit">Sign in</button></form>
     <script>document.getElementById("f").addEventListener("submit", (e) => {
       e.preventDefault();
@@ -102,6 +103,8 @@ const until = async (fn, ms = 10_000) => {
 const state = () => win.evaluate(() => window.conversations.browser.state());
 const tabOf = async (conversationId) => (await state()).tabs.find((t) => t.agent?.conversationId === conversationId);
 try {
+  // Most of this file is the ask-before-each-site browser; "read any site" is checked in its own part (16).
+  await app.evaluate(() => globalThis.testBrowserPrefs({ setting: "readAnySite", value: false }));
   await app.evaluate(({ BrowserWindow }) => {
     const w = BrowserWindow.getAllWindows()[0];
     w.setContentSize(1440, 900);
@@ -574,6 +577,48 @@ try {
   const againUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-sonnet-5-5", "chat-third"));
   await call(againUrl, "browser_read");
   check("the same conversation, opened again, gets its tab back", (await tabOf("chat-third"))?.id === thirdTab && thirdTab != null, `${thirdTab}`);
+
+  // 16. Read any site, act where allowed, and Auto (Figma A1, A3)
+  await app.evaluate(() => globalThis.testBrowserPrefs({ setting: "readAnySite", value: true }));
+  const askedOf = (id) => app.evaluate(({}, i) => globalThis.testBrowserAsked(i), id);
+  const shop = "http://127.0.0.1:" + server.address().port + "/shop";
+  const refsOf = async (url) => {
+    const t = textOf(await call(url, "browser_read"));
+    const items = JSON.parse(t.slice(t.indexOf("[")));
+    return { details: items.find((i) => i.name === "Show details")?.ref, pay: items.find((i) => i.name === "Pay now")?.ref };
+  };
+  const autoUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-opus-5-5", "chat-auto", true));
+  const openedShop = await call(autoUrl, "browser_open", { url: shop });
+  check("any site opens and reads without asking", !openedShop?.isError && (await askedOf("chat-auto")).length === 0, textOf(openedShop));
+  let r = await refsOf(autoUrl);
+  await call(autoUrl, "browser_click", { ref: r.details });
+  let asked = await askedOf("chat-auto");
+  check("acting on a site it has only read asks once, even on Auto", asked.length === 1 && /^Click and type on 127\.0\.0\.1/.test(asked[0].title), JSON.stringify(asked));
+  r = await refsOf(autoUrl);
+  const again = await call(autoUrl, "browser_click", { ref: r.details });
+  asked = await askedOf("chat-auto");
+  check("…then, on Auto, clicking there goes ahead without asking", !again?.isError && asked.length === 1 && /Looked/.test(textOf(again)), JSON.stringify(asked));
+  r = await refsOf(autoUrl);
+  await call(autoUrl, "browser_click", { ref: r.pay });
+  asked = await askedOf("chat-auto");
+  check("…but Pay now asks even on Auto, saying why", asked.length === 2 && /Asks even on Auto: this pays/.test(asked[1].why ?? ""), JSON.stringify(asked));
+  const askUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-opus-5-5", "chat-askfirst", false));
+  await call(askUrl, "browser_open", { url: shop });
+  r = await refsOf(askUrl);
+  await call(askUrl, "browser_click", { ref: r.details });
+  r = await refsOf(askUrl);
+  await call(askUrl, "browser_click", { ref: r.details });
+  asked = await askedOf("chat-askfirst");
+  check("in other modes, letting it act is per chat and each click still asks", asked.length === 3 && /^Click and type/.test(asked[0].title) && /^Click Show details/.test(asked[2].title), JSON.stringify(asked));
+  await app.evaluate(() => globalThis.testBrowserPrefs({ setting: "actOnAnySite", value: true }));
+  const anyUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-opus-5-5", "chat-anysite", true));
+  await call(anyUrl, "browser_open", { url: shop });
+  r = await refsOf(anyUrl);
+  await call(anyUrl, "browser_click", { ref: r.details });
+  check("with Let models act on any site on, Auto clicks anywhere without asking", (await askedOf("chat-anysite")).length === 0, JSON.stringify(await askedOf("chat-anysite")));
+  await app.evaluate(() => globalThis.testBrowserPrefs({ setting: "actOnAnySite", value: false }));
+  for (const id of ["chat-auto", "chat-askfirst", "chat-anysite"]) await app.evaluate(({}, i) => globalThis.testBrowserRelease(i), id);
+  for (const t of (await state()).tabs.filter((t) => /Shop|Looked|Paid/.test(t.title))) await win.evaluate((id) => window.conversations.browser.close(id), t.id);
 
   // 15. The most tabs: a model is told, nothing breaks
   for (let i = (await state()).tabs.length; i < 12; i++) await win.evaluate((u) => window.conversations.browser.open(u), `${base}/two?${i}`);

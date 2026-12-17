@@ -449,6 +449,12 @@ export interface BrowserPreferences {
   keysToChats: boolean;
   /** Copying a key's value in Settings > Keys asks for Windows Hello first. */
   helloToCopyKeys: boolean;
+  /** Models open and read any site without asking; they click and type only where allowed (Figma A1). */
+  readAnySite: boolean;
+  /** In a chat on Auto, clicks and typing on allowed sites go ahead without asking (the fixed rules still ask). */
+  actOnAuto: boolean;
+  /** Not recommended: models click and type on every site, not only allowed ones (A2). */
+  actOnAnySite: boolean;
   sites: { origin: string; access: "allow" | "block" }[];
 }
 
@@ -510,7 +516,7 @@ export interface SavedLoginInfo {
 }
 
 export type BrowserPreferenceChange =
-  | { setting: "enabled" | "showForModels" | "chromeForClaude" | "savePasswords" | "signInForModels" | "helloFirst" | "keysToChats" | "helloToCopyKeys"; value: boolean }
+  | { setting: "enabled" | "showForModels" | "chromeForClaude" | "savePasswords" | "signInForModels" | "helloFirst" | "keysToChats" | "helloToCopyKeys" | "readAnySite" | "actOnAuto" | "actOnAnySite"; value: boolean }
   | { site: string; access: "allow" | "block" | null };
 
 export interface BrowserState {

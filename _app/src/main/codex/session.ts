@@ -635,7 +635,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       toolName: "Browser",
       title: "Allow Codex to " + approval.title[0].toLowerCase() + approval.title.slice(1),
       context: ["Browser", `in ${path.basename(this.cwd)}`, this.opts.machine].join("  ·  "),
-      consequence: "Codex acts in this workspace's browser.",
+      consequence: approval.why ?? "Codex acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
       createdAt: new Date().toISOString(),
@@ -802,6 +802,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       this.browserLink = registerChat(() => this.busy && !this.ended ? {
         model: this.model,
         conversationId: this.id,
+        auto: this.mode === "auto",
         confirm: (request, signal) => this.confirmBrowser(request, signal),
       } : null);
     }

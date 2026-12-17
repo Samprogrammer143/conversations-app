@@ -44,13 +44,59 @@ export interface BrowserTab {
 export interface BrowserApproval {
   title: string;
   body: string;
+  /** Why it asks (shown under the address): on Auto, which rule held it. */
+  why?: string;
 }
 
 export interface AgentOwner {
   model: string;
   conversationId: string | null;
+  /** The chat is on Auto (or skips permissions): actions on allowed sites go ahead without asking. */
+  auto?: boolean;
   signal: AbortSignal;
   confirm: (request: BrowserApproval, signal: AbortSignal) => Promise<boolean>;
+}
+
+// What always asks, even on Auto (Figma A1 "Still asks on Auto"): the words on the thing clicked,
+// and the address of the page or where the action leads.
+const HELD_WORDS: [RegExp, string][] = [
+  [/\b(pay|payment|buy|purchase|check ?out|place (?:an |your )?order|order now|subscribe|upgrade|downgrade|renew|donate|tip|top ?up)\b/i, "this pays or buys"],
+  [/\b(transfer|withdraw|deposit|send money)\b/i, "this moves money"],
+  [/\b(delete|remove|erase|destroy|deactivate|close (?:my |the )?account|unsubscribe|cancel (?:my |the )?(?:plan|subscription|order|account))\b/i, "this deletes or cancels"],
+  [/\b(send|reply|forward|post|publish|tweet|share|comment|invite)\b/i, "this sends or publishes"],
+  [/\b(submit|confirm|approve|authori[sz]e|grant|allow access|accept)\b/i, "this confirms or grants access"],
+  [/\b(download|install)\b/i, "this downloads"],
+  [/\b(sign ?out|log ?out|change (?:your |my )?(?:password|email)|reset password|two-?factor|2fa|security)\b/i, "this changes the account"],
+];
+const HELD_PAGES: [RegExp, string][] = [
+  [/(checkout|billing|payment|\/pay\b|purchase|\/cart\b|\/order|subscription|invoice)/i, "this page handles payments"],
+  [/(\/settings|\/account|\/security|\/profile\/edit|oauth|\/authorize|consent)/i, "this page changes the account"],
+  [/(compose|\/send\b|\/new\b|\/post\b|publish)/i, "this page sends or publishes"],
+];
+
+/** Why an action asks even on Auto, or null when it may go ahead. */
+export function heldOnAuto(name: string, pageUrl: string, destination: string): string | null {
+  const label = name.replace(/\s+/g, " ").trim().slice(0, 200);
+  for (const [re, why] of HELD_WORDS) if (re.test(label)) return why;
+  for (const address of [pageUrl, destination]) {
+    if (!address) continue;
+    let where = "";
+    try {
+      const u = new URL(address);
+      where = u.pathname + u.search;
+    } catch {
+      continue;
+    }
+    for (const [re, why] of HELD_PAGES) if (re.test(where)) return why;
+  }
+  if (destination) {
+    try {
+      if (new URL(destination).host !== new URL(pageUrl).host) return "this leaves the site";
+    } catch {
+      return "this leaves the site";
+    }
+  }
+  return null;
 }
 
 /** Thrown to a model's tool call: the reason goes back to it as the tool's error. */
@@ -181,7 +227,8 @@ export class BrowserPane extends EventEmitter {
     this.guard(wc);
     if (opts.agent) {
       this.owners.set(id, { ...opts.agent, takenOver: false, idle: null, control: new AbortController() });
-      this.addOrigin(id, url);
+      // Read only, until you let it act there (when any site may be read without asking).
+      if (!this.preferences().readAnySite) this.addOrigin(id, url);
     }
     wc.on("page-title-updated", (_e, title) => ((tab.title = title), this.changed()));
     wc.on("did-start-loading", () => ((tab.loading = true), this.changed()));
@@ -466,9 +513,11 @@ export class BrowserPane extends EventEmitter {
     return () => granted.delete(origin);
   }
 
+  /** A page an approved action leads to may load (read only, when any site may be read: acting there is asked for). */
   private grantSite(id: number, url: string): () => void {
     if (!url) return () => {};
     this.requireSite(url);
+    if (this.preferences().readAnySite) return () => {};
     return this.addOrigin(id, url);
   }
 
@@ -598,8 +647,10 @@ export class BrowserPane extends EventEmitter {
     // Without Windows Hello locking them (or with "Ask for Windows Hello first" off), the chat's approval card asks.
     // The app's own card always comes first and names the site and the model: Windows Hello's prompt
     // can't say either, and one that comes without this card isn't the app's.
-    await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}\n\nWindows Hello asks next.` : wc.getURL() });
+    // Always asks, on every setting (Auto and "act on any site" included).
+    await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}\n\nWindows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password always asks. The model never sees the password." });
     this.stillUsable(key, id, signal);
+    this.addOrigin(id, wc.getURL());
     let password: string;
     this.agentWaiting(key, true);
     try {
@@ -695,17 +746,59 @@ export class BrowserPane extends EventEmitter {
     }
   }
 
+  /** Whether the model's tab may load (and read) this page. */
   private allowedForModel(id: number, url: string): boolean {
     const preferences = this.preferences();
     if (!preferences.enabled) return false;
     const access = browserSiteAccess(preferences, url);
     if (access === "block") return false;
+    return preferences.readAnySite || this.actable(id, url);
+  }
+
+  /** Whether the model may click, type and press keys on this page: an allowed site, or one you let it act on in this chat. */
+  private actable(id: number, url: string): boolean {
+    const preferences = this.preferences();
+    if (!preferences.enabled) return false;
+    const access = browserSiteAccess(preferences, url);
+    if (access === "block") return false;
     const origin = browserOrigin(url);
-    return access === "allow" || (!!origin && this.permittedOrigins.get(id)?.has(origin) === true);
+    return access === "allow" || preferences.actOnAnySite || (!!origin && this.permittedOrigins.get(id)?.has(origin) === true);
   }
 
   private requireApprovedPage(id: number, wc: WebContents) {
     if (!this.allowedForModel(id, wc.getURL())) throw new AgentRefused("This site needs approval. Open its address with browser_open.");
+  }
+
+  /** Right before an action: still a page it may act on. */
+  private requireActable(id: number, wc: WebContents) {
+    if (!this.actable(id, wc.getURL())) throw new AgentRefused("The page moved to a site this chat may only read.");
+  }
+
+  /**
+   * Before a click, typing or a key on a site it may only read: you're asked once to let it act
+   * there (on every setting, Auto included); then it counts as allowed for the rest of this chat.
+   */
+  private async actHere(key: string, owner: AgentOwner, signal: AbortSignal, id: number, wc: WebContents) {
+    this.requireApprovedPage(id, wc);
+    if (this.actable(id, wc.getURL())) return;
+    const url = wc.getURL();
+    await this.approve(key, owner, signal, {
+      title: "Click and type on " + hostOf(url) + "?",
+      body: url,
+      why: "It has only read this site so far. Once you allow it, it may act there for the rest of this chat.",
+    });
+    this.stillUsable(key, id, signal);
+    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    this.addOrigin(id, url);
+  }
+
+  /**
+   * An action on a site it may act on: on Auto it goes ahead, unless a fixed rule holds it
+   * (`held`: paying, deleting, sending, leaving the site and the like), which asks and says why.
+   */
+  private async approveAct(key: string, owner: AgentOwner, signal: AbortSignal, request: BrowserApproval, held: string | null) {
+    if (owner.auto && this.preferences().actOnAuto && !held) return;
+    await this.approve(key, owner, signal, owner.auto && held ? { ...request, why: `Asks even on Auto: ${held}.` } : request);
   }
 
   private async approve(key: string, owner: AgentOwner, signal: AbortSignal, request: BrowserApproval) {
@@ -763,10 +856,12 @@ export class BrowserPane extends EventEmitter {
     const destination = new URL(url);
     let id = this.ownTab(key, owner);
     const existing = id == null ? null : this.usable(key, owner);
-    await this.approve(key, owner, existing?.signal ?? owner.signal, {
-      title: "Open " + destination.host + "?",
-      body: destination.href,
-    });
+    // Read any site without asking (A1): opening and reading need no card; acting there does.
+    if (!this.preferences().readAnySite)
+      await this.approve(key, owner, existing?.signal ?? owner.signal, {
+        title: "Open " + destination.host + "?",
+        body: destination.href,
+      });
     this.requireSite(url);
     if (id == null) {
       // Beside the chat only when you've chosen that (Settings > Browser); when the browser is
@@ -817,18 +912,18 @@ export class BrowserPane extends EventEmitter {
 
   async agentClick(key: string, owner: AgentOwner, ref: number) {
     const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
+    await this.actHere(key, owner, signal, id, wc);
     const target = await this.prepareTarget(wc, ref);
     const at = await this.locate(wc, ref);
     if (target.destination) this.requireSite(target.destination);
-    await this.approve(key, owner, signal, {
+    await this.approveAct(key, owner, signal, {
       title: "Click " + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
       body: target.destination ? wc.getURL() + "\n" + target.destination : wc.getURL(),
-    });
+    }, heldOnAuto(target.name, wc.getURL(), target.destination));
     this.stillUsable(key, id, signal);
     await this.show(id, wc, at, "clicking", at.name);
     this.stillUsable(key, id, signal);
-    this.requireApprovedPage(id, wc);
+    this.requireActable(id, wc);
     this.blockedNav.delete(id);
     await this.performTo(id, wc, target.destination, CLICK_TARGET(ref));
     await new Promise((r) => setTimeout(r, 400));
@@ -839,25 +934,25 @@ export class BrowserPane extends EventEmitter {
 
   async agentType(key: string, owner: AgentOwner, ref: number, text: string, submit: boolean) {
     const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
+    await this.actHere(key, owner, signal, id, wc);
     const target = await this.prepareTarget(wc, ref);
     const at = await this.locate(wc, ref);
     if (target.secret || at.password) throw new AgentRefused(PASSWORD_REFUSAL);
     if (!at.editable) throw new AgentRefused("This element is not a field you can type in.");
     if (submit && target.destination) this.requireSite(target.destination);
-    await this.approve(key, owner, signal, {
+    await this.approveAct(key, owner, signal, {
       title: "Type into " + (target.name || "the field") + " on " + hostOf(wc.getURL()) + (submit ? " and press Enter?" : "?"),
       body: [wc.getURL(), submit ? target.destination : "", text].filter(Boolean).join("\n\n"),
-    });
+    }, heldOnAuto(submit ? target.name : "", wc.getURL(), submit ? target.destination : ""));
     this.stillUsable(key, id, signal);
     await this.show(id, wc, at, "typing in", at.name);
     this.stillUsable(key, id, signal);
-    this.requireApprovedPage(id, wc);
+    this.requireActable(id, wc);
     this.blockedNav.delete(id);
     await this.perform(wc, TYPE_FOCUSED(text, ref));
     if (submit) {
       this.stillUsable(key, id, signal);
-      this.requireApprovedPage(id, wc);
+      this.requireActable(id, wc);
       await this.performTo(id, wc, target.destination, KEY_FOCUSED("Enter", ref));
     }
     await new Promise((r) => setTimeout(r, 300));
@@ -868,20 +963,20 @@ export class BrowserPane extends EventEmitter {
 
   async agentKey(key: string, owner: AgentOwner, keyName: string) {
     const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
+    await this.actHere(key, owner, signal, id, wc);
     const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
     if (!allowed.includes(keyName)) throw new AgentRefused("Supported keys: " + allowed.join(", "));
     const target = await this.prepareTarget(wc, null);
     if (target.secret && ["Enter", "Backspace", "Delete", "Space"].includes(keyName)) throw new AgentRefused(PASSWORD_REFUSAL);
     const mayActivate = keyName === "Enter" || keyName === "Space";
     if (mayActivate && target.destination) this.requireSite(target.destination);
-    await this.approve(key, owner, signal, {
+    await this.approveAct(key, owner, signal, {
       title: "Press " + keyName + " on " + hostOf(wc.getURL()) + (target.name ? " in " + target.name : "") + "?",
       body: [wc.getURL(), target.destination].filter(Boolean).join("\n"),
-    });
+    }, mayActivate ? heldOnAuto(target.name, wc.getURL(), target.destination) : null);
     this.agentState(id, "working", "pressing " + keyName);
     this.stillUsable(key, id, signal);
-    this.requireApprovedPage(id, wc);
+    this.requireActable(id, wc);
     this.blockedNav.delete(id);
     await this.performTo(id, wc, mayActivate ? target.destination : "", KEY_FOCUSED(keyName));
     await new Promise((r) => setTimeout(r, 300));
@@ -899,13 +994,13 @@ export class BrowserPane extends EventEmitter {
 
   async agentBack(key: string, owner: AgentOwner) {
     const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
+    await this.actHere(key, owner, signal, id, wc);
     const history = wc.navigationHistory;
     const before = history.getActiveIndex();
     const destination = history.getEntryAtIndex(before - 1);
     if (!destination) return { url: wc.getURL(), title: wc.getTitle() };
     this.requireSite(destination.url);
-    await this.approve(key, owner, signal, { title: "Go back to " + hostOf(destination.url) + "?", body: destination.url });
+    await this.approveAct(key, owner, signal, { title: "Go back to " + hostOf(destination.url) + "?", body: destination.url }, heldOnAuto("", wc.getURL(), destination.url));
     this.stillUsable(key, id, signal);
     if (history.getActiveIndex() !== before || history.getEntryAtIndex(before - 1)?.url !== destination.url)
       throw new AgentRefused("The browser history changed after approval.");

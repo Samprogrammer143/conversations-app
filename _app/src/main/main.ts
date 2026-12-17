@@ -833,13 +833,17 @@ function registerBrowser() {
         const links = new Map<string, ReturnType<typeof registerChat>>();
         const holdNext = new Set<string>();
         const pending = new Map<string, { title: string; body: string; answer: (allow: boolean) => void }>();
+        // Every card a pretend chat was shown (title and why), to tell what asked from what went ahead.
+        const asked = new Map<string, { title: string; why?: string }[]>();
         Object.assign(globalThis, {
-          testBrowserChat: (model: string, conversationId: string) => {
+          testBrowserChat: (model: string, conversationId: string, auto = false) => {
             links.get(conversationId)?.release();
             const link = registerChat(() => ({
               model,
               conversationId,
-              confirm: async ({ title, body }, signal) => {
+              auto,
+              confirm: async ({ title, body, why }, signal) => {
+                asked.set(conversationId, [...(asked.get(conversationId) ?? []), { title, why }]);
                 if (!holdNext.delete(conversationId)) return !signal.aborted;
                 return new Promise<boolean>((resolve) => {
                   const cancel = () => answer(false);
@@ -865,6 +869,8 @@ function registerBrowser() {
             return card && { title: card.title, body: card.body };
           },
           testBrowserAnswer: (id: string, allow: boolean) => pending.get(id)?.answer(allow),
+          testBrowserAsked: (id: string) => asked.get(id) ?? [],
+          testBrowserPrefs: (change: Parameters<typeof updateBrowserPreferences>[1]) => updateBrowserPreferences(currentWorkspace().dataDir, change),
         });
       }
     },

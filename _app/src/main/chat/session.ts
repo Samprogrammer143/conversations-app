@@ -307,6 +307,7 @@ export class ChatSession extends EventEmitter {
       this.browserLink = registerChat(() => this.busy && !this.ended && !this.stopping ? {
         model: this.status.model ?? this.opts.model ?? "",
         conversationId: this.id,
+        auto: this.status.permissionMode === "auto" || this.status.permissionMode === "bypassPermissions",
         confirm: (request, signal) => this.confirmBrowser(request, signal),
       } : null);
     }
@@ -777,7 +778,7 @@ export class ChatSession extends EventEmitter {
       toolName: "Browser",
       title: "Allow Claude to " + approval.title[0].toLowerCase() + approval.title.slice(1),
       context: ["Browser", `in ${path.basename(this.cwd)}`, this.opts.machine].join("  ·  "),
-      consequence: "Claude acts in this workspace's browser.",
+      consequence: approval.why ?? "Claude acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
       createdAt: new Date().toISOString(),

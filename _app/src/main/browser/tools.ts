@@ -131,7 +131,7 @@ export async function startToolServer(pane: () => BrowserPane, owners: (key: str
         const ok = (result: unknown) => respond(200, { jsonrpc: "2.0", id, result });
         switch (method) {
           case "initialize":
-            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: "Use the built-in browser to work with pages the user approves." });
+            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: "This is the browser built into the Conversations app, shown beside this chat: it is the one the user means by \"the browser\". Use it for any web page unless the user names Chrome or Claude in Chrome. Saved sign-ins are filled in for you (browser_sign_in); you never see passwords." });
           case "ping":
             return ok({});
           case "tools/list":

@@ -74,11 +74,14 @@
 .s-link:hover {
   background: var(--fill-quaternary);
 }
+/* Each end rounds its own corners: a row alone in its card rounds all four. */
 .s-link:first-child {
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  border-top-left-radius: var(--radius-lg);
+  border-top-right-radius: var(--radius-lg);
 }
 .s-link:last-child {
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  border-bottom-left-radius: var(--radius-lg);
+  border-bottom-right-radius: var(--radius-lg);
 }
 .s-text {
   flex: 1 1 auto;
@@ -472,6 +475,38 @@ body[data-window="flyout"] {
 }
 .s-dialog-note {
   color: var(--label-tertiary);
+}
+/* Let models act on any site (Figma A1, A2): the red warning under it, and its dialog. */
+.s-warning {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--status-danger) 35%, transparent);
+  border-radius: var(--radius-lg);
+  background: var(--status-danger-tint);
+  color: var(--status-danger-on-fill);
+  font: 400 12px/17px var(--font-ui);
+}
+.s-warning .icon {
+  flex: none;
+  margin-top: 1px;
+}
+.s-warning p {
+  margin: 0;
+}
+.s-dialog .s-danger-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.s-danger-title .icon {
+  color: var(--status-danger);
+}
+.s-dialog .s-dialog-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--fill-quaternary);
 }
 /* Add a key (Figma K2): a label over its field, with a line under it. */
 .s-field {
