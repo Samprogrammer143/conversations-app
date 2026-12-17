@@ -27,17 +27,17 @@ try {
   await win.evaluate(() => window.conversations.app.showSettings("keys"));
   const st = await opened;
   st.on("pageerror", (e) => console.log(`[page:error] ${e.message}`));
-  await st.locator(".s-browser-workspace").first().waitFor();
+  await st.getByRole("switch", { name: "Give keys to chats" }).waitFor();
   // The sandbox keeps its keys between runs: each run starts with none.
   await st.evaluate(async () => {
     const api = window.conversations;
     const { current } = await api.workspace.list();
     for (const k of (await api.keys.list(current)).keys) await api.keys.remove(current, k.id);
   });
-  check("Keys opens on the workspace list", (await st.locator(".sb-item[aria-current='true']", { hasText: "Keys" }).count()) === 1);
-  await st.locator(".s-browser-workspace").first().click();
-  await st.getByRole("heading", { name: /Keys$/ }).waitFor();
-  check("a workspace's keys page has both switches, on", (await st.getByRole("switch", { name: "Give keys to chats" }).getAttribute("aria-checked")) === "true" && (await st.getByRole("switch", { name: "Ask for Windows Hello to copy" }).count()) === 1);
+  check("API keys opens straight on this workspace", (await st.locator(".sb-item[aria-current='true']", { hasText: "API keys" }).count()) === 1 && (await st.locator(".s-browser-workspace").count()) === 0);
+  await (await app.browserWindow(st)).evaluate((w) => w.reload());
+  await st.getByRole("switch", { name: "Give keys to chats" }).waitFor();
+  check("the keys page gives keys to chats by default", (await st.getByRole("switch", { name: "Give keys to chats" }).getAttribute("aria-checked")) === "true");
   check("…and says a model can read a key chats get", (await st.getByText("A model can read a key that chats get").count()) === 1);
 
   // Add a key (K2).

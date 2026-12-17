@@ -457,20 +457,19 @@ try {
     const opened = app.waitForEvent("window");
     await win.evaluate(() => window.conversations.app.showSettings("browser"));
     const st = await opened;
-    await st.locator(".s-browser-workspace").first().click();
     // Google accounts (B5b): none signed in to in this test profile, so Google isn't asked.
     const google = st.locator(".s-group", { hasText: "Google accounts" });
     await google.waitFor();
     check("a workspace's browser settings offer to add a Google account (signed in to by you, on Google's page)", (await google.getByRole("button", { name: /Add Google account/ }).count()) === 1 && (await google.getByRole("button", { name: /Sign out/ }).count()) === 0);
-    await st.getByRole("button", { name: /^Passwords/ }).click();
-    await st.getByText("Synced between").waitFor({ timeout: 60_000 });
-    check("with a saved password, Passwords shows which PCs have them", (await st.locator(".s-row", { hasText: "PCs with these passwords" }).count()) === 1);
+    await st.locator(".sb-item", { hasText: "PCs & security" }).click();
+    await st.getByText("PCs with this workspace's passwords and keys").waitFor({ timeout: 60_000 });
+    check("PCs & security lists the PCs that have this workspace's passwords and keys", (await st.locator(".s-group", { hasText: "PCs with this workspace's passwords and keys" }).locator(".s-row").count()) >= 1);
     await st.getByRole("button", { name: /Recovery phrase/ }).click();
     await st.locator("ol.s-words li").first().waitFor();
     check("a new recovery phrase is 12 words, shown once", (await st.locator("ol.s-words li").count()) === 12);
     await st.screenshot({ path: path.join(out, "browser-recovery-phrase.png") });
     await st.getByRole("button", { name: "I've written them down" }).click();
-    await st.getByText("Synced between").waitFor();
+    await st.getByText("PCs with this workspace's passwords and keys").waitFor();
     check("…kept once you say you've written it down", !!(await until(async () => ((await st.locator(".s-row", { hasText: "Recovery phrase" }).textContent()) ?? "").includes("Set") || null)));
     const files = engine(["browser-read"]).files ?? {};
     check("…and the repository has it sealed (no word of it in plain text)", !!files["recovery.json"] && !JSON.stringify(files).includes("harbour lantern"));
@@ -478,8 +477,7 @@ try {
     const nosy = otherPc("Laptop");
     await win.waitForTimeout(500);
     await (await app.browserWindow(st)).evaluate((w) => w.reload());
-    await st.locator(".s-browser-workspace").first().click();
-    await st.getByRole("button", { name: /^Passwords/ }).click();
+    await st.locator(".sb-item", { hasText: "PCs & security" }).click();
     const card = st.locator(".s-group", { hasText: "Laptop wants this workspace's passwords" });
     await card.waitFor({ timeout: 60_000 });
     await win.waitForTimeout(6000);
@@ -500,8 +498,7 @@ try {
     check("…Not me sends it away", !engine(["browser-read"]).files?.[`requests/${nosy.id}.json`]);
     const friend = otherPc("Uni PC");
     await (await app.browserWindow(st)).evaluate((w) => w.reload());
-    await st.locator(".s-browser-workspace").first().click();
-    await st.getByRole("button", { name: /^Passwords/ }).click();
+    await st.locator(".sb-item", { hasText: "PCs & security" }).click();
     const card2 = st.locator(".s-group", { hasText: "Uni PC wants this workspace's passwords" });
     await card2.waitFor({ timeout: 60_000 });
     await card2.getByRole("button", { name: "Show the code" }).click();
@@ -517,6 +514,7 @@ try {
       await app.evaluate(({ dialog }, file) => {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
       }, csv);
+      await st.locator(".sb-item", { hasText: "Passwords" }).click();
       await st.getByRole("button", { name: /Import passwords/ }).click();
       const dlg = st.getByRole("dialog", { name: "Import passwords" });
       await dlg.waitFor();
@@ -539,13 +537,12 @@ try {
     await (await app.browserWindow(st)).evaluate((w) => w.close());
   }
 
-  // A workspace is selected before its site settings are shown.
+  // Browser settings open straight on the workspace chosen in the sidebar (this window's).
   const nextWindow = app.waitForEvent("window");
   await win.evaluate(() => window.conversations.app.showSettings("browser"));
   const settings = await nextWindow;
-  await settings.locator(".s-browser-workspace").first().waitFor();
-  check("Browser settings open on the workspace list", await settings.getByRole("heading").count() === 0);
-  await settings.locator(".s-browser-workspace").first().click();
+  await settings.getByRole("textbox", { name: "Site address" }).waitFor();
+  check("Browser settings open straight on this workspace (no list to pick from)", (await settings.locator(".s-browser-workspace").count()) === 0 && (await settings.getByRole("combobox", { name: "Workspace" }).count()) === 1);
   await settings.getByRole("textbox", { name: "Site address" }).fill(base);
   await settings.getByRole("button", { name: "Block", exact: true }).click();
   await settings.locator(".s-row", { hasText: base }).getByText("Blocked for models", { exact: true }).waitFor();
@@ -555,8 +552,6 @@ try {
   await win.evaluate((id) => window.conversations.browser.close(id), manualId);
   await settings.getByRole("button", { name: `Ask again for ${base}`, exact: true }).click();
   await settings.locator(".s-row", { hasText: base }).getByText("Blocked for models", { exact: true }).waitFor({ state: "detached" });
-  await settings.getByRole("button", { name: "Back to browser workspaces" }).click();
-  await settings.locator(".s-browser-workspace").first().waitFor();
   await (await app.browserWindow(settings)).evaluate((window) => window.close());
 
   // 13. Your tab stays yours: a model's new tab opens behind it

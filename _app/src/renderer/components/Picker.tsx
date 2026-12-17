@@ -3,7 +3,7 @@
 // there's no room), the current choice ticked, grouped under headings when the options say so.
 // Keyboard, as a system list: Enter, Space or Down opens; Up and Down move; typing jumps (closed,
 // it chooses); Enter picks; Escape closes. Scrolling what's under it closes it.
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 
@@ -16,7 +16,7 @@ export interface PickerOption<T extends string | number> {
 
 let nextId = 0;
 
-export function Picker<T extends string | number>({ label, value, options, onChange, display, className, disabled }: { label: string; value: T; options: PickerOption<T>[]; onChange: (value: T) => void; display?: string; className?: string; disabled?: boolean }) {
+export function Picker<T extends string | number>({ label, value, options, onChange, display, className, disabled, leading }: { label: string; value: T; options: PickerOption<T>[]; onChange: (value: T) => void; display?: string; className?: string; disabled?: boolean; leading?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [place, setPlace] = useState<CSSProperties | null>(null);
@@ -167,6 +167,7 @@ export function Picker<T extends string | number>({ label, value, options, onCha
         onClick={() => (open ? close(false) : openAt(chosen))}
         onKeyDown={onKey}
       >
+        {leading}
         <span className="picker-value">{shown}</span>
         <Icon name="chevron-down" size={12} />
       </button>

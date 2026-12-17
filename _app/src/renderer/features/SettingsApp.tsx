@@ -11,20 +11,26 @@ import { ISSUES_URL, reportProblemUrl } from "../../shared/links";
 import { SignInSheet, signInWorkspace } from "./Workspaces";
 import { Picker } from "../components/Picker";
 
-type Section = "general" | "accounts" | "appearance" | "sync" | "folders" | "chats" | "browser" | "keys" | "shortcuts";
-const SECTIONS: { id: Section; label: string; icon: string }[] = [
+type Section = "general" | "shortcuts" | "about" | "accounts" | "chats" | "sync" | "browser" | "passwords" | "keys" | "security";
+// Two groups (Figma "Settings tidy-up" S0): this app on this PC, then the workspace chosen at the
+// top of its group, which every page below it is for.
+const APP_SECTIONS: { id: Section; label: string; icon: string }[] = [
   { id: "general", label: "General", icon: "settings" },
-  { id: "accounts", label: "Accounts", icon: "circle-user-round" },
-  { id: "appearance", label: "Appearance", icon: "sun-moon" },
-  { id: "sync", label: "Sync", icon: "refresh-cw" },
-  { id: "folders", label: "Folders", icon: "folder" },
-  { id: "chats", label: "Chats", icon: "message-square" },
-  { id: "browser", label: "Browser", icon: "globe" },
-  { id: "keys", label: "Keys", icon: "lock" },
   { id: "shortcuts", label: "Shortcuts", icon: "keyboard" },
+  { id: "about", label: "About", icon: "info" },
 ];
+const WORKSPACE_SECTIONS: { id: Section; label: string; icon: string }[] = [
+  { id: "accounts", label: "Accounts", icon: "circle-user-round" },
+  { id: "chats", label: "Chats", icon: "message-square" },
+  { id: "sync", label: "Sync & folders", icon: "refresh-cw" },
+  { id: "browser", label: "Browser", icon: "globe" },
+  { id: "passwords", label: "Passwords", icon: "lock" },
+  { id: "keys", label: "API keys", icon: "key-round" },
+  { id: "security", label: "PCs & security", icon: "shield-check" },
+];
+const SECTIONS = [...APP_SECTIONS, ...WORKSPACE_SECTIONS];
 // Links from before the Claude Code page became Chats.
-const OLD_SECTIONS: Record<string, Section> = { claude: "chats" };
+const OLD_SECTIONS: Record<string, Section> = { claude: "chats", appearance: "general", folders: "sync" };
 
 function Group({ title, children }: { title?: string; children: ReactNode }) {
   return (
@@ -113,7 +119,7 @@ function ClaudeOnly() {
  * Settings > Accounts (Figma: "Codex (for review)" C1): each workspace's sign-ins, then what is
  * installed on this PC. Signing in uses the same sheet as the workspace switcher.
  */
-function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; set: (patch: Partial<Settings>) => void }) {
+function Accounts({ info, settings, set, only, part }: { info: AppInfo; settings: Settings; set: (patch: Partial<Settings>) => void; only?: string; part: "accounts" | "installed" }) {
   const [list, setList] = useState<WorkspaceInfo[] | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -132,7 +138,7 @@ function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; 
       const n = ++asked;
       void api.workspace.list().then((r) => {
         if (n !== asked) return;
-        setList(r.workspaces.filter((w) => w.setUp && !w.disconnected));
+        setList(r.workspaces.filter((w) => w.setUp && !w.disconnected && (!only || w.id === only)));
         setCurrent(r.current);
       });
     };
@@ -184,13 +190,24 @@ function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; 
     const shared = w.id === "main" ? ` This also signs Claude Code out in the terminal on this ${pcWord()}.` : "";
     return `Chats in ${w.name} can't use Claude until you sign in again.${stop}${shared}`;
   };
+  if (part === "installed")
+    return (
+      <Group title={`Installed on this ${pcWord()}`}>
+        <Row label="Claude Code" detail={info.claude.path ?? "Install it with npm install -g @anthropic-ai/claude-code"}>
+          <Value chevron={null} keep>
+            {info.claude.found ? `Version ${info.claude.version ?? "?"}` : "Not found"}
+          </Value>
+        </Row>
+        <CodexInstalled />
+      </Group>
+    );
   return (
     <>
       <p className="s-intro">Each workspace signs in to its own accounts. Claude and Codex both run on your subscriptions, so nothing is billed per message.</p>
       {(list ?? []).map((w) => {
         const asking = confirming?.id === w.id ? confirming : null;
         return (
-          <Group key={w.id} title={list && list.length > 1 ? `${w.name} workspace` : undefined}>
+          <Group key={w.id}>
             {codex?.installed && (
               <div className="s-row">
                 <Icon name="logo-openai" size={20} className="s-logo logo-openai" />
@@ -270,19 +287,42 @@ function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; 
           <Toggle label="When a limit is reached, switch to the matching model" checked={settings.switchOnLimit} onChange={(v) => set({ switchOnLimit: v })} />
         </Row>
       </Group>
-      <Group title={`Installed on this ${pcWord()}`}>
-        <Row label="Claude Code" detail={info.claude.path ?? "Install it with npm install -g @anthropic-ai/claude-code"}>
-          <Value chevron={null} keep>
-            {info.claude.found ? `Version ${info.claude.version ?? "?"}` : "Not found"}
-          </Value>
-        </Row>
+      <SignInSheet />
+    </>
+  );
+}
+
+/** Codex on this PC (About): its version, or Install, asking first. */
+function CodexInstalled() {
+  const [codex, setCodex] = useState<CodexAccount | null>(null);
+  const [codexBusy, setCodexBusy] = useState<"install" | null>(null);
+  const [confirmInstall, setConfirmInstall] = useState(false);
+  const [codexError, setCodexError] = useState<string | null>(null);
+  useEffect(() => {
+    const load = () => void api.codex.account().then(setCodex);
+    load();
+    return api.on("codex-account", load);
+  }, []);
+  const codexAction = async (_what: "install") => {
+    setCodexError(null);
+    setConfirmInstall(false);
+    setCodexBusy("install");
+    const r = await api.codex.install();
+    setCodexBusy(null);
+    if (!r.ok) setCodexError(r.err ?? "That didn't work");
+    void api.codex.account().then(setCodex);
+  };
+  return (
+    <>
         <div className="s-row">
           <div className="s-text">
             <div className="s-label">{confirmInstall ? "Install Codex?" : "Codex"}</div>
             <div className="s-detail">
               {confirmInstall
                 ? "OpenAI's coding agent, for OpenAI's models: a download of about 470 MB from OpenAI (npm) that takes a minute or two. Then you sign in with your ChatGPT account."
-                : codexBusy === "install"
+                : codexError
+                  ? codexError
+                  : codexBusy === "install"
                   ? "Installing Codex from OpenAI…"
                   : codex?.installed
                     ? (codex.path ?? "On this PC")
@@ -308,8 +348,6 @@ function Accounts({ info, settings, set }: { info: AppInfo; settings: Settings; 
             </Button>
           )}
         </div>
-      </Group>
-      <SignInSheet />
     </>
   );
 }
@@ -745,7 +783,7 @@ function ImportSheet({ workspace, signInDefault, close }: { workspace: Workspace
 }
 
 /** Settings > Browser > <workspace> > Passwords (Figma B8): the switches, then every saved sign-in. */
-function PasswordSettings({ workspace, preferences, saving, save, back }: { workspace: WorkspaceInfo; preferences: BrowserPreferences; saving: boolean; save: (change: BrowserPreferenceChange) => Promise<boolean>; back: () => void }) {
+function PasswordSettings({ workspace, preferences, saving, save, part, goSecurity }: { workspace: WorkspaceInfo; preferences: BrowserPreferences; saving: boolean; save: (change: BrowserPreferenceChange) => Promise<boolean>; part: "passwords" | "security"; goSecurity?: () => void }) {
   const [data, setData] = useState<{ available: boolean; logins: SavedLoginInfo[]; lock?: "hello" | "os" | null; error?: string } | null>(null);
   const [search, setSearch] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
@@ -797,11 +835,10 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
   };
   return (
     <>
-      <div className="s-browser-heading">
-        <Button kind="plain" icon="chevron-left" aria-label={`Back to ${workspace.name}`} onClick={back} />
-        <h2 ref={heading} tabIndex={-1}>{`${workspace.name}  ·  Passwords`}</h2>
-      </div>
-      {sync?.elsewhere && <div className="s-detail">Open this workspace's window to sync its passwords with its other PCs.</div>}
+      <h2 className="sr-only" ref={heading} tabIndex={-1}>{part === "security" ? "PCs & security" : "Passwords"}</h2>
+      {part === "security" && (
+        <>
+      {sync?.elsewhere && <div className="s-detail">Open this workspace's window to let its PCs in or out.</div>}
       {sync?.tampered && (
         <Group title="These passwords aren't syncing">
           <Row label="Someone changed this workspace's password keys on GitHub" detail="Your PCs never made that change, so this PC ignores it and keeps its own passwords. Put this PC's keys back to carry on syncing. Only if you reset passwords on another PC yourself, reset them here instead and let this PC in again from that one.">
@@ -839,34 +876,37 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
         <div className="s-detail" role="alert">Several PCs are asking for these passwords. Answer only the one in front of you, and send the others away.</div>
       )}
       {sync?.joined && !sync.tampered && sync.requests.map((q) => <RequestCard key={q.pcId} workspace={workspace} request={q} onDone={(s) => setSync(s)} />)}
-      <Group title={sync && !sync.elsewhere && !sync.joined ? "Until then" : undefined}>
+        </>
+      )}
+      {part === "passwords" && sync && !sync.elsewhere && !sync.joined && (
+        <button type="button" className="s-row s-link s-notice" onClick={goSecurity}>
+          <div className="s-text">
+            <div className="s-label">{`This ${pcWord()} doesn't have this workspace's passwords yet`}</div>
+            <div className="s-detail">Let it in under PCs & security. Until then, passwords saved here stay on this {pcWord()}.</div>
+          </div>
+          <Value>{""}</Value>
+        </button>
+      )}
+      {part === "passwords" && (
+      <Group>
         <Row label="Save passwords in the built-in browser" detail="Offered after you sign in. Encrypted, and on all your PCs in this workspace.">
           <Toggle label="Save passwords in the built-in browser" checked={preferences.savePasswords} disabled={saving} onChange={(value) => void save({ setting: "savePasswords", value })} />
         </Row>
         <Row label="Sign in for models" detail="After you confirm, the app fills a saved sign-in in for a model. They never see the password.">
           <Toggle label="Sign in for models" checked={preferences.signInForModels} disabled={saving} onChange={(value) => void save({ setting: "signInForModels", value })} />
         </Row>
-        {!isMac() && (
-          <Row
-            label="Ask for Windows Hello first"
-            detail={
-              data?.lock === "os"
-                ? preferences.helloFirst
-                  ? "Windows Hello wasn't available when they were first saved, so they're locked by Windows' encryption for your account: a program running as you (a model's command included) could open them. Turn this off and on again to lock them with Hello."
-                  : "Saved passwords are locked by Windows' encryption for your account only: a program running as you (a model's command included) could open them. Turn this on to lock them with Windows Hello."
-                : "Saved passwords open only with your PIN, fingerprint or face. The app always shows its own card naming the site first: a Windows Hello prompt that comes without it isn't the app's, so cancel it."
-            }
-          >
-            <Toggle label="Ask for Windows Hello first" checked={preferences.helloFirst} disabled={saving} onChange={setHello} />
-          </Row>
-        )}
       </Group>
-      {lockError && <div className="s-detail" role="alert">{lockError}</div>}
-      {sync?.joined && (data?.logins.length ?? 0) > 0 && (
-        <Group title="Synced between">
-          <Row label="PCs with these passwords" detail={sync.pcs.join(", ") || pcWord()}>
-            <Value chevron={null}>{String(Math.max(1, sync.pcs.length))}</Value>
-          </Row>
+      )}
+      {part === "security" && sync?.joined && (
+        <Group title="PCs with this workspace's passwords and keys">
+          {(sync.pcs.length ? sync.pcs : [pcWord()]).map((pc) => (
+            <Row key={pc} label={pc} />
+          ))}
+        </Group>
+      )}
+      {part === "security" && sync?.joined && (
+        <Group>
+          <Row label="Let another PC in" detail="On the other PC, open PCs & security and ask. It shows here; compare the four words on both, then approve." />
           <button type="button" className="s-row s-link" onClick={() => setView("recovery-new")}>
             <div className="s-text">
               <div className="s-label">Recovery phrase</div>
@@ -883,6 +923,30 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
           {sync.offline && <Row label="Not synced just now" detail="Can't reach this workspace's repository: the next sync tries again." />}
         </Group>
       )}
+      {part === "security" && !isMac() && (
+        <Group title="Windows Hello">
+        {!isMac() && (
+          <Row
+            label="Ask before passwords are used"
+            detail={
+              data?.lock === "os"
+                ? preferences.helloFirst
+                  ? "Windows Hello wasn't available when they were first saved, so they're locked by Windows' encryption for your account: a program running as you (a model's command included) could open them. Turn this off and on again to lock them with Hello."
+                  : "Saved passwords are locked by Windows' encryption for your account only: a program running as you (a model's command included) could open them. Turn this on to lock them with Windows Hello."
+                : "Saved passwords open only with your PIN, fingerprint or face. The app always shows its own card naming the site first: a Windows Hello prompt that comes without it isn't the app's, so cancel it."
+            }
+          >
+            <Toggle label="Ask before passwords are used" checked={preferences.helloFirst} disabled={saving} onChange={setHello} />
+          </Row>
+        )}
+          <Row label="Ask before a key is copied" detail="Copying a key's value from API keys needs your PIN, fingerprint or face.">
+            <Toggle label="Ask before a key is copied" checked={preferences.helloToCopyKeys} disabled={saving} onChange={(value) => void save({ setting: "helloToCopyKeys", value })} />
+          </Row>
+        </Group>
+      )}
+      {part === "security" && lockError && <div className="s-detail" role="alert">{lockError}</div>}
+      {part === "passwords" && (
+        <>
       {data && !data.available && <div className="s-detail" role="alert">This {pcWord()} can't keep passwords encrypted right now, so none are saved.</div>}
       {data?.error && <div className="s-detail" role="alert">{data.error}</div>}
       <Group title={`Saved · ${data?.logins.length ?? 0}`}>
@@ -984,6 +1048,8 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
           </Row>
         </Group>
       )}
+        </>
+      )}
     </>
   );
 }
@@ -993,7 +1059,7 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
  * Bring over earlier chats (Settings > Chats), after setting up: the same choice adding a
  * workspace offers (Figma W2), for this workspace. Nothing is chosen until you choose it.
  */
-function ImportChatsSheet({ close }: { close: (done?: string) => void }) {
+function ImportChatsSheet({ workspace, close }: { workspace: WorkspaceInfo; close: (done?: string) => void }) {
   const [plan, setPlan] = useState<{ id: string; name: string; claude: ChatSource | null; codex: ChatSource | null } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [useClaude, setUseClaude] = useState(false);
@@ -1003,10 +1069,8 @@ function ImportChatsSheet({ close }: { close: (done?: string) => void }) {
   useEffect(() => {
     let current = true;
     void (async () => {
-      const list = await api.workspace.list();
-      const w = list.workspaces.find((x) => x.id === list.current);
-      const p = await api.workspace.importPlan(list.current);
-      if (current) setPlan({ id: list.current, name: w?.name ?? "this workspace", ...p });
+      const p = await api.workspace.importPlan(workspace.id);
+      if (current) setPlan({ id: workspace.id, name: workspace.name, ...p });
     })().catch(() => current && setFailed("Earlier chats couldn't be looked for."));
     return () => {
       current = false;
@@ -1137,19 +1201,11 @@ function DangerSheet({ kind, close }: { kind: keyof typeof DANGERS; close: (turn
   );
 }
 
-function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInfo; back: () => void }) {
+/** A workspace's browser preferences, and saving a change to them. */
+function useBrowserPreferences(workspace: WorkspaceInfo) {
   const [preferences, setPreferences] = useState<BrowserPreferences | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [address, setAddress] = useState("");
-  const [page, setPage] = useState<"main" | "passwords">("main");
-  const [askDanger, setAskDanger] = useState<keyof typeof DANGERS | null>(null);
-  const anywhereRow = useRef<HTMLDivElement>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
-  // Opening a workspace's page puts the keyboard on its name.
-  useEffect(() => {
-    if (page === "main") heading.current?.focus();
-  }, [page]);
   useEffect(() => {
     let current = true;
     void api.browser.preferences(workspace.id).then(
@@ -1172,6 +1228,26 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
       setSaving(false);
     }
   };
+  return { preferences, saving, error, save };
+}
+
+/** Passwords and PCs & security: the same workspace data, two pages. */
+function PasswordsPage({ workspace, part, goSecurity }: { workspace: WorkspaceInfo; part: "passwords" | "security"; goSecurity?: () => void }) {
+  const { preferences, saving, error, save } = useBrowserPreferences(workspace);
+  if (!preferences) return error ? <div className="s-detail" role="alert">{error}</div> : <div className="s-detail" role="status">Loading</div>;
+  return (
+    <>
+      {error && <div className="s-detail" role="alert">{error}</div>}
+      <PasswordSettings workspace={workspace} preferences={preferences} saving={saving} save={save} part={part} goSecurity={goSecurity} />
+    </>
+  );
+}
+
+function WorkspaceBrowserSettings({ workspace }: { workspace: WorkspaceInfo }) {
+  const { preferences, saving, error, save } = useBrowserPreferences(workspace);
+  const [address, setAddress] = useState("");
+  const [askDanger, setAskDanger] = useState<keyof typeof DANGERS | null>(null);
+  const anywhereRow = useRef<HTMLDivElement>(null);
   const setSite = (access: "allow" | "block") => {
     const site = address.trim();
     void save({ site: site.includes("://") ? site : "https://" + site, access }).then((ok) => {
@@ -1179,13 +1255,8 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
     });
   };
 
-  if (page === "passwords" && preferences) return <PasswordSettings workspace={workspace} preferences={preferences} saving={saving} save={save} back={() => setPage("main")} />;
   return (
     <>
-      <div className="s-browser-heading">
-        <Button kind="plain" icon="chevron-left" aria-label="Back to browser workspaces" onClick={back} />
-        <h2 ref={heading} tabIndex={-1}>{workspace.name}</h2>
-      </div>
       {error && <div className="s-detail" role="alert">{error}</div>}
       {preferences ? (
         <>
@@ -1204,15 +1275,6 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
             </Row>
           </Group>
           <GoogleAccounts workspace={workspace} />
-          <Group title="Passwords">
-            <button type="button" className="s-row s-link" onClick={() => setPage("passwords")}>
-              <div className="s-text">
-                <div className="s-label">Passwords</div>
-                <div className="s-detail">Saved sign-ins the app fills in for models. They never see them.</div>
-              </div>
-              <Value>{""}</Value>
-            </button>
-          </Group>
           <Group title="Sites">
             <Row label="Read any site without asking" detail="To read only. Clicking and typing happen only on allowed sites. Addresses that act when opened (unsubscribe, sign out) still ask.">
               <Toggle label="Read any site without asking" checked={preferences.readAnySite} disabled={saving} onChange={(value) => void save({ setting: "readAnySite", value })} />
@@ -1361,7 +1423,7 @@ function AddKeySheet({ workspace, saved, close }: { workspace: WorkspaceInfo; sa
 }
 
 /** Settings > Keys > <workspace> (Figma K1): the switches, every saved key, adding and importing. */
-function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () => void }) {
+function KeySettings({ workspace, goSecurity }: { workspace: WorkspaceInfo; goSecurity: () => void }) {
   const [preferences, setPreferences] = useState<BrowserPreferences | null>(null);
   const [data, setData] = useState<Awaited<ReturnType<typeof api.keys.list>> | null>(null);
   const [sync, setSync] = useState<PasswordSyncStatus | null>(null);
@@ -1401,10 +1463,7 @@ function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () =
   const mode = (k: (typeof keys)[number]) => (k.chats ? "Chats and their tools" : preferences?.helloToCopyKeys && !isMac() ? "Only you: copy with Windows Hello" : "Only you");
   return (
     <>
-      <div className="s-browser-heading">
-        <Button kind="plain" icon="chevron-left" aria-label="Back to key workspaces" onClick={back} />
-        <h2 ref={heading} tabIndex={-1}>{`${workspace.name}  ·  Keys`}</h2>
-      </div>
+      <h2 className="sr-only" ref={heading} tabIndex={-1}>API keys</h2>
       {sync?.elsewhere && <div className="s-detail">Open this workspace's window to sync its keys with its other PCs.</div>}
       {preferences && (
         <>
@@ -1412,11 +1471,6 @@ function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () =
             <Row label="Give keys to chats" detail="As environment variables, for Claude, Codex and the commands and tools they run.">
               <Toggle label="Give keys to chats" checked={preferences.keysToChats} disabled={saving} onChange={(value) => set("keysToChats", value)} />
             </Row>
-            {!isMac() && (
-              <Row label="Ask for Windows Hello to copy" detail="Copying a key's value from here needs your PIN, fingerprint or face.">
-                <Toggle label="Ask for Windows Hello to copy" checked={preferences.helloToCopyKeys} disabled={saving} onChange={(value) => set("helloToCopyKeys", value)} />
-              </Row>
-            )}
           </Group>
           <div className="s-detail">A model can read a key that chats get, by running a command, and what it prints goes into the chat and its repository. Keep keys it shouldn't use as Only you.</div>
         </>
@@ -1496,19 +1550,14 @@ function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () =
       )}
       {/* Mounted from the start, so what happened is announced. */}
       <div className="s-detail" role="status">{said ?? ""}</div>
-      {keys.length > 0 && (
-        <Group title="Between your PCs">
-          <Row
-            label="Synced between your PCs"
-            detail={
-              sync?.joined
-                ? `Same encryption as saved passwords: GitHub holds only scrambled files. ${sync.pcs.join(", ") || pcWord()}.`
-                : "Not yet: let this PC in under Browser > Passwords, and its keys go to your other PCs the same way."
-            }
-          >
-            {sync?.joined && <Value chevron={null}>{plural(Math.max(1, sync.pcs.length), "PC")}</Value>}
-          </Row>
-        </Group>
+      {sync && !sync.elsewhere && !sync.joined && (
+        <button type="button" className="s-row s-link s-notice" onClick={goSecurity}>
+          <div className="s-text">
+            <div className="s-label">{`Keys saved here stay on this ${pcWord()} for now`}</div>
+            <div className="s-detail">Let this {pcWord()} in under PCs & security, and its keys go to your other PCs, encrypted.</div>
+          </div>
+          <Value>{""}</Value>
+        </button>
       )}
       {adding && (
         <AddKeySheet
@@ -1528,54 +1577,6 @@ function KeySettings({ workspace, back }: { workspace: WorkspaceInfo; back: () =
   );
 }
 
-/** The workspaces, each opening its own page (Browser or Keys). */
-function WorkspacePages({ kind }: { kind: "browser" | "keys" }) {
-  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
-  const [list, setList] = useState<Awaited<ReturnType<typeof api.workspace.list>> | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
-  useEffect(() => {
-    let generation = 0;
-    const load = () => {
-      const request = ++generation;
-      void api.workspace.list().then(
-        (next) => { if (request === generation) { setList(next); setUnavailable(false); } },
-        () => { if (request === generation) setUnavailable(true); },
-      );
-    };
-    load();
-    const off = api.on("workspaces-changed", load);
-    return () => { generation++; off(); };
-  }, []);
-  // A workspace disconnected while its page was open: back to the list.
-  useEffect(() => {
-    if (workspace && list && !list.workspaces.some((entry) => entry.id === workspace.id && !entry.disconnected)) setWorkspace(null);
-  }, [list, workspace]);
-  // Back on the list, the keyboard returns to the workspace you came from.
-  const back = () => {
-    const from = workspace?.id;
-    setWorkspace(null);
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-browser-workspace="${from}"]`)?.focus());
-  };
-  if (workspace) return kind === "keys" ? <KeySettings key={workspace.id} workspace={workspace} back={back} /> : <WorkspaceBrowserSettings key={workspace.id} workspace={workspace} back={back} />;
-  if (unavailable) return <div className="s-detail" role="alert">Could not load workspaces.</div>;
-  if (!list) return <div className="s-detail" role="status">Loading workspaces</div>;
-
-  return (
-    <Group title="Workspaces">
-      {list.workspaces.filter((entry) => !entry.disconnected).map((entry) => (
-        <button key={entry.id} data-browser-workspace={entry.id} className="s-row s-link s-browser-workspace" type="button" onClick={() => setWorkspace(entry)}>
-          <span className="app-icon ws-badge" aria-hidden="true">{entry.name.trim().charAt(0).toUpperCase() || "?"}</span>
-          <span className="s-text">
-            <span className="s-label">{entry.name}</span>
-            {entry.id === list.current && <span className="s-detail">This window</span>}
-          </span>
-          <Value>{""}</Value>
-        </button>
-      ))}
-    </Group>
-  );
-}
-
 export function SettingsApp() {
   const asked = location.hash.split("/")[2] ?? "";
   const initial = (OLD_SECTIONS[asked] ?? asked) as Section;
@@ -1584,6 +1585,16 @@ export function SettingsApp() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [sync, setSync] = useState<SyncStatus | null>(null);
   const [sidebar, setSidebar] = useState<SidebarData | null>(null);
+  // The workspace the Workspace group is for: this window's at first, any other from the switcher.
+  const [workspaces, setWorkspaces] = useState<{ list: WorkspaceInfo[]; current: string } | null>(null);
+  const [wsId, setWsId] = useState<string | null>(null);
+  useEffect(() => {
+    const load = () => void api.workspace.list().then((r) => setWorkspaces({ list: r.workspaces.filter((w) => !w.disconnected), current: r.current }), () => {});
+    load();
+    return api.on("workspaces-changed", load);
+  }, []);
+  const ws = workspaces?.list.find((w) => w.id === (wsId ?? workspaces.current)) ?? workspaces?.list.find((w) => w.id === workspaces.current) ?? null;
+  const elsewhere = !!ws && !!workspaces && ws.id !== workspaces.current;
   const [importingChats, setImportingChats] = useState(false);
   const [imported, setImported] = useState<string | null>(null);
   const importRow = useRef<HTMLButtonElement>(null);
@@ -1609,7 +1620,26 @@ export function SettingsApp() {
     <div className="settings">
       <nav className="s-nav" aria-label="Settings sections">
         <div className="s-nav-title drag">Settings</div>
-        {SECTIONS.map((s) => (
+        <div className="s-nav-head">This app</div>
+        {APP_SECTIONS.map((s) => (
+          <button key={s.id} type="button" className="sb-item" aria-current={section === s.id} onClick={() => setSection(s.id)}>
+            <Icon name={s.icon} className="lead-glyph" />
+            <span className="sb-label">{s.label}</span>
+          </button>
+        ))}
+        <div className="s-nav-head">Workspace</div>
+        {ws && workspaces && (
+          <Picker
+            label="Workspace"
+            className="s-ws-switch"
+            value={ws.id}
+            leading={<span className="app-icon ws-badge small" aria-hidden="true">{ws.name.trim().charAt(0).toUpperCase() || "?"}</span>}
+            options={workspaces.list.map((w) => ({ value: w.id, label: w.id === workspaces.current ? `${w.name} (this window)` : w.name }))}
+            display={ws.name}
+            onChange={(id) => setWsId(id)}
+          />
+        )}
+        {WORKSPACE_SECTIONS.map((s) => (
           <button key={s.id} type="button" className="sb-item" aria-current={section === s.id} onClick={() => setSection(s.id)}>
             <Icon name={s.icon} className="lead-glyph" />
             <span className="sb-label">{s.label}</span>
@@ -1629,12 +1659,36 @@ export function SettingsApp() {
                   <Toggle label="Show archived conversations" checked={settings.showArchived} onChange={(v) => set({ showArchived: v })} />
                 </Row>
               </Group>
+            </>
+          )}
+          {section === "general" && (
+            <Group title="Appearance">
+              <Row label="Theme">
+                <Segmented label="Theme" value={settings.theme} onChange={(v) => set({ theme: v })} options={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
+              </Row>
+              {/* Mica is Windows' name; the same setting is the Mac's vibrancy, so it's called what it does there. */}
+              <Row label="Sidebar material" detail={`${isMac() ? "Translucent" : "Mica"} lets the desktop colour show through the sidebar. Takes effect next time the window opens.`}>
+                <Segmented label="Sidebar material" value={settings.windowMaterial} onChange={(v) => set({ windowMaterial: v })} options={[{ value: "mica", label: isMac() ? "Translucent" : "Mica" }, { value: "solid", label: "Solid" }]} />
+              </Row>
+            </Group>
+          )}
+          {section === "about" && (
+            <>
               <Group title={`This ${pcWord()}`}>
                 <MachineName name={info.machine} />
                 <Row label="Version">
                   <Value chevron={null}>Conversations {info.version}</Value>
                 </Row>
               </Group>
+              <Accounts info={info} settings={settings} set={set} part="installed" />
+              {/* A Mac always has Terminal, which Open in CLI uses there: nothing to report. */}
+              {!isMac() && (
+                <Group>
+                  <Row label="Windows Terminal" detail="Open in CLI uses it; without it, a command prompt opens.">
+                    <Value chevron={null}>{info.windowsTerminal ? "Found" : "Not found"}</Value>
+                  </Row>
+                </Group>
+              )}
               <Group title="Help">
                 <button type="button" className="s-row s-link" title={ISSUES_URL} onClick={() => void api.app.openExternal(reportProblemUrl(info.version, isMac() ? "Mac" : "Windows"))}>
                   <div className="s-text">
@@ -1646,16 +1700,8 @@ export function SettingsApp() {
               </Group>
             </>
           )}
-          {section === "appearance" && (
-            <Group>
-              <Row label="Appearance">
-                <Segmented label="Appearance" value={settings.theme} onChange={(v) => set({ theme: v })} options={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
-              </Row>
-              {/* Mica is Windows' name; the same setting is the Mac's vibrancy, so it's called what it does there. */}
-              <Row label="Sidebar material" detail={`${isMac() ? "Translucent" : "Mica"} lets the desktop colour show through the sidebar. Takes effect next time the window opens.`}>
-                <Segmented label="Sidebar material" value={settings.windowMaterial} onChange={(v) => set({ windowMaterial: v })} options={[{ value: "mica", label: isMac() ? "Translucent" : "Mica" }, { value: "solid", label: "Solid" }]} />
-              </Row>
-            </Group>
+          {elsewhere && (section === "sync" || section === "chats") && ws && (
+            <div className="s-detail s-elsewhere" role="note">{`These are for the workspace this window is in. ${ws.name}'s own are in its window (switch to it from the sidebar).`}</div>
           )}
           {section === "sync" && (
             <>
@@ -1692,15 +1738,6 @@ export function SettingsApp() {
                   <Toggle label="Keep Claude Code’s /resume up to date" checked={settings.keepResumeUpToDate} onChange={(v) => set({ keepResumeUpToDate: v })} />
                 </Row>
               </Group>
-              <Group title={`This ${pcWord()}`}>
-                <MachineName name={info.machine} />
-                <button type="button" className="s-row s-link" onClick={() => setSection("folders")}>
-                  <div className="s-text">
-                    <div className="s-label">Project folders</div>
-                  </div>
-                  <Value>{mapped} mapped</Value>
-                </button>
-              </Group>
               <Group title="Repository">
                 <button type="button" className="s-row s-link" title={sync?.repoWebUrl ?? undefined} onClick={() => sync?.repoWebUrl && void api.app.openExternal(sync.repoWebUrl)}>
                   <div className="s-text">
@@ -1728,8 +1765,8 @@ export function SettingsApp() {
               </div>
             </>
           )}
-          {section === "folders" && (
-            <Group title={`Where each project lives on this ${pcWord()}`}>
+          {section === "sync" && (
+            <Group title={`Where each project lives on this ${pcWord()}  ·  ${mapped} mapped`}>
               {(sidebar?.projects ?? []).map((p) => (
                 <Row key={p.id} label={p.label} detail={settings.folders[p.id] ?? p.folder ?? `Not on this ${pcWord()} yet. Open in CLI asks for the folder once.`}>
                   <Value chevron={null}>{plural(p.count, "conversation")}</Value>
@@ -1737,9 +1774,11 @@ export function SettingsApp() {
               ))}
             </Group>
           )}
-          {section === "accounts" && <Accounts info={info} settings={settings} set={set} />}
-          {section === "browser" && <WorkspacePages key="browser" kind="browser" />}
-          {section === "keys" && <WorkspacePages key="keys" kind="keys" />}
+          {section === "accounts" && ws && <Accounts key={ws.id} info={info} settings={settings} set={set} only={ws.id} part="accounts" />}
+          {section === "browser" && ws && <WorkspaceBrowserSettings key={ws.id} workspace={ws} />}
+          {section === "passwords" && ws && <PasswordsPage key={ws.id} workspace={ws} part="passwords" goSecurity={() => setSection("security")} />}
+          {section === "keys" && ws && <KeySettings key={ws.id} workspace={ws} goSecurity={() => setSection("security")} />}
+          {section === "security" && ws && <PasswordsPage key={`${ws.id}-security`} workspace={ws} part="security" />}
           {section === "chats" && (
             <>
             <Group>
@@ -1756,25 +1795,20 @@ export function SettingsApp() {
                   ]}
                 />
               </Row>
-              {/* A Mac always has Terminal, which Open in CLI uses there: nothing to report. */}
-              {!isMac() && (
-                <Row label="Windows Terminal" detail="Open in CLI uses it; without it, a command prompt opens.">
-                  <Value chevron={null}>{info.windowsTerminal ? "Found" : "Not found"}</Value>
-                </Row>
-              )}
             </Group>
             <Group title="Earlier chats">
               <button type="button" className="s-row s-link" ref={importRow} onClick={() => (setImported(null), setImportingChats(true))}>
                 <div className="s-text">
                   <div className="s-label">Bring over earlier chats…</div>
-                  <div className="s-detail">{`From Claude Code or Codex on this ${pcWord()}, into this workspace.`}</div>
+                  <div className="s-detail">{`From Claude Code or Codex on this ${pcWord()}, into ${ws?.name ?? "this workspace"}.`}</div>
                 </div>
                 <Value>{""}</Value>
               </button>
             </Group>
             <div className="s-detail" role="status">{imported ?? ""}</div>
-            {importingChats && (
+            {importingChats && ws && (
               <ImportChatsSheet
+                workspace={ws}
                 close={(done) => {
                   setImportingChats(false);
                   if (done) setImported(done);

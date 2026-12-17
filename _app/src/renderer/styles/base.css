@@ -371,6 +371,7 @@ a:focus-visible {
 
 /* Segmented control: the list filters and form choices. */
 .segmented {
+  position: relative;
   display: inline-flex;
   padding: 2px;
   border-radius: 14px;
@@ -398,6 +399,31 @@ a:focus-visible {
 }
 .segment[aria-selected="true"] .count {
   color: var(--label-secondary);
+}
+/* The sliding pill (Segmented): the options sit above it, and the chosen one shows through it. */
+.segmented-thumb {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  box-shadow: 0 1px 1px var(--shadow-soft), 0 4px 7px var(--shadow-soft);
+  pointer-events: none;
+}
+.segmented-thumb.moving {
+  transition: transform var(--dur-slow) var(--ease-spring), width var(--dur-slow) var(--ease-spring);
+}
+.segmented.has-thumb .segment {
+  position: relative;
+  z-index: 1;
+}
+.segmented.has-thumb .segment[aria-selected="true"] {
+  background: transparent;
+  box-shadow: none;
+}
+.segment {
+  transition: color var(--dur-medium) var(--ease-out);
 }
 
 /* Toggle: 36 x 20. Off is an outlined track with a dark knob (Windows 11), so

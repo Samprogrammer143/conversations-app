@@ -1,4 +1,4 @@
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { forwardRef, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from "react";
 import { Icon } from "./Icon";
 
 type BtnProps = ButtonHTMLAttributes<HTMLButtonElement>;
@@ -48,8 +48,28 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
 }
 
 export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: { value: T; label: string; count?: number }[]; onChange: (v: T) => void; label: string }) {
+  // The chosen option's pill slides to it (one element moving, rather than each option lighting up).
+  const box = useRef<HTMLDivElement>(null);
+  const [thumb, setThumb] = useState<CSSProperties | null>(null);
+  const [ready, setReady] = useState(false);
+  useLayoutEffect(() => {
+    const place = () => {
+      const el = box.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+      setThumb(el ? { width: el.offsetWidth, transform: `translateX(${el.offsetLeft}px)` } : null);
+    };
+    place();
+    // No slide the first time it's placed (or when the labels' sizes change), only when the choice does.
+    const ro = new ResizeObserver(place);
+    if (box.current) ro.observe(box.current);
+    const t = requestAnimationFrame(() => setReady(true));
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(t);
+    };
+  }, [value, options.length]);
   return (
-    <div className="segmented" role="tablist" aria-label={label}>
+    <div className={`segmented${thumb ? " has-thumb" : ""}`} role="tablist" aria-label={label} ref={box}>
+      {thumb && <span className={`segmented-thumb${ready ? " moving" : ""}`} style={thumb} aria-hidden="true" />}
       {options.map((o) => (
         <button
           key={o.value}
