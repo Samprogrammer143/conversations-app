@@ -1,6 +1,7 @@
 import { AgentBar, AgentPanel } from "./Agents";
 import { agentKey, agentToOpen } from "../lib/agents";
 import { useEffect, useRef, useState } from "react";
+import { useLeaving } from "../lib/motion";
 import type { AgentRun, Attachment, ChatStatus, ClaudeQuestion, ComposerPrefs, Effort, ModelChoice, PermissionRequest, SlashCommandInfo } from "../../shared/types";
 import { Icon } from "../components/Icon";
 import { Button, GlassCircle, IconButton, Spinner, Toggle, ToolbarButton } from "../components/controls";
@@ -1242,6 +1243,8 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
     return () => window.removeEventListener("resize", on);
   }, []);
   const browserShown = !!browserState?.shown && roomForBrowser;
+  // Collapsing the browser: the pane slides out (its page already hidden) rather than vanishing.
+  const pane = useLeaving(browserShown ? browserState : null);
   const draft = useStore((s) => s.draft);
   const toast = useStore((s) => s.toast);
   const openMenu = useStore((s) => s.openMenu);
@@ -1368,7 +1371,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
           }}
         />
       </div>
-      {browserShown && browserState && <BrowserPane state={browserState} />}
+      {pane.shown && <BrowserPane state={pane.shown} leaving={pane.leaving} />}
       <div className={`scroll-fade${scroll.scrolled ? " on" : ""}`} />
       <div className={`scroll-edge${scrollEdge ? " on" : ""}`} />
       <Transcript

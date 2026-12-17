@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { LEAVE_MS } from "./lib/motion";
 import { Sidebar, UsageMeters } from "./features/Sidebar";
 import { ConversationList } from "./features/ConversationList";
 import { Detail } from "./features/Detail";
@@ -193,11 +194,24 @@ export function App() {
     if (stacked && selectedId && document.activeElement?.closest(".list-col")) setShowDetail(true);
   }, [selectedId, stacked]);
 
+  // Leaving Automations: the chats come back with a short slide, not an instant swap.
+  const [back, setBack] = useState(false);
+  const wasAutomations = useRef(automations);
+  useEffect(() => {
+    if (wasAutomations.current && !automations) {
+      setBack(true);
+      const t = setTimeout(() => setBack(false), LEAVE_MS + 40);
+      wasAutomations.current = automations;
+      return () => clearTimeout(t);
+    }
+    wasAutomations.current = automations;
+  }, [automations]);
+
   return (
     <>
       <div className={`app${sidebarInline && !focus ? "" : " collapsed"}${focus ? " focus" : ""}`}>
         {sidebarInline && !focus && <Sidebar />}
-        <main className={`content${stacked || focus ? " stacked" : ""}${browserShown && !stacked && !focus && !automations ? " no-list" : ""}`}>
+        <main className={`content${stacked || focus ? " stacked" : ""}${browserShown && !stacked && !focus && !automations ? " no-list" : ""}${back ? " view-back" : ""}`}>
           {!focus && !(browserShown && !stacked && !automations) && (!stacked || !showDetail) && (automations ? <AutomationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} /> : <ConversationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} />)}
           {(focus || !stacked || showDetail) && (automations && !focus ? <AutomationDetail narrow={!wide} onBack={stacked ? () => setShowDetail(false) : undefined} /> : <Detail narrow={!wide && !focus} onBack={stacked && !focus ? () => setShowDetail(false) : undefined} />)}
         </main>

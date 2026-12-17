@@ -32,6 +32,16 @@ body.solid .sidebar,
   box-shadow: var(--elevation-sheet);
   animation: slide-in var(--dur-medium) var(--ease-spring);
 }
+/* Back from Automations to the chats: they slide in briskly rather than swap. */
+.content.view-back > * {
+  animation: view-back 180ms var(--ease-out);
+}
+@keyframes view-back {
+  from {
+    transform: translateX(-12px);
+    opacity: 0;
+  }
+}
 @keyframes slide-in {
   from {
     transform: translateX(-24px);

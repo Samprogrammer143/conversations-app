@@ -124,7 +124,7 @@ function AgentIndicator({ tabId, agent }: { tabId: number; agent: Agent }) {
 
 const isLocal = (u: string) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(u);
 
-export function BrowserPane({ state }: { state: BrowserState }) {
+export function BrowserPane({ state, leaving = false }: { state: BrowserState; leaving?: boolean }) {
   const spot = useRef<HTMLDivElement>(null);
   const active = state.tabs.find((t) => t.id === state.activeId) ?? null;
   const [typed, setTyped] = useState(active?.url ?? "");
@@ -139,6 +139,8 @@ export function BrowserPane({ state }: { state: BrowserState }) {
   // Tell the main process where the page goes; nowhere while something is over its spot. Only
   // when that changes: a streaming chat changes the DOM many times a second.
   useEffect(() => {
+    // Leaving (collapsed, animating out): the page stays hidden, never placed again.
+    if (leaving) return void api.browser.setBounds(null);
     let frame = 0;
     let last = "";
     const report = () => {
@@ -170,10 +172,10 @@ export function BrowserPane({ state }: { state: BrowserState }) {
       window.removeEventListener("resize", report);
       api.browser.setBounds(null);
     };
-  }, [size, active?.id]);
+  }, [size, active?.id, leaving]);
   const width = SIZES.find((s) => s.key === size)!.width;
   return (
-    <section className="browser-pane" aria-label="Browser">
+    <section className={`browser-pane${leaving ? " leaving" : ""}`} aria-label="Browser" aria-hidden={leaving || undefined}>
       <div className="browser-tabs drag">
         <div className="browser-tablist" role="tablist" aria-label="Browser tabs">
           {state.tabs.map((t, i) => (

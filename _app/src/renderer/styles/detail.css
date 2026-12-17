@@ -2087,6 +2087,17 @@
 .detail.browser-beside .detail-toolbar {
   padding-right: 16px;
 }
+/* Collapsing: a brisk slide to the right as it fades (its page is already hidden). */
+.browser-pane.leaving {
+  pointer-events: none;
+  animation: pane-out 180ms var(--ease-out) forwards;
+}
+@keyframes pane-out {
+  to {
+    transform: translateX(40px);
+    opacity: 0;
+  }
+}
 .browser-pane {
   position: absolute;
   z-index: 11;
