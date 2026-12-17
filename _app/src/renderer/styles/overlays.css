@@ -310,6 +310,9 @@
   background: transparent;
   color: inherit;
 }
+.picker-menu .menu-item:hover:not([data-active="true"]) .picker-check .icon {
+  color: var(--accent-label, var(--bg-accent));
+}
 .picker-menu .menu-heading {
   padding-left: 32px;
 }

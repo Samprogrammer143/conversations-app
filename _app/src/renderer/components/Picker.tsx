@@ -120,6 +120,11 @@ export function Picker<T extends string | number>({ label, value, options, onCha
     } else if (e.key === "Home" || e.key === "End") {
       e.preventDefault();
       setActive(e.key === "Home" ? 0 : options.length - 1);
+    } else if (e.key === " " && Date.now() - typed.current.at < 500) {
+      // A space inside a search being typed ("every 2") is part of it.
+      e.preventDefault();
+      const i = search(" ", active);
+      if (i >= 0) setActive(i);
     } else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       pick(active);
@@ -172,7 +177,7 @@ export function Picker<T extends string | number>({ label, value, options, onCha
               run.group ? (
                 <div key={`g${r}`} role="group" aria-labelledby={`${id}-g${r}`}>
                   {r > 0 && <div className="menu-sep" role="presentation" />}
-                  <div className="menu-heading" id={`${id}-g${r}`} role="presentation">
+                  <div className="menu-heading" id={`${id}-g${r}`}>
                     {run.group}
                   </div>
                   {run.items.map(option)}
