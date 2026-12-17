@@ -338,6 +338,15 @@ try {
   check("reconnected: back in it, with its conversation", name === "Acme & Co" && !!(await waitFor(win, (id) => !!document.querySelector(`[data-id="${id}"]`), MAIN_ID, 15_000)), name ?? "");
   const reg = JSON.parse(fs.readFileSync(path.join(dataDir, "workspaces.json"), "utf8"));
   check("nothing is recorded as disconnected any more", !reg.disconnected, JSON.stringify(reg));
+  // Earlier chats after setting up (Settings > Chats): Codex's are offered, nothing chosen until you choose.
+  const opened = app.waitForEvent("window");
+  await win.evaluate(() => window.conversations.app.showSettings("chats"));
+  const st = await opened;
+  await st.getByRole("button", { name: /Bring over earlier chats/ }).click();
+  await st.getByRole("dialog").getByText("From Codex").waitFor({ timeout: 15_000 });
+  check("Settings > Chats offers earlier Codex chats, nothing chosen yet", (await st.getByRole("dialog").getByRole("button", { name: "Choose what to bring" }).count()) === 1);
+  await st.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await (await app.browserWindow(st)).evaluate((w) => w.close());
 } finally {
   await app.close().catch(() => {});
   try {
