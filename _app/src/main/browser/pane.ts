@@ -96,6 +96,7 @@ export function heldTyping(f: TargetFacts | undefined, submit: boolean, name: st
   if (f.filled && !submit) return "this replaces what's already there";
   if (!submit) return heldOnAuto("", pageUrl, "");
   if (f.editor) return "Enter here may send a message";
+  if (!name.trim()) return "it has no label to check";
   if (f.formSends) return "this sends a form";
   return heldOnAuto(`${name} ${f.formWords}`, pageUrl, destination);
 }
@@ -115,8 +116,10 @@ export function heldOpening(url: string, visited: Set<string>, allowed: boolean)
   const where = u.pathname + u.search + u.hash;
   if (ACTION_ADDRESS.test(where)) return "opening this address may do something (unsubscribe, sign out, confirm)";
   for (const [re, why] of HELD_PAGES) if (re.test(where)) return why;
-  if ((u.search.length > 1 || u.hash.length > 1) && !visited.has(u.host) && !allowed && !SEARCH_HOSTS.test(u.hostname))
-    return "it carries data in its address to a site this chat hasn't opened";
+  if (allowed || visited.has(u.host) || SEARCH_HOSTS.test(u.hostname)) return null;
+  // Data in the address: a query or # part, or a long or random-looking piece of its path.
+  const pathData = u.pathname.split("/").some((seg) => seg.length > 40 || (seg.length >= 16 && /\d/.test(seg) && /[a-z]/i.test(seg) && !/^[a-z]+(-[a-z]+)*$/i.test(seg)));
+  if (u.search.length > 1 || u.hash.length > 1 || pathData) return "it carries data in its address to a site this chat hasn't been allowed";
   return null;
 }
 
@@ -829,18 +832,18 @@ export class BrowserPane extends EventEmitter {
    * Before a click, typing or a key on a site it may only read: you're asked once to let it act
    * there (on every setting, Auto included); then it counts as allowed for the rest of this chat.
    */
-  private async actHere(key: string, owner: AgentOwner, signal: AbortSignal, id: number, wc: WebContents, title?: string) {
+  private async actHere(key: string, owner: AgentOwner, signal: AbortSignal, id: number, wc: WebContents, title?: string, grant = true) {
     this.requireApprovedPage(id, wc);
     if (this.actable(id, wc.getURL())) return;
     const url = wc.getURL();
     await this.approve(key, owner, signal, {
       title: title ?? "Click and type on " + hostOf(url) + "?",
       body: url,
-      why: "It has only read this site so far. Once you allow it, it may act there for the rest of this chat.",
+      why: grant ? "It has only read this site so far. Once you allow it, it may act there for the rest of this chat." : "It has only read this site so far. This allows this once.",
     });
     this.stillUsable(key, id, signal);
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
-    this.addOrigin(id, url);
+    if (grant) this.addOrigin(id, url);
   }
 
   /**
@@ -929,9 +932,12 @@ export class BrowserPane extends EventEmitter {
       this.blockedNav.delete(id);
       void this.tabs.get(id)!.view.webContents.loadURL(url).catch(() => {});
     }
-    const seen = this.visitedHosts.get(id) ?? new Set<string>();
-    seen.add(destination.host);
-    this.visitedHosts.set(id, seen);
+    // A site counts as been to only once you've approved a card for it (opening it plain doesn't).
+    if (held !== null) {
+      const seen = this.visitedHosts.get(id) ?? new Set<string>();
+      seen.add(destination.host);
+      this.visitedHosts.set(id, seen);
+    }
     this.agentState(id, "working", `opening ${hostOf(url)}`);
     const { wc, signal } = this.usable(key, owner);
     await this.settled(wc);
@@ -1051,7 +1057,7 @@ export class BrowserPane extends EventEmitter {
 
   async agentBack(key: string, owner: AgentOwner) {
     const { id, wc, signal } = this.usable(key, owner);
-    await this.actHere(key, owner, signal, id, wc, "Go back from " + hostOf(wc.getURL()) + "?");
+    await this.actHere(key, owner, signal, id, wc, "Go back from " + hostOf(wc.getURL()) + "?", false);
     const history = wc.navigationHistory;
     const before = history.getActiveIndex();
     const destination = history.getEntryAtIndex(before - 1);

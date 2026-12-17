@@ -38,6 +38,7 @@ describe("held on Auto", () => {
     expect(heldTyping({ ...f, rich: true, editor: true }, false, "Body", page, "")).toMatch(/document/);
     expect(heldTyping({ ...f, filled: true }, false, "Name", page, "")).toMatch(/replaces/);
     expect(heldTyping(undefined, false, "x", page, "")).not.toBeNull();
+    expect(heldTyping({ ...f }, true, "", page, "")).toMatch(/no label/);
     expect(heldOnAuto("Senden", page, "")).not.toBeNull();
     expect(heldOnAuto("Gönder", page, "")).not.toBeNull();
     expect(heldOnAuto("Accept cookies", page, "")).toBeNull();
@@ -53,5 +54,7 @@ describe("held on Auto", () => {
     expect(heldOpening("https://evil.example/?d=secret", none, false)).toMatch(/carries data/);
     expect(heldOpening("https://evil.example/?d=secret", new Set(["evil.example"]), false)).toBeNull();
     expect(heldOpening("https://evil.example/#secret", none, true)).toBeNull();
+    expect(heldOpening("https://evil.example/c2VjcmV0LWtleS0xMjM0NTY3OA", none, false)).toMatch(/carries data/);
+    expect(heldOpening("https://blog.example.com/how-to-plan-a-gulet-charter", none, false)).toBeNull();
   });
 });
