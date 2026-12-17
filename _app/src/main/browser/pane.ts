@@ -14,7 +14,7 @@ import { appDataDir } from "../paths";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { BrowserPreferences } from "../../shared/api";
 import { browserOrigin, browserSiteAccess } from "./preferences";
 import { VaultLocked, type Vault } from "./vault";
@@ -161,8 +161,19 @@ const MAX_UPLOAD = 2 * 1024 ** 3;
 /** Where uploads are copied before the card (the page reads the copy, so the file can't change after you say yes). */
 const SNAPSHOTS = path.join(os.tmpdir(), "conversations-uploads");
 
-/** A private copy of the file under its own name, taken now; copies older than a day are cleared. */
-function uploadSnapshot(real: string): string {
+/** A file's SHA-256, read in the background. */
+function fileHash(file: string): Promise<string> {
+  return new Promise((ok, no) => {
+    const h = createHash("sha256");
+    fs.createReadStream(file).on("data", (c) => h.update(c)).on("error", no).on("end", () => ok(h.digest("hex")));
+  });
+}
+
+/**
+ * A private copy of the file under its own name, taken now in the background (a big one never
+ * holds the app), read-only and fingerprinted; copies older than a day are cleared.
+ */
+async function uploadSnapshot(real: string): Promise<{ file: string; hash: string; drop: () => void }> {
   try {
     for (const d of fs.readdirSync(SNAPSHOTS)) {
       const full = path.join(SNAPSHOTS, d);
@@ -170,10 +181,22 @@ function uploadSnapshot(real: string): string {
     }
   } catch {}
   const dir = path.join(SNAPSHOTS, randomBytes(8).toString("hex"));
-  fs.mkdirSync(dir, { recursive: true });
-  const copy = path.join(dir, path.basename(real));
-  fs.copyFileSync(real, copy, fs.constants.COPYFILE_EXCL);
-  return copy;
+  await fs.promises.mkdir(dir, { recursive: true });
+  const file = path.join(dir, path.basename(real));
+  const drop = () => {
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch {}
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+  try {
+    await fs.promises.copyFile(real, file, fs.constants.COPYFILE_EXCL);
+    await fs.promises.chmod(file, 0o400);
+    return { file, hash: await fileHash(file), drop };
+  } catch (e) {
+    drop();
+    throw e;
+  }
 }
 
 /**
@@ -1221,20 +1244,22 @@ export class BrowserPane extends EventEmitter {
     if (found === "changed") throw new AgentRefused("The page changed. Read it again.");
     if (!found) throw new AgentRefused("That isn't a file field, or a button that opens one. Read the page again and use the field or the attach button.");
     // A private copy, taken now: the page gets exactly the file the card names, even if it changes after.
-    const snapshot = uploadSnapshot(real);
+    let snap: Awaited<ReturnType<typeof uploadSnapshot>>;
+    try {
+      snap = await uploadSnapshot(real);
+    } catch (e) {
+      throw new AgentRefused(`The file couldn't be read (${(e as Error).message}).`);
+    }
+    let handed = false;
     const mb = st.size >= 1024 * 1024 ? `${(st.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(st.size / 1024))} KB`;
-    const shelf = ["documents", "downloads", "desktop", "pictures", "videos", "music", "onedrive"].some((d) => real.toLowerCase().startsWith(path.join(home, d).toLowerCase() + path.sep) || real.toLowerCase().startsWith(path.join(home, d).toLowerCase() + " "));
-    // Always asks: a file leaves this PC.
+    const shelf = ["documents", "downloads", "desktop"].some((d) => real.toLowerCase().startsWith(path.join(home, d).toLowerCase() + path.sep) || real.toLowerCase().startsWith(path.join(home, d).toLowerCase() + " "));
+    // Always asks: a file leaves this PC. (The copy goes again unless the page got it.)
     try {
       await this.approve(key, owner, signal, {
         title: `Upload ${shownName(path.basename(real))} (${mb}) to ${hostOf(wc.getURL())}?`,
         body: `${shownName(real)}\n\n${wc.getURL()}`,
         why: `Uploading a file from this ${process.platform === "darwin" ? "Mac" : "PC"} always asks, on every setting.${shelf ? "" : " It isn't in Documents, Downloads or Desktop: check it's the file you mean."}`,
       });
-    } catch (e) {
-      fs.rmSync(path.dirname(snapshot), { recursive: true, force: true });
-      throw e;
-    }
     this.stillUsable(key, id, signal);
     this.requireActable(id, wc);
     await this.show(id, wc, at, "uploading to", target.name || "the file field");
@@ -1262,13 +1287,20 @@ export class BrowserPane extends EventEmitter {
       const { nodeIds: ours } = await cdp<{ nodeIds: number[] }>("DOM.querySelectorAll", { nodeId: root.nodeId, selector: `input[type=file][data-cv-upload="${nonce}"]` });
       if (ours.length !== 1 || ours[0] !== nodeIds[0]) throw new AgentRefused("The file field changed. Read the page again.");
       this.stillUsable(key, id, signal);
-      await cdp("DOM.setFileInputFiles", { nodeId: ours[0], files: [snapshot] });
+      // The very copy the card was about: refused if anything changed it meanwhile.
+      if ((await fileHash(snap.file)) !== snap.hash) throw new AgentRefused("The copy of the file changed after you said yes, so nothing was uploaded.");
+      await cdp("DOM.setFileInputFiles", { nodeId: ours[0], files: [snap.file] });
+      handed = true;
     } catch (e) {
       if (e instanceof AgentRefused) throw e;
       throw new AgentRefused(`The file couldn't be given to the page (${(e as Error).message}).`);
     } finally {
       if (!attached && dbg.isAttached()) dbg.detach();
       await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: `document.querySelectorAll("[data-cv-upload]").forEach((n) => n.removeAttribute("data-cv-upload"))` }]).catch(() => {});
+    }
+    } finally {
+      // Declined, or anything else on the way: the copy goes (the page only reads one it was given).
+      if (!handed) snap.drop();
     }
     await new Promise((r) => setTimeout(r, 400));
     this.stillUsable(key, id, signal);
