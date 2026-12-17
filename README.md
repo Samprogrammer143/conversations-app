@@ -1,13 +1,16 @@
 # Conversations
 
 An open-source desktop app for Claude Code and Codex, on Windows and Mac, with a phone
-app.
+app. **You sign in with your own Anthropic and OpenAI accounts**: it runs on your Claude
+and ChatGPT plans, straight from those companies to you, with no API key needed and nobody
+in between.
 
+- **Your own accounts, both at once:** sign in to Claude and to ChatGPT once, then switch
+  between Claude and Codex models in the same chat. What you use counts against your own
+  plans, and the app shows how much is left.
 - **Every chat syncs to your own private GitHub repository**, so you can carry any of
   them on from another device straight away. Your API keys sync too, and only ever reach
   that repository encrypted.
-- **Uses your own Anthropic and OpenAI accounts:** sign in with your Claude and ChatGPT
-  plans, and switch between Claude and Codex models in the same chat.
 - **Multiple workspaces**, each with its own accounts and its own repository, kept
   completely apart.
 - **A built-in browser that Claude and Codex both use** beside the chat. Your passwords
