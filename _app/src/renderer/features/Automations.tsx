@@ -10,7 +10,8 @@ import { Button, GlassCircle, IconButton, Segmented, Toggle, ToolbarButton } fro
 import { api } from "../lib/api";
 import { modelLabel, plural, SEP, time24 } from "../lib/format";
 import { keyLabel } from "../lib/keys";
-import { matchingModel } from "../lib/models";
+import { allMenu, DEFAULT_MODEL, matchingModel } from "../lib/models";
+import { Picker, type PickerOption } from "../components/Picker";
 import { useStore } from "../lib/store";
 
 type Data = Awaited<ReturnType<typeof api.automations.list>>;
@@ -359,6 +360,16 @@ export function AutomationDetail({ onBack }: { narrow: boolean; onBack?: () => v
 
 // ------------------------------------------------------------------ new / edit
 
+/** The models as the Model menu shows them: Default first, then by ability (M1). */
+function modelOptions(models: ModelChoice[], current: string): PickerOption<string>[] {
+  const out: PickerOption<string>[] = [];
+  const def = models.find((m) => m.value === DEFAULT_MODEL);
+  if (def) out.push({ value: def.value, label: def.label });
+  for (const g of allMenu(models)) for (const m of g.models) out.push({ value: m.value, label: m.label, group: g.tier });
+  if (!out.some((o) => o.value === current)) out.unshift({ value: current, label: modelLabel(current) ?? current });
+  return out;
+}
+
 function useModelList(): ModelChoice[] {
   const [models, setModels] = useState<ModelChoice[]>([]);
   useEffect(() => void api.chat.models().then(setModels, () => setModels([])), []);
@@ -456,39 +467,11 @@ export function AutomationSheet({ initial, onClose }: { initial?: Automation; on
           <div className="auto-row static">
             <span className="k">When</span>
             <span className="v auto-when">
-              <select aria-label="How often" value={s.kind} onChange={(e) => set({ schedule: withKind(s, e.target.value as Schedule["kind"]) })}>
-                {KINDS.map((k) => (
-                  <option key={k.value} value={k.value}>
-                    {k.label}
-                  </option>
-                ))}
-              </select>
-              {s.kind === "weekly" && (
-                <select aria-label="Day" value={s.day} onChange={(e) => set({ schedule: { ...s, day: Number(e.target.value) } })}>
-                  {DAY_NAMES.map((d, i) => (
-                    <option key={d} value={i}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-              )}
-              {s.kind === "monthly" && (
-                <select aria-label="Date" value={s.date} onChange={(e) => set({ schedule: { ...s, date: Number(e.target.value) } })}>
-                  {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <Picker label="How often" value={s.kind} options={KINDS} onChange={(kind) => set({ schedule: withKind(s, kind) })} />
+              {s.kind === "weekly" && <Picker label="Day" value={s.day} options={DAY_NAMES.map((d, i) => ({ value: i, label: d }))} onChange={(day) => set({ schedule: { ...s, day } })} />}
+              {s.kind === "monthly" && <Picker label="Date" value={s.date} options={Array.from({ length: 28 }, (_, i) => ({ value: i + 1, label: String(i + 1) }))} onChange={(date) => set({ schedule: { ...s, date } })} />}
               {s.kind === "hours" ? (
-                <select aria-label="Every" value={s.every} onChange={(e) => set({ schedule: { kind: "hours", every: Number(e.target.value) } })}>
-                  {HOUR_STEPS.map((h) => (
-                    <option key={h} value={h}>
-                      {h === 1 ? "every hour" : `every ${h} hours`}
-                    </option>
-                  ))}
-                </select>
+                <Picker label="Every" value={s.every} options={HOUR_STEPS.map((h) => ({ value: h, label: h === 1 ? "every hour" : `every ${h} hours` }))} onChange={(every) => set({ schedule: { kind: "hours", every } })} />
               ) : (
                 <input type="time" aria-label="Time" value={s.time} onChange={(e) => e.target.value && set({ schedule: { ...s, time: e.target.value } })} />
               )}
@@ -497,40 +480,27 @@ export function AutomationSheet({ initial, onClose }: { initial?: Automation; on
           <div className="auto-row static">
             <span className="k">Model</span>
             <span className="v">
-              <select aria-label="Model" value={f.model} onChange={(e) => set({ model: e.target.value })}>
-                {!models.some((m) => m.value === f.model) && <option value={f.model}>{modelLabel(f.model) ?? f.model}</option>}
-                {models.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
+              <Picker label="Model" value={f.model} options={modelOptions(models, f.model)} onChange={(model) => set({ model })} />
             </span>
           </div>
           <div className="auto-row static">
             <span className="k">Project</span>
             <span className="v">
-              <select
-                aria-label="Project"
+              <Picker
+                label="Project"
                 value={f.folder ? "folder" : (f.projectId ?? "")}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  // Another folder: picked in Windows' own dialog.
+                options={[
+                  ...(!f.projectId && !f.folder ? [{ value: "", label: "Pick a project" }] : []),
+                  ...(f.folder ? [{ value: "folder", label: f.folder.split(/[\\/]/).filter(Boolean).pop() ?? f.folder }] : []),
+                  ...projects.filter((p) => p.id !== "folder:*").map((p) => ({ value: p.id, label: p.label })),
+                  { value: "pick", label: "Choose a folder…" },
+                ]}
+                onChange={(v) => {
+                  // Another folder: picked in the system's own folder dialog.
                   if (v === "pick") void api.app.pickFolder().then((folder) => folder && set({ folder, projectId: null }));
                   else if (v !== "folder") set({ projectId: v || null, folder: null });
                 }}
-              >
-                {!f.projectId && !f.folder && <option value="">Pick a project</option>}
-                {f.folder && <option value="folder">{f.folder.split(/[\\/]/).filter(Boolean).pop()}</option>}
-                {projects
-                  .filter((p) => p.id !== "folder:*")
-                  .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
-                <option value="pick">Choose a folder…</option>
-              </select>
+              />
             </span>
           </div>
           <div className="auto-row static">
@@ -542,13 +512,7 @@ export function AutomationSheet({ initial, onClose }: { initial?: Automation; on
               Permissions
             </span>
             <span className="v">
-              <select aria-label="Permissions" value={f.permissionMode} onChange={(e) => set({ permissionMode: e.target.value as Automation["permissionMode"] })}>
-                {MODES.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
+              <Picker label="Permissions" value={f.permissionMode} options={MODES} onChange={(permissionMode) => set({ permissionMode })} />
             </span>
           </div>
           <div className="auto-row static two">
@@ -571,13 +535,7 @@ export function AutomationSheet({ initial, onClose }: { initial?: Automation; on
               <span className="d">Nobody may be watching, so it doesn't guess.</span>
             </span>
             <span className="v">
-              <select aria-label="When it needs your OK" value={f.tellMe} onChange={(e) => set({ tellMe: e.target.value as Automation["tellMe"] })}>
-                {TELL.map((t) => (
-                  <option key={t.value} value={t.value}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
+              <Picker label="When it needs your OK" value={f.tellMe} options={TELL} onChange={(tellMe) => set({ tellMe })} />
             </span>
           </div>
         </div>

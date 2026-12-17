@@ -269,6 +269,59 @@
 .menu-item[data-active="true"] .shortcut {
   color: var(--label-on-accent);
 }
+/* A choice from a short list (Picker; Figma "Menus (for review)" M1, M2): the value and a chevron, then the app's menu. */
+.picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: var(--radius-sm, 4px);
+  font: inherit;
+  color: inherit;
+}
+.picker:hover {
+  background: var(--fill-quaternary);
+}
+.picker:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+.picker .picker-value {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.picker .icon {
+  flex: none;
+  color: var(--icon-secondary);
+}
+/* Above sheets and their backdrop: a picker is often inside one. */
+.menu.picker-menu {
+  z-index: 95;
+  min-width: 200px;
+  max-width: 340px;
+  overflow-y: auto;
+}
+.picker-menu .menu-item {
+  cursor: default;
+}
+.picker-menu .menu-heading {
+  padding-left: 32px;
+}
+.picker-check {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  color: var(--accent-label, var(--bg-accent));
+}
+.menu-item[data-active="true"] .picker-check {
+  color: var(--label-on-accent);
+}
+.picker-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .menu-sep {
   height: 9px;
   padding: 4px 10px;

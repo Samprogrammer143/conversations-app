@@ -9,6 +9,7 @@ import { ctrlLabel, isMac, keyLabel } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { ISSUES_URL, reportProblemUrl } from "../../shared/links";
 import { SignInSheet, signInWorkspace } from "./Workspaces";
+import { Picker } from "../components/Picker";
 
 type Section = "general" | "accounts" | "appearance" | "sync" | "folders" | "chats" | "browser" | "keys" | "shortcuts";
 const SECTIONS: { id: Section; label: string; icon: string }[] = [
@@ -1543,23 +1544,22 @@ export function SettingsApp() {
                 </Row>
                 <Row label="Upload after a reply">
                   {sync?.uploadQuietSeconds != null ? (
-                    <span className="s-value s-select">
-                      <select
-                        aria-label="Upload after a reply"
+                    <span className="s-value">
+                      <Picker
+                        label="Upload after a reply"
                         value={sync.uploadQuietSeconds}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
+                        options={[
+                          { value: 60, label: "After 1 minute of quiet" },
+                          { value: 120, label: "After 2 minutes of quiet" },
+                          { value: 300, label: "After 5 minutes of quiet" },
+                        ]}
+                        onChange={(v) => {
                           // On failure the list snaps back to what the engine reports.
                           void api.sync.setUploadQuiet(v).then((r) => {
                             if (!r.ok) void api.sync.status().then(setSync);
                           });
                         }}
-                      >
-                        <option value={60}>After 1 minute of quiet</option>
-                        <option value={120}>After 2 minutes of quiet</option>
-                        <option value={300}>After 5 minutes of quiet</option>
-                      </select>
-                      <Icon name="chevron-down" size={12} />
+                      />
                     </span>
                   ) : (
                     <Value chevron={null}>After 2 minutes of quiet</Value>
