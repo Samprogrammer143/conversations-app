@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { convertCodexSession, importChats, importPlan } from "../src/main/import-chats";
+import { DatabaseSync } from "node:sqlite";
+import { cleanTitle, convertCodexSession, importChats, importPlan } from "../src/main/import-chats";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "import-chats-"));
 const line = (o: unknown) => JSON.stringify(o);
@@ -41,7 +42,106 @@ const ID4 = "01a2811d-fc5c-7e53-aeee-20df51170080";
 const CL1 = "11111111-2222-3333-4444-555555555555";
 const CL2 = "11111111-2222-3333-4444-666666666666";
 
+const ID5 = "01a2811d-fc5c-7e53-aeee-20df51170081";
+const ID6 = "01a2811d-fc5c-7e53-aeee-20df51170082";
+
+/** Codex's own chat list, as its state database keeps it. */
+function codexList(home: string, rows: { id: string; file: string; title?: string; name?: string; archived?: boolean; threadSource?: string; typed?: boolean }[]) {
+  const db = new DatabaseSync(path.join(home, "state_5.sqlite"));
+  db.exec("CREATE TABLE threads (id TEXT, rollout_path TEXT, title TEXT, name TEXT, archived INTEGER, thread_source TEXT, source TEXT, originator TEXT, has_user_event INTEGER)");
+  const add = db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  for (const r of rows) add.run(r.id, r.file, r.title ?? "", r.name ?? null, r.archived ? 1 : 0, r.threadSource ?? "user", "vscode", "Codex Desktop", r.typed === false ? 0 : 1);
+  db.close();
+}
+
+const titleOf = (file: string) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.type === "ai-title")?.aiTitle;
+
 describe("importing earlier chats", () => {
+  it("names chats as Codex does, leaves out what Codex has archived or keeps as a helper, and finds chats kept outside its sessions folder", async () => {
+    const root = tmp();
+    const home = path.join(root, "codex");
+    const sessions = path.join(home, "sessions");
+    const named = codexSession(sessions, ID1);
+    const tagged = codexSession(sessions, ID2);
+    const archived = codexSession(sessions, ID3);
+    const helper = codexSession(sessions, ID4);
+    const elsewhere = codexSession(path.join(root, "other-place"), ID5);
+    const unnamed = codexSession(sessions, ID6);
+    fs.writeFileSync(path.join(home, "session_index.jsonl"), line({ id: ID1, thread_name: "Old name" }) + "\n" + line({ id: ID1, thread_name: "Exclusive Gulets SEO" }) + "\n");
+    codexList(home, [
+      { id: ID1, file: named, title: "List the files" },
+      { id: ID2, file: tagged, title: "<realtime_delegation> <input>Exclusive Wallet CRM</input>" },
+      { id: ID3, file: archived, name: "Archived one", archived: true },
+      { id: ID4, file: helper, threadSource: "subagent" },
+      { id: ID5, file: elsewhere, name: "Kept elsewhere" },
+      { id: ID6, file: unnamed, title: "# Files mentioned by the user: ## codex-clipboard.png" },
+    ]);
+    const to = path.join(root, "w");
+    expect(await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from: { codexSessions: sessions } })).toEqual({ claude: 0, codex: 4, skipped: 0 });
+    const out = (id: string) => path.join(to, "projects", "C--work-site", `${id}.jsonl`);
+    expect(titleOf(out(ID1))).toBe("Exclusive Gulets SEO");
+    expect(titleOf(out(ID2))).toBe("Exclusive Wallet CRM");
+    expect(titleOf(out(ID5))).toBe("Kept elsewhere");
+    // No name Codex gave it: the app titles it from what you typed, as before.
+    expect(titleOf(out(ID6))).toBeUndefined();
+    expect(fs.existsSync(out(ID3)) || fs.existsSync(out(ID4))).toBe(false);
+  });
+
+  it("gives a chat brought over earlier its Codex name, once, and never over a title it already has", async () => {
+    const root = tmp();
+    const home = path.join(root, "codex");
+    const sessions = path.join(home, "sessions");
+    codexSession(sessions, ID1);
+    codexSession(sessions, ID2);
+    const to = path.join(root, "w");
+    const from = { codexSessions: sessions };
+    await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from });
+    const out = (id: string) => path.join(to, "projects", "C--work-site", `${id}.jsonl`);
+    fs.appendFileSync(out(ID2), line({ type: "custom-title", customTitle: "My own name", sessionId: ID2 }) + "\n");
+    fs.writeFileSync(path.join(home, "session_index.jsonl"), line({ id: ID1, thread_name: "Review reported issues" }) + "\n" + line({ id: ID2, thread_name: "Codex's name" }) + "\n");
+    expect(await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from })).toEqual({ claude: 0, codex: 0, skipped: 0 });
+    expect(titleOf(out(ID1))).toBe("Review reported issues");
+    expect(titleOf(out(ID2))).toBeUndefined();
+    await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from });
+    expect(fs.readFileSync(out(ID1), "utf8").match(/"ai-title"/g)).toHaveLength(1);
+  });
+
+  it("trusts Codex's list that you typed in a chat (its start may be all a pasted picture), and reads only real session files it names", async () => {
+    const root = tmp();
+    const home = path.join(root, "codex");
+    const sessions = path.join(home, "sessions");
+    // A big pasted picture before the first typed message: past what the start of the file shows.
+    const late = codexSession(sessions, ID1);
+    const rows = fs.readFileSync(late, "utf8").split("\n");
+    const picture = line({ timestamp: "2026-12-01T10:00:01.500Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64," + "A".repeat(4_500_000) }] } });
+    rows.splice(3, 0, picture);
+    fs.writeFileSync(late, rows.join("\n"));
+    const unlisted = codexSession(path.join(root, "copy"), ID2);
+    fs.copyFileSync(late, unlisted);
+    const odd = path.join(root, "notes.jsonl");
+    fs.copyFileSync(codexSession(path.join(root, "x"), ID3), odd);
+    codexList(home, [
+      { id: ID1, file: late, name: "Long screenshot chat" },
+      { id: ID3, file: odd, name: "Not a session file" },
+    ]);
+    fs.writeFileSync(path.join(home, "session_index.jsonl"), line({ id: ID1, thread_name: "Newer name", updated_at: "2026-12-02T00:00:00Z" }) + "\n" + line({ id: ID1, thread_name: "Older name", updated_at: "2026-12-01T00:00:00Z" }) + "\n");
+    const plan = await importPlan({ codexSessions: sessions });
+    expect(plan.codex?.chats).toBe(1);
+    const to = path.join(root, "w");
+    expect(await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from: { codexSessions: sessions } })).toEqual({ claude: 0, codex: 1, skipped: 0 });
+    expect(titleOf(path.join(to, "projects", "C--work-site", `${ID1}.jsonl`))).toBe("Newer name");
+    expect(fs.existsSync(path.join(to, "projects", "C--work-site", `${ID3}.jsonl`))).toBe(false);
+    // Without Codex's list, the same file isn't taken as a chat you typed in (the start shows nothing typed).
+    expect((await importPlan({ codexSessions: path.join(root, "copy") })).codex).toBeNull();
+  });
+
+  it("cleans Codex's markers out of a title, and gives none for a message Codex wrote itself", () => {
+    expect(cleanTitle("<realtime_delegation> <input>Yeah, go on then. Can you check it?")).toBe("Yeah, go on then. Can you check it?");
+    expect(cleanTitle("# Files mentioned by the user: ## codex-clipboard.png")).toBe("");
+    expect(cleanTitle("x".repeat(300))).toHaveLength(120);
+    expect(cleanTitle(null)).toBe("");
+  });
+
   it("counts Codex sessions you had (not the app's own, Codex's helpers, or ones with nothing typed) and Claude Code's", async () => {
     const root = tmp();
     const sessions = path.join(root, "codex", "sessions");

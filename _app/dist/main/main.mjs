@@ -2182,6 +2182,7 @@ var SyncScheduler = class extends EventEmitter3 {
 
 // src/main/import-chats.ts
 import fs15 from "node:fs";
+import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 import fsp from "node:fs/promises";
 import os9 from "node:os";
 import path13 from "node:path";
@@ -2483,7 +2484,7 @@ function ancestors(p) {
 
 // src/main/import-chats.ts
 var MAX_CLAUDE_FILE = 200 * 1024 * 1024;
-var MAX_CODEX_FILE = 50 * 1024 * 1024;
+var MAX_CODEX_FILE = 300 * 1024 * 1024;
 async function* headLines(file4, maxBytes = 4 * 1024 * 1024) {
   const stream = fs15.createReadStream(file4, { encoding: "utf8", end: maxBytes - 1 });
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
@@ -2532,6 +2533,73 @@ async function claudeChats(projects) {
   return out;
 }
 var codexSessions = (codexHome = path13.join(os9.homedir(), ".codex")) => path13.join(codexHome, "sessions");
+function cleanTitle(raw) {
+  if (typeof raw !== "string") return "";
+  const t = raw.replace(/<\/?[a-z_][a-z0-9_-]*>/gi, " ").replace(/\s+/g, " ").trim();
+  if (!t || /^# (Files mentioned by the user|AGENTS\.md)/i.test(t)) return "";
+  return t.length > 120 ? `${t.slice(0, 119).trimEnd()}\u2026` : t;
+}
+function codexThreads(codexHome) {
+  const out = /* @__PURE__ */ new Map();
+  let names = [];
+  try {
+    names = fs15.readdirSync(codexHome).filter((n) => /^state_\d+\.sqlite$/.test(n));
+  } catch {
+    return out;
+  }
+  const newest = names.sort((a, b) => Number(b.match(/\d+/)[0]) - Number(a.match(/\d+/)[0]))[0];
+  if (!newest) return out;
+  let db = null;
+  try {
+    db = new DatabaseSync2(path13.join(codexHome, newest), { readOnly: true, timeout: 2e3 });
+    for (const r of db.prepare("SELECT * FROM threads").all()) {
+      if (typeof r.id !== "string") continue;
+      const source2 = `${r.thread_source ?? ""} ${typeof r.source === "string" ? r.source : ""}`;
+      const file4 = typeof r.rollout_path === "string" ? r.rollout_path : "";
+      out.set(r.id.toLowerCase(), {
+        // Only a Codex session file on this PC (never a network path, never another kind of file).
+        file: path13.isAbsolute(file4) && !/^[\\/]{2}/.test(file4) && /^rollout-.*\.jsonl$/.test(path13.basename(file4)) ? file4 : null,
+        title: cleanTitle(r.name) || cleanTitle(r.title),
+        archived: !!r.archived,
+        helper: /subagent|guardian/i.test(source2),
+        originator: typeof r.originator === "string" ? r.originator : "",
+        typed: !!r.has_user_event
+      });
+    }
+  } catch (e) {
+    log("app", `import: Codex's chat list couldn't be read (${e.message}); its session files are used`);
+  } finally {
+    try {
+      db?.close();
+    } catch {
+    }
+  }
+  return out;
+}
+function codexNames(codexHome) {
+  const out = /* @__PURE__ */ new Map();
+  let text = "";
+  try {
+    text = fs15.readFileSync(path13.join(codexHome, "session_index.jsonl"), "utf8");
+  } catch {
+    return out;
+  }
+  const when = /* @__PURE__ */ new Map();
+  for (const l of text.split(/\r?\n/)) {
+    try {
+      const j = JSON.parse(l);
+      const name = cleanTitle(j.thread_name);
+      if (typeof j.id !== "string" || !name) continue;
+      const id = j.id.toLowerCase();
+      const at = typeof j.updated_at === "string" ? j.updated_at : "";
+      if (at < (when.get(id) ?? "")) continue;
+      when.set(id, at);
+      out.set(id, name);
+    } catch {
+    }
+  }
+  return out;
+}
 async function rollouts(root) {
   const out = [];
   const walk = async (d, depth) => {
@@ -2560,7 +2628,13 @@ function userText(content) {
 }
 async function codexChats(root) {
   const out = [];
-  for (const file4 of await rollouts(root)) {
+  const home = path13.dirname(root);
+  const threads = codexThreads(home);
+  const names = codexNames(home);
+  const files2 = await rollouts(root);
+  const seen = new Set(files2.map((f) => path13.resolve(f).toLowerCase()));
+  for (const t of threads.values()) if (t.file && !seen.has(path13.resolve(t.file).toLowerCase()) && fs15.existsSync(t.file)) files2.push(t.file);
+  for (const file4 of files2) {
     try {
       const st = await fsp.stat(file4);
       if (!st.size || st.size > MAX_CODEX_FILE) continue;
@@ -2584,10 +2658,15 @@ async function codexChats(root) {
           break;
         }
       }
-      if (!meta || !typed || typeof meta.id !== "string" || !/^[0-9a-f-]{36}$/i.test(meta.id)) continue;
+      if (!meta || typeof meta.id !== "string" || !/^[0-9a-f-]{36}$/i.test(meta.id)) continue;
       if (meta.originator === "conversations") continue;
       if (meta.thread_source === "subagent" || meta.thread_source === "guardian_review") continue;
-      out.push({ file: file4, id: meta.id.toLowerCase(), folder: typeof meta.cwd === "string" ? meta.cwd : os9.homedir(), at: typeof meta.timestamp === "string" ? meta.timestamp : (/* @__PURE__ */ new Date(0)).toISOString() });
+      const id = meta.id.toLowerCase();
+      const listed = threads.get(id);
+      if (!typed && !listed?.typed) continue;
+      if (listed && (listed.archived || listed.helper || listed.originator === "conversations")) continue;
+      const title = names.get(id) || listed?.title || void 0;
+      out.push({ file: file4, id, folder: typeof meta.cwd === "string" ? meta.cwd : os9.homedir(), at: typeof meta.timestamp === "string" ? meta.timestamp : (/* @__PURE__ */ new Date(0)).toISOString(), ...title ? { title } : {} });
     } catch {
     }
   }
@@ -2708,6 +2787,27 @@ async function copyFolder(from, to) {
     });
   }
 }
+var titleEntry = (sessionId, title) => ({ type: "ai-title", aiTitle: title, sessionId });
+async function nameIfUnnamed(file4, sessionId, title) {
+  const fh = await fsp.open(file4, "r");
+  let ends = "";
+  let last2 = "\n";
+  try {
+    const { size } = await fh.stat();
+    const take = async (at, n) => {
+      const b = Buffer.alloc(Math.max(0, Math.min(n, size - at)));
+      await fh.read(b, 0, b.length, at);
+      return b.toString("utf8");
+    };
+    const tail = await take(Math.max(0, size - 256 * 1024), 256 * 1024);
+    ends = await take(0, 256 * 1024) + tail;
+    last2 = tail.slice(-1);
+  } finally {
+    await fh.close();
+  }
+  if (/"type":"(ai-title|custom-title)"/.test(ends)) return;
+  await fsp.appendFile(file4, (last2 === "\n" ? "" : "\n") + JSON.stringify(titleEntry(sessionId, title)) + "\n");
+}
 async function importChats(opts) {
   const target = path13.join(opts.toClaudeDir, "projects");
   const want = (folder) => !opts.folders || opts.folders.some((f) => path13.resolve(f).toLowerCase() === path13.resolve(folder).toLowerCase());
@@ -2738,12 +2838,17 @@ async function importChats(opts) {
     for (const c of await codexChats(opts.from?.codexSessions ?? codexSessions())) {
       if (!want(c.folder)) continue;
       const dest = path13.join(projectDir(target, c.folder), `${c.id}.jsonl`);
-      if (await fsp.access(dest).then(() => true, () => false)) continue;
+      if (await fsp.access(dest).then(() => true, () => false)) {
+        if (c.title) await nameIfUnnamed(dest, c.id, c.title).catch((e) => log("app", `import: ${path13.basename(dest)} kept its title: ${e.message}`));
+        continue;
+      }
       try {
         const entries = await convertCodexSession(c.file, c.id, opts.version);
         if (!entries.some((e) => e.type === "user")) continue;
+        const lines = entries.map((e) => JSON.stringify(e));
+        if (c.title) lines.unshift(JSON.stringify(titleEntry(c.id, c.title)));
         await fsp.mkdir(path13.dirname(dest), { recursive: true });
-        await fsp.writeFile(dest, entries.map((e) => JSON.stringify(e)).join("\n") + "\n", { flag: "wx" });
+        await fsp.writeFile(dest, lines.join("\n") + "\n", { flag: "wx" });
       } catch (e) {
         if (!exists(e)) skip(c.file, e);
         continue;
@@ -5600,10 +5705,10 @@ function refsIn(text, self) {
   }
   return out;
 }
-var cleanTitle = (t) => t.replace(/[<>]/g, "").replace(/\s+/g, " ").trim() || "Untitled chat";
+var cleanTitle2 = (t) => t.replace(/[<>]/g, "").replace(/\s+/g, " ").trim() || "Untitled chat";
 var time = (ts) => ts ? ts.slice(0, 16).replace("T", " ") : null;
 function chatAsText(id, title, items, cut2 = false) {
-  const head = [`# ${cleanTitle(title)}`, "", `Chat ${id}, saved as text by the Conversations app. Tool output is left out; each tool step is one line.`];
+  const head = [`# ${cleanTitle2(title)}`, "", `Chat ${id}, saved as text by the Conversations app. Tool output is left out; each tool step is one line.`];
   const out = [];
   for (const it of items) {
     switch (it.kind) {
@@ -5665,7 +5770,7 @@ function prepareRefs(text, self, lookup, dir = refsDir(), now = Date.now()) {
     }
     const file4 = path26.join(dir, `${id}.md`);
     fs26.writeFileSync(file4, chatAsText(id, chat2.title, chat2.items, chat2.cut));
-    lines.push(`chat:${id} ("${cleanTitle(chat2.title)}"): ${file4}`);
+    lines.push(`chat:${id} ("${cleanTitle2(chat2.title)}"): ${file4}`);
   }
   if (ids.length > MAX_REFS) lines.push(`(Only the first ${MAX_REFS} chats linked were saved.)`);
   return [

@@ -9,6 +9,7 @@
 // app stays responsive however many sessions there are.
 
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -31,9 +32,10 @@ export interface ImportPlan {
   codex: ChatSource | null;
 }
 
-/** Larger sessions are left out (a Codex one is read whole to be written out). */
+/** Larger sessions are left out. (A Codex one is read a line at a time and its pictures left out,
+ * so a long chat full of pasted screenshots still comes over; its text is held to be written.) */
 const MAX_CLAUDE_FILE = 200 * 1024 * 1024;
-const MAX_CODEX_FILE = 50 * 1024 * 1024;
+const MAX_CODEX_FILE = 300 * 1024 * 1024;
 
 /** The first lines of a file, read as a stream (never the whole of a large one). */
 async function* headLines(file: string, maxBytes = 4 * 1024 * 1024): AsyncGenerator<string> {
@@ -108,6 +110,92 @@ interface CodexChat {
   id: string;
   folder: string;
   at: string;
+  /** The name Codex shows for it, when it has one. */
+  title?: string;
+}
+
+/** What Codex's own list says about one of its chats (its state database). */
+interface CodexThread {
+  file: string | null;
+  title: string;
+  archived: boolean;
+  helper: boolean;
+  originator: string;
+  typed: boolean;
+}
+
+/**
+ * A title fit to show: Codex's markers (<realtime_delegation>, <input>) and spacing taken out, and
+ * none when what's left is only the start of a message Codex wrote itself.
+ */
+export function cleanTitle(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const t = raw.replace(/<\/?[a-z_][a-z0-9_-]*>/gi, " ").replace(/\s+/g, " ").trim();
+  if (!t || /^# (Files mentioned by the user|AGENTS\.md)/i.test(t)) return "";
+  return t.length > 120 ? `${t.slice(0, 119).trimEnd()}…` : t;
+}
+
+/** Codex's own list of chats (the newest state_N.sqlite next to its sessions), by id; empty when there's none. */
+function codexThreads(codexHome: string): Map<string, CodexThread> {
+  const out = new Map<string, CodexThread>();
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(codexHome).filter((n) => /^state_\d+\.sqlite$/.test(n));
+  } catch {
+    return out;
+  }
+  const newest = names.sort((a, b) => Number(b.match(/\d+/)![0]) - Number(a.match(/\d+/)![0]))[0];
+  if (!newest) return out;
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(path.join(codexHome, newest), { readOnly: true, timeout: 2000 });
+    for (const r of db.prepare("SELECT * FROM threads").all() as Record<string, unknown>[]) {
+      if (typeof r.id !== "string") continue;
+      const source = `${r.thread_source ?? ""} ${typeof r.source === "string" ? r.source : ""}`;
+      const file = typeof r.rollout_path === "string" ? r.rollout_path : "";
+      out.set(r.id.toLowerCase(), {
+        // Only a Codex session file on this PC (never a network path, never another kind of file).
+        file: path.isAbsolute(file) && !/^[\\/]{2}/.test(file) && /^rollout-.*\.jsonl$/.test(path.basename(file)) ? file : null,
+        title: cleanTitle(r.name) || cleanTitle(r.title),
+        archived: !!r.archived,
+        helper: /subagent|guardian/i.test(source),
+        originator: typeof r.originator === "string" ? r.originator : "",
+        typed: !!r.has_user_event,
+      });
+    }
+  } catch (e) {
+    log("app", `import: Codex's chat list couldn't be read (${(e as Error).message}); its session files are used`);
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
+  return out;
+}
+
+/** The names you or Codex gave chats (session_index.jsonl), by id: the latest for each. */
+function codexNames(codexHome: string): Map<string, string> {
+  const out = new Map<string, string>();
+  let text = "";
+  try {
+    text = fs.readFileSync(path.join(codexHome, "session_index.jsonl"), "utf8");
+  } catch {
+    return out;
+  }
+  const when = new Map<string, string>();
+  for (const l of text.split(/\r?\n/)) {
+    try {
+      const j = JSON.parse(l) as { id?: unknown; thread_name?: unknown; updated_at?: unknown };
+      const name = cleanTitle(j.thread_name);
+      if (typeof j.id !== "string" || !name) continue;
+      const id = j.id.toLowerCase();
+      const at = typeof j.updated_at === "string" ? j.updated_at : "";
+      if (at < (when.get(id) ?? "")) continue;
+      when.set(id, at);
+      out.set(id, name);
+    } catch {}
+  }
+  return out;
 }
 
 async function rollouts(root: string): Promise<string[]> {
@@ -152,7 +240,16 @@ function userText(content: unknown): string {
  */
 async function codexChats(root: string): Promise<CodexChat[]> {
   const out: CodexChat[] = [];
-  for (const file of await rollouts(root)) {
+  // Codex's own list (what its sidebar shows: names, archived, helpers) where there is one, and the
+  // names in its index; the session files are what's read.
+  const home = path.dirname(root);
+  const threads = codexThreads(home);
+  const names = codexNames(home);
+  const files = await rollouts(root);
+  const seen = new Set(files.map((f) => path.resolve(f).toLowerCase()));
+  // A chat Codex lists whose file is kept somewhere else is read from there.
+  for (const t of threads.values()) if (t.file && !seen.has(path.resolve(t.file).toLowerCase()) && fs.existsSync(t.file)) files.push(t.file);
+  for (const file of files) {
     try {
       const st = await fsp.stat(file);
       if (!st.size || st.size > MAX_CODEX_FILE) continue;
@@ -176,10 +273,17 @@ async function codexChats(root: string): Promise<CodexChat[]> {
           break;
         }
       }
-      if (!meta || !typed || typeof meta.id !== "string" || !/^[0-9a-f-]{36}$/i.test(meta.id)) continue;
+      if (!meta || typeof meta.id !== "string" || !/^[0-9a-f-]{36}$/i.test(meta.id)) continue;
       if (meta.originator === "conversations") continue;
       if (meta.thread_source === "subagent" || meta.thread_source === "guardian_review") continue;
-      out.push({ file, id: meta.id.toLowerCase(), folder: typeof meta.cwd === "string" ? meta.cwd : os.homedir(), at: typeof meta.timestamp === "string" ? meta.timestamp : new Date(0).toISOString() });
+      const id = meta.id.toLowerCase();
+      const listed = threads.get(id);
+      // Codex's list knows whether you typed in it (the start of the file may be all a pasted picture).
+      if (!typed && !listed?.typed) continue;
+      // Archived in Codex, or one of its helpers there: not a chat you'd look for.
+      if (listed && (listed.archived || listed.helper || listed.originator === "conversations")) continue;
+      const title = names.get(id) || listed?.title || undefined;
+      out.push({ file, id, folder: typeof meta.cwd === "string" ? meta.cwd : os.homedir(), at: typeof meta.timestamp === "string" ? meta.timestamp : new Date(0).toISOString(), ...(title ? { title } : {}) });
     } catch {}
   }
   return out;
@@ -321,6 +425,31 @@ async function copyFolder(from: string, to: string) {
   }
 }
 
+/** The name a chat shows (the kind Claude Code writes for a title it made; a rename of yours still wins). */
+const titleEntry = (sessionId: string, title: string) => ({ type: "ai-title", aiTitle: title, sessionId });
+
+/** Adds a chat's name to a transcript brought over earlier, unless it has a title already. */
+async function nameIfUnnamed(file: string, sessionId: string, title: string) {
+  const fh = await fsp.open(file, "r");
+  let ends = "";
+  let last = "\n";
+  try {
+    const { size } = await fh.stat();
+    const take = async (at: number, n: number) => {
+      const b = Buffer.alloc(Math.max(0, Math.min(n, size - at)));
+      await fh.read(b, 0, b.length, at);
+      return b.toString("utf8");
+    };
+    const tail = await take(Math.max(0, size - 256 * 1024), 256 * 1024);
+    ends = (await take(0, 256 * 1024)) + tail;
+    last = tail.slice(-1);
+  } finally {
+    await fh.close();
+  }
+  if (/"type":"(ai-title|custom-title)"/.test(ends)) return;
+  await fsp.appendFile(file, (last === "\n" ? "" : "\n") + JSON.stringify(titleEntry(sessionId, title)) + "\n");
+}
+
 /**
  * Brings the chosen chats into a workspace's Claude Code folder (`toClaudeDir`). Only the
  * projects in `folders` (all when null). Chats already there are left as they are.
@@ -357,12 +486,18 @@ export async function importChats(opts: { toClaudeDir: string; claude: boolean; 
     for (const c of await codexChats(opts.from?.codexSessions ?? codexSessions())) {
       if (!want(c.folder)) continue;
       const dest = path.join(projectDir(target, c.folder), `${c.id}.jsonl`);
-      if (await fsp.access(dest).then(() => true, () => false)) continue;
+      // Brought over before (with the start of its first message as its title): its Codex name is added.
+      if (await fsp.access(dest).then(() => true, () => false)) {
+        if (c.title) await nameIfUnnamed(dest, c.id, c.title).catch((e) => log("app", `import: ${path.basename(dest)} kept its title: ${(e as Error).message}`));
+        continue;
+      }
       try {
         const entries = await convertCodexSession(c.file, c.id, opts.version);
         if (!entries.some((e) => e.type === "user")) continue;
+        const lines = entries.map((e) => JSON.stringify(e));
+        if (c.title) lines.unshift(JSON.stringify(titleEntry(c.id, c.title)));
         await fsp.mkdir(path.dirname(dest), { recursive: true });
-        await fsp.writeFile(dest, entries.map((e) => JSON.stringify(e)).join("\n") + "\n", { flag: "wx" });
+        await fsp.writeFile(dest, lines.join("\n") + "\n", { flag: "wx" });
       } catch (e) {
         if (!exists(e)) skip(c.file, e);
         continue;
