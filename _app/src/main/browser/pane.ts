@@ -97,6 +97,7 @@ export interface TargetFacts {
   link?: boolean;
   viewOnly?: boolean;
   toggles?: boolean;
+  inForm?: boolean;
 }
 
 /** Typing, or pressing Enter, on Auto: why it asks, or null. */
@@ -1157,10 +1158,13 @@ export class BrowserPane extends EventEmitter {
     // On Auto, following a link or opening a tab or section on a site it may only read is just
     // looking: no card to act there, and acting isn't granted. (A link's address is opened, as
     // browser_open would, rather than clicked, so none of the page's own code runs.)
-    // A double-click is for plain items (a file in a list, a row): on a link, a button or a box
-    // it would act twice (a form sent twice, a box ticked and unticked).
-    if (double && (target.facts?.link || target.facts?.formSends || target.facts?.toggles || /^(a|button|submit|image|reset|checkbox|radio|select-one|select-multiple|file)$/i.test(target.type)))
-      throw new AgentRefused("Double-click is for plain items such as a file in a list. Use a single click for links, buttons and boxes.");
+    // A double-click is for plain items (a file in a list, a row, a button that sends nothing):
+    // on a link, a form's button or a box it would act twice (a form sent twice, a box ticked
+    // and unticked). A link is opened by its address instead.
+    if (double && target.facts?.link && target.destination)
+      throw new AgentRefused(`This is a link: open its address with browser_open instead (${this.redact(id, target.destination)}).`);
+    if (double && (target.facts?.link || target.facts?.formSends || target.facts?.toggles || /^(a|checkbox|radio|select-one|select-multiple|file)$/i.test(target.type) || (target.facts?.inForm && /^(submit|image|reset)$/i.test(target.type))))
+      throw new AgentRefused("Double-click is for plain items such as a file in a list. Use a single click for form buttons and boxes.");
     const looking = !double && this.looking(id, owner, target);
     if (!looking) {
       await this.actHere(key, owner, signal, id, wc);
@@ -1168,10 +1172,12 @@ export class BrowserPane extends EventEmitter {
     }
     const at = await this.locate(wc, ref);
     if (target.destination) this.requireSite(target.destination);
+    // (A real button double-clicked runs twice, so that asks even on Auto; a row marked as a button doesn't.)
+    const twice = double && /^(submit|button|image|reset)$/i.test(target.type) ? "a double-click runs this button twice" : null;
     await this.approveAct(key, owner, signal, {
       title: (double ? "Double-click " : "Click ") + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
       body: target.destination ? wc.getURL() + "\n" + target.destination : wc.getURL(),
-    }, target.name.trim() ? heldOnAuto(`${target.name} ${target.facts?.formSends && /submit|image/i.test(target.type) ? target.facts.formWords : ""}`, wc.getURL(), target.destination) ?? (target.facts?.formSends && /submit|image/i.test(target.type) ? "this sends a form" : null) : "it has no label to check");
+    }, [twice, target.name.trim() ? heldOnAuto(`${target.name} ${target.facts?.formSends && /submit|image/i.test(target.type) ? target.facts.formWords : ""}`, wc.getURL(), target.destination) ?? (target.facts?.formSends && /submit|image/i.test(target.type) ? "this sends a form" : null) : "it has no label to check"].filter(Boolean).join("; ") || null);
     this.stillUsable(key, id, signal);
     await this.show(id, wc, at, double ? "double-clicking" : "clicking", at.name);
     this.stillUsable(key, id, signal);

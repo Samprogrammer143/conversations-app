@@ -151,7 +151,8 @@ export const PREPARE_TARGET = (ref: number | null) => String.raw`(() => {
   const panel = el.hasAttribute("aria-controls") && el.getAttribute("role") !== "menuitem" && (el.getAttribute("role") === "tab" || el.hasAttribute("aria-expanded"));
   facts.viewOnly = !form && (facts.link || el.tagName === "SUMMARY" || panel);
   // Something a second click would undo or repeat (a box, a switch, a link, a tab): no double-click.
-  facts.toggles = /^(checkbox|switch|radio|link|tab|menuitemcheckbox|menuitemradio)$/.test(el.getAttribute("role") || "");
+  facts.toggles = /^(checkbox|switch|radio|link|tab|menuitemcheckbox|menuitemradio)$/.test(el.getAttribute("role") || "") || el.hasAttribute("aria-pressed") || el.hasAttribute("aria-expanded") || el.tagName === "SUMMARY";
+  facts.inForm = !!form;
   return { ...description, facts };
 })()`;
 
