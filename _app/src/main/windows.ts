@@ -103,6 +103,9 @@ export function createMainWindow(files: WindowFiles, { show }: { show: boolean }
   win.on("moved", persist);
   win.on("maximize", persist);
   win.on("unmaximize", persist);
+  // A reload or a crash runs no clean-up in the page: the buttons go back to the chat's colour.
+  win.webContents.on("did-navigate", () => setBrowserCaption(win, false));
+  win.webContents.on("render-process-gone", () => setBrowserCaption(win, false));
   return win;
 }
 
@@ -116,6 +119,7 @@ export function setBrowserCaption(win: BrowserWindow, open: boolean) {
   setTitleBarColors(win);
 }
 
+/** `colors`: an explicit pair (it wins over the browser's strip colour); none: the theme's own. */
 export function setTitleBarColors(win: BrowserWindow, colors?: { background: string; symbols: string }) {
   // (A Mac's window buttons keep their own colours.)
   if (isMac) return;
