@@ -11939,7 +11939,7 @@ var Vault = class {
       if (f.v !== 4) throw new Error("old");
       return f;
     } catch {
-      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Browser > Passwords.");
+      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Passwords.");
     }
   }
   /**
@@ -11980,7 +11980,7 @@ var Vault = class {
       if (k.length !== 32) throw new Error("bad key");
       return k;
     } catch {
-      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Browser > Passwords.");
+      throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Passwords.");
     }
   }
   macKey(L) {
@@ -12145,7 +12145,7 @@ var Vault = class {
       }
       f = made;
     } else if (requireHello) {
-      if (f.lock !== "hello") throw new VaultLocked("This vault uses Windows account encryption. Enable Windows Hello for it in Settings > Browser > Passwords before importing.");
+      if (f.lock !== "hello") throw new VaultLocked("This vault uses Windows account encryption. Lock them with Windows Hello first: turn on Ask before passwords are used in Settings > PCs & security.");
       const opened = await this.unlock(f, "Import saved passwords into the built-in browser");
       opened.priv.fill(0);
       opened.W.fill(0);
@@ -16890,7 +16890,7 @@ var passwordSync = null;
 function registerBrowser() {
   setBrowserPreferences(() => readBrowserPreferences(currentWorkspace().dataDir));
   passwordSync = new PasswordSync(() => vaultFor(currentWorkspace().dataDir), () => readBrowserPreferences(currentWorkspace().dataDir).helloFirst, () => thisMachine(), () => currentWorkspace().dataDir);
-  passwordSync.on("request", (q) => broadcast("toast", { text: `${q.name} wants this workspace's saved passwords. Check its code in Settings > Browser > Passwords.` }));
+  passwordSync.on("request", (q) => broadcast("toast", { text: `${q.name} wants this workspace's saved passwords. Compare its four words in Settings > PCs & security.` }));
   passwordSync.start();
   const settingsWorkspace = (event, id) => {
     if (event.sender !== settingsWin?.webContents || event.senderFrame !== settingsWin.webContents.mainFrame)
