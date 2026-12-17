@@ -3698,9 +3698,10 @@ var DEFAULT_BROWSER_PREFERENCES = {
   readAnySite: true,
   actOnAuto: true,
   actOnAnySite: false,
+  allowScripts: false,
   sites: []
 };
-var SETTINGS = ["enabled", "showForModels", "chromeForClaude", "savePasswords", "signInForModels", "helloFirst", "keysToChats", "helloToCopyKeys", "readAnySite", "actOnAuto", "actOnAnySite"];
+var SETTINGS = ["enabled", "showForModels", "chromeForClaude", "savePasswords", "signInForModels", "helloFirst", "keysToChats", "helloToCopyKeys", "readAnySite", "actOnAuto", "actOnAnySite", "allowScripts"];
 function browserOrigin(input) {
   if (typeof input !== "string" || !input.trim() || input.length > 8e3) return null;
   try {
@@ -9802,6 +9803,2056 @@ function phraseKey(words, salt) {
   );
 }
 
+// node_modules/@scure/bip39/wordlists/english.js
+var wordlist = /* @__PURE__ */ Object.freeze(`abandon
+ability
+able
+about
+above
+absent
+absorb
+abstract
+absurd
+abuse
+access
+accident
+account
+accuse
+achieve
+acid
+acoustic
+acquire
+across
+act
+action
+actor
+actress
+actual
+adapt
+add
+addict
+address
+adjust
+admit
+adult
+advance
+advice
+aerobic
+affair
+afford
+afraid
+again
+age
+agent
+agree
+ahead
+aim
+air
+airport
+aisle
+alarm
+album
+alcohol
+alert
+alien
+all
+alley
+allow
+almost
+alone
+alpha
+already
+also
+alter
+always
+amateur
+amazing
+among
+amount
+amused
+analyst
+anchor
+ancient
+anger
+angle
+angry
+animal
+ankle
+announce
+annual
+another
+answer
+antenna
+antique
+anxiety
+any
+apart
+apology
+appear
+apple
+approve
+april
+arch
+arctic
+area
+arena
+argue
+arm
+armed
+armor
+army
+around
+arrange
+arrest
+arrive
+arrow
+art
+artefact
+artist
+artwork
+ask
+aspect
+assault
+asset
+assist
+assume
+asthma
+athlete
+atom
+attack
+attend
+attitude
+attract
+auction
+audit
+august
+aunt
+author
+auto
+autumn
+average
+avocado
+avoid
+awake
+aware
+away
+awesome
+awful
+awkward
+axis
+baby
+bachelor
+bacon
+badge
+bag
+balance
+balcony
+ball
+bamboo
+banana
+banner
+bar
+barely
+bargain
+barrel
+base
+basic
+basket
+battle
+beach
+bean
+beauty
+because
+become
+beef
+before
+begin
+behave
+behind
+believe
+below
+belt
+bench
+benefit
+best
+betray
+better
+between
+beyond
+bicycle
+bid
+bike
+bind
+biology
+bird
+birth
+bitter
+black
+blade
+blame
+blanket
+blast
+bleak
+bless
+blind
+blood
+blossom
+blouse
+blue
+blur
+blush
+board
+boat
+body
+boil
+bomb
+bone
+bonus
+book
+boost
+border
+boring
+borrow
+boss
+bottom
+bounce
+box
+boy
+bracket
+brain
+brand
+brass
+brave
+bread
+breeze
+brick
+bridge
+brief
+bright
+bring
+brisk
+broccoli
+broken
+bronze
+broom
+brother
+brown
+brush
+bubble
+buddy
+budget
+buffalo
+build
+bulb
+bulk
+bullet
+bundle
+bunker
+burden
+burger
+burst
+bus
+business
+busy
+butter
+buyer
+buzz
+cabbage
+cabin
+cable
+cactus
+cage
+cake
+call
+calm
+camera
+camp
+can
+canal
+cancel
+candy
+cannon
+canoe
+canvas
+canyon
+capable
+capital
+captain
+car
+carbon
+card
+cargo
+carpet
+carry
+cart
+case
+cash
+casino
+castle
+casual
+cat
+catalog
+catch
+category
+cattle
+caught
+cause
+caution
+cave
+ceiling
+celery
+cement
+census
+century
+cereal
+certain
+chair
+chalk
+champion
+change
+chaos
+chapter
+charge
+chase
+chat
+cheap
+check
+cheese
+chef
+cherry
+chest
+chicken
+chief
+child
+chimney
+choice
+choose
+chronic
+chuckle
+chunk
+churn
+cigar
+cinnamon
+circle
+citizen
+city
+civil
+claim
+clap
+clarify
+claw
+clay
+clean
+clerk
+clever
+click
+client
+cliff
+climb
+clinic
+clip
+clock
+clog
+close
+cloth
+cloud
+clown
+club
+clump
+cluster
+clutch
+coach
+coast
+coconut
+code
+coffee
+coil
+coin
+collect
+color
+column
+combine
+come
+comfort
+comic
+common
+company
+concert
+conduct
+confirm
+congress
+connect
+consider
+control
+convince
+cook
+cool
+copper
+copy
+coral
+core
+corn
+correct
+cost
+cotton
+couch
+country
+couple
+course
+cousin
+cover
+coyote
+crack
+cradle
+craft
+cram
+crane
+crash
+crater
+crawl
+crazy
+cream
+credit
+creek
+crew
+cricket
+crime
+crisp
+critic
+crop
+cross
+crouch
+crowd
+crucial
+cruel
+cruise
+crumble
+crunch
+crush
+cry
+crystal
+cube
+culture
+cup
+cupboard
+curious
+current
+curtain
+curve
+cushion
+custom
+cute
+cycle
+dad
+damage
+damp
+dance
+danger
+daring
+dash
+daughter
+dawn
+day
+deal
+debate
+debris
+decade
+december
+decide
+decline
+decorate
+decrease
+deer
+defense
+define
+defy
+degree
+delay
+deliver
+demand
+demise
+denial
+dentist
+deny
+depart
+depend
+deposit
+depth
+deputy
+derive
+describe
+desert
+design
+desk
+despair
+destroy
+detail
+detect
+develop
+device
+devote
+diagram
+dial
+diamond
+diary
+dice
+diesel
+diet
+differ
+digital
+dignity
+dilemma
+dinner
+dinosaur
+direct
+dirt
+disagree
+discover
+disease
+dish
+dismiss
+disorder
+display
+distance
+divert
+divide
+divorce
+dizzy
+doctor
+document
+dog
+doll
+dolphin
+domain
+donate
+donkey
+donor
+door
+dose
+double
+dove
+draft
+dragon
+drama
+drastic
+draw
+dream
+dress
+drift
+drill
+drink
+drip
+drive
+drop
+drum
+dry
+duck
+dumb
+dune
+during
+dust
+dutch
+duty
+dwarf
+dynamic
+eager
+eagle
+early
+earn
+earth
+easily
+east
+easy
+echo
+ecology
+economy
+edge
+edit
+educate
+effort
+egg
+eight
+either
+elbow
+elder
+electric
+elegant
+element
+elephant
+elevator
+elite
+else
+embark
+embody
+embrace
+emerge
+emotion
+employ
+empower
+empty
+enable
+enact
+end
+endless
+endorse
+enemy
+energy
+enforce
+engage
+engine
+enhance
+enjoy
+enlist
+enough
+enrich
+enroll
+ensure
+enter
+entire
+entry
+envelope
+episode
+equal
+equip
+era
+erase
+erode
+erosion
+error
+erupt
+escape
+essay
+essence
+estate
+eternal
+ethics
+evidence
+evil
+evoke
+evolve
+exact
+example
+excess
+exchange
+excite
+exclude
+excuse
+execute
+exercise
+exhaust
+exhibit
+exile
+exist
+exit
+exotic
+expand
+expect
+expire
+explain
+expose
+express
+extend
+extra
+eye
+eyebrow
+fabric
+face
+faculty
+fade
+faint
+faith
+fall
+false
+fame
+family
+famous
+fan
+fancy
+fantasy
+farm
+fashion
+fat
+fatal
+father
+fatigue
+fault
+favorite
+feature
+february
+federal
+fee
+feed
+feel
+female
+fence
+festival
+fetch
+fever
+few
+fiber
+fiction
+field
+figure
+file
+film
+filter
+final
+find
+fine
+finger
+finish
+fire
+firm
+first
+fiscal
+fish
+fit
+fitness
+fix
+flag
+flame
+flash
+flat
+flavor
+flee
+flight
+flip
+float
+flock
+floor
+flower
+fluid
+flush
+fly
+foam
+focus
+fog
+foil
+fold
+follow
+food
+foot
+force
+forest
+forget
+fork
+fortune
+forum
+forward
+fossil
+foster
+found
+fox
+fragile
+frame
+frequent
+fresh
+friend
+fringe
+frog
+front
+frost
+frown
+frozen
+fruit
+fuel
+fun
+funny
+furnace
+fury
+future
+gadget
+gain
+galaxy
+gallery
+game
+gap
+garage
+garbage
+garden
+garlic
+garment
+gas
+gasp
+gate
+gather
+gauge
+gaze
+general
+genius
+genre
+gentle
+genuine
+gesture
+ghost
+giant
+gift
+giggle
+ginger
+giraffe
+girl
+give
+glad
+glance
+glare
+glass
+glide
+glimpse
+globe
+gloom
+glory
+glove
+glow
+glue
+goat
+goddess
+gold
+good
+goose
+gorilla
+gospel
+gossip
+govern
+gown
+grab
+grace
+grain
+grant
+grape
+grass
+gravity
+great
+green
+grid
+grief
+grit
+grocery
+group
+grow
+grunt
+guard
+guess
+guide
+guilt
+guitar
+gun
+gym
+habit
+hair
+half
+hammer
+hamster
+hand
+happy
+harbor
+hard
+harsh
+harvest
+hat
+have
+hawk
+hazard
+head
+health
+heart
+heavy
+hedgehog
+height
+hello
+helmet
+help
+hen
+hero
+hidden
+high
+hill
+hint
+hip
+hire
+history
+hobby
+hockey
+hold
+hole
+holiday
+hollow
+home
+honey
+hood
+hope
+horn
+horror
+horse
+hospital
+host
+hotel
+hour
+hover
+hub
+huge
+human
+humble
+humor
+hundred
+hungry
+hunt
+hurdle
+hurry
+hurt
+husband
+hybrid
+ice
+icon
+idea
+identify
+idle
+ignore
+ill
+illegal
+illness
+image
+imitate
+immense
+immune
+impact
+impose
+improve
+impulse
+inch
+include
+income
+increase
+index
+indicate
+indoor
+industry
+infant
+inflict
+inform
+inhale
+inherit
+initial
+inject
+injury
+inmate
+inner
+innocent
+input
+inquiry
+insane
+insect
+inside
+inspire
+install
+intact
+interest
+into
+invest
+invite
+involve
+iron
+island
+isolate
+issue
+item
+ivory
+jacket
+jaguar
+jar
+jazz
+jealous
+jeans
+jelly
+jewel
+job
+join
+joke
+journey
+joy
+judge
+juice
+jump
+jungle
+junior
+junk
+just
+kangaroo
+keen
+keep
+ketchup
+key
+kick
+kid
+kidney
+kind
+kingdom
+kiss
+kit
+kitchen
+kite
+kitten
+kiwi
+knee
+knife
+knock
+know
+lab
+label
+labor
+ladder
+lady
+lake
+lamp
+language
+laptop
+large
+later
+latin
+laugh
+laundry
+lava
+law
+lawn
+lawsuit
+layer
+lazy
+leader
+leaf
+learn
+leave
+lecture
+left
+leg
+legal
+legend
+leisure
+lemon
+lend
+length
+lens
+leopard
+lesson
+letter
+level
+liar
+liberty
+library
+license
+life
+lift
+light
+like
+limb
+limit
+link
+lion
+liquid
+list
+little
+live
+lizard
+load
+loan
+lobster
+local
+lock
+logic
+lonely
+long
+loop
+lottery
+loud
+lounge
+love
+loyal
+lucky
+luggage
+lumber
+lunar
+lunch
+luxury
+lyrics
+machine
+mad
+magic
+magnet
+maid
+mail
+main
+major
+make
+mammal
+man
+manage
+mandate
+mango
+mansion
+manual
+maple
+marble
+march
+margin
+marine
+market
+marriage
+mask
+mass
+master
+match
+material
+math
+matrix
+matter
+maximum
+maze
+meadow
+mean
+measure
+meat
+mechanic
+medal
+media
+melody
+melt
+member
+memory
+mention
+menu
+mercy
+merge
+merit
+merry
+mesh
+message
+metal
+method
+middle
+midnight
+milk
+million
+mimic
+mind
+minimum
+minor
+minute
+miracle
+mirror
+misery
+miss
+mistake
+mix
+mixed
+mixture
+mobile
+model
+modify
+mom
+moment
+monitor
+monkey
+monster
+month
+moon
+moral
+more
+morning
+mosquito
+mother
+motion
+motor
+mountain
+mouse
+move
+movie
+much
+muffin
+mule
+multiply
+muscle
+museum
+mushroom
+music
+must
+mutual
+myself
+mystery
+myth
+naive
+name
+napkin
+narrow
+nasty
+nation
+nature
+near
+neck
+need
+negative
+neglect
+neither
+nephew
+nerve
+nest
+net
+network
+neutral
+never
+news
+next
+nice
+night
+noble
+noise
+nominee
+noodle
+normal
+north
+nose
+notable
+note
+nothing
+notice
+novel
+now
+nuclear
+number
+nurse
+nut
+oak
+obey
+object
+oblige
+obscure
+observe
+obtain
+obvious
+occur
+ocean
+october
+odor
+off
+offer
+office
+often
+oil
+okay
+old
+olive
+olympic
+omit
+once
+one
+onion
+online
+only
+open
+opera
+opinion
+oppose
+option
+orange
+orbit
+orchard
+order
+ordinary
+organ
+orient
+original
+orphan
+ostrich
+other
+outdoor
+outer
+output
+outside
+oval
+oven
+over
+own
+owner
+oxygen
+oyster
+ozone
+pact
+paddle
+page
+pair
+palace
+palm
+panda
+panel
+panic
+panther
+paper
+parade
+parent
+park
+parrot
+party
+pass
+patch
+path
+patient
+patrol
+pattern
+pause
+pave
+payment
+peace
+peanut
+pear
+peasant
+pelican
+pen
+penalty
+pencil
+people
+pepper
+perfect
+permit
+person
+pet
+phone
+photo
+phrase
+physical
+piano
+picnic
+picture
+piece
+pig
+pigeon
+pill
+pilot
+pink
+pioneer
+pipe
+pistol
+pitch
+pizza
+place
+planet
+plastic
+plate
+play
+please
+pledge
+pluck
+plug
+plunge
+poem
+poet
+point
+polar
+pole
+police
+pond
+pony
+pool
+popular
+portion
+position
+possible
+post
+potato
+pottery
+poverty
+powder
+power
+practice
+praise
+predict
+prefer
+prepare
+present
+pretty
+prevent
+price
+pride
+primary
+print
+priority
+prison
+private
+prize
+problem
+process
+produce
+profit
+program
+project
+promote
+proof
+property
+prosper
+protect
+proud
+provide
+public
+pudding
+pull
+pulp
+pulse
+pumpkin
+punch
+pupil
+puppy
+purchase
+purity
+purpose
+purse
+push
+put
+puzzle
+pyramid
+quality
+quantum
+quarter
+question
+quick
+quit
+quiz
+quote
+rabbit
+raccoon
+race
+rack
+radar
+radio
+rail
+rain
+raise
+rally
+ramp
+ranch
+random
+range
+rapid
+rare
+rate
+rather
+raven
+raw
+razor
+ready
+real
+reason
+rebel
+rebuild
+recall
+receive
+recipe
+record
+recycle
+reduce
+reflect
+reform
+refuse
+region
+regret
+regular
+reject
+relax
+release
+relief
+rely
+remain
+remember
+remind
+remove
+render
+renew
+rent
+reopen
+repair
+repeat
+replace
+report
+require
+rescue
+resemble
+resist
+resource
+response
+result
+retire
+retreat
+return
+reunion
+reveal
+review
+reward
+rhythm
+rib
+ribbon
+rice
+rich
+ride
+ridge
+rifle
+right
+rigid
+ring
+riot
+ripple
+risk
+ritual
+rival
+river
+road
+roast
+robot
+robust
+rocket
+romance
+roof
+rookie
+room
+rose
+rotate
+rough
+round
+route
+royal
+rubber
+rude
+rug
+rule
+run
+runway
+rural
+sad
+saddle
+sadness
+safe
+sail
+salad
+salmon
+salon
+salt
+salute
+same
+sample
+sand
+satisfy
+satoshi
+sauce
+sausage
+save
+say
+scale
+scan
+scare
+scatter
+scene
+scheme
+school
+science
+scissors
+scorpion
+scout
+scrap
+screen
+script
+scrub
+sea
+search
+season
+seat
+second
+secret
+section
+security
+seed
+seek
+segment
+select
+sell
+seminar
+senior
+sense
+sentence
+series
+service
+session
+settle
+setup
+seven
+shadow
+shaft
+shallow
+share
+shed
+shell
+sheriff
+shield
+shift
+shine
+ship
+shiver
+shock
+shoe
+shoot
+shop
+short
+shoulder
+shove
+shrimp
+shrug
+shuffle
+shy
+sibling
+sick
+side
+siege
+sight
+sign
+silent
+silk
+silly
+silver
+similar
+simple
+since
+sing
+siren
+sister
+situate
+six
+size
+skate
+sketch
+ski
+skill
+skin
+skirt
+skull
+slab
+slam
+sleep
+slender
+slice
+slide
+slight
+slim
+slogan
+slot
+slow
+slush
+small
+smart
+smile
+smoke
+smooth
+snack
+snake
+snap
+sniff
+snow
+soap
+soccer
+social
+sock
+soda
+soft
+solar
+soldier
+solid
+solution
+solve
+someone
+song
+soon
+sorry
+sort
+soul
+sound
+soup
+source
+south
+space
+spare
+spatial
+spawn
+speak
+special
+speed
+spell
+spend
+sphere
+spice
+spider
+spike
+spin
+spirit
+split
+spoil
+sponsor
+spoon
+sport
+spot
+spray
+spread
+spring
+spy
+square
+squeeze
+squirrel
+stable
+stadium
+staff
+stage
+stairs
+stamp
+stand
+start
+state
+stay
+steak
+steel
+stem
+step
+stereo
+stick
+still
+sting
+stock
+stomach
+stone
+stool
+story
+stove
+strategy
+street
+strike
+strong
+struggle
+student
+stuff
+stumble
+style
+subject
+submit
+subway
+success
+such
+sudden
+suffer
+sugar
+suggest
+suit
+summer
+sun
+sunny
+sunset
+super
+supply
+supreme
+sure
+surface
+surge
+surprise
+surround
+survey
+suspect
+sustain
+swallow
+swamp
+swap
+swarm
+swear
+sweet
+swift
+swim
+swing
+switch
+sword
+symbol
+symptom
+syrup
+system
+table
+tackle
+tag
+tail
+talent
+talk
+tank
+tape
+target
+task
+taste
+tattoo
+taxi
+teach
+team
+tell
+ten
+tenant
+tennis
+tent
+term
+test
+text
+thank
+that
+theme
+then
+theory
+there
+they
+thing
+this
+thought
+three
+thrive
+throw
+thumb
+thunder
+ticket
+tide
+tiger
+tilt
+timber
+time
+tiny
+tip
+tired
+tissue
+title
+toast
+tobacco
+today
+toddler
+toe
+together
+toilet
+token
+tomato
+tomorrow
+tone
+tongue
+tonight
+tool
+tooth
+top
+topic
+topple
+torch
+tornado
+tortoise
+toss
+total
+tourist
+toward
+tower
+town
+toy
+track
+trade
+traffic
+tragic
+train
+transfer
+trap
+trash
+travel
+tray
+treat
+tree
+trend
+trial
+tribe
+trick
+trigger
+trim
+trip
+trophy
+trouble
+truck
+true
+truly
+trumpet
+trust
+truth
+try
+tube
+tuition
+tumble
+tuna
+tunnel
+turkey
+turn
+turtle
+twelve
+twenty
+twice
+twin
+twist
+two
+type
+typical
+ugly
+umbrella
+unable
+unaware
+uncle
+uncover
+under
+undo
+unfair
+unfold
+unhappy
+uniform
+unique
+unit
+universe
+unknown
+unlock
+until
+unusual
+unveil
+update
+upgrade
+uphold
+upon
+upper
+upset
+urban
+urge
+usage
+use
+used
+useful
+useless
+usual
+utility
+vacant
+vacuum
+vague
+valid
+valley
+valve
+van
+vanish
+vapor
+various
+vast
+vault
+vehicle
+velvet
+vendor
+venture
+venue
+verb
+verify
+version
+very
+vessel
+veteran
+viable
+vibrant
+vicious
+victory
+video
+view
+village
+vintage
+violin
+virtual
+virus
+visa
+visit
+visual
+vital
+vivid
+vocal
+voice
+void
+volcano
+volume
+vote
+voyage
+wage
+wagon
+wait
+walk
+wall
+walnut
+want
+warfare
+warm
+warrior
+wash
+wasp
+waste
+water
+wave
+way
+wealth
+weapon
+wear
+weasel
+weather
+web
+wedding
+weekend
+weird
+welcome
+west
+wet
+whale
+what
+wheat
+wheel
+when
+where
+whip
+whisper
+wide
+width
+wife
+wild
+will
+win
+window
+wine
+wing
+wink
+winner
+winter
+wire
+wisdom
+wise
+wish
+witness
+wolf
+woman
+wonder
+wood
+wool
+word
+work
+world
+worry
+worth
+wrap
+wreck
+wrestle
+wrist
+write
+wrong
+yard
+year
+yellow
+you
+young
+youth
+zebra
+zero
+zone
+zoo`.split("\n"));
+
 // src/main/browser/vault.ts
 var FILE2 = "browser-passwords.json";
 var MAX_LOGINS = 5e3;
@@ -9847,9 +11898,9 @@ var fresh = (at, windowMs = JOIN_VALID_MS) => {
 var nameOf = (v) => (str3(v, 200) ? v.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮]/g, "").trim().slice(0, 40) : "") || "Another PC";
 var eq = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 function pairingCode(askerPub, answerPub, askerNonce, answerNonce) {
-  const n = createHash4("sha256").update(`conversations pairing|${askerPub}|${answerPub}|${askerNonce}|${answerNonce}`).digest().readUInt32BE(0) % 1e6;
-  const s = String(n).padStart(6, "0");
-  return `${s.slice(0, 3)} ${s.slice(3)}`;
+  const h = createHash4("sha256").update(`conversations pairing words|${askerPub}|${answerPub}|${askerNonce}|${answerNonce}`).digest();
+  const bits = h.readBigUInt64BE(0) >> 20n;
+  return [3, 2, 1, 0].map((i) => wordlist[Number(bits >> BigInt(i * 11) & 2047n)]).join(" ");
 }
 var commitment = (pub, nonce) => createHash4("sha256").update(`conversations pairing commit|${pub}|${nonce}`).digest("hex");
 var grantKey = (shared, askerPub, answerPub, askerNonce, answerNonce) => Buffer.from(hkdfSync("sha256", shared, Buffer.from(`${askerPub}|${answerPub}|${askerNonce}|${answerNonce}`), "conversations passwords grant v2", 32));
@@ -10815,6 +12866,24 @@ var READ_PAGE = String.raw`(() => {
   const text = (document.body ? document.body.innerText : "").replace(/\n{3,}/g, "\n\n").slice(0, 20000);
   return { title: document.title, url: location.href, text, items };
 })()`;
+var POINT_TARGET = (x, y) => String.raw`(() => {
+  const x = ${Math.round(x)}, y = ${Math.round(y)};
+  if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return null;
+  const hit = document.elementFromPoint(x, y);
+  if (!hit || hit === document.documentElement || hit === document.body) return null;
+  // The nearest thing you act on (as browser_read lists them), never a whole dialog or row.
+  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, summary, label, [role=button], [role=link], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=option], [role=checkbox], [role=radio], [role=switch], [role=slider], [role=treeitem], [contenteditable=""], [contenteditable=true]';
+  const canvas = hit.closest("canvas");
+  const el = canvas || hit.closest(sel) || hit;
+  const refs = window.__cvRefs || (window.__cvRefs = []);
+  let at = refs.indexOf(el);
+  if (at < 0) {
+    if (refs.length >= 1000) refs.splice(400, refs.length - 400);
+    refs.push(el);
+    at = refs.length - 1;
+  }
+  return { ref: at + 1, canvas: !!canvas };
+})()`;
 var LOCATE = (ref) => String.raw`(() => {
   const el = (window.__cvRefs || [])[${ref} - 1];
   if (!el || !el.isConnected) return null;
@@ -11124,10 +13193,17 @@ function heldOpening(url, visited, allowed) {
   }
   const where = u.pathname + u.search + u.hash;
   if (ACTION_ADDRESS.test(where)) return "opening this address may do something (unsubscribe, sign out, confirm)";
-  for (const [re, why] of HELD_PAGES) if (re.test(where)) return why;
   if (allowed || visited.has(u.host) || SEARCH_HOSTS.test(u.hostname)) return null;
-  const pathData = u.pathname.split("/").some((seg) => seg.length > 40 || seg.length >= 16 && /\d/.test(seg) && /[a-z]/i.test(seg) && !/^[a-z]+(-[a-z]+)*$/i.test(seg));
-  if (u.search.length > 1 || u.hash.length > 1 || pathData) return "it carries data in its address to a site this chat hasn't been allowed";
+  let decoded = where;
+  try {
+    decoded = decodeURIComponent(where);
+  } catch {
+  }
+  const pieces = decoded.split(/[/?&#=;,+:\s]+/);
+  const secretLike = pieces.some(
+    (piece) => piece.length >= 24 && /\d/.test(piece) && /[a-z]/i.test(piece) && !/^[a-z]+(-[a-z]+)*$/i.test(piece) || /^\d{20,}$/.test(piece) || /^[a-z]{40,}$/i.test(piece)
+  );
+  if (secretLike || where.length > 600) return "its address carries something that looks like a key or private data to a site this chat hasn't been allowed";
   return null;
 }
 function heldOnAuto(name, pageUrl, destination) {
@@ -11153,6 +13229,7 @@ function heldOnAuto(name, pageUrl, destination) {
   }
   return null;
 }
+var VIEW_STATE = "[Math.round(scrollX), Math.round(scrollY), innerWidth, innerHeight].join(',')";
 var MAX_UPLOAD = 2 * 1024 ** 3;
 var SNAPSHOTS = path39.join(os23.tmpdir(), "conversations-uploads");
 function fileHash(file4) {
@@ -11300,6 +13377,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
   /** Each conversation's tab after its chat closed (it gets it back when it opens again). */
   lastTab = /* @__PURE__ */ new Map();
   permittedOrigins = /* @__PURE__ */ new Map();
+  /** Each tab's last screenshot: its address and how many page pixels one of its pixels is. */
+  shots = /* @__PURE__ */ new Map();
   /** Hosts each model's tab has opened (an address with data to a new one asks first). */
   visitedHosts = /* @__PURE__ */ new Map();
   /** A sign-in you just made, waiting for your answer to the offer to save it (the password stays here). */
@@ -11472,6 +13551,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
     this.owners.delete(id);
     this.permittedOrigins.delete(id);
     this.visitedHosts.delete(id);
+    this.shots.delete(id);
     this.blockedNav.delete(id);
     this.pendingSave.delete(id);
     this.candidate.delete(id);
@@ -12071,6 +14151,173 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     this.stillUsable(key, id, signal);
     return this.result(id, wc);
   }
+  /**
+   * A point on the tab's last screenshot as page pixels: refused without one of this page as it
+   * is now (scrolled or resized since, the picture no longer shows what's there).
+   */
+  async pagePoint(id, wc, x, y) {
+    const shot = this.shots.get(id);
+    if (!shot || shot.url !== wc.getURL()) throw new AgentRefused("Take a screenshot of this page first (browser_screenshot): positions are on that picture.");
+    const now = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: VIEW_STATE }]).catch(() => "");
+    if (now !== shot.view) throw new AgentRefused("The page has scrolled or changed size since the screenshot: take a new one.");
+    if (![x, y].every((n) => Number.isFinite(n) && n >= 0 && n < 2e4)) throw new AgentRefused("Give a position on the screenshot.");
+    return { x: x * shot.scale, y: y * shot.scale };
+  }
+  /** A page point where the window's input goes (page zoom applied). */
+  inputPoint(wc, p) {
+    const z = wc.getZoomFactor() || 1;
+    return { x: Math.round(p.x * z), y: Math.round(p.y * z) };
+  }
+  /** Clicks what's at a point of the last screenshot: the element there, with every check a numbered click gets. */
+  async agentClickAt(key, owner, x, y) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    const p = await this.pagePoint(id, wc, x, y);
+    const hit = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(p.x, p.y) }]).catch(() => null);
+    if (!hit) throw new AgentRefused("There's nothing to click there (or it's inside another site's frame).");
+    if (!hit.canvas) return this.agentClick(key, owner, hit.ref);
+    await this.actHere(key, owner, signal, id, wc);
+    const url = wc.getURL();
+    await this.approveAct(key, owner, signal, { title: `Click the canvas on ${hostOf(url)} at ${Math.round(x)}, ${Math.round(y)}?`, body: url }, "it has no label to check");
+    this.stillUsable(key, id, signal);
+    this.requireActable(id, wc);
+    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    await this.pagePoint(id, wc, x, y);
+    const at = this.inputPoint(wc, p);
+    this.agentState(id, "working", "clicking");
+    wc.sendInputEvent({ type: "mouseMove", ...at });
+    wc.sendInputEvent({ type: "mouseDown", ...at, button: "left", clickCount: 1 });
+    wc.sendInputEvent({ type: "mouseUp", ...at, button: "left", clickCount: 1 });
+    await new Promise((r) => setTimeout(r, 300));
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+  /** Moves the pointer over a point of the last screenshot (menus that open on hover), on a site it may act on. */
+  async agentHover(key, owner, x, y) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    if (!this.actable(id, wc.getURL())) throw new AgentRefused("Hovering works on sites it may act on: click something there first (you'll be asked), or read the page instead.");
+    const p = await this.pagePoint(id, wc, x, y);
+    this.agentState(id, "working", "pointing");
+    wc.sendInputEvent({ type: "mouseMove", ...this.inputPoint(wc, p) });
+    await new Promise((r) => setTimeout(r, 300));
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+  /** Drags from one point of the last screenshot to another (sliders, reordering): an action like a click. */
+  async agentDrag(key, owner, from, to) {
+    const { id, wc, signal } = this.usable(key, owner);
+    await this.actHere(key, owner, signal, id, wc);
+    const a = await this.pagePoint(id, wc, from.x, from.y);
+    const b = await this.pagePoint(id, wc, to.x, to.y);
+    const src = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(a.x, a.y) }]).catch(() => null);
+    if (!src) throw new AgentRefused("There's nothing to drag there.");
+    const target = await this.prepareTarget(wc, src.ref);
+    if (target.secret) throw new AgentRefused(PASSWORD_REFUSAL);
+    const dst = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(b.x, b.y) }]).catch(() => null);
+    const onto = dst ? await this.prepareTarget(wc, dst.ref) : null;
+    const url = wc.getURL();
+    await this.approve(key, owner, signal, {
+      title: `Drag ${target.name || "the " + target.type} onto ${onto?.name || "the spot at " + Math.round(to.x) + ", " + Math.round(to.y)} on ${hostOf(url)}?`,
+      body: url,
+      why: "Dragging always asks: where something is dropped decides what happens to it."
+    });
+    this.stillUsable(key, id, signal);
+    this.requireActable(id, wc);
+    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    await this.pagePoint(id, wc, from.x, from.y);
+    this.agentState(id, "working", "dragging");
+    const at = (p) => this.inputPoint(wc, p);
+    wc.sendInputEvent({ type: "mouseMove", ...at(a) });
+    wc.sendInputEvent({ type: "mouseDown", ...at(a), button: "left", clickCount: 1 });
+    for (let i = 1; i <= 10; i++) {
+      wc.sendInputEvent({ type: "mouseMove", ...at({ x: a.x + (b.x - a.x) * i / 10, y: a.y + (b.y - a.y) * i / 10 }), button: "left" });
+      await new Promise((r) => setTimeout(r, 16));
+    }
+    wc.sendInputEvent({ type: "mouseUp", ...at(b), button: "left", clickCount: 1 });
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+  /**
+   * Runs a model's script in the page (Settings > Browser > Advanced, off unless you turn it on):
+   * only on a site it may act on, never on a page with a sign-in or payment field, a saved
+   * password, or a payment or account address; always asks first, showing the script.
+   */
+  async agentScript(key, owner, script) {
+    const prefs = this.preferences();
+    if (!prefs.allowScripts) throw new AgentRefused("Running scripts is off in this workspace's browser settings. Use the other browser tools, or ask the user.");
+    const { id, wc, signal } = this.usable(key, owner);
+    await this.actHere(key, owner, signal, id, wc);
+    const url = wc.getURL();
+    const origin = browserOrigin(url);
+    let where = "";
+    try {
+      const u = new URL(url);
+      where = u.pathname + u.search + u.hash;
+    } catch {
+    }
+    if (HELD_PAGES.some(([re]) => re.test(where))) throw new AgentRefused("Scripts never run on payment, account or compose pages.");
+    let saved = true;
+    try {
+      const v = this.vault();
+      saved = !origin || !v || !v.available || v.forOrigin(origin).length > 0;
+    } catch {
+    }
+    if (saved) throw new AgentRefused("Scripts never run on a site with a saved password (or when the saved passwords can't be checked).");
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(script))
+      throw new AgentRefused("The script has hidden or direction-changing characters, so it isn't shown or run. Write it in plain text.");
+    const clean = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false);
+    if (clean !== true) throw new AgentRefused("Scripts never run on a page showing a sign-in or payment field.");
+    await this.approve(key, owner, signal, {
+      title: "Run a script on " + hostOf(url) + "?",
+      body: `${url}
+
+${script}`,
+      why: "A script can do anything this page can, signed in as you. Read all of it before allowing; it always asks, and the tab reloads after it."
+    });
+    this.stillUsable(key, id, signal);
+    if (!this.preferences().allowScripts) throw new AgentRefused("Running scripts was turned off meanwhile.");
+    this.requireActable(id, wc);
+    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked, so the script didn't run.");
+    if (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false) !== true) throw new AgentRefused("The page now shows a sign-in or payment field, so the script didn't run.");
+    this.agentState(id, "working", "running a script");
+    let t;
+    let timedOut = false;
+    try {
+      const value = await Promise.race([
+        // (No user gesture: a script can't open pop-ups or start what needs one.)
+        wc.executeJavaScript(`(async () => {
+${script}
+})()`, false),
+        new Promise((_, no) => t = setTimeout(() => (timedOut = true, no(new Error("the script took longer than 20 seconds"))), 2e4))
+      ]);
+      let out;
+      try {
+        out = value === void 0 ? "(no value)" : typeof value === "string" ? value : JSON.stringify(value);
+      } catch {
+        out = String(value);
+      }
+      return { url: wc.getURL(), title: wc.getTitle(), result: out.length > 2e4 ? out.slice(0, 2e4) + "\u2026" : out, note: "The tab was loaded again after the script." };
+    } catch (e) {
+      throw new AgentRefused(`The script failed: ${e.message}`);
+    } finally {
+      clearTimeout(t);
+      if (!wc.isDestroyed()) {
+        const again = wc.getURL();
+        if (timedOut) {
+          wc.forcefullyCrashRenderer();
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        if (!wc.isDestroyed()) {
+          await wc.loadURL(again).catch(() => {
+          });
+          await this.settled(wc);
+        }
+      }
+    }
+  }
   async agentScroll(key, owner, direction) {
     const { id, wc } = this.usable(key, owner);
     this.requireApprovedPage(id, wc);
@@ -12253,6 +14500,9 @@ ${wc.getURL()}`,
     }
     await canCapture();
     if (img.getSize().width > 1280) img = img.resize({ width: 1280 });
+    const seen = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: VIEW_STATE }]).catch(() => "");
+    const cssWidth = Number(seen.split(",")[2]);
+    if (cssWidth > 0 && img.getSize().width > 0) this.shots.set(id, { url: wc.getURL(), scale: cssWidth / img.getSize().width, view: seen });
     return img.toPNG().toString("base64");
   }
   /** A chat's question for you about this tab is waiting (its card), or answered. */
@@ -12316,6 +14566,10 @@ var TOOLS = [
   { name: "browser_back", description: "Go back to the previous page in this chat's tab.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "browser_sign_in", description: "Sign in to the site in this chat's tab with the user's saved password: the app fills the sign-in form in and sends it (after the user confirms with Windows Hello or the approval card). You never see the password. Use it when the page asks you to sign in; if nothing is saved, ask the user to sign in.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "browser_upload", description: "Upload a file from this PC into the page: give the file field's number from browser_read, or the button that opens it (Attach, Upload, a drop area), and the file's full path. The user is always asked first. Files in folders of keys or sign-ins, and ones named like secrets (.env, .pem, keys), are refused.", inputSchema: { type: "object", properties: { ref: { type: "number" }, path: { type: "string", description: "The file's full path on this PC." } }, required: ["ref", "path"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_click_at", description: "Click at a position on this tab's last screenshot (x, y in the screenshot's pixels), for what browser_read doesn't list (pop-up menus, canvases). Take a screenshot first. The same checks as browser_click apply to what's there.", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, required: ["x", "y"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_hover", description: "Move the pointer to a position on this tab's last screenshot (menus that open on hover). Take a screenshot first.", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, required: ["x", "y"] }, annotations: { readOnlyHint: true, openWorldHint: true } },
+  { name: "browser_drag", description: "Drag from one position on this tab's last screenshot to another (sliders, reordering). Take a screenshot first.", inputSchema: { type: "object", properties: { fromX: { type: "number" }, fromY: { type: "number" }, toX: { type: "number" }, toY: { type: "number" } }, required: ["fromX", "fromY", "toX", "toY"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_run_script", description: "Run JavaScript in the page and get its result (the body of an async function: use return). Only if the user turned scripts on in Settings > Browser; never on pages with sign-in or payment fields, sites with a saved password, or payment and account pages; the user is always asked first and sees the script. Prefer the other tools.", inputSchema: { type: "object", properties: { script: { type: "string" } }, required: ["script"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_screenshot", description: "See the page in this chat's tab as an image (when its text isn't enough).", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } }
 ];
 var queues = /* @__PURE__ */ new Map();
@@ -12368,6 +14622,15 @@ ${JSON.stringify(r.items)}`);
       case "browser_upload":
         if (typeof args.path !== "string" || !args.path || args.path.length > 1e3) return refused("Give the file's full path.");
         return text(await pane.agentUpload(key, owner, ref(), args.path));
+      case "browser_click_at":
+        return text(await pane.agentClickAt(key, owner, Number(args.x), Number(args.y)));
+      case "browser_hover":
+        return text(await pane.agentHover(key, owner, Number(args.x), Number(args.y)));
+      case "browser_drag":
+        return text(await pane.agentDrag(key, owner, { x: Number(args.fromX), y: Number(args.fromY) }, { x: Number(args.toX), y: Number(args.toY) }));
+      case "browser_run_script":
+        if (typeof args.script !== "string" || !args.script.trim() || args.script.length > 4e3) return refused("Give a script of up to 4,000 characters (the user reads all of it before it runs).");
+        return text(await pane.agentScript(key, owner, args.script));
       case "browser_screenshot":
         return { content: [{ type: "image", data: await pane.agentScreenshot(key, owner), mimeType: "image/png" }] };
       default:
@@ -14842,9 +17105,10 @@ function registerBrowser() {
     if (!s) throw new Error("Open this workspace's window to bring its passwords here.");
     return s.join();
   });
-  const codeOk = (v) => typeof v === "string" && /^\d{3} \d{3}$/.test(v);
+  const codeOk = (v) => typeof v === "string" && /^[a-z]{3,8}( [a-z]{3,8}){3}$/.test(v);
   ipcMain.handle("browser:passwordJoinConfirm", async (event, id, code) => {
     const s = syncFor(event, id);
+    if (typeof code === "string" && /^\d{3} \d{3}$/.test(code)) throw new Error("The other PC shows a code of digits: it has an older version. Update both PCs to the same version, then try again.");
     if (!s || !codeOk(code)) throw new Error("Open this workspace's window to bring its passwords here.");
     return s.confirmJoin(code);
   });
@@ -14860,6 +17124,7 @@ function registerBrowser() {
   });
   ipcMain.handle("browser:passwordApprove", async (event, id, pcId, code) => {
     const s = syncFor(event, id);
+    if (typeof code === "string" && /^\d{3} \d{3}$/.test(code)) throw new Error("That PC shows a code of digits: it has an older version. Update both PCs to the same version, then try again.");
     if (!s || !pcIdOk(pcId) || !codeOk(code)) throw new Error("Open this workspace's window to approve another PC.");
     return s.approve(pcId, code);
   });
