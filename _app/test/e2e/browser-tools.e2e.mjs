@@ -34,7 +34,7 @@ const pages = {
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
   "/upload": `<!doctype html><title>Upload</title><form><label class="drop">Attach files<input type="file" style="display:none" onchange="document.title='Got ' + this.files[0].name + ' ' + this.files[0].size"></label></form>`,
   "/big": `<!doctype html><title>Big</title><button style="position:fixed;left:0;top:0;width:60vw;height:60vh" onclick="document.title='Big clicked'">Big</button><input id="r" type="range" min="0" max="100" value="0" style="position:fixed;left:10px;bottom:20px;width:300px" oninput="document.title='Range ' + this.value">`,
-  "/shop": `<!doctype html><title>Shop</title><button onclick="document.title='Looked'">Show details</button><button onclick="document.title='Paid'">Pay now</button>`,
+  "/shop": `<!doctype html><title>Shop</title><button onclick="document.title='Looked'">Show details</button><button onclick="document.title='Paid'">Pay now</button><button aria-expanded="false" aria-controls="more" onclick="this.setAttribute('aria-expanded','true')">More</button><div id="more"></div><a href="/two" onclick="event.preventDefault(); document.title='Ran'">Read the guide</a><a href="/logout">Sign out</a><form method="post"><a href="/two">Guide in a form</a></form><button aria-expanded="false" onclick="document.title='Gone'">Options</button>`,
   "/login": `<!doctype html><title>Sign in</title><form id="f"><input id="email" type="email" autocomplete="username" placeholder="Email"><input id="pw" type="password" autocomplete="current-password" placeholder="Password"><button id="go" type="submit">Sign in</button></form>
     <script>document.getElementById("f").addEventListener("submit", (e) => {
       e.preventDefault();
@@ -584,12 +584,33 @@ try {
   const refsOf = async (url) => {
     const t = textOf(await call(url, "browser_read"));
     const items = JSON.parse(t.slice(t.indexOf("[")));
-    return { details: items.find((i) => i.name === "Show details")?.ref, pay: items.find((i) => i.name === "Pay now")?.ref };
+    const ref = (name) => items.find((i) => i.name === name)?.ref;
+    return { details: ref("Show details"), pay: ref("Pay now"), more: ref("More"), guide: ref("Read the guide"), out: ref("Sign out"), inForm: ref("Guide in a form"), opts: ref("Options") };
   };
   const autoUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-opus-5-5", "chat-auto", true));
   const openedShop = await call(autoUrl, "browser_open", { url: shop });
   check("any site opens and reads without asking", !openedShop?.isError && (await askedOf("chat-auto")).length === 0, textOf(openedShop));
   let r = await refsOf(autoUrl);
+  const more = await call(autoUrl, "browser_click", { ref: r.more });
+  const guide = await call(autoUrl, "browser_click", { ref: (await refsOf(autoUrl)).guide });
+  check("on Auto, opening a section or following a link on a site it has only read needs no card", !more?.isError && !guide?.isError && /Second page/.test(textOf(guide)) && (await askedOf("chat-auto")).length === 0, textOf(guide));
+  await call(autoUrl, "browser_open", { url: shop });
+  // (The guide link's own code would have stopped it: the address was opened, not clicked.)
+  // A sign-out link, a link inside a form, and a button that names nothing it opens are still
+  // acting: each asks (answered no here, so nothing is granted).
+  const heldUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-opus-5-5", "chat-held", true));
+  await call(heldUrl, "browser_open", { url: shop });
+  for (const name of ["out", "inForm", "opts"]) {
+    await hold("chat-held");
+    const tried = call(heldUrl, "browser_click", { ref: (await refsOf(heldUrl))[name] });
+    await pending("chat-held");
+    await app.evaluate(() => globalThis.testBrowserAnswer("chat-held", false));
+    await tried;
+  }
+  check("…but a sign-out link, a link in a form, or a button that opens nothing it names still asks", (await askedOf("chat-held")).length === 3, JSON.stringify(await askedOf("chat-held")));
+  await app.evaluate(() => globalThis.testBrowserRelease("chat-held"));
+  await call(autoUrl, "browser_open", { url: shop });
+  r = await refsOf(autoUrl);
   await call(autoUrl, "browser_click", { ref: r.details });
   let asked = await askedOf("chat-auto");
   check("acting on a site it has only read asks once, even on Auto", asked.length === 1 && /^Click and type on 127\.0\.0\.1/.test(asked[0].title), JSON.stringify(asked));

@@ -12960,7 +12960,13 @@ var PREPARE_TARGET = (ref) => String.raw`(() => {
     filled: "value" in el && el.tagName !== "BUTTON" ? !!el.value : !!el.isContentEditable && !!clean(el.innerText),
     formSends: !!form && (form.getAttribute("method") || "get").toLowerCase() !== "get",
     formWords: form ? [...form.querySelectorAll("button,input[type=submit],input[type=image]")].map((b) => clean(b.innerText || b.value || b.getAttribute("aria-label") || b.alt)).join(" ").slice(0, 300) : "",
+    // A link to a web page (the app opens its address itself: none of the page's code runs).
+    link: el.tagName === "A" && /^https?:/i.test(el.href || "") && !el.hasAttribute("download"),
   };
+  // Only changes what's shown: such a link, a section that opens and closes, or a tab of a panel.
+  // (These are clicked, so the page's code does run: what they're called is still checked on Auto.)
+  const panel = el.hasAttribute("aria-controls") && el.getAttribute("role") !== "menuitem" && (el.getAttribute("role") === "tab" || el.hasAttribute("aria-expanded"));
+  facts.viewOnly = !form && (facts.link || el.tagName === "SUMMARY" || panel);
   return { ...description, facts };
 })()`;
 var MARK_UPLOAD = (ref, nonce) => String.raw`(() => {
@@ -13648,10 +13654,11 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
       if (on) {
         const joining = !win.contentView.children.includes(view);
         if (joining) win.contentView.addChildView(view);
+        const fromOffstage = view.getBounds().x < 0;
         const b = this.bounds;
         view.setBounds({ x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.round(b.width * zoom), height: Math.round(b.height * zoom) });
         view.setVisible(true);
-        if (joining || redraw) view.webContents.invalidate();
+        if (joining || redraw || fromOffstage) view.webContents.invalidate();
       } else if (!this.capturing.has(id) && win.contentView.children.includes(view)) {
         view.setVisible(false);
         win.contentView.removeChildView(view);
@@ -13965,6 +13972,13 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
     if (grant) this.addOrigin(id, url);
   }
+  /** A click on Auto that only changes what's shown (a link it could open anyway, a tab, a section): no card for acting on a site it may only read. */
+  looking(id, owner, target) {
+    const preferences2 = this.preferences();
+    if (!owner.auto || !preferences2.actOnAuto || !preferences2.readAnySite || !target.facts?.viewOnly) return false;
+    if (!target.destination) return true;
+    return heldOpening(target.destination, this.visitedHosts.get(id) ?? /* @__PURE__ */ new Set(), this.actable(id, target.destination)) === null;
+  }
   /**
    * An action on a site it may act on: on Auto it goes ahead, unless a fixed rule holds it
    * (`held`: paying, deleting, sending, leaving the site and the like), which asks and says why.
@@ -14081,8 +14095,13 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
   }
   async agentClick(key, owner, ref) {
     const { id, wc, signal } = this.usable(key, owner);
-    await this.actHere(key, owner, signal, id, wc);
-    const target = await this.prepareTarget(wc, ref);
+    this.requireApprovedPage(id, wc);
+    let target = await this.prepareTarget(wc, ref);
+    const looking = this.looking(id, owner, target);
+    if (!looking) {
+      await this.actHere(key, owner, signal, id, wc);
+      target = await this.prepareTarget(wc, ref);
+    }
     const at = await this.locate(wc, ref);
     if (target.destination) this.requireSite(target.destination);
     await this.approveAct(key, owner, signal, {
@@ -14092,9 +14111,14 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     this.stillUsable(key, id, signal);
     await this.show(id, wc, at, "clicking", at.name);
     this.stillUsable(key, id, signal);
-    this.requireActable(id, wc);
+    if (looking) this.requireApprovedPage(id, wc);
+    else this.requireActable(id, wc);
     this.blockedNav.delete(id);
-    await this.performTo(id, wc, target.destination, CLICK_TARGET(ref));
+    if (looking && target.facts?.link && target.destination) {
+      this.grantSite(id, target.destination);
+      void wc.loadURL(target.destination).catch(() => {
+      });
+    } else await this.performTo(id, wc, target.destination, CLICK_TARGET(ref));
     await new Promise((r) => setTimeout(r, 400));
     await this.settled(wc);
     this.stillUsable(key, id, signal);
@@ -14495,7 +14519,7 @@ ${wc.getURL()}`,
           view.setVisible(false);
           win.contentView.removeChildView(view);
           view.setBounds(size);
-        } else this.place();
+        } else this.place(true);
       }
     }
     await canCapture();

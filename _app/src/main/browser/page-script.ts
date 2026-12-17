@@ -143,7 +143,13 @@ export const PREPARE_TARGET = (ref: number | null) => String.raw`(() => {
     filled: "value" in el && el.tagName !== "BUTTON" ? !!el.value : !!el.isContentEditable && !!clean(el.innerText),
     formSends: !!form && (form.getAttribute("method") || "get").toLowerCase() !== "get",
     formWords: form ? [...form.querySelectorAll("button,input[type=submit],input[type=image]")].map((b) => clean(b.innerText || b.value || b.getAttribute("aria-label") || b.alt)).join(" ").slice(0, 300) : "",
+    // A link to a web page (the app opens its address itself: none of the page's code runs).
+    link: el.tagName === "A" && /^https?:/i.test(el.href || "") && !el.hasAttribute("download"),
   };
+  // Only changes what's shown: such a link, a section that opens and closes, or a tab of a panel.
+  // (These are clicked, so the page's code does run: what they're called is still checked on Auto.)
+  const panel = el.hasAttribute("aria-controls") && el.getAttribute("role") !== "menuitem" && (el.getAttribute("role") === "tab" || el.hasAttribute("aria-expanded"));
+  facts.viewOnly = !form && (facts.link || el.tagName === "SUMMARY" || panel);
   return { ...description, facts };
 })()`;
 

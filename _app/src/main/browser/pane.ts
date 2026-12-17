@@ -94,6 +94,8 @@ export interface TargetFacts {
   filled: boolean;
   formSends: boolean;
   formWords: string;
+  link?: boolean;
+  viewOnly?: boolean;
 }
 
 /** Typing, or pressing Enter, on Auto: why it asks, or null. */
@@ -646,12 +648,14 @@ export class BrowserPane extends EventEmitter {
       if (on) {
         const joining = !win.contentView.children.includes(view);
         if (joining) win.contentView.addChildView(view);
+        // Still where a screenshot put it, out of sight past the edge: drawn again as it moves in.
+        const fromOffstage = view.getBounds().x < 0;
         const b = this.bounds!;
         view.setBounds({ x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.round(b.width * zoom), height: Math.round(b.height * zoom) });
         view.setVisible(true);
         // A page out of sight a while can have let its last picture go: drawn again as it comes back
         // (otherwise it shows white until something on it changes).
-        if (joining || redraw) view.webContents.invalidate();
+        if (joining || redraw || fromOffstage) view.webContents.invalidate();
       } else if (!this.capturing.has(id) && win.contentView.children.includes(view)) {
         view.setVisible(false);
         win.contentView.removeChildView(view);
@@ -996,6 +1000,14 @@ export class BrowserPane extends EventEmitter {
     if (grant) this.addOrigin(id, url);
   }
 
+  /** A click on Auto that only changes what's shown (a link it could open anyway, a tab, a section): no card for acting on a site it may only read. */
+  private looking(id: number, owner: AgentOwner, target: { destination: string; facts?: TargetFacts }) {
+    const preferences = this.preferences();
+    if (!owner.auto || !preferences.actOnAuto || !preferences.readAnySite || !target.facts?.viewOnly) return false;
+    if (!target.destination) return true;
+    return heldOpening(target.destination, this.visitedHosts.get(id) ?? new Set(), this.actable(id, target.destination)) === null;
+  }
+
   /**
    * An action on a site it may act on: on Auto it goes ahead, unless a fixed rule holds it
    * (`held`: paying, deleting, sending, leaving the site and the like), which asks and says why.
@@ -1125,8 +1137,16 @@ export class BrowserPane extends EventEmitter {
 
   async agentClick(key: string, owner: AgentOwner, ref: number) {
     const { id, wc, signal } = this.usable(key, owner);
-    await this.actHere(key, owner, signal, id, wc);
-    const target = await this.prepareTarget(wc, ref);
+    this.requireApprovedPage(id, wc);
+    let target = await this.prepareTarget(wc, ref);
+    // On Auto, following a link or opening a tab or section on a site it may only read is just
+    // looking: no card to act there, and acting isn't granted. (A link's address is opened, as
+    // browser_open would, rather than clicked, so none of the page's own code runs.)
+    const looking = this.looking(id, owner, target);
+    if (!looking) {
+      await this.actHere(key, owner, signal, id, wc);
+      target = await this.prepareTarget(wc, ref);
+    }
     const at = await this.locate(wc, ref);
     if (target.destination) this.requireSite(target.destination);
     await this.approveAct(key, owner, signal, {
@@ -1136,9 +1156,13 @@ export class BrowserPane extends EventEmitter {
     this.stillUsable(key, id, signal);
     await this.show(id, wc, at, "clicking", at.name);
     this.stillUsable(key, id, signal);
-    this.requireActable(id, wc);
+    if (looking) this.requireApprovedPage(id, wc);
+    else this.requireActable(id, wc);
     this.blockedNav.delete(id);
-    await this.performTo(id, wc, target.destination, CLICK_TARGET(ref));
+    if (looking && target.facts?.link && target.destination) {
+      this.grantSite(id, target.destination);
+      void wc.loadURL(target.destination).catch(() => {});
+    } else await this.performTo(id, wc, target.destination, CLICK_TARGET(ref));
     await new Promise((r) => setTimeout(r, 400));
     await this.settled(wc);
     this.stillUsable(key, id, signal);
@@ -1565,7 +1589,7 @@ export class BrowserPane extends EventEmitter {
           view.setVisible(false);
           win.contentView.removeChildView(view);
           view.setBounds(size);
-        } else this.place();
+        } else this.place(true);
       }
     }
     await canCapture();
