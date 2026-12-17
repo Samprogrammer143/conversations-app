@@ -84,11 +84,24 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       add: (input) => invoke("workspace:add", input),
       signIn: (id) => invoke("workspace:signIn", id),
       rename: (id, name) => invoke("workspace:rename", id, name),
+      codexStatus: (id) => invoke("workspace:codexStatus", id),
+      codexSignIn: (id) => invoke("workspace:codexSignIn", id),
+      codexSignInCancel: (id) => invoke("workspace:codexSignInCancel", id),
+      importPlan: (id) => invoke("workspace:importPlan", id),
+      importChats: (id, opts) => invoke("workspace:importChats", id, opts),
       signInCode: (id, code) => invoke("workspace:signInCode", id, code),
       signInCancel: (id) => invoke("workspace:signInCancel", id),
       signOut: (id, confirmed) => invoke("workspace:signOut", id, confirmed === true),
       disconnect: (id, force) => invoke("workspace:disconnect", id, force === true),
       reconnect: (id) => invoke("workspace:reconnect", id)
+    },
+    keys: {
+      list: (workspaceId) => invoke("keys:list", workspaceId),
+      save: (workspaceId, input) => invoke("keys:save", workspaceId, input),
+      setChats: (workspaceId, keyId, chats) => invoke("keys:setChats", workspaceId, keyId, chats),
+      remove: (workspaceId, keyId) => invoke("keys:remove", workspaceId, keyId),
+      copy: (workspaceId, keyId) => invoke("keys:copy", workspaceId, keyId),
+      importEnv: (workspaceId) => invoke("keys:importEnv", workspaceId)
     },
     codex: {
       account: () => invoke("codex:account"),
