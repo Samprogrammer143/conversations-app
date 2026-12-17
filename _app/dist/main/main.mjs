@@ -3686,9 +3686,12 @@ var DEFAULT_BROWSER_PREFERENCES = {
   helloFirst: true,
   keysToChats: true,
   helloToCopyKeys: true,
+  readAnySite: true,
+  actOnAuto: true,
+  actOnAnySite: false,
   sites: []
 };
-var SETTINGS = ["enabled", "showForModels", "chromeForClaude", "savePasswords", "signInForModels", "helloFirst", "keysToChats", "helloToCopyKeys"];
+var SETTINGS = ["enabled", "showForModels", "chromeForClaude", "savePasswords", "signInForModels", "helloFirst", "keysToChats", "helloToCopyKeys", "readAnySite", "actOnAuto", "actOnAnySite"];
 function browserOrigin(input) {
   if (typeof input !== "string" || !input.trim() || input.length > 8e3) return null;
   try {
@@ -5876,6 +5879,7 @@ var ChatSession = class extends EventEmitter5 {
       this.browserLink = registerChat(() => this.busy && !this.ended && !this.stopping ? {
         model: this.status.model ?? this.opts.model ?? "",
         conversationId: this.id,
+        auto: this.status.permissionMode === "auto" || this.status.permissionMode === "bypassPermissions",
         confirm: (request, signal) => this.confirmBrowser(request, signal)
       } : null);
     }
@@ -6297,7 +6301,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
       toolName: "Browser",
       title: "Allow Claude to " + approval.title[0].toLowerCase() + approval.title.slice(1),
       context: ["Browser", `in ${path27.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
-      consequence: "Claude acts in this workspace's browser.",
+      consequence: approval.why ?? "Claude acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
       createdAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -7637,7 +7641,7 @@ ${m.context}` : m.text) === first);
       toolName: "Browser",
       title: "Allow Codex to " + approval.title[0].toLowerCase() + approval.title.slice(1),
       context: ["Browser", `in ${path31.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
-      consequence: "Codex acts in this workspace's browser.",
+      consequence: approval.why ?? "Codex acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
       createdAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -7778,6 +7782,7 @@ ${m.context}` : m.text) === first);
       this.browserLink = registerChat(() => this.busy && !this.ended ? {
         model: this.model,
         conversationId: this.id,
+        auto: this.mode === "auto",
         confirm: (request, signal) => this.confirmBrowser(request, signal)
       } : null);
     }
@@ -10862,7 +10867,17 @@ var PREPARE_TARGET = (ref) => String.raw`(() => {
   if (!el?.isConnected) return null;
   const description = describe(el);
   window.__cvTarget = { ref, el, url: location.href, description: JSON.stringify(description) };
-  return description;
+  // What Auto looks at besides (not part of the description kept to confirm it: these change as it types).
+  const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
+  const form = el.form || el.closest("form");
+  const facts = {
+    editor: el.tagName === "TEXTAREA" || !!el.isContentEditable,
+    rich: !!el.isContentEditable,
+    filled: "value" in el && el.tagName !== "BUTTON" ? !!el.value : !!el.isContentEditable && !!clean(el.innerText),
+    formSends: !!form && (form.getAttribute("method") || "get").toLowerCase() !== "get",
+    formWords: form ? [...form.querySelectorAll("button,input[type=submit],input[type=image]")].map((b) => clean(b.innerText || b.value || b.getAttribute("aria-label") || b.alt)).join(" ").slice(0, 300) : "",
+  };
+  return { ...description, facts };
 })()`;
 var CLICK_TARGET = (ref) => String.raw`(() => {
   ${TARGET_STATE}
@@ -11041,6 +11056,72 @@ var FILL_LOGIN = (expectedOrigin, username, password) => String.raw`(() => {
 })()`;
 
 // src/main/browser/pane.ts
+var HELD_WORDS = [
+  [/\b(pay|payment|buy|purchase|check ?out|place (?:an |your )?order|order now|subscribe|upgrade|downgrade|renew|donate|tip|top ?up)\b/i, "this pays or buys"],
+  [/\b(transfer|withdraw|deposit|send money)\b/i, "this moves money"],
+  [/\b(delete|remove|erase|destroy|deactivate|close (?:my |the )?account|unsubscribe|cancel (?:my |the )?(?:plan|subscription|order|account))\b/i, "this deletes or cancels"],
+  [/\b(send|reply|forward|post|publish|tweet|share|comment|invite)\b/i, "this sends or publishes"],
+  [/\b(submit|confirm|approve|authori[sz]e|grant|allow access)\b/i, "this confirms or grants access"],
+  // The same in a few other languages (German, French, Spanish, Italian, Turkish): a partial list.
+  [/(senden|envoyer|enviar|inviare|gönder|löschen|supprimer|eliminar|borrar|elimina|sil\b|zahlen|bezahlen|kaufen|payer|acheter|pagar|comprar|paga\b|acquista|öde\b|satın al|bestätigen|confirmer|confirmar|onayla)/i, "this may send, pay or delete"],
+  [/\b(download|install)\b/i, "this downloads"],
+  [/\b(sign ?out|log ?out|change (?:your |my )?(?:password|email)|reset password|two-?factor|2fa|security)\b/i, "this changes the account"]
+];
+var HELD_PAGES = [
+  [/(checkout|billing|payment|\/pay\b|purchase|\/cart\b|\/order|subscription|invoice)/i, "this page handles payments"],
+  [/(\/settings|\/account|\/security|\/profile\/edit|oauth|\/authorize|consent)/i, "this page changes the account"],
+  [/(compose|\/send\b|\/new\b|\/post\b|publish)/i, "this page sends or publishes"]
+];
+var ACTION_ADDRESS = /(unsubscribe|opt-?out|log-?out|sign-?out|logoff|\/delete|\/remove|\/confirm|\/verify|\/approve|\/cancel|\/activate|\/reset|\/accept|\/decline|\/revoke)/i;
+var SEARCH_HOSTS = /(^|\.)(google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.brave\.com|wikipedia\.org|youtube\.com)$/i;
+function heldTyping(f, submit, name, pageUrl, destination) {
+  if (!f) return "the page didn't say what this field is";
+  if (f.rich) return "this edits a document that saves itself";
+  if (f.filled && !submit) return "this replaces what's already there";
+  if (!submit) return heldOnAuto("", pageUrl, "");
+  if (f.editor) return "Enter here may send a message";
+  if (!name.trim()) return "it has no label to check";
+  if (f.formSends) return "this sends a form";
+  return heldOnAuto(`${name} ${f.formWords}`, pageUrl, destination);
+}
+function heldOpening(url, visited, allowed) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return "the address can't be read";
+  }
+  const where = u.pathname + u.search + u.hash;
+  if (ACTION_ADDRESS.test(where)) return "opening this address may do something (unsubscribe, sign out, confirm)";
+  for (const [re, why] of HELD_PAGES) if (re.test(where)) return why;
+  if (allowed || visited.has(u.host) || SEARCH_HOSTS.test(u.hostname)) return null;
+  const pathData = u.pathname.split("/").some((seg) => seg.length > 40 || seg.length >= 16 && /\d/.test(seg) && /[a-z]/i.test(seg) && !/^[a-z]+(-[a-z]+)*$/i.test(seg));
+  if (u.search.length > 1 || u.hash.length > 1 || pathData) return "it carries data in its address to a site this chat hasn't been allowed";
+  return null;
+}
+function heldOnAuto(name, pageUrl, destination) {
+  const label = name.replace(/\s+/g, " ").trim().slice(0, 200);
+  for (const [re, why] of HELD_WORDS) if (re.test(label)) return why;
+  for (const address of [pageUrl, destination]) {
+    if (!address) continue;
+    let where = "";
+    try {
+      const u = new URL(address);
+      where = u.pathname + u.search + u.hash;
+    } catch {
+      continue;
+    }
+    for (const [re, why] of HELD_PAGES) if (re.test(where)) return why;
+  }
+  if (destination) {
+    try {
+      if (new URL(destination).host !== new URL(pageUrl).host) return "this leaves the site";
+    } catch {
+      return "this leaves the site";
+    }
+  }
+  return null;
+}
 var AgentRefused = class extends Error {
 };
 var OPENAI = /^(gpt-|o\d|codex)/i;
@@ -11089,6 +11170,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
   /** Each conversation's tab after its chat closed (it gets it back when it opens again). */
   lastTab = /* @__PURE__ */ new Map();
   permittedOrigins = /* @__PURE__ */ new Map();
+  /** Hosts each model's tab has opened (an address with data to a new one asks first). */
+  visitedHosts = /* @__PURE__ */ new Map();
   /** A sign-in you just made, waiting for your answer to the offer to save it (the password stays here). */
   pendingSave = /* @__PURE__ */ new Map();
   /** A sign-in you just sent, kept until the next page shows it worked (no sign-in form left). */
@@ -11134,7 +11217,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
     this.guard(wc);
     if (opts.agent) {
       this.owners.set(id, { ...opts.agent, takenOver: false, idle: null, control: new AbortController() });
-      this.addOrigin(id, url);
+      if (!this.preferences().readAnySite) this.addOrigin(id, url);
     }
     wc.on("page-title-updated", (_e, title) => (tab.title = title, this.changed()));
     wc.on("did-start-loading", () => (tab.loading = true, this.changed()));
@@ -11249,6 +11332,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
     if (o?.idle) clearTimeout(o.idle);
     this.owners.delete(id);
     this.permittedOrigins.delete(id);
+    this.visitedHosts.delete(id);
     this.blockedNav.delete(id);
     this.pendingSave.delete(id);
     this.candidate.delete(id);
@@ -11293,6 +11377,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
     if (this.activeId == null) return;
     this.forgetTab(this.activeId);
     this.permittedOrigins.delete(this.activeId);
+    this.visitedHosts.delete(this.activeId);
     this.takeOver(this.activeId);
   }
   active() {
@@ -11391,10 +11476,13 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
     granted.add(origin);
     return () => granted.delete(origin);
   }
+  /** A page an approved action leads to may load (read only, when any site may be read: acting there is asked for). */
   grantSite(id, url) {
     if (!url) return () => {
     };
     this.requireSite(url);
+    if (this.preferences().readAnySite) return () => {
+    };
     return this.addOrigin(id, url);
   }
   /** An approved action that may take the page to `destination`: the grant goes again if it fails. */
@@ -11513,7 +11601,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter10 {
     const who = OPENAI.test(owner.model) ? "Codex" : "Claude";
     await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}
 
-Windows Hello asks next.` : wc.getURL() });
+Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password always asks. The model never sees the password." });
     this.stillUsable(key, id, signal);
     let password;
     this.agentWaiting(key, true);
@@ -11527,6 +11615,7 @@ Windows Hello asks next.` : wc.getURL() });
     this.stillUsable(key, id, signal);
     this.requireApprovedPage(id, wc);
     if (browserOrigin(wc.getURL()) !== origin) throw new AgentRefused("The page moved to another site before the app signed in, so it didn't.");
+    this.addOrigin(id, origin);
     this.blockedNav.delete(id);
     this.guardFill(id, origin, password);
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, login2.username, password) }]).catch(() => "error");
@@ -11602,16 +11691,54 @@ Windows Hello asks next.` : wc.getURL() });
       return "(hidden: it held a password)";
     }
   }
+  /** Whether the model's tab may load (and read) this page. */
   allowedForModel(id, url) {
     const preferences2 = this.preferences();
     if (!preferences2.enabled) return false;
     const access = browserSiteAccess(preferences2, url);
     if (access === "block") return false;
+    return preferences2.readAnySite || this.actable(id, url);
+  }
+  /** Whether the model may click, type and press keys on this page: an allowed site, or one you let it act on in this chat. */
+  actable(id, url) {
+    const preferences2 = this.preferences();
+    if (!preferences2.enabled) return false;
+    const access = browserSiteAccess(preferences2, url);
+    if (access === "block") return false;
     const origin = browserOrigin(url);
-    return access === "allow" || !!origin && this.permittedOrigins.get(id)?.has(origin) === true;
+    return access === "allow" || preferences2.actOnAnySite || !!origin && this.permittedOrigins.get(id)?.has(origin) === true;
   }
   requireApprovedPage(id, wc) {
     if (!this.allowedForModel(id, wc.getURL())) throw new AgentRefused("This site needs approval. Open its address with browser_open.");
+  }
+  /** Right before an action: still a page it may act on. */
+  requireActable(id, wc) {
+    if (!this.actable(id, wc.getURL())) throw new AgentRefused("The page moved to a site this chat may only read.");
+  }
+  /**
+   * Before a click, typing or a key on a site it may only read: you're asked once to let it act
+   * there (on every setting, Auto included); then it counts as allowed for the rest of this chat.
+   */
+  async actHere(key, owner, signal, id, wc, title, grant = true) {
+    this.requireApprovedPage(id, wc);
+    if (this.actable(id, wc.getURL())) return;
+    const url = wc.getURL();
+    await this.approve(key, owner, signal, {
+      title: title ?? "Click and type on " + hostOf(url) + "?",
+      body: url,
+      why: grant ? "It has only read this site so far. Once you allow it, it may act there for the rest of this chat." : "It has only read this site so far. This allows this once."
+    });
+    this.stillUsable(key, id, signal);
+    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    if (grant) this.addOrigin(id, url);
+  }
+  /**
+   * An action on a site it may act on: on Auto it goes ahead, unless a fixed rule holds it
+   * (`held`: paying, deleting, sending, leaving the site and the like), which asks and says why.
+   */
+  async approveAct(key, owner, signal, request, held) {
+    if (owner.auto && this.preferences().actOnAuto && !held) return;
+    await this.approve(key, owner, signal, owner.auto && held ? { ...request, why: `Asks even on Auto: ${held}.` } : request);
   }
   async approve(key, owner, signal, request) {
     if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
@@ -11663,10 +11790,13 @@ Windows Hello asks next.` : wc.getURL() });
     const destination = new URL(url);
     let id = this.ownTab(key, owner);
     const existing = id == null ? null : this.usable(key, owner);
-    await this.approve(key, owner, existing?.signal ?? owner.signal, {
-      title: "Open " + destination.host + "?",
-      body: destination.href
-    });
+    const held = this.preferences().readAnySite ? heldOpening(destination.href, id != null && this.visitedHosts.get(id) || /* @__PURE__ */ new Set(), this.actable(id ?? -1, destination.href)) : "";
+    if (held !== null)
+      await this.approve(key, owner, existing?.signal ?? owner.signal, {
+        title: "Open " + destination.host + "?",
+        body: destination.href,
+        ...held ? { why: `Asks first: ${held}.` } : {}
+      });
     this.requireSite(url);
     if (id == null) {
       const made = this.open(url, { show: this.preferences().showForModels || this.shown, background: this.shown, agent: { key, owner } });
@@ -11678,6 +11808,11 @@ Windows Hello asks next.` : wc.getURL() });
       this.blockedNav.delete(id);
       void this.tabs.get(id).view.webContents.loadURL(url).catch(() => {
       });
+    }
+    if (held !== null) {
+      const seen = this.visitedHosts.get(id) ?? /* @__PURE__ */ new Set();
+      seen.add(destination.host);
+      this.visitedHosts.set(id, seen);
     }
     this.agentState(id, "working", `opening ${hostOf(url)}`);
     const { wc, signal } = this.usable(key, owner);
@@ -11713,18 +11848,18 @@ Windows Hello asks next.` : wc.getURL() });
   }
   async agentClick(key, owner, ref) {
     const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
+    await this.actHere(key, owner, signal, id, wc);
     const target = await this.prepareTarget(wc, ref);
     const at = await this.locate(wc, ref);
     if (target.destination) this.requireSite(target.destination);
-    await this.approve(key, owner, signal, {
+    await this.approveAct(key, owner, signal, {
       title: "Click " + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
       body: target.destination ? wc.getURL() + "\n" + target.destination : wc.getURL()
-    });
+    }, target.name.trim() ? heldOnAuto(`${target.name} ${target.facts?.formSends && /submit|image/i.test(target.type) ? target.facts.formWords : ""}`, wc.getURL(), target.destination) ?? (target.facts?.formSends && /submit|image/i.test(target.type) ? "this sends a form" : null) : "it has no label to check");
     this.stillUsable(key, id, signal);
     await this.show(id, wc, at, "clicking", at.name);
     this.stillUsable(key, id, signal);
-    this.requireApprovedPage(id, wc);
+    this.requireActable(id, wc);
     this.blockedNav.delete(id);
     await this.performTo(id, wc, target.destination, CLICK_TARGET(ref));
     await new Promise((r) => setTimeout(r, 400));
@@ -11734,25 +11869,25 @@ Windows Hello asks next.` : wc.getURL() });
   }
   async agentType(key, owner, ref, text, submit) {
     const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
+    await this.actHere(key, owner, signal, id, wc);
     const target = await this.prepareTarget(wc, ref);
     const at = await this.locate(wc, ref);
     if (target.secret || at.password) throw new AgentRefused(PASSWORD_REFUSAL);
     if (!at.editable) throw new AgentRefused("This element is not a field you can type in.");
     if (submit && target.destination) this.requireSite(target.destination);
-    await this.approve(key, owner, signal, {
+    await this.approveAct(key, owner, signal, {
       title: "Type into " + (target.name || "the field") + " on " + hostOf(wc.getURL()) + (submit ? " and press Enter?" : "?"),
       body: [wc.getURL(), submit ? target.destination : "", text].filter(Boolean).join("\n\n")
-    });
+    }, heldTyping(target.facts, submit, target.name, wc.getURL(), target.destination));
     this.stillUsable(key, id, signal);
     await this.show(id, wc, at, "typing in", at.name);
     this.stillUsable(key, id, signal);
-    this.requireApprovedPage(id, wc);
+    this.requireActable(id, wc);
     this.blockedNav.delete(id);
     await this.perform(wc, TYPE_FOCUSED(text, ref));
     if (submit) {
       this.stillUsable(key, id, signal);
-      this.requireApprovedPage(id, wc);
+      this.requireActable(id, wc);
       await this.performTo(id, wc, target.destination, KEY_FOCUSED("Enter", ref));
     }
     await new Promise((r) => setTimeout(r, 300));
@@ -11762,20 +11897,20 @@ Windows Hello asks next.` : wc.getURL() });
   }
   async agentKey(key, owner, keyName) {
     const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
+    await this.actHere(key, owner, signal, id, wc);
     const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
     if (!allowed.includes(keyName)) throw new AgentRefused("Supported keys: " + allowed.join(", "));
     const target = await this.prepareTarget(wc, null);
     if (target.secret && ["Enter", "Backspace", "Delete", "Space"].includes(keyName)) throw new AgentRefused(PASSWORD_REFUSAL);
     const mayActivate = keyName === "Enter" || keyName === "Space";
     if (mayActivate && target.destination) this.requireSite(target.destination);
-    await this.approve(key, owner, signal, {
+    await this.approveAct(key, owner, signal, {
       title: "Press " + keyName + " on " + hostOf(wc.getURL()) + (target.name ? " in " + target.name : "") + "?",
       body: [wc.getURL(), target.destination].filter(Boolean).join("\n")
-    });
+    }, keyName === "Enter" ? heldTyping(target.facts, true, target.name, wc.getURL(), target.destination) : keyName === "Space" ? target.name.trim() ? heldOnAuto(target.name, wc.getURL(), target.destination) : "it has no label to check" : null);
     this.agentState(id, "working", "pressing " + keyName);
     this.stillUsable(key, id, signal);
-    this.requireApprovedPage(id, wc);
+    this.requireActable(id, wc);
     this.blockedNav.delete(id);
     await this.performTo(id, wc, mayActivate ? target.destination : "", KEY_FOCUSED(keyName));
     await new Promise((r) => setTimeout(r, 300));
@@ -11791,13 +11926,13 @@ Windows Hello asks next.` : wc.getURL() });
   }
   async agentBack(key, owner) {
     const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
+    await this.actHere(key, owner, signal, id, wc, "Go back from " + hostOf(wc.getURL()) + "?", false);
     const history = wc.navigationHistory;
     const before = history.getActiveIndex();
     const destination = history.getEntryAtIndex(before - 1);
     if (!destination) return { url: wc.getURL(), title: wc.getTitle() };
     this.requireSite(destination.url);
-    await this.approve(key, owner, signal, { title: "Go back to " + hostOf(destination.url) + "?", body: destination.url });
+    await this.approveAct(key, owner, signal, { title: "Go back to " + hostOf(destination.url) + "?", body: destination.url }, heldOnAuto("", wc.getURL(), destination.url));
     this.stillUsable(key, id, signal);
     if (history.getActiveIndex() !== before || history.getEntryAtIndex(before - 1)?.url !== destination.url)
       throw new AgentRefused("The browser history changed after approval.");
@@ -12030,7 +12165,7 @@ async function startToolServer(pane, owners2, version) {
         const ok = (result) => respond(200, { jsonrpc: "2.0", id, result });
         switch (method) {
           case "initialize":
-            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: "Use the built-in browser to work with pages the user approves." });
+            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: 'This is the browser built into the Conversations app, shown beside this chat: it is the one the user means by "the browser". Use it for any web page unless the user names Chrome or Claude in Chrome. Saved sign-ins are filled in for you (browser_sign_in); you never see passwords.' });
           case "ping":
             return ok({});
           case "tools/list":
@@ -14528,13 +14663,16 @@ function registerBrowser() {
         const links = /* @__PURE__ */ new Map();
         const holdNext = /* @__PURE__ */ new Set();
         const pending2 = /* @__PURE__ */ new Map();
+        const asked = /* @__PURE__ */ new Map();
         Object.assign(globalThis, {
-          testBrowserChat: (model, conversationId) => {
+          testBrowserChat: (model, conversationId, auto = false) => {
             links.get(conversationId)?.release();
             const link = registerChat(() => ({
               model,
               conversationId,
-              confirm: async ({ title, body }, signal) => {
+              auto,
+              confirm: async ({ title, body, why }, signal) => {
+                asked.set(conversationId, [...asked.get(conversationId) ?? [], { title, why }]);
                 if (!holdNext.delete(conversationId)) return !signal.aborted;
                 return new Promise((resolve) => {
                   const cancel = () => answer(false);
@@ -14561,7 +14699,9 @@ function registerBrowser() {
             const card = pending2.get(id);
             return card && { title: card.title, body: card.body };
           },
-          testBrowserAnswer: (id, allow) => pending2.get(id)?.answer(allow)
+          testBrowserAnswer: (id, allow) => pending2.get(id)?.answer(allow),
+          testBrowserAsked: (id) => asked.get(id) ?? [],
+          testBrowserPrefs: (change) => updateBrowserPreferences(currentWorkspace().dataDir, change)
         });
       }
     },
