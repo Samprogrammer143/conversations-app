@@ -64,7 +64,9 @@ const HELD_WORDS: [RegExp, string][] = [
   [/\b(transfer|withdraw|deposit|send money)\b/i, "this moves money"],
   [/\b(delete|remove|erase|destroy|deactivate|close (?:my |the )?account|unsubscribe|cancel (?:my |the )?(?:plan|subscription|order|account))\b/i, "this deletes or cancels"],
   [/\b(send|reply|forward|post|publish|tweet|share|comment|invite)\b/i, "this sends or publishes"],
-  [/\b(submit|confirm|approve|authori[sz]e|grant|allow access|accept)\b/i, "this confirms or grants access"],
+  [/\b(submit|confirm|approve|authori[sz]e|grant|allow access)\b/i, "this confirms or grants access"],
+  // The same in a few other languages (German, French, Spanish, Italian, Turkish): a partial list.
+  [/(senden|envoyer|enviar|inviare|gönder|löschen|supprimer|eliminar|borrar|elimina|sil\b|zahlen|bezahlen|kaufen|payer|acheter|pagar|comprar|paga\b|acquista|öde\b|satın al|bestätigen|confirmer|confirmar|onayla)/i, "this may send, pay or delete"],
   [/\b(download|install)\b/i, "this downloads"],
   [/\b(sign ?out|log ?out|change (?:your |my )?(?:password|email)|reset password|two-?factor|2fa|security)\b/i, "this changes the account"],
 ];
@@ -73,6 +75,50 @@ const HELD_PAGES: [RegExp, string][] = [
   [/(\/settings|\/account|\/security|\/profile\/edit|oauth|\/authorize|consent)/i, "this page changes the account"],
   [/(compose|\/send\b|\/new\b|\/post\b|publish)/i, "this page sends or publishes"],
 ];
+// Addresses that do something just by being opened (a link in an email, say).
+const ACTION_ADDRESS = /(unsubscribe|opt-?out|log-?out|sign-?out|logoff|\/delete|\/remove|\/confirm|\/verify|\/approve|\/cancel|\/activate|\/reset|\/accept|\/decline|\/revoke)/i;
+// Where a model searches: an address with a query there sends nothing worth asking about.
+const SEARCH_HOSTS = /(^|\.)(google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.brave\.com|wikipedia\.org|youtube\.com)$/i;
+
+/** What the page says about the element besides its name (Auto looks at these). */
+export interface TargetFacts {
+  editor: boolean;
+  rich: boolean;
+  filled: boolean;
+  formSends: boolean;
+  formWords: string;
+}
+
+/** Typing, or pressing Enter, on Auto: why it asks, or null. */
+export function heldTyping(f: TargetFacts | undefined, submit: boolean, name: string, pageUrl: string, destination: string): string | null {
+  if (!f) return "the page didn't say what this field is";
+  if (f.rich) return "this edits a document that saves itself";
+  if (f.filled && !submit) return "this replaces what's already there";
+  if (!submit) return heldOnAuto("", pageUrl, "");
+  if (f.editor) return "Enter here may send a message";
+  if (f.formSends) return "this sends a form";
+  return heldOnAuto(`${name} ${f.formWords}`, pageUrl, destination);
+}
+
+/**
+ * Opening an address (any site may be read without a card): why it asks first, or null. An
+ * address that acts when opened, a payment or account page, or data carried to a site this chat
+ * hasn't been to (the way a page could make a model send what it read elsewhere).
+ */
+export function heldOpening(url: string, visited: Set<string>, allowed: boolean): string | null {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return "the address can't be read";
+  }
+  const where = u.pathname + u.search + u.hash;
+  if (ACTION_ADDRESS.test(where)) return "opening this address may do something (unsubscribe, sign out, confirm)";
+  for (const [re, why] of HELD_PAGES) if (re.test(where)) return why;
+  if ((u.search.length > 1 || u.hash.length > 1) && !visited.has(u.host) && !allowed && !SEARCH_HOSTS.test(u.hostname))
+    return "it carries data in its address to a site this chat hasn't opened";
+  return null;
+}
 
 /** Why an action asks even on Auto, or null when it may go ahead. */
 export function heldOnAuto(name: string, pageUrl: string, destination: string): string | null {
@@ -83,7 +129,7 @@ export function heldOnAuto(name: string, pageUrl: string, destination: string): 
     let where = "";
     try {
       const u = new URL(address);
-      where = u.pathname + u.search;
+      where = u.pathname + u.search + u.hash;
     } catch {
       continue;
     }
@@ -146,6 +192,8 @@ export class BrowserPane extends EventEmitter {
   /** Each conversation's tab after its chat closed (it gets it back when it opens again). */
   private lastTab = new Map<string, number>();
   private permittedOrigins = new Map<number, Set<string>>();
+  /** Hosts each model's tab has opened (an address with data to a new one asks first). */
+  private visitedHosts = new Map<number, Set<string>>();
   /** A sign-in you just made, waiting for your answer to the offer to save it (the password stays here). */
   private pendingSave = new Map<number, { origin: string; username: string; password: string }>();
   /** A sign-in you just sent, kept until the next page shows it worked (no sign-in form left). */
@@ -355,6 +403,7 @@ export class BrowserPane extends EventEmitter {
     if (o?.idle) clearTimeout(o.idle);
     this.owners.delete(id);
     this.permittedOrigins.delete(id);
+    this.visitedHosts.delete(id);
     this.blockedNav.delete(id);
     this.pendingSave.delete(id);
     this.candidate.delete(id);
@@ -402,6 +451,7 @@ export class BrowserPane extends EventEmitter {
     if (this.activeId == null) return;
     this.forgetTab(this.activeId);
     this.permittedOrigins.delete(this.activeId);
+    this.visitedHosts.delete(this.activeId);
     this.takeOver(this.activeId);
   }
 
@@ -650,7 +700,6 @@ export class BrowserPane extends EventEmitter {
     // Always asks, on every setting (Auto and "act on any site" included).
     await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}\n\nWindows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password always asks. The model never sees the password." });
     this.stillUsable(key, id, signal);
-    this.addOrigin(id, wc.getURL());
     let password: string;
     this.agentWaiting(key, true);
     try {
@@ -663,6 +712,8 @@ export class BrowserPane extends EventEmitter {
     this.stillUsable(key, id, signal);
     this.requireApprovedPage(id, wc);
     if (browserOrigin(wc.getURL()) !== origin) throw new AgentRefused("The page moved to another site before the app signed in, so it didn't.");
+    // The site named on the card (never wherever the page went meanwhile) may now be acted on in this chat.
+    this.addOrigin(id, origin);
     this.blockedNav.delete(id);
     this.guardFill(id, origin, password);
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, login.username, password) }]).catch(() => "error");
@@ -778,12 +829,12 @@ export class BrowserPane extends EventEmitter {
    * Before a click, typing or a key on a site it may only read: you're asked once to let it act
    * there (on every setting, Auto included); then it counts as allowed for the rest of this chat.
    */
-  private async actHere(key: string, owner: AgentOwner, signal: AbortSignal, id: number, wc: WebContents) {
+  private async actHere(key: string, owner: AgentOwner, signal: AbortSignal, id: number, wc: WebContents, title?: string) {
     this.requireApprovedPage(id, wc);
     if (this.actable(id, wc.getURL())) return;
     const url = wc.getURL();
     await this.approve(key, owner, signal, {
-      title: "Click and type on " + hostOf(url) + "?",
+      title: title ?? "Click and type on " + hostOf(url) + "?",
       body: url,
       why: "It has only read this site so far. Once you allow it, it may act there for the rest of this chat.",
     });
@@ -814,7 +865,7 @@ export class BrowserPane extends EventEmitter {
   }
 
   private async prepareTarget(wc: WebContents, ref: number | null) {
-    const description = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: PREPARE_TARGET(ref) }]).catch(() => null)) as { name: string; destination: string; type: string; secret: boolean } | null;
+    const description = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: PREPARE_TARGET(ref) }]).catch(() => null)) as { name: string; destination: string; type: string; secret: boolean; facts?: TargetFacts } | null;
     if (!description) throw new AgentRefused("The browser target changed. Read the page again.");
     return description;
   }
@@ -856,11 +907,14 @@ export class BrowserPane extends EventEmitter {
     const destination = new URL(url);
     let id = this.ownTab(key, owner);
     const existing = id == null ? null : this.usable(key, owner);
-    // Read any site without asking (A1): opening and reading need no card; acting there does.
-    if (!this.preferences().readAnySite)
+    // Read any site without asking (A1): opening and reading need no card; acting there does. An
+    // address that acts by being opened, or carries data somewhere new, still asks (every mode).
+    const held = this.preferences().readAnySite ? heldOpening(destination.href, (id != null && this.visitedHosts.get(id)) || new Set(), this.actable(id ?? -1, destination.href)) : "";
+    if (held !== null)
       await this.approve(key, owner, existing?.signal ?? owner.signal, {
         title: "Open " + destination.host + "?",
         body: destination.href,
+        ...(held ? { why: `Asks first: ${held}.` } : {}),
       });
     this.requireSite(url);
     if (id == null) {
@@ -875,6 +929,9 @@ export class BrowserPane extends EventEmitter {
       this.blockedNav.delete(id);
       void this.tabs.get(id)!.view.webContents.loadURL(url).catch(() => {});
     }
+    const seen = this.visitedHosts.get(id) ?? new Set<string>();
+    seen.add(destination.host);
+    this.visitedHosts.set(id, seen);
     this.agentState(id, "working", `opening ${hostOf(url)}`);
     const { wc, signal } = this.usable(key, owner);
     await this.settled(wc);
@@ -919,7 +976,7 @@ export class BrowserPane extends EventEmitter {
     await this.approveAct(key, owner, signal, {
       title: "Click " + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
       body: target.destination ? wc.getURL() + "\n" + target.destination : wc.getURL(),
-    }, heldOnAuto(target.name, wc.getURL(), target.destination));
+    }, target.name.trim() ? heldOnAuto(`${target.name} ${target.facts?.formSends && /submit|image/i.test(target.type) ? target.facts.formWords : ""}`, wc.getURL(), target.destination) ?? (target.facts?.formSends && /submit|image/i.test(target.type) ? "this sends a form" : null) : "it has no label to check");
     this.stillUsable(key, id, signal);
     await this.show(id, wc, at, "clicking", at.name);
     this.stillUsable(key, id, signal);
@@ -943,7 +1000,7 @@ export class BrowserPane extends EventEmitter {
     await this.approveAct(key, owner, signal, {
       title: "Type into " + (target.name || "the field") + " on " + hostOf(wc.getURL()) + (submit ? " and press Enter?" : "?"),
       body: [wc.getURL(), submit ? target.destination : "", text].filter(Boolean).join("\n\n"),
-    }, heldOnAuto(submit ? target.name : "", wc.getURL(), submit ? target.destination : ""));
+    }, heldTyping(target.facts, submit, target.name, wc.getURL(), target.destination));
     this.stillUsable(key, id, signal);
     await this.show(id, wc, at, "typing in", at.name);
     this.stillUsable(key, id, signal);
@@ -973,7 +1030,7 @@ export class BrowserPane extends EventEmitter {
     await this.approveAct(key, owner, signal, {
       title: "Press " + keyName + " on " + hostOf(wc.getURL()) + (target.name ? " in " + target.name : "") + "?",
       body: [wc.getURL(), target.destination].filter(Boolean).join("\n"),
-    }, mayActivate ? heldOnAuto(target.name, wc.getURL(), target.destination) : null);
+    }, keyName === "Enter" ? heldTyping(target.facts, true, target.name, wc.getURL(), target.destination) : keyName === "Space" ? (target.name.trim() ? heldOnAuto(target.name, wc.getURL(), target.destination) : "it has no label to check") : null);
     this.agentState(id, "working", "pressing " + keyName);
     this.stillUsable(key, id, signal);
     this.requireActable(id, wc);
@@ -994,7 +1051,7 @@ export class BrowserPane extends EventEmitter {
 
   async agentBack(key: string, owner: AgentOwner) {
     const { id, wc, signal } = this.usable(key, owner);
-    await this.actHere(key, owner, signal, id, wc);
+    await this.actHere(key, owner, signal, id, wc, "Go back from " + hostOf(wc.getURL()) + "?");
     const history = wc.navigationHistory;
     const before = history.getActiveIndex();
     const destination = history.getEntryAtIndex(before - 1);

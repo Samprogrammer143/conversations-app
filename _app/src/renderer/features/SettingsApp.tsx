@@ -987,23 +987,31 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
   );
 }
 
-/** Turning on "Let models act on any site" (Figma A2): not recommended, so it asks first, the safe answer first. */
+/** Turning on "Let models act on any site" (Figma A2): not recommended, so it asks first; the keyboard starts on Keep it off. */
 function ActAnywhereSheet({ close }: { close: (turnOn: boolean) => void }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close(false);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  // Tab stays between its two buttons (it's modal).
+  const trap = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Tab") return;
+    const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>("button")];
+    const at = buttons.indexOf(document.activeElement as HTMLElement);
+    e.preventDefault();
+    buttons[(at + (e.shiftKey ? buttons.length - 1 : 1)) % buttons.length]?.focus();
+  };
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close(false)}>
-      <div className="s-dialog" role="alertdialog" aria-modal="true" aria-labelledby="act-title" aria-describedby="act-why">
+      <div className="s-dialog" role="alertdialog" aria-modal="true" aria-labelledby="act-title" aria-describedby="act-why" onKeyDown={trap}>
         <h2 id="act-title" className="s-danger-title">
           <Icon name="triangle-alert" size={18} /> Let models act on any site?
         </h2>
         <p className="s-detail" id="act-why">
           Not recommended. Pages can carry instructions written for a model, hidden from you. With this on, a model that reads such a page could click and type on any site it reaches, signed in as you.
         </p>
-        <p className="s-detail s-dialog-box">Still asks every time: paying, deleting, sending, publishing, downloads, account settings, and signing in with a saved password.</p>
+        <p className="s-detail s-dialog-box">Still asks every time: what looks like paying, deleting, sending or confirming, payment and account pages, and signing in with a saved password. Downloads never happen. These checks read a button's words and a page's address, so they can miss things.</p>
         <p className="s-detail s-dialog-note">Leave it off unless you watch every chat that browses. You can turn it off again here at any time.</p>
         <div className="s-actions-row">
           <Button kind="danger" onClick={() => close(true)}>Turn on anyway</Button>
@@ -1091,15 +1099,15 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
             </button>
           </Group>
           <Group title="Sites">
-            <Row label="Read any site without asking" detail="To read only. Clicking and typing happen only on allowed sites.">
+            <Row label="Read any site without asking" detail="To read only. Clicking and typing happen only on allowed sites. Addresses that act when opened (unsubscribe, sign out) still ask.">
               <Toggle label="Read any site without asking" checked={preferences.readAnySite} disabled={saving} onChange={(value) => void save({ setting: "readAnySite", value })} />
             </Row>
           </Group>
           <Group title="When a chat is on Auto">
-            <Row label="Act without asking on allowed sites" detail="Clicks, typing and keys go ahead on their own. Other modes ask each time.">
+            <Row label="Act without asking on allowed sites" detail="On allowed sites, and ones you let it act on in that chat, clicks, typing and keys go ahead on their own. Other modes ask each time.">
               <Toggle label="Act without asking on allowed sites" checked={preferences.actOnAuto} disabled={saving} onChange={(value) => void save({ setting: "actOnAuto", value })} />
             </Row>
-            <Row label="Still asks on Auto" detail="Paying, buying, deleting, sending, publishing, downloads, account settings, and anything that leaves the site." />
+            <Row label="Still asks on Auto" detail="What looks like paying, deleting, sending, publishing or confirming; payment and account pages; Enter in a message box; links to another site; buttons with no label. Downloads never happen." />
             <Row label="Signing in with a saved password" detail="Always asks first, on every setting. Models never see the password.">
               <Value chevron={null}>Always asks</Value>
             </Row>
@@ -1120,7 +1128,7 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
           <div className="s-detail">{preferences.readAnySite ? "Models may click and type on these, and on a site you allow in a chat (for that chat). Others they only read." : "Models ask before visiting a new site."}</div>
           <Group title="Advanced">
             <div ref={anywhereRow}>
-              <Row label="Let models act on any site" detail="Not recommended. Clicking and typing on every site, not only allowed ones.">
+              <Row label="Let models act on any site" detail="Not recommended (see below). Clicking and typing on every site, not only allowed ones.">
                 <Toggle
                   label="Let models act on any site"
                   checked={preferences.actOnAnySite}
@@ -1130,7 +1138,7 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
               </Row>
             </div>
           </Group>
-          <div className="s-warning" role="note">
+          <div className="s-warning" role="note" id="act-anywhere-warning">
             <Icon name="triangle-alert" size={16} />
             <p>
               <strong>Not recommended.</strong> A page can hide instructions written for a model. With this on, a model reading such a page could click or type on any site it can reach, signed in as you. Paying, deleting, sending and sign-ins still ask, but nothing else does. Leave this off unless you watch every chat that browses.

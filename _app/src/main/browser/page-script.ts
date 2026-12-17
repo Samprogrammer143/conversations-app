@@ -110,7 +110,17 @@ export const PREPARE_TARGET = (ref: number | null) => String.raw`(() => {
   if (!el?.isConnected) return null;
   const description = describe(el);
   window.__cvTarget = { ref, el, url: location.href, description: JSON.stringify(description) };
-  return description;
+  // What Auto looks at besides (not part of the description kept to confirm it: these change as it types).
+  const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
+  const form = el.form || el.closest("form");
+  const facts = {
+    editor: el.tagName === "TEXTAREA" || !!el.isContentEditable,
+    rich: !!el.isContentEditable,
+    filled: "value" in el && el.tagName !== "BUTTON" ? !!el.value : !!el.isContentEditable && !!clean(el.innerText),
+    formSends: !!form && (form.getAttribute("method") || "get").toLowerCase() !== "get",
+    formWords: form ? [...form.querySelectorAll("button,input[type=submit],input[type=image]")].map((b) => clean(b.innerText || b.value || b.getAttribute("aria-label") || b.alt)).join(" ").slice(0, 300) : "",
+  };
+  return { ...description, facts };
 })()`;
 
 /** Activate the confirmed node directly, so layout shifts cannot redirect a click. */

@@ -1,7 +1,7 @@
 // What asks even on Auto (Figma A1 "Still asks on Auto"): the words on what's clicked, the page's
 // address, and leaving the site. Everything else goes ahead on a site the model may act on.
 import { describe, expect, it } from "vitest";
-import { heldOnAuto } from "../src/main/browser/pane";
+import { heldOnAuto, heldOpening, heldTyping } from "../src/main/browser/pane";
 
 const page = "https://example.com/products/42";
 
@@ -26,5 +26,32 @@ describe("held on Auto", () => {
     expect(heldOnAuto("Save", "https://example.com/settings/profile", "")).toMatch(/account/);
     expect(heldOnAuto("Next", page, "https://other.example.org/")).toMatch(/leaves the site/);
     expect(heldOnAuto("Next", page, "not a url")).toMatch(/leaves the site/);
+  });
+
+  it("holds Enter in a message box, forms that send, rich editors, and replacing what's there", () => {
+    const f = { editor: false, rich: false, filled: false, formSends: false, formWords: "" };
+    expect(heldTyping({ ...f }, false, "Search", page, "")).toBeNull();
+    expect(heldTyping({ ...f }, true, "Search", page, "")).toBeNull();
+    expect(heldTyping({ ...f, editor: true }, true, "Message", page, "")).toMatch(/send a message/);
+    expect(heldTyping({ ...f, formSends: true }, true, "Email", page, "")).toMatch(/sends a form/);
+    expect(heldTyping({ ...f, formWords: "Send" }, true, "To", page, "")).toMatch(/sends/);
+    expect(heldTyping({ ...f, rich: true, editor: true }, false, "Body", page, "")).toMatch(/document/);
+    expect(heldTyping({ ...f, filled: true }, false, "Name", page, "")).toMatch(/replaces/);
+    expect(heldTyping(undefined, false, "x", page, "")).not.toBeNull();
+    expect(heldOnAuto("Senden", page, "")).not.toBeNull();
+    expect(heldOnAuto("Gönder", page, "")).not.toBeNull();
+    expect(heldOnAuto("Accept cookies", page, "")).toBeNull();
+    expect(heldOnAuto("Next", "https://mail.example.com/#inbox?compose=new", "")).toMatch(/sends/);
+  });
+
+  it("asks before opening an address that acts, or carries data to a new site", () => {
+    const none = new Set<string>();
+    expect(heldOpening("https://example.com/products", none, false)).toBeNull();
+    expect(heldOpening("https://www.google.com/search?q=gulets", none, false)).toBeNull();
+    expect(heldOpening("https://news.example.com/unsubscribe?id=9", none, false)).toMatch(/unsubscribe/);
+    expect(heldOpening("https://example.com/logout", none, false)).not.toBeNull();
+    expect(heldOpening("https://evil.example/?d=secret", none, false)).toMatch(/carries data/);
+    expect(heldOpening("https://evil.example/?d=secret", new Set(["evil.example"]), false)).toBeNull();
+    expect(heldOpening("https://evil.example/#secret", none, true)).toBeNull();
   });
 });
