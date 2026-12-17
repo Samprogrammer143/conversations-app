@@ -107,6 +107,12 @@ try {
   const ua = await app.evaluate(async ({ webContents }, base) => webContents.getAllWebContents().find((w) => w.getURL().startsWith(base)).executeJavaScript("navigator.userAgent"), base);
   check("the browser keeps its embedded Electron user agent", /Electron\//.test(ua), ua);
   await win.screenshot({ path: path.join(out, "browser-beside.png") });
+  // A toast (one that stays, like "ready to install") sits beside the page, so the page stays showing.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.webContents.send("event:toast", { text: "Conversations 9.9.9 is ready to install. A long toast to be sure it would have reached the page." })));
+  await win.locator(".toast").first().waitFor();
+  await win.waitForTimeout(500);
+  const apart = await win.evaluate(() => document.querySelector(".toast").getBoundingClientRect().right <= document.querySelector(".browser-spot").getBoundingClientRect().left);
+  check("a toast keeps beside the page and the page stays showing", apart && (await views()).some((v) => v.url?.startsWith(base) && v.visible));
   // 5. A menu over the page's spot hides the page; it comes back after
   // A menu over the chat leaves the page be; one over the page's spot hides it (it would draw over the menu).
   await win.locator('button[aria-label="More"]').first().click();

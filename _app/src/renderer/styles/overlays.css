@@ -345,7 +345,9 @@
 .toasts {
   position: fixed;
   z-index: 70;
-  left: 50%;
+  /* Centred in the space beside the browser while it's open (a toast over the page would hide it). */
+  left: calc(var(--browser-left, 100vw) / 2);
+  max-width: calc(var(--browser-left, 100vw) - 32px);
   bottom: 24px;
   transform: translateX(-50%);
   display: flex;
@@ -358,7 +360,7 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  max-width: min(560px, 90vw);
+  max-width: min(560px, 100%);
   padding: 8px 16px 8px 12px;
   border-radius: 18px;
   background: var(--label-primary);

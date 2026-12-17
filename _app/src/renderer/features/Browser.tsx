@@ -140,14 +140,17 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
   // Tell the main process where the page goes; nowhere while something is over its spot. Only
   // when that changes: a streaming chat changes the DOM many times a second.
   useEffect(() => {
+    // Toasts keep to the space beside the page (see .toasts).
+    const root = document.documentElement.style;
     // Leaving (collapsed, animating out): the page stays hidden, never placed again.
-    if (leaving) return void api.browser.setBounds(null);
+    if (leaving) return void (root.removeProperty("--browser-left"), api.browser.setBounds(null));
     let frame = 0;
     let last = "";
     const report = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const r = rectOf(spot.current);
+        if (r) root.setProperty("--browser-left", `${Math.round(r.x)}px`);
         const b = r && !covered(r) ? r : null;
         const k = JSON.stringify(b);
         if (k === last) return;
@@ -171,6 +174,7 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
       document.removeEventListener("animationend", report, true);
       document.removeEventListener("transitionend", report, true);
       window.removeEventListener("resize", report);
+      root.removeProperty("--browser-left");
       api.browser.setBounds(null);
     };
   }, [size, active?.id, leaving]);
