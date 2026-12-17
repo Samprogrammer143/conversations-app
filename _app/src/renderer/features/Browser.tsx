@@ -173,6 +173,24 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
       api.browser.setBounds(null);
     };
   }, [size, active?.id, leaving]);
+  // The window buttons sit at the end of the tab strip: they take its colour while the browser is
+  // open (the chat's own otherwise), in either theme.
+  useEffect(() => {
+    if (leaving) return void api.window.setTitleBarColors();
+    const paint = () => {
+      const css = getComputedStyle(document.documentElement);
+      const background = css.getPropertyValue("--bg-window").trim();
+      const symbols = css.getPropertyValue("--label-primary").trim();
+      api.window.setTitleBarColors(/^#[0-9a-f]{6}$/i.test(background) && /^#[0-9a-f]{6}$/i.test(symbols) ? { background, symbols } : undefined);
+    };
+    paint();
+    const scheme = matchMedia("(prefers-color-scheme: dark)");
+    scheme.addEventListener("change", paint);
+    return () => {
+      scheme.removeEventListener("change", paint);
+      api.window.setTitleBarColors();
+    };
+  }, [leaving]);
   const width = SIZES.find((s) => s.key === size)!.width;
   return (
     <section className={`browser-pane${leaving ? " leaving" : ""}`} aria-label="Browser" aria-hidden={leaving || undefined}>

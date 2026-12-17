@@ -65,7 +65,8 @@ export interface ConversationsApi {
     minimize(): void;
     toggleMaximize(): void;
     close(): void;
-    setTitleBarColors(colors: { background: string; symbols: string }): void;
+    /** The window buttons' colours (Windows); none: the theme's own. */
+    setTitleBarColors(colors?: { background: string; symbols: string }): void;
     setFlyoutHeight(height: number): void;
   };
   list: {

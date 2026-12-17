@@ -2221,9 +2221,12 @@ function registerIpc() {
   ipcMain.on("window:flyoutHeight", (_e, height: number) => {
     if (flyout && tray && Number.isFinite(height)) placeFlyout(flyout, tray.getBounds(), Math.max(160, Math.min(640, Math.round(height))));
   });
-  ipcMain.on("window:titleBarColors", (e, colors: { background: string; symbols: string }) => {
+  ipcMain.on("window:titleBarColors", (e, colors: unknown) => {
     const w = BrowserWindow.fromWebContents(e.sender);
-    if (w) setTitleBarColors(w, colors);
+    // Two colours as #rrggbb, or nothing (the theme's own again).
+    const hex = (v: unknown) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v.trim());
+    const c = colors as { background?: unknown; symbols?: unknown } | null;
+    if (w) setTitleBarColors(w, c && hex(c.background) && hex(c.symbols) ? { background: String(c.background).trim(), symbols: String(c.symbols).trim() } : undefined);
   });
 }
 
