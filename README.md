@@ -1,8 +1,19 @@
 # Conversations
 
-Every Claude Code conversation from all your PCs, in one place and kept in sync.
-A Windows app (`_app/`) and the sync engine behind it (`_sync/`), which Claude Code's
-hooks also run.
+Every Claude Code and Codex conversation from all your PCs, in one place and kept in
+sync: a desktop app for Windows and Mac (`_app/`), a phone app, and the sync engine
+behind them (`_sync/`), which Claude Code's hooks also run.
+
+- **Carry any chat on** with Claude or Codex, on any of your PCs, or follow it from your
+  phone.
+- **Workspaces:** one per Claude account, each syncing to its own private repository. A
+  new workspace can bring over the chats you already have on the PC.
+- **A built-in browser** that models can use beside the chat. Saved passwords are
+  encrypted and filled in for them, and they never see them. Models act only on sites
+  you allow, and payments, sending and sign-ins always ask.
+- **API keys** saved once per workspace, encrypted the same way, and given to chats when
+  you choose.
+- **Automations** that run a chat on a schedule.
 
 This repository holds **code only**. Your conversations live in a private repository
 of your own, one per workspace (for example one per Claude account). Each PC keeps:
@@ -15,12 +26,22 @@ of your own, one per workspace (for example one per Claude account). Each PC kee
 
 ## Set up a PC
 
+On a Mac, run this in Terminal; it does the same steps as the Windows set-up below:
+
+```
+curl -fsSL https://conversations.tidewaystudios.com/install.sh | bash
+```
+
+On Windows:
+
 1. Make an empty, private repository on GitHub for the conversations (or use the one
    your other PCs already sync with). The set-up refuses one GitHub says is public.
 2. Download `Conversations-Setup.zip` from the latest release
    (https://github.com/Samprogrammer143/conversations-app/releases/latest), unzip it, and
    double-click `Set up Conversations.cmd`. (Or build the same zip yourself:
-   `npm run dist:public` in `_app/` puts it in `_app/release-public/`.)
+   `npm run dist:public` in `_app/` puts it in `_app/release-public/`.) The installer can
+   be older than the newest version: the app updates itself to the latest within ten
+   minutes of opening, so releases here are only made when the installer itself changes.
 
 It installs Git, Node and Claude Code when they are missing, copies this repository,
 installs Claude's Agent SDK from npm, connects the conversations repository, installs
