@@ -35,6 +35,7 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       toggleMaximize: () => send("window:toggleMaximize"),
       close: () => send("window:close"),
       setTitleBarColors: (colors) => send("window:titleBarColors", colors),
+      setBrowserCaption: (open) => send("window:browserCaption", open),
       setFlyoutHeight: (height) => send("window:flyoutHeight", height),
     },
     list: {

@@ -8,6 +8,7 @@ import type { BrowserState } from "../../shared/api";
 import { Icon } from "../components/Icon";
 import { IconButton } from "../components/controls";
 import { api } from "../lib/api";
+import { isMac } from "../lib/keys";
 import { useStore } from "../lib/store";
 
 /** Elements that can draw over the page's spot: while one does, the page hides. */
@@ -175,21 +176,11 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
   }, [size, active?.id, leaving]);
   // The window buttons sit at the end of the tab strip: they take its colour while the browser is
   // open (the chat's own otherwise), in either theme.
+  // (The main process picks the colour for the theme, so a theme change keeps it right.)
   useEffect(() => {
-    if (leaving) return void api.window.setTitleBarColors();
-    const paint = () => {
-      const css = getComputedStyle(document.documentElement);
-      const background = css.getPropertyValue("--bg-window").trim();
-      const symbols = css.getPropertyValue("--label-primary").trim();
-      api.window.setTitleBarColors(/^#[0-9a-f]{6}$/i.test(background) && /^#[0-9a-f]{6}$/i.test(symbols) ? { background, symbols } : undefined);
-    };
-    paint();
-    const scheme = matchMedia("(prefers-color-scheme: dark)");
-    scheme.addEventListener("change", paint);
-    return () => {
-      scheme.removeEventListener("change", paint);
-      api.window.setTitleBarColors();
-    };
+    if (isMac()) return;
+    api.window.setBrowserCaption(!leaving);
+    return () => api.window.setBrowserCaption(false);
   }, [leaving]);
   const width = SIZES.find((s) => s.key === size)!.width;
   return (

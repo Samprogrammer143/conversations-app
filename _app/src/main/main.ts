@@ -27,7 +27,7 @@ import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
 import { claudeDefaultModel, claudeInstall, hasWindowsTerminal, refreshClaude } from "./claude";
-import { createFlyout, createMainWindow, createSettingsWindow, createWelcomeWindow, placeFlyout, setTitleBarColors, themeColors, type WindowFiles } from "./windows";
+import { createFlyout, createMainWindow, createSettingsWindow, createWelcomeWindow, placeFlyout, setBrowserCaption, setTitleBarColors, themeColors, type WindowFiles } from "./windows";
 import { chooseFolder, isGenericFolder, launchInTerminal, newChatInCli, openInCli, pullConversation } from "./cli";
 import { ChatManager, type McpAction, type ResumePrep } from "./chat/manager";
 import { knownModels } from "./chat/models";
@@ -2220,6 +2220,10 @@ function registerIpc() {
   ipcMain.on("window:close", (e) => BrowserWindow.fromWebContents(e.sender)?.close());
   ipcMain.on("window:flyoutHeight", (_e, height: number) => {
     if (flyout && tray && Number.isFinite(height)) placeFlyout(flyout, tray.getBounds(), Math.max(160, Math.min(640, Math.round(height))));
+  });
+  ipcMain.on("window:browserCaption", (e, open: unknown) => {
+    const w = BrowserWindow.fromWebContents(e.sender);
+    if (w) setBrowserCaption(w, open === true);
   });
   ipcMain.on("window:titleBarColors", (e, colors: unknown) => {
     const w = BrowserWindow.fromWebContents(e.sender);

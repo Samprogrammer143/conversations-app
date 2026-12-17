@@ -106,12 +106,24 @@ export function createMainWindow(files: WindowFiles, { show }: { show: boolean }
   return win;
 }
 
+/** Windows whose built-in browser is open: their buttons sit on its tab strip, so take its colour. */
+const browserCaption = new WeakSet<BrowserWindow>();
+
+/** The browser pane opened or closed in this window: its buttons match the tab strip while it's open. */
+export function setBrowserCaption(win: BrowserWindow, open: boolean) {
+  if (open) browserCaption.add(win);
+  else browserCaption.delete(win);
+  setTitleBarColors(win);
+}
+
 export function setTitleBarColors(win: BrowserWindow, colors?: { background: string; symbols: string }) {
   // (A Mac's window buttons keep their own colours.)
   if (isMac) return;
   const c = themeColors();
+  // Worked out here each time (a theme change included), so it never sticks on the other theme's colour.
+  const background = colors?.background ?? (browserCaption.has(win) ? c.window : c.content);
   try {
-    win.setTitleBarOverlay({ color: colors?.background ?? c.content, symbolColor: colors?.symbols ?? c.symbols, height: 52 });
+    win.setTitleBarOverlay({ color: background, symbolColor: colors?.symbols ?? c.symbols, height: 52 });
   } catch {}
 }
 

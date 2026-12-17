@@ -67,6 +67,8 @@ export interface ConversationsApi {
     close(): void;
     /** The window buttons' colours (Windows); none: the theme's own. */
     setTitleBarColors(colors?: { background: string; symbols: string }): void;
+    /** The built-in browser opened or closed beside the chat: the window buttons match its tab strip while it's open. */
+    setBrowserCaption(open: boolean): void;
     setFlyoutHeight(height: number): void;
   };
   list: {
