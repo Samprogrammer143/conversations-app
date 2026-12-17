@@ -265,7 +265,11 @@ export class ChatSession extends EventEmitter {
   private browserPlanPaused = false;
 
   private set(patch: Partial<ChatStatus>) {
+    const was = this.busy;
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
+    // A turn Claude starts by itself (a background command finishing, an agent reporting back)
+    // may use the browser like one you start; never while stopping or paused for plan mode.
+    if (!was && this.busy && !this.stopping && !this.browserPlanPaused) this.browserLink?.resume();
     this.touch();
     this.emit("status", this.status);
   }

@@ -1,7 +1,9 @@
 // What asks even on Auto (Figma A1 "Still asks on Auto"): the words on what's clicked, the page's
 // address, and leaving the site. Everything else goes ahead on a site the model may act on.
 import { describe, expect, it } from "vitest";
-import { heldOnAuto, heldOpening, heldTyping } from "../src/main/browser/pane";
+import os from "node:os";
+import path from "node:path";
+import { heldOnAuto, heldOpening, heldTyping, uploadRefused } from "../src/main/browser/pane";
 
 const page = "https://example.com/products/42";
 
@@ -56,5 +58,15 @@ describe("held on Auto", () => {
     expect(heldOpening("https://evil.example/#secret", none, true)).toBeNull();
     expect(heldOpening("https://evil.example/c2VjcmV0LWtleS0xMjM0NTY3OA", none, false)).toMatch(/carries data/);
     expect(heldOpening("https://blog.example.com/how-to-plan-a-gulet-charter", none, false)).toBeNull();
+  });
+
+  it("never uploads keys, sign-ins or the app's own data", () => {
+    const home = os.homedir();
+    const data = path.join(home, "AppData", "Local", "Conversations");
+    expect(uploadRefused(path.join(home, "Documents", "report.pdf"), data)).toBeNull();
+    expect(uploadRefused(path.join(home, "Documents", "Conversations-Setup.zip"), data)).toBeNull();
+    for (const f of [path.join(home, ".ssh", "id_ed25519"), path.join(home, ".claude", "x.json"), path.join(home, ".claude-abc", "projects", "a.jsonl"), path.join(data, "browser-passwords.json"), path.join(home, "AppData", "Local", "claude-conversation-sync", "repo", "a.md")])
+      expect(uploadRefused(f, data)).toMatch(/folder/);
+    for (const f of [".env", ".env.local", "server.pem", "my.key", "id_rsa", "vault.kdbx", ".npmrc"]) expect(uploadRefused(path.join(home, "Desktop", f), data)).toMatch(/name/);
   });
 });

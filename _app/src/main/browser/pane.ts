@@ -9,10 +9,17 @@
 
 import { app, BrowserWindow, WebContentsView, session as electronSession, type Session, type WebContents } from "electron";
 import { EventEmitter } from "node:events";
+import { log } from "../log";
+import { appDataDir } from "../paths";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { randomBytes } from "node:crypto";
 import type { BrowserPreferences } from "../../shared/api";
 import { browserOrigin, browserSiteAccess } from "./preferences";
 import { VaultLocked, type Vault } from "./vault";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
+import { MARK_UPLOAD } from "./page-script";
 import { CAN_CAPTURE, FILL_LOGIN, HAS_LOGIN_FORM, SENSITIVE_FRAME_HOST, TAKE_LOGIN, WATCH_LOGIN, CLICK_TARGET, KEY_FOCUSED, LOCATE, PREPARE_TARGET, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
 
 export { addressFor, isWebUrl };
@@ -145,6 +152,31 @@ export function heldOnAuto(name: string, pageUrl: string, destination: string): 
       return "this leaves the site";
     }
   }
+  return null;
+}
+
+/** The largest file a model may upload (GitHub's own limit for a release file is 2 GB). */
+const MAX_UPLOAD = 2 * 1024 ** 3;
+
+/**
+ * Why a file may never be uploaded by a model, or null: anything in a folder that holds keys,
+ * sign-ins or the app's own data, and files that are keys or secrets by their name.
+ */
+export function uploadRefused(file: string, appData: string): string | null {
+  const real = path.resolve(file);
+  const lower = real.toLowerCase();
+  const home = os.homedir().toLowerCase();
+  const inside = (dir: string) => lower === dir.toLowerCase() || lower.startsWith(dir.toLowerCase() + path.sep);
+  const folders = [
+    path.join(home, ".ssh"), path.join(home, ".gnupg"), path.join(home, ".aws"), path.join(home, ".azure"), path.join(home, ".kube"), path.join(home, ".docker"),
+    path.join(home, ".claude"), path.join(home, ".codex"), path.join(home, ".config", "gh"), path.join(home, ".git-credentials"),
+    path.join(home, "appdata", "roaming", "microsoft", "credentials"), path.join(home, "appdata", "local", "microsoft", "credentials"),
+    path.join(home, "appdata", "local", "claude-conversation-sync"), path.join(home, "appdata", "local", "conversations-app"),
+    path.join(home, "library", "keychains"), appData,
+  ];
+  if (folders.some(inside) || /[\\/]\.claude-[^\\/]+[\\/]/i.test(real)) return "it is in a folder that holds keys, sign-ins or the app's own data";
+  const name = path.basename(lower);
+  if (/^(\.env(\..*)?|\.npmrc|\.netrc|\.pypirc|id_[a-z0-9]+(\.pub)?|known_hosts|credentials(\.json)?|.*\.(pem|key|p12|pfx|kdbx|keychain|ppk|asc|gpg))$/.test(name)) return "its name says it holds a key or secret";
   return null;
 }
 
@@ -334,6 +366,12 @@ export class BrowserPane extends EventEmitter {
 
   /** What a page may not do: open windows of its own (they open as tabs here), or leave the web. */
   private guard(wc: WebContents) {
+    // A tab whose page crashed shows white: noted, and loaded again (not after it was closed on purpose).
+    wc.on("render-process-gone", (_e, d) => {
+      log("browser", `a tab's page stopped (${d.reason}, exit ${d.exitCode})`);
+      if (d.reason !== "clean-exit" && !wc.isDestroyed()) setTimeout(() => !wc.isDestroyed() && wc.reload(), 500);
+    });
+    wc.on("unresponsive", () => log("browser", "a tab's page isn't responding"));
     wc.setWindowOpenHandler(({ url, disposition }) => {
       const owner = this.owners.get(wc.id);
       if (!isPageUrl(url) || (owner && !owner.takenOver)) return { action: "deny" };
@@ -484,13 +522,14 @@ export class BrowserPane extends EventEmitter {
   }
 
   /** The active tab where the placeholder is; every other tab out of the window. */
-  private place() {
+  /** `redraw`: the window has just come back (its pages may have dropped their last picture while away). */
+  private place(redraw = false) {
     const win = this.win();
     if (!win || win.isDestroyed()) return;
     const zoom = win.webContents.getZoomFactor();
     if (!this.watched.has(win)) {
       this.watched.add(win);
-      for (const ev of ["hide", "show", "minimize", "restore"] as const) win.on(ev as "show", () => this.place());
+      for (const ev of ["hide", "show", "minimize", "restore"] as const) win.on(ev as "show", () => this.place(ev === "show" || ev === "restore"));
     }
     // No sound from pages while the window is away (minimized or hidden to the tray).
     const away = !win.isVisible() || win.isMinimized();
@@ -498,10 +537,14 @@ export class BrowserPane extends EventEmitter {
     for (const [id, { view }] of this.tabs) {
       const on = id === this.activeId && this.shown && !!this.bounds;
       if (on) {
-        if (!win.contentView.children.includes(view)) win.contentView.addChildView(view);
+        const joining = !win.contentView.children.includes(view);
+        if (joining) win.contentView.addChildView(view);
         const b = this.bounds!;
         view.setBounds({ x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.round(b.width * zoom), height: Math.round(b.height * zoom) });
         view.setVisible(true);
+        // A page out of sight a while can have let its last picture go: drawn again as it comes back
+        // (otherwise it shows white until something on it changes).
+        if (joining || redraw) view.webContents.invalidate();
       } else if (!this.capturing.has(id) && win.contentView.children.includes(view)) {
         view.setVisible(false);
         win.contentView.removeChildView(view);
@@ -1077,6 +1120,62 @@ export class BrowserPane extends EventEmitter {
     return { url: wc.getURL(), title: wc.getTitle() };
   }
 
+  /**
+   * Puts a file from this PC into a page's file field (an upload). Always asks first, on every
+   * setting (Auto and "act on any site" included), naming the file, its size and the site; never
+   * a file from a folder of keys or sign-ins, or one named like a secret.
+   */
+  async agentUpload(key: string, owner: AgentOwner, ref: number, file: string) {
+    const { id, wc, signal } = this.usable(key, owner);
+    await this.actHere(key, owner, signal, id, wc);
+    if (typeof file !== "string" || !path.isAbsolute(file)) throw new AgentRefused("Give the file's full path.");
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(file);
+    } catch {
+      throw new AgentRefused("There's no such file on this PC.");
+    }
+    if (!st.isFile()) throw new AgentRefused("That is a folder, not a file.");
+    if (st.size > MAX_UPLOAD) throw new AgentRefused("That file is larger than 2 GB.");
+    const real = fs.realpathSync(file);
+    const no = [appDataDir(), app.getPath("userData")].map((d) => uploadRefused(real, d) ?? uploadRefused(file, d)).find(Boolean);
+    if (no) throw new AgentRefused(`The app never uploads that file: ${no}. Ask the user to upload it themselves if they mean to.`);
+    const target = await this.prepareTarget(wc, ref);
+    const at = await this.locate(wc, ref);
+    const nonce = randomBytes(12).toString("hex");
+    const marked = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, nonce) }]).catch(() => "changed")) as unknown;
+    if (marked === "changed") throw new AgentRefused("The page changed. Read it again.");
+    if (!marked) throw new AgentRefused("That isn't a file field, or a button that opens one. Read the page again and use the field or the attach button.");
+    const mb = st.size >= 1024 * 1024 ? `${(st.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(st.size / 1024))} KB`;
+    // Always asks: a file leaves this PC.
+    await this.approve(key, owner, signal, {
+      title: `Upload ${path.basename(real)} (${mb}) to ${hostOf(wc.getURL())}?`,
+      body: `${real}\n\n${wc.getURL()}`,
+      why: `Uploading a file from this ${process.platform === "darwin" ? "Mac" : "PC"} always asks, on every setting.`,
+    });
+    this.stillUsable(key, id, signal);
+    this.requireActable(id, wc);
+    await this.show(id, wc, at, "uploading to", target.name || "the file field");
+    const dbg = wc.debugger;
+    const attached = dbg.isAttached();
+    try {
+      if (!attached) dbg.attach("1.3");
+      const { root } = (await dbg.sendCommand("DOM.getDocument", { depth: 0 })) as { root: { nodeId: number } };
+      const { nodeId } = (await dbg.sendCommand("DOM.querySelector", { nodeId: root.nodeId, selector: `input[type=file][data-cv-upload="${nonce}"]` })) as { nodeId: number };
+      if (!nodeId) throw new AgentRefused("The file field went away. Read the page again.");
+      await dbg.sendCommand("DOM.setFileInputFiles", { nodeId, files: [real] });
+    } catch (e) {
+      if (e instanceof AgentRefused) throw e;
+      throw new AgentRefused(`The file couldn't be given to the page (${(e as Error).message}).`);
+    } finally {
+      if (!attached && dbg.isAttached()) dbg.detach();
+      await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: `document.querySelectorAll("[data-cv-upload]").forEach((n) => n.removeAttribute("data-cv-upload"))` }]).catch(() => {});
+    }
+    await new Promise((r) => setTimeout(r, 400));
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
   async agentScreenshot(key: string, owner: AgentOwner): Promise<string> {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireApprovedPage(id, wc);
@@ -1117,8 +1216,20 @@ export class BrowserPane extends EventEmitter {
       let t: NodeJS.Timeout | undefined;
       return Promise.race([p, new Promise<never>((_, no) => (t = setTimeout(() => no(new Error("the page didn't draw in time")), 10_000)))]).finally(() => clearTimeout(t));
     };
+    // A page with no picture to hand ("UnknownVizError" after a while out of sight) is asked to
+    // draw again, and tried once more.
+    const capture = async () => {
+      try {
+        return await timeout(wc.capturePage());
+      } catch (e) {
+        if (/didn't draw in time/.test((e as Error).message)) throw e;
+        wc.invalidate();
+        await new Promise((r) => setTimeout(r, 250));
+        return await timeout(wc.capturePage());
+      }
+    };
     let img: Electron.NativeImage;
-    if (inWindow || !win) img = await timeout(wc.capturePage());
+    if (inWindow || !win) img = await capture();
     else {
       const size = this.offstage();
       this.capturing.add(id);
@@ -1127,7 +1238,7 @@ export class BrowserPane extends EventEmitter {
       view.setVisible(true);
       try {
         await new Promise((r) => setTimeout(r, 150));
-        img = await timeout(wc.capturePage());
+        img = await capture();
       } finally {
         this.capturing.delete(id);
         // Unless you opened it meanwhile, back out of the window.

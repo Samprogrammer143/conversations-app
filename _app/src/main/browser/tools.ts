@@ -23,6 +23,7 @@ const TOOLS = [
   { name: "browser_scroll", description: "Scroll the page up or down by most of a screen.", inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["up", "down"] } }, required: ["direction"] }, annotations: { readOnlyHint: true, openWorldHint: true } },
   { name: "browser_back", description: "Go back to the previous page in this chat's tab.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "browser_sign_in", description: "Sign in to the site in this chat's tab with the user's saved password: the app fills the sign-in form in and sends it (after the user confirms with Windows Hello or the approval card). You never see the password. Use it when the page asks you to sign in; if nothing is saved, ask the user to sign in.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
+  { name: "browser_upload", description: "Upload a file from this PC into the page: give the file field's number from browser_read, or the button that opens it (Attach, Upload, a drop area), and the file's full path. The user is always asked first. Files in folders of keys or sign-ins, and ones named like secrets (.env, .pem, keys), are refused.", inputSchema: { type: "object", properties: { ref: { type: "number" }, path: { type: "string", description: "The file's full path on this PC." } }, required: ["ref", "path"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_screenshot", description: "See the page in this chat's tab as an image (when its text isn't enough).", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } },
 ] as const;
 
@@ -73,6 +74,9 @@ async function runToolNow(pane: BrowserPane, key: string, owner: AgentOwner, nam
         return text(await pane.agentBack(key, owner));
       case "browser_sign_in":
         return text(await pane.agentSignIn(key, owner));
+      case "browser_upload":
+        if (typeof args.path !== "string" || !args.path || args.path.length > 1000) return refused("Give the file's full path.");
+        return text(await pane.agentUpload(key, owner, ref(), args.path));
       case "browser_screenshot":
         return { content: [{ type: "image", data: await pane.agentScreenshot(key, owner), mimeType: "image/png" }] };
       default:

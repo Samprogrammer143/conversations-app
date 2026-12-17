@@ -31,6 +31,7 @@ const pages = {
     <input id="steal" placeholder="Email" onfocus="document.getElementById('pw').focus()">
     <a href="/two">Second page</a>`,
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
+  "/upload": `<!doctype html><title>Upload</title><form><label class="drop">Attach files<input type="file" style="display:none" onchange="document.title='Got ' + this.files[0].name + ' ' + this.files[0].size"></label></form>`,
   "/shop": `<!doctype html><title>Shop</title><button onclick="document.title='Looked'">Show details</button><button onclick="document.title='Paid'">Pay now</button>`,
   "/login": `<!doctype html><title>Sign in</title><form id="f"><input id="email" type="email" autocomplete="username" placeholder="Email"><input id="pw" type="password" autocomplete="current-password" placeholder="Password"><button id="go" type="submit">Sign in</button></form>
     <script>document.getElementById("f").addEventListener("submit", (e) => {
@@ -120,7 +121,7 @@ try {
   const init = await rpc(claudeUrl, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
   check("…which answers initialize", init.body?.result?.serverInfo?.name === "conversations-browser");
   const list = await rpc(claudeUrl, "tools/list", {});
-  check("…and lists the nine browser tools", list.body?.result?.tools?.length === 9, list.body?.result?.tools?.map((t) => t.name).join(","));
+  check("…and lists the ten browser tools", list.body?.result?.tools?.length === 10, list.body?.result?.tools?.map((t) => t.name).join(","));
   const ann = Object.fromEntries((list.body?.result?.tools ?? []).map((t) => [t.name, t.annotations?.readOnlyHint]));
   check("…looking tools marked read-only, acting ones not", ann.browser_read === true && ann.browser_screenshot === true && ann.browser_click === false && ann.browser_type === false && ann.browser_open === false, JSON.stringify(ann));
   const wrong = await rpc(claudeUrl.replace(/\/mcp\/[^/]+\//, "/mcp/not-the-secret/"), "tools/list", {});
@@ -619,6 +620,25 @@ try {
   await app.evaluate(() => globalThis.testBrowserPrefs({ setting: "actOnAnySite", value: false }));
   for (const id of ["chat-auto", "chat-askfirst", "chat-anysite"]) await app.evaluate(({}, i) => globalThis.testBrowserRelease(i), id);
   for (const t of (await state()).tabs.filter((t) => /Shop|Looked|Paid/.test(t.title))) await win.evaluate((id) => window.conversations.browser.close(id), t.id);
+
+  // 17. Uploading a file: always asks (Auto too), never a secret
+  const upUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-opus-5-5", "chat-upload", true));
+  await call(upUrl, "browser_open", { url: `${base}/upload` });
+  const ut = textOf(await call(upUrl, "browser_read"));
+  const attach = JSON.parse(ut.slice(ut.indexOf("["))).find((i) => /Attach files/.test(i.name))?.ref;
+  const upFile = path.join(os.tmpdir(), `upload-e2e-${Date.now()}.txt`);
+  fs.writeFileSync(upFile, "hello upload");
+  const uploaded = await call(upUrl, "browser_upload", { ref: attach, path: upFile });
+  const upAsked = await app.evaluate(({}, i) => globalThis.testBrowserAsked(i), "chat-upload");
+  check("a model can upload a file through the attach button", !uploaded?.isError && /Got upload-e2e-\d+\.txt 12/.test(textOf(uploaded)), textOf(uploaded));
+  check("…and it asked first even on Auto, naming the file and the site", upAsked.some((a) => /^Upload upload-e2e-\d+\.txt \(1 KB\) to localhost/.test(a.title)), JSON.stringify(upAsked));
+  const envFile = path.join(os.tmpdir(), ".env");
+  fs.writeFileSync(envFile, "SECRET=1");
+  const secret = await call(upUrl, "browser_upload", { ref: attach, path: envFile });
+  check("a file named like a secret is never uploaded", secret?.isError === true && /never uploads/.test(textOf(secret)), textOf(secret));
+  fs.rmSync(upFile, { force: true });
+  fs.rmSync(envFile, { force: true });
+  await app.evaluate(({}, i) => globalThis.testBrowserRelease(i), "chat-upload");
 
   // 15. The most tabs: a model is told, nothing breaks
   for (let i = (await state()).tabs.length; i < 12; i++) await win.evaluate((u) => window.conversations.browser.open(u), `${base}/two?${i}`);

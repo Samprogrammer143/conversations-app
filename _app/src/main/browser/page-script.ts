@@ -18,7 +18,7 @@ const SECRET_FIELD = String.raw`
 export const READ_PAGE = String.raw`(() => {
   ${SECRET_FIELD}
   const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
-  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [role=option], [contenteditable=""], [contenteditable=true], summary';
+  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [role=option], [contenteditable=""], [contenteditable=true], summary, label:has(input[type=file])';
   const els = [...document.querySelectorAll(sel)].filter(vis).slice(0, 400);
   window.__cvRefs = els;
   const name = (el) => (el.getAttribute("aria-label") || el.innerText || el.value && !secretField(el) && el.value || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("alt") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 120);
@@ -121,6 +121,25 @@ export const PREPARE_TARGET = (ref: number | null) => String.raw`(() => {
     formWords: form ? [...form.querySelectorAll("button,input[type=submit],input[type=image]")].map((b) => clean(b.innerText || b.value || b.getAttribute("aria-label") || b.alt)).join(" ").slice(0, 300) : "",
   };
   return { ...description, facts };
+})()`;
+
+/**
+ * The file field an approved element stands for (itself, one inside it, the one its label points
+ * to, or the only one in its form or drop area), marked with `nonce` so the app can hand it the
+ * file; null when there's none.
+ */
+export const MARK_UPLOAD = (ref: number, nonce: string) => String.raw`(() => {
+  ${TARGET_STATE}
+  const ref = ${ref};
+  if (!confirmed(ref)) return "changed";
+  const el = target(ref);
+  const only = (scope) => { const all = scope ? [...scope.querySelectorAll("input[type=file]")] : []; return all.length === 1 ? all[0] : null; };
+  const input = el.matches("input[type=file]") ? el
+    : only(el) || (el.htmlFor ? document.getElementById(el.htmlFor) : null) || only(el.closest("form")) || only(el.closest("[class*=drop], [class*=upload], [class*=attach]"));
+  if (!input || !input.matches("input[type=file]") || input.disabled) return null;
+  document.querySelectorAll("[data-cv-upload]").forEach((n) => n.removeAttribute("data-cv-upload"));
+  input.setAttribute("data-cv-upload", ${JSON.stringify(nonce)});
+  return { multiple: !!input.multiple, accept: input.accept || "" };
 })()`;
 
 /** Activate the confirmed node directly, so layout shifts cannot redirect a click. */
