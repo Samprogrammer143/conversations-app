@@ -1316,8 +1316,7 @@ export class BrowserPane extends EventEmitter {
     let saved = true;
     try {
       const v = this.vault();
-      saved = !origin || (!!v && v.available && v.forOrigin(origin).length > 0);
-      if (v && !v.available) saved = false;
+      saved = !origin || !v || !v.available || v.forOrigin(origin).length > 0;
     } catch {}
     if (saved) throw new AgentRefused("Scripts never run on a site with a saved password (or when the saved passwords can't be checked).");
     if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(script))
@@ -1349,16 +1348,24 @@ export class BrowserPane extends EventEmitter {
       } catch {
         out = String(value);
       }
-      return { url: wc.getURL(), title: wc.getTitle(), result: out.length > 20_000 ? out.slice(0, 20_000) + "…" : out };
+      return { url: wc.getURL(), title: wc.getTitle(), result: out.length > 20_000 ? out.slice(0, 20_000) + "…" : out, note: "The tab was loaded again after the script." };
     } catch (e) {
       throw new AgentRefused(`The script failed: ${(e as Error).message}`);
     } finally {
       clearTimeout(t);
       // Nothing a script left behind (a timer, a watcher on a field) outlives it: the page is
-      // loaded afresh, and one still running is stopped first.
+      // loaded afresh (its address again, never a form sent twice), one still running stopped
+      // first, and the answer waits until it has loaded.
       if (!wc.isDestroyed()) {
-        if (timedOut) wc.forcefullyCrashRenderer();
-        setTimeout(() => !wc.isDestroyed() && wc.reload(), timedOut ? 300 : 0);
+        const again = wc.getURL();
+        if (timedOut) {
+          wc.forcefullyCrashRenderer();
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        if (!wc.isDestroyed()) {
+          await wc.loadURL(again).catch(() => {});
+          await this.settled(wc);
+        }
       }
     }
   }
