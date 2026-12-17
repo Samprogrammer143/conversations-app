@@ -1,19 +1,24 @@
 # Conversations
 
-Every Claude Code and Codex conversation from all your PCs, in one place and kept in
-sync: a desktop app for Windows and Mac (`_app/`), a phone app, and the sync engine
-behind them (`_sync/`), which Claude Code's hooks also run.
+An open-source desktop app for Claude Code and Codex, on Windows and Mac, with a phone
+app.
 
-- **Carry any chat on** with Claude or Codex, on any of your PCs, or follow it from your
-  phone.
-- **Workspaces:** one per Claude account, each syncing to its own private repository. A
-  new workspace can bring over the chats you already have on the PC.
-- **A built-in browser** that models can use beside the chat. Saved passwords are
-  encrypted and filled in for them, and they never see them. Models act only on sites
-  you allow, and payments, sending and sign-ins always ask.
-- **API keys** saved once per workspace, encrypted the same way, and given to chats when
-  you choose.
-- **Automations** that run a chat on a schedule.
+- **Every chat syncs to your own private GitHub repository**, so you can carry any of
+  them on from another device straight away. Your API keys sync too, and only ever reach
+  that repository encrypted.
+- **Uses your own Anthropic and OpenAI accounts:** sign in with your Claude and ChatGPT
+  plans, and switch between Claude and Codex models in the same chat.
+- **Multiple workspaces**, each with its own accounts and its own repository, kept
+  completely apart.
+- **A built-in browser that Claude and Codex both use** beside the chat. Your passwords
+  are saved and filled in for them, and they never see them. Saved sign-ins sync between
+  your devices, encrypted, through your own repository.
+- **Scheduled automations** that run a chat for you.
+- **A phone app** that connects by itself to whichever of your PCs is on, and can do
+  everything from there.
+
+The app is in `_app/`; the sync engine behind it, which Claude Code's hooks also run, is
+in `_sync/`.
 
 This repository holds **code only**. Your conversations live in a private repository
 of your own, one per workspace (for example one per Claude account). Each PC keeps:
