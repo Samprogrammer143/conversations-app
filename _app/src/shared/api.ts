@@ -460,6 +460,8 @@ export interface BrowserPreferences {
   actOnAnySite: boolean;
   /** Not recommended: models may run their own scripts in pages (always asked, never on sign-in or payment pages). */
   allowScripts: boolean;
+  /** Models never ask first, on any site, in any mode (not even before paying, buying or deleting). Off unless you tick that you understand. */
+  noRestrictions: boolean;
   sites: { origin: string; access: "allow" | "block" }[];
 }
 
@@ -521,7 +523,7 @@ export interface SavedLoginInfo {
 }
 
 export type BrowserPreferenceChange =
-  | { setting: "enabled" | "showForModels" | "chromeForClaude" | "savePasswords" | "signInForModels" | "helloFirst" | "keysToChats" | "helloToCopyKeys" | "readAnySite" | "actOnAuto" | "actOnAnySite" | "allowScripts"; value: boolean }
+  | { setting: "enabled" | "showForModels" | "chromeForClaude" | "savePasswords" | "signInForModels" | "helloFirst" | "keysToChats" | "helloToCopyKeys" | "readAnySite" | "actOnAuto" | "actOnAnySite" | "allowScripts" | "noRestrictions"; value: boolean }
   | { site: string; access: "allow" | "block" | null };
 
 export interface BrowserState {
