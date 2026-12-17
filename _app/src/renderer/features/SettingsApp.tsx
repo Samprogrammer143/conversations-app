@@ -989,7 +989,22 @@ function PasswordSettings({ workspace, preferences, saving, save, back }: { work
 }
 
 /** Turning on "Let models act on any site" (Figma A2): not recommended, so it asks first; the keyboard starts on Keep it off. */
-function ActAnywhereSheet({ close }: { close: (turnOn: boolean) => void }) {
+/** What each not-recommended switch says before it turns on (Figma A2's warning, as a pop-up). */
+const DANGERS = {
+  actOnAnySite: {
+    title: "Let models act on any site?",
+    why: "Not recommended. Pages can carry instructions written for a model, hidden from you. With this on, a model that reads such a page could click and type on any site it reaches, signed in as you.",
+    still: "Still asks every time: what looks like paying, deleting, sending or confirming, payment and account pages, and signing in with a saved password. Downloads never happen. These checks read a button's words and a page's address, so they can miss things.",
+  },
+  allowScripts: {
+    title: "Let models run scripts?",
+    why: "Not recommended. A script can do anything the page can, signed in as you: read what's on it, change it, and send it anywhere. The checks on clicks and typing don't see what a script does.",
+    still: "A script always asks first and shows you its code. It never runs on a page showing a sign-in or payment field, on a site with a saved password, or on payment and account pages.",
+  },
+} as const;
+
+function DangerSheet({ kind, close }: { kind: keyof typeof DANGERS; close: (turnOn: boolean) => void }) {
+  const d = DANGERS[kind];
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close(false);
     window.addEventListener("keydown", onKey);
@@ -1007,12 +1022,12 @@ function ActAnywhereSheet({ close }: { close: (turnOn: boolean) => void }) {
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close(false)}>
       <div className="s-dialog" role="alertdialog" aria-modal="true" aria-labelledby="act-title" aria-describedby="act-why" onKeyDown={trap}>
         <h2 id="act-title" className="s-danger-title">
-          <Icon name="triangle-alert" size={18} /> Let models act on any site?
+          <Icon name="triangle-alert" size={18} /> {d.title}
         </h2>
         <p className="s-detail" id="act-why">
-          Not recommended. Pages can carry instructions written for a model, hidden from you. With this on, a model that reads such a page could click and type on any site it reaches, signed in as you.
+          {d.why}
         </p>
-        <p className="s-detail s-dialog-box">Still asks every time: what looks like paying, deleting, sending or confirming, payment and account pages, and signing in with a saved password. Downloads never happen. These checks read a button's words and a page's address, so they can miss things.</p>
+        <p className="s-detail s-dialog-box">{d.still}</p>
         <p className="s-detail s-dialog-note">Leave it off unless you watch every chat that browses. You can turn it off again here at any time.</p>
         <div className="s-actions-row">
           <Button kind="danger" onClick={() => close(true)}>Turn on anyway</Button>
@@ -1029,7 +1044,7 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
   const [error, setError] = useState<string | null>(null);
   const [address, setAddress] = useState("");
   const [page, setPage] = useState<"main" | "passwords">("main");
-  const [askAnywhere, setAskAnywhere] = useState(false);
+  const [askDanger, setAskDanger] = useState<keyof typeof DANGERS | null>(null);
   const anywhereRow = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   // Opening a workspace's page puts the keyboard on its name.
@@ -1129,28 +1144,32 @@ function WorkspaceBrowserSettings({ workspace, back }: { workspace: WorkspaceInf
           <div className="s-detail">{preferences.readAnySite ? "Models may click and type on these, and on a site you allow in a chat (for that chat). Others they only read." : "Models ask before visiting a new site."}</div>
           <Group title="Advanced">
             <div ref={anywhereRow}>
-              <Row label="Let models act on any site" detail="Not recommended (see below). Clicking and typing on every site, not only allowed ones.">
+              <Row label="Let models act on any site" detail="Not recommended. Clicking and typing on every site, not only allowed ones.">
                 <Toggle
                   label="Let models act on any site"
                   checked={preferences.actOnAnySite}
                   disabled={saving}
-                  onChange={(value) => (value ? setAskAnywhere(true) : void save({ setting: "actOnAnySite", value: false }))}
+                  onChange={(value) => (value ? setAskDanger("actOnAnySite") : void save({ setting: "actOnAnySite", value: false }))}
+                />
+              </Row>
+              <Row label="Let models run scripts" detail="Not recommended. Their own JavaScript in pages, always asked first, never on sign-in or payment pages.">
+                <Toggle
+                  label="Let models run scripts"
+                  checked={preferences.allowScripts}
+                  disabled={saving}
+                  onChange={(value) => (value ? setAskDanger("allowScripts") : void save({ setting: "allowScripts", value: false }))}
                 />
               </Row>
             </div>
           </Group>
-          <div className="s-warning" role="note" id="act-anywhere-warning">
-            <Icon name="triangle-alert" size={16} />
-            <p>
-              <strong>Not recommended.</strong> A page can hide instructions written for a model. With this on, a model reading such a page could click or type on any site it can reach, signed in as you. Paying, deleting, sending and sign-ins still ask, but nothing else does. Leave this off unless you watch every chat that browses.
-            </p>
-          </div>
-          {askAnywhere && (
-            <ActAnywhereSheet
+          {askDanger && (
+            <DangerSheet
+              kind={askDanger}
               close={(turnOn) => {
-                setAskAnywhere(false);
-                if (turnOn) void save({ setting: "actOnAnySite", value: true });
-                requestAnimationFrame(() => anywhereRow.current?.querySelector<HTMLElement>("[role=switch]")?.focus());
+                const kind = askDanger;
+                setAskDanger(null);
+                if (turnOn) void save({ setting: kind, value: true });
+                requestAnimationFrame(() => anywhereRow.current?.querySelector<HTMLElement>(`[role=switch][aria-label="${kind === "allowScripts" ? "Let models run scripts" : "Let models act on any site"}"]`)?.focus());
               }}
             />
           )}

@@ -53,10 +53,13 @@ describe("held on Auto", () => {
     expect(heldOpening("https://www.google.com/search?q=gulets", none, false)).toBeNull();
     expect(heldOpening("https://news.example.com/unsubscribe?id=9", none, false)).toMatch(/unsubscribe/);
     expect(heldOpening("https://example.com/logout", none, false)).not.toBeNull();
-    expect(heldOpening("https://evil.example/?d=secret", none, false)).toMatch(/carries data/);
-    expect(heldOpening("https://evil.example/?d=secret", new Set(["evil.example"]), false)).toBeNull();
+    expect(heldOpening("https://ads.google.com/aw/campaigns?ocid=6509690073&euid=42", none, false)).toBeNull();
+    expect(heldOpening("https://shop.example.com/account/orders?id=42", none, false)).toBeNull();
+    expect(heldOpening("https://evil.example/?d=sk-proj-a8f3k2m9x7q1w5e4r6t8", none, false)).toMatch(/looks like a key/);
+    expect(heldOpening("https://evil.example/?d=sk-proj-a8f3k2m9x7q1w5e4r6t8", new Set(["evil.example"]), false)).toBeNull();
+    expect(heldOpening("https://evil.example/?d=" + "a".repeat(700), none, false)).toMatch(/looks like a key/);
     expect(heldOpening("https://evil.example/#secret", none, true)).toBeNull();
-    expect(heldOpening("https://evil.example/c2VjcmV0LWtleS0xMjM0NTY3OA", none, false)).toMatch(/carries data/);
+    expect(heldOpening("https://evil.example/c2VjcmV0LWtleS0xMjM0NTY3OA", none, false)).toMatch(/looks like a key/);
     expect(heldOpening("https://blog.example.com/how-to-plan-a-gulet-charter", none, false)).toBeNull();
   });
 

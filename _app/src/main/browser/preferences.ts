@@ -15,10 +15,11 @@ export const DEFAULT_BROWSER_PREFERENCES: BrowserPreferences = {
   readAnySite: true,
   actOnAuto: true,
   actOnAnySite: false,
+  allowScripts: false,
   sites: [],
 };
 
-const SETTINGS = ["enabled", "showForModels", "chromeForClaude", "savePasswords", "signInForModels", "helloFirst", "keysToChats", "helloToCopyKeys", "readAnySite", "actOnAuto", "actOnAnySite"] as const;
+const SETTINGS = ["enabled", "showForModels", "chromeForClaude", "savePasswords", "signInForModels", "helloFirst", "keysToChats", "helloToCopyKeys", "readAnySite", "actOnAuto", "actOnAnySite", "allowScripts"] as const;
 
 export function browserOrigin(input: unknown): string | null {
   if (typeof input !== "string" || !input.trim() || input.length > 8000) return null;

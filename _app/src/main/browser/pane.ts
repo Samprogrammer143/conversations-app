@@ -19,7 +19,7 @@ import type { BrowserPreferences } from "../../shared/api";
 import { browserOrigin, browserSiteAccess } from "./preferences";
 import { VaultLocked, type Vault } from "./vault";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
-import { MARK_UPLOAD } from "./page-script";
+import { MARK_UPLOAD, POINT_TARGET } from "./page-script";
 import { CAN_CAPTURE, FILL_LOGIN, HAS_LOGIN_FORM, SENSITIVE_FRAME_HOST, TAKE_LOGIN, WATCH_LOGIN, CLICK_TARGET, KEY_FOCUSED, LOCATE, PREPARE_TARGET, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
 
 export { addressFor, isWebUrl };
@@ -122,11 +122,18 @@ export function heldOpening(url: string, visited: Set<string>, allowed: boolean)
   }
   const where = u.pathname + u.search + u.hash;
   if (ACTION_ADDRESS.test(where)) return "opening this address may do something (unsubscribe, sign out, confirm)";
-  for (const [re, why] of HELD_PAGES) if (re.test(where)) return why;
+  // (Payment and account pages may be read: acting on them is what asks.)
   if (allowed || visited.has(u.host) || SEARCH_HOSTS.test(u.hostname)) return null;
-  // Data in the address: a query or # part, or a long or random-looking piece of its path.
-  const pathData = u.pathname.split("/").some((seg) => seg.length > 40 || (seg.length >= 16 && /\d/.test(seg) && /[a-z]/i.test(seg) && !/^[a-z]+(-[a-z]+)*$/i.test(seg)));
-  if (u.search.length > 1 || u.hash.length > 1 || pathData) return "it carries data in its address to a site this chat hasn't been allowed";
+  // Something that looks like a secret carried to a site this chat hasn't been allowed: a long,
+  // random-looking value (a key or token) in the address, or an address far longer than a page's.
+  // Ordinary addresses with a query (?id=42, ?ocid=…) open without asking.
+  let decoded = where;
+  try {
+    decoded = decodeURIComponent(where);
+  } catch {}
+  const pieces = decoded.split(/[/?&#=;,+:\s]+/);
+  const secretLike = pieces.some((piece) => piece.length >= 24 && /\d/.test(piece) && /[a-z]/i.test(piece) && !/^[a-z]+(-[a-z]+)*$/i.test(piece));
+  if (secretLike || where.length > 600) return "its address carries something that looks like a key or private data to a site this chat hasn't been allowed";
   return null;
 }
 
@@ -294,6 +301,8 @@ export class BrowserPane extends EventEmitter {
   /** Each conversation's tab after its chat closed (it gets it back when it opens again). */
   private lastTab = new Map<string, number>();
   private permittedOrigins = new Map<number, Set<string>>();
+  /** Each tab's last screenshot: its address and how many page pixels one of its pixels is. */
+  private shots = new Map<number, { url: string; scale: number }>();
   /** Hosts each model's tab has opened (an address with data to a new one asks first). */
   private visitedHosts = new Map<number, Set<string>>();
   /** A sign-in you just made, waiting for your answer to the offer to save it (the password stays here). */
@@ -524,6 +533,7 @@ export class BrowserPane extends EventEmitter {
     this.owners.delete(id);
     this.permittedOrigins.delete(id);
     this.visitedHosts.delete(id);
+    this.shots.delete(id);
     this.blockedNav.delete(id);
     this.pendingSave.delete(id);
     this.candidate.delete(id);
@@ -1183,6 +1193,121 @@ export class BrowserPane extends EventEmitter {
     return this.result(id, wc);
   }
 
+  /** A point on the tab's last screenshot as page pixels (refused without one of this page). */
+  private pagePoint(id: number, wc: WebContents, x: number, y: number) {
+    const shot = this.shots.get(id);
+    if (!shot || shot.url !== wc.getURL()) throw new AgentRefused("Take a screenshot of this page first (browser_screenshot): positions are on that picture.");
+    if (![x, y].every((n) => Number.isFinite(n) && n >= 0 && n < 20_000)) throw new AgentRefused("Give a position on the screenshot.");
+    return { x: x * shot.scale, y: y * shot.scale };
+  }
+
+  /** Clicks what's at a point of the last screenshot: the element there, with every check a numbered click gets. */
+  async agentClickAt(key: string, owner: AgentOwner, x: number, y: number) {
+    const { id, wc } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    const p = this.pagePoint(id, wc, x, y);
+    const ref = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(p.x, p.y) }]).catch(() => null)) as number | null;
+    if (!ref) throw new AgentRefused("There's nothing to click there (or it's inside another site's frame).");
+    return this.agentClick(key, owner, ref);
+  }
+
+  /** Moves the pointer over a point of the last screenshot (menus that open on hover); looking only, no card. */
+  async agentHover(key: string, owner: AgentOwner, x: number, y: number) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireApprovedPage(id, wc);
+    const p = this.pagePoint(id, wc, x, y);
+    this.agentState(id, "working", "pointing");
+    wc.sendInputEvent({ type: "mouseMove", x: Math.round(p.x), y: Math.round(p.y) });
+    await new Promise((r) => setTimeout(r, 300));
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  /** Drags from one point of the last screenshot to another (sliders, reordering): an action like a click. */
+  async agentDrag(key: string, owner: AgentOwner, from: { x: number; y: number }, to: { x: number; y: number }) {
+    const { id, wc, signal } = this.usable(key, owner);
+    await this.actHere(key, owner, signal, id, wc);
+    const a = this.pagePoint(id, wc, from.x, from.y);
+    const b = this.pagePoint(id, wc, to.x, to.y);
+    const ref = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(a.x, a.y) }]).catch(() => null)) as number | null;
+    if (!ref) throw new AgentRefused("There's nothing to drag there.");
+    const target = await this.prepareTarget(wc, ref);
+    if (target.secret) throw new AgentRefused(PASSWORD_REFUSAL);
+    const url = wc.getURL();
+    await this.approveAct(key, owner, signal, { title: "Drag " + (target.name || "the " + target.type) + " on " + hostOf(url) + "?", body: url }, target.name.trim() ? heldOnAuto(target.name, url, "") : "it has no label to check");
+    this.stillUsable(key, id, signal);
+    this.requireActable(id, wc);
+    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    this.agentState(id, "working", "dragging");
+    const at = (p: { x: number; y: number }) => ({ x: Math.round(p.x), y: Math.round(p.y) });
+    wc.sendInputEvent({ type: "mouseMove", ...at(a) });
+    wc.sendInputEvent({ type: "mouseDown", ...at(a), button: "left", clickCount: 1 });
+    for (let i = 1; i <= 10; i++) {
+      wc.sendInputEvent({ type: "mouseMove", x: Math.round(a.x + ((b.x - a.x) * i) / 10), y: Math.round(a.y + ((b.y - a.y) * i) / 10), button: "left" } as Electron.MouseInputEvent);
+      await new Promise((r) => setTimeout(r, 16));
+    }
+    wc.sendInputEvent({ type: "mouseUp", ...at(b), button: "left", clickCount: 1 });
+    await new Promise((r) => setTimeout(r, 300));
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  /**
+   * Runs a model's script in the page (Settings > Browser > Advanced, off unless you turn it on):
+   * only on a site it may act on, never on a page with a sign-in or payment field, a saved
+   * password, or a payment or account address; always asks first, showing the script.
+   */
+  async agentScript(key: string, owner: AgentOwner, script: string) {
+    const prefs = this.preferences();
+    if (!prefs.allowScripts) throw new AgentRefused("Running scripts is off in this workspace's browser settings. Use the other browser tools, or ask the user.");
+    const { id, wc, signal } = this.usable(key, owner);
+    await this.actHere(key, owner, signal, id, wc);
+    const url = wc.getURL();
+    const origin = browserOrigin(url);
+    let where = "";
+    try {
+      const u = new URL(url);
+      where = u.pathname + u.search + u.hash;
+    } catch {}
+    if (HELD_PAGES.some(([re]) => re.test(where))) throw new AgentRefused("Scripts never run on payment, account or compose pages.");
+    let saved = false;
+    try {
+      saved = !!origin && !!this.vault()?.available && this.vault()!.forOrigin(origin).length > 0;
+    } catch {}
+    if (saved) throw new AgentRefused("Scripts never run on a site with a saved password.");
+    const clean = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false);
+    if (clean !== true) throw new AgentRefused("Scripts never run on a page showing a sign-in or payment field.");
+    await this.approve(key, owner, signal, {
+      title: "Run a script on " + hostOf(url) + "?",
+      body: `${url}\n\n${script.length > 4000 ? script.slice(0, 4000) + "\n…" : script}`,
+      why: "A script can do anything this page can, signed in as you. Read it before allowing; it always asks.",
+    });
+    this.stillUsable(key, id, signal);
+    this.requireActable(id, wc);
+    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked, so the script didn't run.");
+    if ((await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false)) !== true) throw new AgentRefused("The page now shows a sign-in or payment field, so the script didn't run.");
+    this.agentState(id, "working", "running a script");
+    let t: NodeJS.Timeout | undefined;
+    try {
+      const value = await Promise.race([
+        wc.executeJavaScript(`(async () => {\n${script}\n})()`, true),
+        new Promise<never>((_, no) => (t = setTimeout(() => no(new Error("the script took longer than 20 seconds")), 20_000))),
+      ]);
+      let out: string;
+      try {
+        out = value === undefined ? "(no value)" : typeof value === "string" ? value : JSON.stringify(value);
+      } catch {
+        out = String(value);
+      }
+      return { url: wc.getURL(), title: wc.getTitle(), result: out.length > 20_000 ? out.slice(0, 20_000) + "…" : out };
+    } catch (e) {
+      throw new AgentRefused(`The script failed: ${(e as Error).message}`);
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
   async agentScroll(key: string, owner: AgentOwner, direction: "up" | "down") {
     const { id, wc } = this.usable(key, owner);
     this.requireApprovedPage(id, wc);
@@ -1383,6 +1508,9 @@ export class BrowserPane extends EventEmitter {
     }
     await canCapture();
     if (img.getSize().width > 1280) img = img.resize({ width: 1280 });
+    // Positions on this picture, for browser_click_at and the rest, map back to the page with this.
+    const cssWidth = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: "innerWidth" }]).catch(() => 0)) as number;
+    if (cssWidth > 0 && img.getSize().width > 0) this.shots.set(id, { url: wc.getURL(), scale: cssWidth / img.getSize().width });
     return img.toPNG().toString("base64");
   }
 

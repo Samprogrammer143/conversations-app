@@ -32,6 +32,7 @@ const pages = {
     <a href="/two">Second page</a>`,
   "/two": `<!doctype html><title>Second page</title><h1>Two</h1>`,
   "/upload": `<!doctype html><title>Upload</title><form><label class="drop">Attach files<input type="file" style="display:none" onchange="document.title='Got ' + this.files[0].name + ' ' + this.files[0].size"></label></form>`,
+  "/big": `<!doctype html><title>Big</title><button style="position:fixed;left:0;top:0;width:60vw;height:60vh" onclick="document.title='Big clicked'">Big</button><input id="r" type="range" min="0" max="100" value="0" style="position:fixed;left:10px;bottom:20px;width:300px" oninput="document.title='Range ' + this.value">`,
   "/shop": `<!doctype html><title>Shop</title><button onclick="document.title='Looked'">Show details</button><button onclick="document.title='Paid'">Pay now</button>`,
   "/login": `<!doctype html><title>Sign in</title><form id="f"><input id="email" type="email" autocomplete="username" placeholder="Email"><input id="pw" type="password" autocomplete="current-password" placeholder="Password"><button id="go" type="submit">Sign in</button></form>
     <script>document.getElementById("f").addEventListener("submit", (e) => {
@@ -121,7 +122,7 @@ try {
   const init = await rpc(claudeUrl, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
   check("…which answers initialize", init.body?.result?.serverInfo?.name === "conversations-browser");
   const list = await rpc(claudeUrl, "tools/list", {});
-  check("…and lists the ten browser tools", list.body?.result?.tools?.length === 10, list.body?.result?.tools?.map((t) => t.name).join(","));
+  check("…and lists the fourteen browser tools", list.body?.result?.tools?.length === 14, list.body?.result?.tools?.map((t) => t.name).join(","));
   const ann = Object.fromEntries((list.body?.result?.tools ?? []).map((t) => [t.name, t.annotations?.readOnlyHint]));
   check("…looking tools marked read-only, acting ones not", ann.browser_read === true && ann.browser_screenshot === true && ann.browser_click === false && ann.browser_type === false && ann.browser_open === false, JSON.stringify(ann));
   const wrong = await rpc(claudeUrl.replace(/\/mcp\/[^/]+\//, "/mcp/not-the-secret/"), "tools/list", {});
@@ -639,6 +640,27 @@ try {
   fs.rmSync(upFile, { force: true });
   fs.rmSync(envFile, { force: true });
   await app.evaluate(({}, i) => globalThis.testBrowserRelease(i), "chat-upload");
+
+  // 18. Positions on a screenshot, and scripts (off unless turned on)
+  const ptUrl = await app.evaluate(() => globalThis.testBrowserChat("claude-opus-5-5", "chat-points", true));
+  const other = "http://127.0.0.1:" + server.address().port;
+  await call(ptUrl, "browser_open", { url: `${other}/big` });
+  const early = await call(ptUrl, "browser_click_at", { x: 20, y: 20 });
+  check("clicking at a position needs a screenshot of the page first", early?.isError === true && /screenshot/.test(textOf(early)), textOf(early));
+  await call(ptUrl, "browser_screenshot");
+  const at = await call(ptUrl, "browser_click_at", { x: 20, y: 20 });
+  check("a click at a position clicks what's there (on Auto, after letting it act on the site)", !at?.isError && /Big clicked/.test(textOf(at)) && (await app.evaluate(({}, i) => globalThis.testBrowserAsked(i), "chat-points")).some((a) => /^Click and type on 127/.test(a.title)), textOf(at));
+  const offScript = await call(ptUrl, "browser_run_script", { script: "return document.title" });
+  check("scripts are refused while they're off", offScript?.isError === true && /off in this workspace/.test(textOf(offScript)), textOf(offScript));
+  await app.evaluate(() => globalThis.testBrowserPrefs({ setting: "allowScripts", value: true }));
+  const ran = await call(ptUrl, "browser_run_script", { script: "return 2 + 3" });
+  const asked18 = await app.evaluate(({}, i) => globalThis.testBrowserAsked(i), "chat-points");
+  check("with scripts on, one runs after asking and showing the code", !ran?.isError && /"result":"5"/.test(textOf(ran)) && asked18.some((a) => /^Run a script on/.test(a.title)), textOf(ran));
+  await call(ptUrl, "browser_open", { url: `${other}/form` });
+  const pwScript = await call(ptUrl, "browser_run_script", { script: "return 1" });
+  check("…but never on a page with a password field", pwScript?.isError === true && /sign-in or payment field/.test(textOf(pwScript)), textOf(pwScript));
+  await app.evaluate(() => globalThis.testBrowserPrefs({ setting: "allowScripts", value: false }));
+  await app.evaluate(({}, i) => globalThis.testBrowserRelease(i), "chat-points");
 
   // 15. The most tabs: a model is told, nothing breaks
   for (let i = (await state()).tabs.length; i < 12; i++) await win.evaluate((u) => window.conversations.browser.open(u), `${base}/two?${i}`);

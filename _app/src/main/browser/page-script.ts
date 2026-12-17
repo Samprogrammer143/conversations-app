@@ -37,6 +37,25 @@ export const READ_PAGE = String.raw`(() => {
   return { title: document.title, url: location.href, text, items };
 })()`;
 
+/**
+ * The element at a point of the page (CSS pixels, as on the last screenshot), numbered like
+ * browser_read's so a click there goes through the same checks: the nearest one you can act on,
+ * or what's there. null when nothing is (off the page, or another site's frame).
+ */
+export const POINT_TARGET = (x: number, y: number) => String.raw`(() => {
+  const x = ${Math.round(x)}, y = ${Math.round(y)};
+  if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return null;
+  const hit = document.elementFromPoint(x, y);
+  if (!hit || hit === document.documentElement || hit === document.body) return null;
+  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, label, summary, [role], [onclick], [tabindex], [contenteditable=""], [contenteditable=true]';
+  const el = hit.closest(sel) || hit;
+  const refs = window.__cvRefs || (window.__cvRefs = []);
+  const at = refs.indexOf(el);
+  if (at >= 0) return at + 1;
+  refs.push(el);
+  return refs.length;
+})()`;
+
 /** Where a numbered element is now (scrolled into view first), in the view's coordinates. */
 export const LOCATE = (ref: number) => String.raw`(() => {
   const el = (window.__cvRefs || [])[${ref} - 1];

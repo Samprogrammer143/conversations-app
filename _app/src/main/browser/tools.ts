@@ -24,6 +24,10 @@ const TOOLS = [
   { name: "browser_back", description: "Go back to the previous page in this chat's tab.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "browser_sign_in", description: "Sign in to the site in this chat's tab with the user's saved password: the app fills the sign-in form in and sends it (after the user confirms with Windows Hello or the approval card). You never see the password. Use it when the page asks you to sign in; if nothing is saved, ask the user to sign in.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
   { name: "browser_upload", description: "Upload a file from this PC into the page: give the file field's number from browser_read, or the button that opens it (Attach, Upload, a drop area), and the file's full path. The user is always asked first. Files in folders of keys or sign-ins, and ones named like secrets (.env, .pem, keys), are refused.", inputSchema: { type: "object", properties: { ref: { type: "number" }, path: { type: "string", description: "The file's full path on this PC." } }, required: ["ref", "path"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_click_at", description: "Click at a position on this tab's last screenshot (x, y in the screenshot's pixels), for what browser_read doesn't list (pop-up menus, canvases). Take a screenshot first. The same checks as browser_click apply to what's there.", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, required: ["x", "y"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_hover", description: "Move the pointer to a position on this tab's last screenshot (menus that open on hover). Take a screenshot first.", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, required: ["x", "y"] }, annotations: { readOnlyHint: true, openWorldHint: true } },
+  { name: "browser_drag", description: "Drag from one position on this tab's last screenshot to another (sliders, reordering). Take a screenshot first.", inputSchema: { type: "object", properties: { fromX: { type: "number" }, fromY: { type: "number" }, toX: { type: "number" }, toY: { type: "number" } }, required: ["fromX", "fromY", "toX", "toY"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+  { name: "browser_run_script", description: "Run JavaScript in the page and get its result (the body of an async function: use return). Only if the user turned scripts on in Settings > Browser; never on pages with sign-in or payment fields, sites with a saved password, or payment and account pages; the user is always asked first and sees the script. Prefer the other tools.", inputSchema: { type: "object", properties: { script: { type: "string" } }, required: ["script"] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
   { name: "browser_screenshot", description: "See the page in this chat's tab as an image (when its text isn't enough).", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true, openWorldHint: true } },
 ] as const;
 
@@ -77,6 +81,15 @@ async function runToolNow(pane: BrowserPane, key: string, owner: AgentOwner, nam
       case "browser_upload":
         if (typeof args.path !== "string" || !args.path || args.path.length > 1000) return refused("Give the file's full path.");
         return text(await pane.agentUpload(key, owner, ref(), args.path));
+      case "browser_click_at":
+        return text(await pane.agentClickAt(key, owner, Number(args.x), Number(args.y)));
+      case "browser_hover":
+        return text(await pane.agentHover(key, owner, Number(args.x), Number(args.y)));
+      case "browser_drag":
+        return text(await pane.agentDrag(key, owner, { x: Number(args.fromX), y: Number(args.fromY) }, { x: Number(args.toX), y: Number(args.toY) }));
+      case "browser_run_script":
+        if (typeof args.script !== "string" || !args.script.trim() || args.script.length > 20_000) return refused("Give a script of up to 20,000 characters.");
+        return text(await pane.agentScript(key, owner, args.script));
       case "browser_screenshot":
         return { content: [{ type: "image", data: await pane.agentScreenshot(key, owner), mimeType: "image/png" }] };
       default:
