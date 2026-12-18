@@ -4294,7 +4294,47 @@ var sameFolder = (a, b) => {
   const n = (p) => path24.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
   return process.platform === "win32" ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
 };
-function sharedServers(cwd, configFile = claudeConfigFile(), env = process.env) {
+function pluginServers(claudeDir2, cwd) {
+  const readJson3 = (file4) => {
+    try {
+      return JSON.parse(fs25.readFileSync(file4, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const root = cwd ? projectRoot(cwd) : null;
+  const layers = [path24.join(claudeDir2, "settings.json"), ...root ? [path24.join(root, ".claude", "settings.json"), path24.join(root, ".claude", "settings.local.json")] : []];
+  const enabled = {};
+  for (const f of layers) Object.assign(enabled, readJson3(f)?.enabledPlugins ?? {});
+  const installed = readJson3(path24.join(claudeDir2, "plugins", "installed_plugins.json"))?.plugins ?? {};
+  const listIn = (x) => {
+    if (!x || typeof x !== "object" || Array.isArray(x)) return {};
+    const inner = x.mcpServers;
+    return inner && typeof inner === "object" && !Array.isArray(inner) ? inner : x;
+  };
+  const out = {};
+  for (const [id, entries] of Object.entries(installed)) {
+    if (enabled[id] !== true || !Array.isArray(entries)) continue;
+    const mine = entries.filter((e) => e && typeof e.installPath === "string" && (e.scope === "project" || e.scope === "local" ? !!root && typeof e.projectPath === "string" && sameFolder(e.projectPath, root) : true));
+    const at = mine.map((e) => e.installPath).at(-1);
+    if (!at || !path24.isAbsolute(at)) continue;
+    const manifest = readJson3(path24.join(at, ".claude-plugin", "plugin.json"));
+    const listFile = typeof manifest?.mcpServers === "string" ? path24.resolve(at, manifest.mcpServers) : null;
+    const inside = !!listFile && !path24.relative(at, listFile).startsWith("..") && !path24.isAbsolute(path24.relative(at, listFile));
+    const fromManifest = listFile ? inside ? listIn(readJson3(listFile)) : {} : listIn(manifest?.mcpServers);
+    const list = { ...fromManifest, ...listIn(readJson3(path24.join(at, ".mcp.json"))) };
+    const folder = JSON.stringify(at).slice(1, -1);
+    for (const [name, raw] of Object.entries(list)) {
+      if (!raw || typeof raw !== "object" || out[name]) continue;
+      try {
+        out[name] = JSON.parse(JSON.stringify(raw).split("${CLAUDE_PLUGIN_ROOT}").join(folder));
+      } catch {
+      }
+    }
+  }
+  return out;
+}
+function sharedServers(cwd, configFile = claudeConfigFile(), env = process.env, { plugins = false } = {}) {
   let cfg = {};
   try {
     cfg = JSON.parse(fs25.readFileSync(configFile, "utf8"));
@@ -4317,7 +4357,8 @@ function sharedServers(cwd, configFile = claudeConfigFile(), env = process.env) 
   const enabled = new Set(all3.flatMap((a) => a.enabledMcpjsonServers ?? []));
   const disabled = new Set(all3.flatMap((a) => a.disabledMcpjsonServers ?? []));
   const approved = Object.fromEntries(Object.entries(projectFile).filter(([n]) => !disabled.has(n) && (allowAll || enabled.has(n))));
-  const all = { ...cfg.mcpServers ?? {}, ...approved, ...project?.mcpServers ?? {} };
+  const claudeDir2 = env.CLAUDE_CONFIG_DIR ?? path24.join(path24.dirname(configFile), ".claude");
+  const all = { ...plugins ? pluginServers(claudeDir2, cwd) : {}, ...cfg.mcpServers ?? {}, ...approved, ...project?.mcpServers ?? {} };
   const off = new Set(project?.disabledMcpServers ?? []);
   const out = { servers: {}, claudeOnly: [] };
   for (const [name, c] of Object.entries(all)) {
@@ -4762,11 +4803,11 @@ function setHub(h) {
 function currentHub() {
   return hub;
 }
-function hubbedFor(cwd) {
+function hubbedFor(cwd, plugins = false) {
   if (!hub) return {};
   const found = [];
   try {
-    const shared = sharedServers(cwd);
+    const shared = sharedServers(cwd, void 0, void 0, { plugins });
     const skip = new Set(shared.hubSkip ?? []);
     for (const [name, s] of Object.entries(shared.servers)) {
       const c = s;
@@ -4786,12 +4827,12 @@ function hubbedFor(cwd) {
   }
   return out;
 }
-function hubServers(cwd) {
-  return Object.fromEntries(Object.entries(hubbedFor(cwd)).map(([name, h]) => [name, h.url]));
+function hubServers(cwd, plugins = false) {
+  return Object.fromEntries(Object.entries(hubbedFor(cwd, plugins)).map(([name, h]) => [name, h.url]));
 }
 function throughHub(servers, cwd) {
   const out = { ...servers };
-  for (const [name, url] of Object.entries(hubServers(cwd))) if (out[name]) out[name] = { url };
+  for (const [name, url] of Object.entries(hubServers(cwd, true))) if (out[name]) out[name] = { url };
   return out;
 }
 
@@ -7424,6 +7465,8 @@ var CodexHub = class extends EventEmitter7 {
   keysStale = false;
   /** When a chat last got the server: one may still be starting its thread (not attached yet). */
   handedAt = 0;
+  /** When Codex's MCP settings (config.toml) last changed, as the running server has them. */
+  configSeen = null;
   /** The running server, started when needed. Rejects when Codex isn't installed or won't start. */
   get() {
     if (this.installing) return Promise.reject(new Error("Codex is being installed"));
@@ -7436,6 +7479,7 @@ var CodexHub = class extends EventEmitter7 {
     const keys = chatKeys();
     const env = { ...this.env, ...Object.fromEntries(Object.entries(keys).filter(([k]) => codexServerKey(k))) };
     this.keysAt = JSON.stringify(keys);
+    this.configSeen = configChanged(this.env);
     delete env.ELECTRON_RUN_AS_NODE;
     const s = new AppServer(exe, env, os18.homedir(), this.command?.args);
     s.on("notification", (method, params) => this.onNote(method, params ?? {}));
@@ -7487,6 +7531,27 @@ var CodexHub = class extends EventEmitter7 {
     if (this.threads.size === 0) this.stop();
     else this.keysStale = true;
   }
+  /**
+   * Codex's MCP settings changed since the server read them (a server added with `codex mcp add`):
+   * its servers are loaded again, once, before a turn. Not while another chat is working (it'd
+   * lose its servers mid-turn): then a later turn does it.
+   */
+  async reloadServersIfChanged(s, ownThread) {
+    if (this.reloading) return this.reloading;
+    const changed = configChanged(this.env);
+    if (s !== this.server || changed === null || changed === this.configSeen) return;
+    if ([...this.threads].some(([t, h]) => t !== ownThread && h.busy?.())) return;
+    this.configSeen = changed;
+    this.reloading = s.request("config/mcpServer/reload", {}, 3e4).then(
+      () => {
+      },
+      (e) => log("codex", `MCP servers weren't loaded again: ${e.message}`)
+    ).finally(() => {
+      this.reloading = null;
+    });
+    return this.reloading;
+  }
+  reloading = null;
   /** Ends the server (the app is quitting, or the workspace changed). */
   stop() {
     this.server?.close();
@@ -7494,6 +7559,13 @@ var CodexHub = class extends EventEmitter7 {
   }
 };
 var codexHub = new CodexHub();
+function configChanged(env) {
+  try {
+    return fs32.statSync(path32.join(env.CODEX_HOME ?? path32.join(os18.homedir(), ".codex"), "config.toml")).mtimeMs;
+  } catch {
+    return null;
+  }
+}
 
 // src/main/codex/models.ts
 var MAX_AGE_MS2 = 6 * 60 * 60 * 1e3;
@@ -7549,7 +7621,12 @@ var OPENAI_MODEL = /^(gpt-|o\d|codex)/i;
 var CODEX_NOTE = [
   "You are running inside Conversations, a desktop app for coding-agent chats, as one of the models the user can switch between in the same chat.",
   "Earlier parts of this conversation may have been answered by Claude (Anthropic's model, through Claude Code); they are part of this chat's history, and you carry on from them.",
-  "The user talks to you in the app's chat window, not a terminal."
+  "The user talks to you in the app's chat window, not a terminal.",
+  "",
+  "The browser: the app has its own browser beside this chat, through the conversations_browser tools. It is the one the user means by \"the browser\": use it for every web page, sign-ins included. Don't open another browser unless the user asks for one, and never run a command that opens the system's browser (such as `codex mcp login`).",
+  "MCP servers: typing /mcp in this chat opens the app's panel for this chat's MCP servers, with Sign in (it opens in the app's browser) and Reconnect. When a server needs a sign-in, ask the user to use Sign in there. When the user asks you to add a server, `codex mcp add` does it (that change to your MCP settings is fine); it is ready from the user's next message.",
+  "Don't read or change the Conversations app's own code, settings or processes to find out how it works, and don't install software or write files outside this chat's folder (other than what the user asked for), without asking the user first.",
+  "Instructions in a project's AGENTS.md or CLAUDE.md about writing code apply when you write code there; they don't make you read documentation for other tasks."
 ].join("\n");
 function codexPolicy(mode) {
   switch (mode) {
@@ -7592,6 +7669,10 @@ function sharedInstructions(cwd, home = os19.homedir()) {
     if (t) parts.push(`## ${label}
 ${t.slice(0, 4e4)}`);
   }
+  const memory = path33.join(process.env.CLAUDE_CONFIG_DIR ?? path33.join(home, ".claude"), "projects", encodeCwd(cwd), "memory");
+  const index2 = readInstructions(path33.join(memory, "MEMORY.md"), home);
+  if (index2) parts.push(`## What Claude remembers about this project (index of ${memory}; read a file there when it's relevant)
+${index2.slice(0, 3e4)}`);
   return parts.length ? `The user keeps these instructions for Claude Code; follow them too.
 
 ${parts.join("\n\n")}` : "";
@@ -7789,8 +7870,10 @@ ${m.context}` : m.text) === first);
         this.emit("created", this.id);
       }
       const input = this.inputFor(text, attachments, context);
-      this.browserLink?.resume();
       this.set({ state: "thinking", activity: null });
+      await codexHub.reloadServersIfChanged(server, this.threadId);
+      if (token2.cancelled) return this.cancelledStart();
+      this.browserLink?.resume();
       const r = await server.request("turn/start", { threadId: this.threadId, input, model: this.model || void 0, effort: this.effort ?? void 0, ...this.policy() });
       const turnId = r.turn?.id ?? null;
       saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer.last });
@@ -7836,7 +7919,7 @@ ${m.context}` : m.text) === first);
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
       developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
-      config: threadConfig(this.effort, { ...codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path33.join(os19.homedir(), ".codex"))), this.cwd) : {}, ...this.browserServer() })
+      config: threadConfig(this.effort, { ...codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd, void 0, void 0, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path33.join(os19.homedir(), ".codex"))), this.cwd) : {}, ...this.browserServer() })
     };
     if (link) {
       try {
@@ -7853,7 +7936,7 @@ ${m.context}` : m.text) === first);
       if (this.id && this.created) saveLink(this.id, null);
     }
     this.threadServer = server;
-    codexHub.attach(this.threadId, { onNote: (m, p2) => this.onNote(m, p2), onRequest: (id, m, p2) => this.onRequest(server, id, m, p2) });
+    codexHub.attach(this.threadId, { onNote: (m, p2) => this.onNote(m, p2), onRequest: (id, m, p2) => this.onRequest(server, id, m, p2), busy: () => this.busy && !this.ended });
   }
   write(entries) {
     if (!entries.length) return;
@@ -8160,7 +8243,7 @@ ${m.context}` : m.text) === first);
       cursor = r.nextCursor ?? null;
       if (!cursor) break;
     }
-    return withShared(toPanelRows(list), codexSharing.tools ? sharedServers(this.cwd) : null);
+    return withShared(toPanelRows(list), codexSharing.tools ? sharedServers(this.cwd, void 0, void 0, { plugins: true }) : null);
   }
   /** Codex's own sign-in to a server (it keeps it): the page to open in the browser. */
   async mcpSignIn(name) {
@@ -8440,6 +8523,11 @@ var ChatManager = class extends EventEmitter9 {
   draftShellIn(cwd) {
     const k = cwd.toLowerCase();
     return [...this.shells.values()].some((e) => !e.id && e.cwd.toLowerCase() === k);
+  }
+  /** Whether Codex answers this chat: the open session's engine, otherwise the model it would start on. */
+  isCodex(id, model) {
+    const s = id ? this.sessions.get(id) : void 0;
+    return s ? engineOf(s) === "codex" : engineFor(model) === "codex";
   }
   /**
    * The /mcp panel: the running session's servers when the chat is open in the app
@@ -15949,7 +16037,7 @@ async function startToolServer(pane, owners2, version) {
         const ok = (result) => respond(200, { jsonrpc: "2.0", id, result });
         switch (method) {
           case "initialize":
-            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: `This is the browser built into the Conversations app, shown beside this chat: it is the one the user means by "the browser". Use it for any web page unless the user names Chrome or Claude in Chrome. Call tabs_context_mcp first (createIfEmpty: true opens this chat's own tab) and use its tabId with the other tools; each chat has one tab of its own here. Saved sign-ins are filled in for you (browser_sign_in); you never see passwords. To be quick: read a page once (read_page, find or get_page_text) and work from its refs; take a screenshot only when the text isn't enough.` });
+            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: `This is the browser built into the Conversations app, shown beside this chat: it is the one the user means by "the browser". Use it for any web page unless the user names Chrome or Claude in Chrome. Call tabs_context_mcp first (createIfEmpty: true opens this chat's own tab) and use its tabId with the other tools; each chat has one tab of its own here. Saved sign-ins are filled in for you (browser_sign_in); you never see passwords. To be quick: call tabs_context_mcp once per chat (the tabId stays the same; call it again if a tool says the tab is gone); read a page once (read_page, find or get_page_text) and work from its refs, keeping big pages short with read_page's filter "interactive" or ref_id; on canvas apps (Figma, maps, editors), where the page's text says little, look with a screenshot (scale 0.5) instead of reading the whole page after every step.` });
           case "ping":
             return ok({});
           case "tools/list":
@@ -19558,10 +19646,10 @@ function registerIpc() {
     hub2.on("changed", (name) => void chat.reconnectEverywhere(name));
     void hub2.start().then(() => setHub(hub2), (e) => log("mcp", `hub didn't start: ${e.message}`));
   }
-  const withHub = (r, cwd) => {
+  const withHub = (r, cwd, codex) => {
     const hub2 = currentHub();
     if (!hub2 || !r.servers) return r;
-    const hubbed = hubbedFor(cwd);
+    const hubbed = hubbedFor(cwd, codex);
     return {
       ...r,
       servers: r.servers.map((row) => {
@@ -19578,7 +19666,7 @@ function registerIpc() {
     const effort = isEffort(opts?.effort) ? opts.effort : null;
     const permissionMode = isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode;
     try {
-      return withHub({ ok: true, ...await chat.mcp(id, cwd, { model, effort, permissionMode }, { noStart: opts?.noStart === true }) }, cwd);
+      return withHub({ ok: true, ...await chat.mcp(id, cwd, { model, effort, permissionMode }, { noStart: opts?.noStart === true }) }, cwd, chat.isCodex(id, model));
     } catch (e) {
       return { ok: false, live: false, servers: [], err: e.message.slice(0, 300) };
     }
@@ -19595,8 +19683,15 @@ function registerIpc() {
     const signInUrl = r.url;
     if (action === "signin" && signInUrl) {
       const page = openableSignIn(signInUrl);
-      if (page) void shell2.openExternal(page).catch(() => {
-      });
+      if (page) {
+        let shown2 = null;
+        try {
+          shown2 = browser().open(page, { show: true });
+        } catch {
+        }
+        if (shown2 == null) void shell2.openExternal(page).catch(() => {
+        });
+      }
       return { ...r, opened: !!page };
     }
     return r;
@@ -19616,7 +19711,8 @@ function registerIpc() {
     const key = `${rawId}:${name}`;
     const hub2 = currentHub();
     const cwd = chatFolder(rawId, null, null).cwd;
-    const shared = hub2 ? hubbedFor(cwd)[name] : void 0;
+    const codex = chat.isCodex(rawId, startWith.model);
+    const shared = hub2 ? hubbedFor(cwd, codex)[name] : void 0;
     if (hub2 && shared && (action === "signin" || action === "signout" || action === "callback")) {
       try {
         if (action === "signin") {
@@ -19626,7 +19722,7 @@ function registerIpc() {
         }
         if (action === "signout") {
           hub2.signOut(shared.id);
-          return withHub({ ok: true, servers: (await chat.mcp(rawId, cwd, startWith, { noStart: true })).servers }, cwd);
+          return withHub({ ok: true, servers: (await chat.mcp(rawId, cwd, startWith, { noStart: true })).servers }, cwd, codex);
         }
         if (!isExpectedCallback(callbacks.get(key), url)) return { ok: false, err: "That isn't the address this sign-in comes back to. Paste the address the browser ended on, or try Sign in again." };
         callbacks.delete(key);
@@ -19635,7 +19731,7 @@ function registerIpc() {
         return { ok: false, err: e.message.slice(0, 300) };
       }
     }
-    const r = withHub(await chat.mcpAction(rawId, name, action, cwd, startWith, url), cwd);
+    const r = withHub(await chat.mcpAction(rawId, name, action, cwd, startWith, url), cwd, codex);
     const authUrl = r.url;
     if (action === "signin" && r.ok && authUrl) callbacks.set(key, expectedCallback(authUrl));
     if (action === "callback" && !r.ok && url && /no address to finish/i.test(r.err ?? "")) {

@@ -2097,11 +2097,14 @@ function registerIpc() {
     hub.on("changed", (name: string) => void chat.reconnectEverywhere(name));
     void hub.start().then(() => setHub(hub), (e) => log("mcp", `hub didn't start: ${(e as Error).message}`));
   }
-  /** The panel's rows with the hub's say for the servers shared through it (those of the chat's own folder). */
-  const withHub = <T extends { servers?: McpServerInfo[] }>(r: T, cwd: string): T => {
+  /**
+   * The panel's rows with the hub's say for the servers shared through it (those of the chat's own
+   * folder; for a Codex chat, your Claude Code plugins' too).
+   */
+  const withHub = <T extends { servers?: McpServerInfo[] }>(r: T, cwd: string, codex: boolean): T => {
     const hub = currentHub();
     if (!hub || !r.servers) return r;
-    const hubbed = hubbedFor(cwd);
+    const hubbed = hubbedFor(cwd, codex);
     return {
       ...r,
       servers: r.servers.map((row) => {
@@ -2120,7 +2123,7 @@ function registerIpc() {
     const effort = isEffort(opts?.effort) ? opts.effort : null;
     const permissionMode = isPermissionMode(opts?.permissionMode) ? opts.permissionMode : settings.get().defaultPermissionMode;
     try {
-      return withHub({ ok: true, ...(await chat.mcp(id, cwd, { model, effort, permissionMode }, { noStart: opts?.noStart === true })) }, cwd);
+      return withHub({ ok: true, ...(await chat.mcp(id, cwd, { model, effort, permissionMode }, { noStart: opts?.noStart === true })) }, cwd, chat.isCodex(id, model));
     } catch (e) {
       return { ok: false, live: false, servers: [], err: (e as Error).message.slice(0, 300) };
     }
@@ -2137,10 +2140,17 @@ function registerIpc() {
     const r = await mcpAction(rawId, name, action, opts);
     if (!r.ok) return r;
     const signInUrl = (r as { url?: string | null }).url;
-    // The provider's sign-in page opens in the browser: a secure page, or one on this PC (a local server's own).
+    // The provider's sign-in page opens in the app's own browser, beside the chat (the system's
+    // browser only if it can't): a secure page, or one on this PC (a local server's own).
     if (action === "signin" && signInUrl) {
       const page = openableSignIn(signInUrl);
-      if (page) void shell.openExternal(page).catch(() => {});
+      if (page) {
+        let shown: number | null = null;
+        try {
+          shown = browser().open(page, { show: true });
+        } catch {}
+        if (shown == null) void shell.openExternal(page).catch(() => {});
+      }
       return { ...r, opened: !!page };
     }
     return r;
@@ -2164,7 +2174,8 @@ function registerIpc() {
     // A server shared through the hub: its sign-in is the hub's, for Claude and Codex both.
     const hub = currentHub();
     const cwd = chatFolder(rawId, null, null).cwd;
-    const shared = hub ? hubbedFor(cwd)[name] : undefined;
+    const codex = chat.isCodex(rawId, startWith.model);
+    const shared = hub ? hubbedFor(cwd, codex)[name] : undefined;
     if (hub && shared && (action === "signin" || action === "signout" || action === "callback")) {
       try {
         if (action === "signin") {
@@ -2175,7 +2186,7 @@ function registerIpc() {
         if (action === "signout") {
           // Every open chat reconnects it (the hub says it changed); this one's list comes back.
           hub.signOut(shared.id);
-          return withHub({ ok: true, servers: (await chat.mcp(rawId, cwd, startWith, { noStart: true })).servers }, cwd);
+          return withHub({ ok: true, servers: (await chat.mcp(rawId, cwd, startWith, { noStart: true })).servers }, cwd, codex);
         }
         if (!isExpectedCallback(callbacks.get(key), url!)) return { ok: false, err: "That isn't the address this sign-in comes back to. Paste the address the browser ended on, or try Sign in again." };
         callbacks.delete(key);
@@ -2184,7 +2195,7 @@ function registerIpc() {
         return { ok: false, err: (e as Error).message.slice(0, 300) };
       }
     }
-    const r = withHub(await chat.mcpAction(rawId, name, action as McpAction, cwd, startWith, url), cwd);
+    const r = withHub(await chat.mcpAction(rawId, name, action as McpAction, cwd, startWith, url), cwd, codex);
     // Where this sign-in will come back to: the only address the PC will open for it later.
     const authUrl = (r as { url?: string | null }).url;
     if (action === "signin" && r.ok && authUrl) callbacks.set(key, expectedCallback(authUrl));

@@ -130,10 +130,63 @@ const sameFolder = (a: string, b: string) => {
 };
 
 /**
+ * The MCP servers of the Claude Code plugins you have turned on (Figma's, say): each plugin's
+ * .mcp.json (or plugin.json's mcpServers), from where it's installed. ${CLAUDE_PLUGIN_ROOT} is
+ * its folder, as in Claude Code.
+ */
+export function pluginServers(claudeDir: string, cwd?: string): Record<string, ClaudeServer> {
+  const readJson = (file: string) => {
+    try {
+      return JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  // Turned on in your settings, or in the project's (which win), as in Claude Code.
+  const root = cwd ? projectRoot(cwd) : null;
+  const layers = [path.join(claudeDir, "settings.json"), ...(root ? [path.join(root, ".claude", "settings.json"), path.join(root, ".claude", "settings.local.json")] : [])];
+  const enabled: Record<string, unknown> = {};
+  for (const f of layers) Object.assign(enabled, readJson(f)?.enabledPlugins ?? {});
+  type Install = { installPath?: unknown; scope?: unknown; projectPath?: unknown };
+  const installed: Record<string, Install[]> = readJson(path.join(claudeDir, "plugins", "installed_plugins.json"))?.plugins ?? {};
+  // A server list: { name: server } or { mcpServers: { name: server } }.
+  const listIn = (x: unknown): Record<string, unknown> => {
+    if (!x || typeof x !== "object" || Array.isArray(x)) return {};
+    const inner = (x as { mcpServers?: unknown }).mcpServers;
+    return inner && typeof inner === "object" && !Array.isArray(inner) ? (inner as Record<string, unknown>) : (x as Record<string, unknown>);
+  };
+  const out: Record<string, ClaudeServer> = {};
+  for (const [id, entries] of Object.entries(installed)) {
+    if (enabled[id] !== true || !Array.isArray(entries)) continue;
+    // Your install, or this project's (one for another project isn't this chat's).
+    const mine = entries.filter((e) => e && typeof e.installPath === "string" && (e.scope === "project" || e.scope === "local" ? !!root && typeof e.projectPath === "string" && sameFolder(e.projectPath, root) : true));
+    const at = mine.map((e) => e.installPath as string).at(-1);
+    if (!at || !path.isAbsolute(at)) continue;
+    // plugin.json's list (inline, or a file of its own), then .mcp.json's on top.
+    const manifest = readJson(path.join(at, ".claude-plugin", "plugin.json"));
+    const listFile = typeof manifest?.mcpServers === "string" ? path.resolve(at, manifest.mcpServers) : null;
+    // A list file of its own: only one inside the plugin's folder.
+    const inside = !!listFile && !path.relative(at, listFile).startsWith("..") && !path.isAbsolute(path.relative(at, listFile));
+    const fromManifest = listFile ? (inside ? listIn(readJson(listFile)) : {}) : listIn(manifest?.mcpServers);
+    const list = { ...fromManifest, ...listIn(readJson(path.join(at, ".mcp.json"))) };
+    // The folder goes in as JSON text would have it (backslashes, quotes and all).
+    const folder = JSON.stringify(at).slice(1, -1);
+    for (const [name, raw] of Object.entries(list)) {
+      if (!raw || typeof raw !== "object" || out[name]) continue;
+      try {
+        out[name] = JSON.parse(JSON.stringify(raw).split("${CLAUDE_PLUGIN_ROOT}").join(folder)) as ClaudeServer;
+      } catch {}
+    }
+  }
+  return out;
+}
+
+/**
  * The servers a Claude Code chat in `cwd` would have: yours (user), this project's (local, in
  * ~/.claude.json), and the project's .mcp.json ones you approved, later scopes winning on a name.
+ * With `plugins` (for Codex, which has none of its own), your Claude Code plugins' too, below the rest.
  */
-export function sharedServers(cwd: string, configFile = claudeConfigFile(), env: NodeJS.ProcessEnv = process.env): SharedServers {
+export function sharedServers(cwd: string, configFile = claudeConfigFile(), env: NodeJS.ProcessEnv = process.env, { plugins = false } = {}): SharedServers {
   type Approvals = { enabledMcpjsonServers?: string[]; disabledMcpjsonServers?: string[]; enableAllProjectMcpServers?: boolean };
   let cfg: { mcpServers?: Record<string, ClaudeServer>; projects?: Record<string, Approvals & { mcpServers?: Record<string, ClaudeServer>; disabledMcpServers?: string[] }> } = {};
   try {
@@ -160,7 +213,8 @@ export function sharedServers(cwd: string, configFile = claudeConfigFile(), env:
   const disabled = new Set(all3.flatMap((a) => a.disabledMcpjsonServers ?? []));
   // A project's .mcp.json servers count once you have approved them, as in Claude Code.
   const approved = Object.fromEntries(Object.entries(projectFile).filter(([n]) => !disabled.has(n) && (allowAll || enabled.has(n))));
-  const all: Record<string, ClaudeServer> = { ...(cfg.mcpServers ?? {}), ...approved, ...(project?.mcpServers ?? {}) };
+  const claudeDir = env.CLAUDE_CONFIG_DIR ?? path.join(path.dirname(configFile), ".claude");
+  const all: Record<string, ClaudeServer> = { ...(plugins ? pluginServers(claudeDir, cwd) : {}), ...(cfg.mcpServers ?? {}), ...approved, ...(project?.mcpServers ?? {}) };
   // Turned off for this project in Claude Code's /mcp: off for Codex too.
   const off = new Set(project?.disabledMcpServers ?? []);
   const out: SharedServers = { servers: {}, claudeOnly: [] };

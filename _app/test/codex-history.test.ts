@@ -183,6 +183,25 @@ describe("Codex's settings, answers and names", () => {
     expect(limitError("429 Too Many Requests")).toBeNull();
     expect(limitError("rate limit exceeded, retrying")).toBeNull();
   });
+  it("hands Codex what Claude remembers about the project (its memory index), as Claude has it", async () => {
+    const { encodeCwd } = await import("../src/main/resume-folder");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
+    const proj = fs.mkdtempSync(path.join(os.tmpdir(), "codex-proj-"));
+    const memory = path.join(home, ".claude", "projects", encodeCwd(proj), "memory");
+    fs.mkdirSync(memory, { recursive: true });
+    fs.writeFileSync(path.join(memory, "MEMORY.md"), "- [Figma file keys](figma.md): the design file is vHmEbJ");
+    const prev = process.env.CLAUDE_CONFIG_DIR;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    try {
+      const t = sharedInstructions(proj, home);
+      expect(t).toContain("What Claude remembers about this project");
+      expect(t).toContain("vHmEbJ");
+      expect(t).toContain(memory);
+    } finally {
+      if (prev !== undefined) process.env.CLAUDE_CONFIG_DIR = prev;
+    }
+  });
+
   it("hands Codex the CLAUDE.md instructions, yours and the project's", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
     const proj = fs.mkdtempSync(path.join(os.tmpdir(), "codex-proj-"));

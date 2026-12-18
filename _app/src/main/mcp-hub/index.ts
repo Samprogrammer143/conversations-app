@@ -17,12 +17,15 @@ export function currentHub(): McpHub | null {
   return hub;
 }
 
-/** The shared web servers for a chat in `cwd`, by name: their hub id and address (none: the hub isn't running). */
-export function hubbedFor(cwd: string): Record<string, { id: string; url: string }> {
+/**
+ * The shared web servers for a chat in `cwd`, by name: their hub id and address (none: the hub
+ * isn't running). `plugins`: your Claude Code plugins' servers too (for Codex; Claude has its own).
+ */
+export function hubbedFor(cwd: string, plugins = false): Record<string, { id: string; url: string }> {
   if (!hub) return {};
   const found: { name: string; url: string; headers?: Record<string, string> }[] = [];
   try {
-    const shared = sharedServers(cwd);
+    const shared = sharedServers(cwd, undefined, undefined, { plugins });
     const skip = new Set(shared.hubSkip ?? []);
     for (const [name, s] of Object.entries(shared.servers)) {
       const c = s as { url?: string; http_headers?: Record<string, string> };
@@ -44,14 +47,14 @@ export function hubbedFor(cwd: string): Record<string, { id: string; url: string
   return out;
 }
 
-/** Claude's servers through the hub, by name: their hub addresses. */
-export function hubServers(cwd: string): Record<string, string> {
-  return Object.fromEntries(Object.entries(hubbedFor(cwd)).map(([name, h]) => [name, h.url]));
+/** Servers through the hub, by name: their hub addresses (Claude's; with `plugins`, Codex's). */
+export function hubServers(cwd: string, plugins = false): Record<string, string> {
+  return Object.fromEntries(Object.entries(hubbedFor(cwd, plugins)).map(([name, h]) => [name, h.url]));
 }
 
 /** Codex's servers with the shared web ones pointed at the hub (the hub adds their headers and sign-in); Codex's own stay its own. */
 export function throughHub(servers: Record<string, unknown>, cwd: string): Record<string, unknown> {
   const out: Record<string, unknown> = { ...servers };
-  for (const [name, url] of Object.entries(hubServers(cwd))) if (out[name]) out[name] = { url };
+  for (const [name, url] of Object.entries(hubServers(cwd, true))) if (out[name]) out[name] = { url };
   return out;
 }

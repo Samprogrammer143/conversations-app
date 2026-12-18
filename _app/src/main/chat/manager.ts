@@ -334,6 +334,12 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     return [...this.shells.values()].some((e) => !e.id && e.cwd.toLowerCase() === k);
   }
 
+  /** Whether Codex answers this chat: the open session's engine, otherwise the model it would start on. */
+  isCodex(id: string | null, model: string | null | undefined): boolean {
+    const s = id ? this.sessions.get(id) : undefined;
+    return s ? engineOf(s) === "codex" : engineFor(model) === "codex";
+  }
+
   /**
    * The /mcp panel: the running session's servers when the chat is open in the app
    * (they can be reconnected there), otherwise what a chat in its folder would have.

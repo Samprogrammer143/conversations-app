@@ -134,8 +134,8 @@ try {
     await win.screenshot({ path: path.join(out, "mcp-panel-details.png") });
   }
 
-  // Sign in, without the terminal: the provider's page opens in the browser (caught here,
-  // so no browser opens) and the panel waits, with a box for the address if it can't come back.
+  // Sign in, without the terminal: the provider's page opens in the app's own browser (the
+  // system's browser stays shut) and the panel waits, with a box for the address if it can't come back.
   const signable = panel?.rows.find((r) => r.status === "needs-auth" && r.buttons.includes("Sign in") && !r.name.startsWith("claude.ai "));
   if (signable) {
     await app.evaluate(({ shell }) => {
@@ -155,7 +155,8 @@ try {
       30_000,
     );
     const opened = await app.evaluate(() => globalThis.__opened);
-    check("Sign in opens the server's sign-in page in the browser, not the terminal", opened.length === 1 && /^https:\/\//.test(opened[0]), JSON.stringify(opened.map((u) => new URL(u).host)));
+    const tabs = (await win.evaluate(() => window.conversations.browser.state())).tabs;
+    check("Sign in opens the server's sign-in page in the app's browser, not the system's or the terminal", opened.length === 0 && tabs.some((tab) => /^https:\/\//.test(tab.url) && !tab.agent), JSON.stringify({ system: opened.length, tabs: tabs.map((tab) => new URL(tab.url || "about:blank").host) }));
     check("the panel waits for it, with a box for the browser's address", !!waiting && waiting.paste && waiting.text.includes("in your browser"), JSON.stringify(waiting));
     await win.screenshot({ path: path.join(out, "mcp-panel-signin.png") });
     // Closing the panel and opening it again keeps waiting for that sign-in.
@@ -190,7 +191,9 @@ try {
       30_000,
     );
     const opened = await app.evaluate(() => globalThis.__opened);
-    check("a claude.ai connector's Sign in opens its page on claude.ai", opened.length === 1 && new URL(opened[0]).host.endsWith("claude.ai"), JSON.stringify(opened.map((u) => new URL(u).host)));
+    const tabs = (await win.evaluate(() => window.conversations.browser.state())).tabs;
+    const hosts = tabs.map((tab) => { try { return new URL(tab.url).host; } catch { return ""; } });
+    check("a claude.ai connector's Sign in opens its page on claude.ai, in the app's browser", opened.length === 0 && hosts.some((h) => h.endsWith("claude.ai")), JSON.stringify({ system: opened.length, tabs: hosts }));
     check("and the panel offers Done for when it is connected there", !!waiting && waiting.done, waiting?.text ?? "");
     await win.screenshot({ path: path.join(out, "mcp-panel-connector.png") });
     await win.evaluate(() => [...document.querySelectorAll(".mcp-signin button")].find((b) => b.textContent.trim() === "Cancel")?.click());

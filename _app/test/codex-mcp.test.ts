@@ -157,3 +157,55 @@ describe("a thread's settings", () => {
     expect(threadConfig(null, { a: { command: "x" } })).toEqual({ mcp_servers: { a: { command: "x" } } });
   });
 });
+
+describe("plugin servers", () => {
+  it("shares the MCP servers of Claude Code plugins you turned on (Figma's), below your own on a name", async () => {
+    const { sharedServers } = await import("../src/main/codex/mcp");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-mcp-"));
+    const claudeDir = path.join(home, ".claude");
+    const plugin = path.join(claudeDir, "plugins", "cache", "official", "figma", "1.0.0");
+    const off = path.join(claudeDir, "plugins", "cache", "official", "off", "1.0.0");
+    fs.mkdirSync(plugin, { recursive: true });
+    fs.mkdirSync(off, { recursive: true });
+    fs.writeFileSync(path.join(plugin, ".mcp.json"), JSON.stringify({ figma: { type: "http", url: "https://mcp.figma.com/mcp" }, local: { command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/server.js"] } }));
+    fs.writeFileSync(path.join(off, ".mcp.json"), JSON.stringify({ hidden: { type: "http", url: "https://example.com/mcp" } }));
+    fs.writeFileSync(path.join(claudeDir, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "figma@official": [{ installPath: plugin }], "off@official": [{ installPath: off }] } }));
+    fs.writeFileSync(path.join(claudeDir, "settings.json"), JSON.stringify({ enabledPlugins: { "figma@official": true, "off@official": false } }));
+    const file = path.join(home, ".claude.json");
+    fs.writeFileSync(file, JSON.stringify({ mcpServers: { local: { type: "http", url: "https://mine.example/mcp" } } }));
+    // Claude has its plugins itself: they're added only for Codex.
+    expect(Object.keys(sharedServers(home, file, { CLAUDE_CONFIG_DIR: claudeDir }).servers)).toEqual(["local"]);
+    const r = sharedServers(home, file, { CLAUDE_CONFIG_DIR: claudeDir }, { plugins: true });
+    expect(Object.keys(r.servers).sort()).toEqual(["figma", "local"]);
+    expect(JSON.stringify(r.servers.figma)).toContain("mcp.figma.com");
+    // Yours wins on a name; a plugin that's off shares nothing.
+    expect(JSON.stringify(r.servers.local)).toContain("mine.example");
+    expect(r.servers.hidden).toBeUndefined();
+  });
+
+  it("puts the plugin's folder into its servers safely, reads both list formats, and skips another project's install", async () => {
+    const { pluginServers } = await import("../src/main/codex/mcp");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-mcp-"));
+    const claudeDir = path.join(home, ".claude");
+    const proj = path.join(home, "proj");
+    const a = path.join(claudeDir, "plugins", "cache", "x", "a folder (1)");
+    const b = path.join(claudeDir, "plugins", "cache", "x", "b");
+    const other = path.join(claudeDir, "plugins", "cache", "x", "other");
+    for (const d of [a, path.join(b, ".claude-plugin"), other, proj]) fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(a, ".mcp.json"), JSON.stringify({ mcpServers: { tool: { command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/server.js"] } } }));
+    fs.writeFileSync(path.join(b, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "b", mcpServers: "./servers.json" }));
+    fs.writeFileSync(path.join(b, "servers.json"), JSON.stringify({ fromManifest: { type: "http", url: "https://b.example/mcp" } }));
+    fs.writeFileSync(path.join(other, ".mcp.json"), JSON.stringify({ elsewhere: { type: "http", url: "https://o.example/mcp" } }));
+    fs.writeFileSync(
+      path.join(claudeDir, "plugins", "installed_plugins.json"),
+      JSON.stringify({ version: 2, plugins: { "a@x": [{ scope: "user", installPath: a }], "b@x": [{ scope: "user", installPath: b }], "o@x": [{ scope: "project", projectPath: path.join(home, "elsewhere"), installPath: other }] } }),
+    );
+    fs.writeFileSync(path.join(claudeDir, "settings.json"), JSON.stringify({ enabledPlugins: { "a@x": true, "o@x": true } }));
+    // Turned on in the project's own settings.
+    fs.mkdirSync(path.join(proj, ".claude"));
+    fs.writeFileSync(path.join(proj, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: { "b@x": true } }));
+    const r = pluginServers(claudeDir, proj);
+    expect(Object.keys(r).sort()).toEqual(["fromManifest", "tool"]);
+    expect((r.tool as { args: string[] }).args[0]).toBe(`${a}/server.js`);
+  });
+});

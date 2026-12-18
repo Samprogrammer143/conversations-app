@@ -401,7 +401,7 @@ export function McpPanel({
                       )}
                       {signing.opened && (
                         <button type="button" className="link" onClick={() => void api.app.openExternal(signing.url)}>
-                          Open the sign-in page again
+                          Open it in your system browser instead
                         </button>
                       )}
                       <button type="button" className="link" onClick={() => void copyLink(signing.url)}>

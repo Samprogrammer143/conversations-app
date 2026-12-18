@@ -43,6 +43,11 @@ export const CODEX_NOTE = [
   "You are running inside Conversations, a desktop app for coding-agent chats, as one of the models the user can switch between in the same chat.",
   "Earlier parts of this conversation may have been answered by Claude (Anthropic's model, through Claude Code); they are part of this chat's history, and you carry on from them.",
   "The user talks to you in the app's chat window, not a terminal.",
+  "",
+  "The browser: the app has its own browser beside this chat, through the conversations_browser tools. It is the one the user means by \"the browser\": use it for every web page, sign-ins included. Don't open another browser unless the user asks for one, and never run a command that opens the system's browser (such as `codex mcp login`).",
+  "MCP servers: typing /mcp in this chat opens the app's panel for this chat's MCP servers, with Sign in (it opens in the app's browser) and Reconnect. When a server needs a sign-in, ask the user to use Sign in there. When the user asks you to add a server, `codex mcp add` does it (that change to your MCP settings is fine); it is ready from the user's next message.",
+  "Don't read or change the Conversations app's own code, settings or processes to find out how it works, and don't install software or write files outside this chat's folder (other than what the user asked for), without asking the user first.",
+  "Instructions in a project's AGENTS.md or CLAUDE.md about writing code apply when you write code there; they don't make you read documentation for other tasks.",
 ].join("\n");
 
 /**
@@ -100,6 +105,10 @@ export function sharedInstructions(cwd: string, home = os.homedir()): string {
     const t = readInstructions(file, home);
     if (t) parts.push(`## ${label}\n${t.slice(0, 40_000)}`);
   }
+  // Claude's memory for this project (its index; each line names a file in that folder, to read when it's relevant).
+  const memory = path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(home, ".claude"), "projects", encodeCwd(cwd), "memory");
+  const index = readInstructions(path.join(memory, "MEMORY.md"), home);
+  if (index) parts.push(`## What Claude remembers about this project (index of ${memory}; read a file there when it's relevant)\n${index.slice(0, 30_000)}`);
   return parts.length ? `The user keeps these instructions for Claude Code; follow them too.\n\n${parts.join("\n\n")}` : "";
 }
 
@@ -348,8 +357,10 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       }
       // The app's note (why the chat moved here, linked chats) goes with it, but isn't written as yours.
       const input = this.inputFor(text, attachments, context);
-      this.browserLink?.resume();
       this.set({ state: "thinking", activity: null });
+      await codexHub.reloadServersIfChanged(server, this.threadId);
+      if (token.cancelled) return this.cancelledStart();
+      this.browserLink?.resume();
       const r = await server.request<{ turn?: { id?: string } }>("turn/start", { threadId: this.threadId, input, model: this.model || undefined, effort: this.effort ?? undefined, ...this.policy() });
       const turnId = r.turn?.id ?? null;
       // The thread has your message now: save its place at once, so a crash doesn't hand it over twice.
@@ -401,7 +412,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
       developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
-      config: threadConfig(this.effort, { ...(codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))), this.cwd) : {}), ...this.browserServer() }),
+      config: threadConfig(this.effort, { ...(codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd, undefined, undefined, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))), this.cwd) : {}), ...this.browserServer() }),
     };
     if (link) {
       try {
@@ -419,7 +430,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       if (this.id && this.created) saveLink(this.id, null);
     }
     this.threadServer = server;
-    codexHub.attach(this.threadId, { onNote: (m, p) => this.onNote(m, p), onRequest: (id, m, p) => this.onRequest(server, id, m, p) });
+    codexHub.attach(this.threadId, { onNote: (m, p) => this.onNote(m, p), onRequest: (id, m, p) => this.onRequest(server, id, m, p), busy: () => this.busy && !this.ended });
   }
 
   private write(entries: Entry[]) {
@@ -768,7 +779,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       cursor = r.nextCursor ?? null;
       if (!cursor) break;
     }
-    return withShared(toPanelRows(list), codexSharing.tools ? sharedServers(this.cwd) : null);
+    return withShared(toPanelRows(list), codexSharing.tools ? sharedServers(this.cwd, undefined, undefined, { plugins: true }) : null);
   }
 
   /** Codex's own sign-in to a server (it keeps it): the page to open in the browser. */

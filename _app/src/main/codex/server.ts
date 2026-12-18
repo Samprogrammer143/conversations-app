@@ -49,10 +49,17 @@ export function saveLink(conversationId: string, link: ThreadLink | null) {
 }
 
 /** Routes the server's traffic by thread. Events: "rateLimits" (snapshot), "account" (). */
+/** A chat's handlers for its thread's traffic, and whether it is working now. */
+type ThreadHandlers = {
+  onNote: (method: string, params: Record<string, unknown>) => void;
+  onRequest: (id: number | string, method: string, params: Record<string, unknown>) => void;
+  busy?: () => boolean;
+};
+
 class CodexHub extends EventEmitter {
   private server: AppServer | null = null;
   private starting: Promise<AppServer> | null = null;
-  private threads = new Map<string, { onNote: (method: string, params: Record<string, unknown>) => void; onRequest: (id: number | string, method: string, params: Record<string, unknown>) => void }>();
+  private threads = new Map<string, ThreadHandlers>();
   /** The environment Codex runs with (its folder for this workspace). Set when the app starts. */
   env: NodeJS.ProcessEnv = process.env;
   /** Tests run a scripted stand-in instead of Codex. */
@@ -64,6 +71,8 @@ class CodexHub extends EventEmitter {
   private keysStale = false;
   /** When a chat last got the server: one may still be starting its thread (not attached yet). */
   private handedAt = 0;
+  /** When Codex's MCP settings (config.toml) last changed, as the running server has them. */
+  private configSeen: number | null = null;
 
   /** The running server, started when needed. Rejects when Codex isn't installed or won't start. */
   get(): Promise<AppServer> {
@@ -80,6 +89,8 @@ class CodexHub extends EventEmitter {
     const keys = chatKeys();
     const env = { ...this.env, ...Object.fromEntries(Object.entries(keys).filter(([k]) => codexServerKey(k))) };
     this.keysAt = JSON.stringify(keys);
+    // A new server reads Codex's settings as they are now.
+    this.configSeen = configChanged(this.env);
     delete env.ELECTRON_RUN_AS_NODE;
     const s = new AppServer(exe, env, os.homedir(), this.command?.args);
     s.on("notification", (method: string, params: Record<string, unknown>) => this.onNote(method, params ?? {}));
@@ -123,7 +134,7 @@ class CodexHub extends EventEmitter {
   }
 
   /** A chat listens to its thread's traffic. */
-  attach(threadId: string, handlers: { onNote: (method: string, params: Record<string, unknown>) => void; onRequest: (id: number | string, method: string, params: Record<string, unknown>) => void }) {
+  attach(threadId: string, handlers: ThreadHandlers) {
     this.threads.set(threadId, handlers);
   }
 
@@ -141,6 +152,32 @@ class CodexHub extends EventEmitter {
     else this.keysStale = true;
   }
 
+  /**
+   * Codex's MCP settings changed since the server read them (a server added with `codex mcp add`):
+   * its servers are loaded again, once, before a turn. Not while another chat is working (it'd
+   * lose its servers mid-turn): then a later turn does it.
+   */
+  async reloadServersIfChanged(s: AppServer, ownThread: string | null): Promise<void> {
+    // One already under way: every chat's turn waits for it.
+    if (this.reloading) return this.reloading;
+    const changed = configChanged(this.env);
+    if (s !== this.server || changed === null || changed === this.configSeen) return;
+    if ([...this.threads].some(([t, h]) => t !== ownThread && h.busy?.())) return;
+    // Tried once per change: one that fails isn't tried again before every turn.
+    this.configSeen = changed;
+    this.reloading = s
+      .request("config/mcpServer/reload", {}, 30_000)
+      .then(
+        () => {},
+        (e) => log("codex", `MCP servers weren't loaded again: ${(e as Error).message}`),
+      )
+      .finally(() => {
+        this.reloading = null;
+      });
+    return this.reloading;
+  }
+  private reloading: Promise<void> | null = null;
+
   /** Ends the server (the app is quitting, or the workspace changed). */
   stop() {
     this.server?.close();
@@ -149,3 +186,12 @@ class CodexHub extends EventEmitter {
 }
 
 export const codexHub = new CodexHub();
+
+/** When Codex's config.toml last changed (null: there isn't one). */
+function configChanged(env: NodeJS.ProcessEnv): number | null {
+  try {
+    return fs.statSync(path.join(env.CODEX_HOME ?? path.join(os.homedir(), ".codex"), "config.toml")).mtimeMs;
+  } catch {
+    return null;
+  }
+}
