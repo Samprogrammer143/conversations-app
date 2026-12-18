@@ -511,6 +511,8 @@ export interface ChatSource {
   chats: number;
   projects: { folder: string; chats: number }[];
   since: string | null;
+  /** Chats too large to bring over (left out, and said so). */
+  tooBig?: number;
 }
 
 /** A saved sign-in as the window may see it: never its password. */

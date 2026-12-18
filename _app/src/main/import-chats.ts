@@ -25,6 +25,8 @@ export interface ChatSource {
   projects: { folder: string; chats: number }[];
   /** The oldest one (ISO), or null with none. */
   since: string | null;
+  /** Chats left out for being larger than the app can bring over (said, never silently dropped). */
+  tooBig?: number;
 }
 
 export interface ImportPlan {
@@ -233,12 +235,53 @@ function userText(content: unknown): string {
   return text && !INJECTED.test(text) ? text : "";
 }
 
+/** What you typed in one of your messages, found in its line however long (a pasted picture shares it). */
+const TYPED = /"type"\s*:\s*"input_text"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"|"text"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"type"\s*:\s*"input_text"/g;
+
+/** What a session's reading found (by path, with its size and time changed), so a big one is read once. */
+const typedSeen = new Map<string, { stamp: string; typed: boolean }>();
+
+/**
+ * Whether you typed anything anywhere in a session (its start may be all pasted pictures): read a
+ * line at a time, looking only at lines of your messages, and only at the text in them (a picture
+ * on the same line is never decoded).
+ */
+async function typedAnywhere(file: string, st: fs.Stats): Promise<boolean> {
+  const stamp = `${st.size}:${st.mtimeMs}`;
+  const known = typedSeen.get(file);
+  if (known?.stamp === stamp) return known.typed;
+  const stream = fs.createReadStream(file, { encoding: "utf8" });
+  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (!line.includes('"role":"user"') || !line.includes('"type":"response_item"')) continue;
+      for (const m of line.matchAll(TYPED)) {
+        let text = "";
+        try {
+          text = JSON.parse(`"${m[1] ?? m[2]}"`) as string;
+        } catch {
+          continue;
+        }
+        if (userText([{ type: "input_text", text }])) {
+          typedSeen.set(file, { stamp, typed: true });
+          return true;
+        }
+      }
+    }
+    typedSeen.set(file, { stamp, typed: false });
+    return false;
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+}
+
 /**
  * Codex sessions you had: not the app's own (it already has those as chats: it starts Codex as
  * "conversations"), not Codex's own helpers (subagents, reviews), and with a message you typed.
- * Only the start of each file is read.
+ * The start of each file is read, and the rest only when nothing typed shows there.
  */
-async function codexChats(root: string): Promise<CodexChat[]> {
+async function codexChats(root: string, notes: { tooBig: number } = { tooBig: 0 }): Promise<CodexChat[]> {
   const out: CodexChat[] = [];
   // Codex's own list (what its sidebar shows: names, archived, helpers) where there is one, and the
   // names in its index; the session files are what's read.
@@ -262,7 +305,8 @@ async function codexChats(root: string): Promise<CodexChat[]> {
   for (const file of files) {
     try {
       const st = await fsp.stat(file);
-      if (!st.size || st.size > MAX_CODEX_FILE) continue;
+      if (!st.size) continue;
+      const tooBig = st.size > (Number(process.env.CONVERSATIONS_TEST_MAX_CODEX_FILE) || MAX_CODEX_FILE);
       let meta: Record<string, unknown> | null = null;
       let typed = false;
       for await (const line of headLines(file)) {
@@ -290,10 +334,15 @@ async function codexChats(root: string): Promise<CodexChat[]> {
       if (counted.has(id)) continue;
       counted.add(id);
       const listed = threads.get(id);
-      // Codex's list knows whether you typed in it (the start of the file may be all a pasted picture).
-      if (!typed && !listed?.typed) continue;
       // Archived in Codex, or one of its helpers there: not a chat you'd look for.
       if (listed && (listed.archived || listed.helper || listed.originator === "conversations")) continue;
+      // Larger than can be brought over: counted, so the sheet says so.
+      if (tooBig) {
+        notes.tooBig++;
+        continue;
+      }
+      // Something typed in it: at its start, as Codex's list says, or further on (after pasted pictures).
+      if (!typed && !listed?.typed && !(await typedAnywhere(file, st))) continue;
       const title = names.get(id) || listed?.title || undefined;
       out.push({ file, id, folder: typeof meta.cwd === "string" ? meta.cwd : os.homedir(), at: typeof meta.timestamp === "string" ? meta.timestamp : new Date(0).toISOString(), ...(title ? { title } : {}) });
     } catch {}
@@ -412,8 +461,10 @@ const summary = (items: { folder: string; at: string | number }[]): ChatSource |
 
 /** What this PC has to bring over (null for a source with nothing). */
 export async function importPlan(from: { claudeProjects?: string; codexSessions?: string } = {}): Promise<ImportPlan> {
-  const [claude, codex] = await Promise.all([claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
-  return { claude: summary(claude), codex: summary(codex) };
+  const notes = { tooBig: 0 };
+  const [claude, codex] = await Promise.all([claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions(), notes)]);
+  const fromCodex = summary(codex) ?? (notes.tooBig ? { chats: 0, projects: [], since: null } : null);
+  return { claude: summary(claude), codex: fromCodex && notes.tooBig ? { ...fromCodex, tooBig: notes.tooBig } : fromCodex };
 }
 
 const projectDir = (projects: string, folder: string) => {

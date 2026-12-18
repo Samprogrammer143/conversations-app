@@ -2850,7 +2850,38 @@ function userText(content) {
   const text = parts.join("\n").trim();
   return text && !INJECTED.test(text) ? text : "";
 }
-async function codexChats(root) {
+var TYPED = /"type"\s*:\s*"input_text"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"|"text"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"type"\s*:\s*"input_text"/g;
+var typedSeen = /* @__PURE__ */ new Map();
+async function typedAnywhere(file4, st) {
+  const stamp = `${st.size}:${st.mtimeMs}`;
+  const known = typedSeen.get(file4);
+  if (known?.stamp === stamp) return known.typed;
+  const stream = fs17.createReadStream(file4, { encoding: "utf8" });
+  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (!line.includes('"role":"user"') || !line.includes('"type":"response_item"')) continue;
+      for (const m of line.matchAll(TYPED)) {
+        let text = "";
+        try {
+          text = JSON.parse(`"${m[1] ?? m[2]}"`);
+        } catch {
+          continue;
+        }
+        if (userText([{ type: "input_text", text }])) {
+          typedSeen.set(file4, { stamp, typed: true });
+          return true;
+        }
+      }
+    }
+    typedSeen.set(file4, { stamp, typed: false });
+    return false;
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+}
+async function codexChats(root, notes = { tooBig: 0 }) {
   const out = [];
   const home = path15.dirname(root);
   const threads = codexThreads(home);
@@ -2869,7 +2900,8 @@ async function codexChats(root) {
   for (const file4 of files2) {
     try {
       const st = await fsp.stat(file4);
-      if (!st.size || st.size > MAX_CODEX_FILE) continue;
+      if (!st.size) continue;
+      const tooBig = st.size > (Number(process.env.CONVERSATIONS_TEST_MAX_CODEX_FILE) || MAX_CODEX_FILE);
       let meta = null;
       let typed = false;
       for await (const line of headLines(file4)) {
@@ -2897,8 +2929,12 @@ async function codexChats(root) {
       if (counted.has(id)) continue;
       counted.add(id);
       const listed = threads.get(id);
-      if (!typed && !listed?.typed) continue;
       if (listed && (listed.archived || listed.helper || listed.originator === "conversations")) continue;
+      if (tooBig) {
+        notes.tooBig++;
+        continue;
+      }
+      if (!typed && !listed?.typed && !await typedAnywhere(file4, st)) continue;
       const title = names.get(id) || listed?.title || void 0;
       out.push({ file: file4, id, folder: typeof meta.cwd === "string" ? meta.cwd : os9.homedir(), at: typeof meta.timestamp === "string" ? meta.timestamp : (/* @__PURE__ */ new Date(0)).toISOString(), ...title ? { title } : {} });
     } catch {
@@ -3001,8 +3037,10 @@ var summary = (items) => {
   return { chats: items.length, projects: [...by].map(([folder, chats]) => ({ folder, chats })).sort((a, b) => b.chats - a.chats), since: since ? new Date(since).toISOString() : null };
 };
 async function importPlan(from = {}) {
-  const [claude, codex] = await Promise.all([claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
-  return { claude: summary(claude), codex: summary(codex) };
+  const notes = { tooBig: 0 };
+  const [claude, codex] = await Promise.all([claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions(), notes)]);
+  const fromCodex = summary(codex) ?? (notes.tooBig ? { chats: 0, projects: [], since: null } : null);
+  return { claude: summary(claude), codex: fromCodex && notes.tooBig ? { ...fromCodex, tooBig: notes.tooBig } : fromCodex };
 }
 var projectDir = (projects, folder) => {
   const enc2 = encodeCwd(folder);

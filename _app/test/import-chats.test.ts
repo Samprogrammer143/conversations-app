@@ -136,8 +136,33 @@ describe("importing earlier chats", () => {
     expect(await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from: { codexSessions: sessions } })).toEqual({ claude: 0, codex: 1, skipped: 0 });
     expect(titleOf(written(to, ID1))).toBe("Newer name");
     expect(fs.existsSync(written(to, ID3))).toBe(false);
-    // Without Codex's list, the same file isn't taken as a chat you typed in (the start shows nothing typed).
-    expect((await importPlan({ codexSessions: path.join(root, "copy") })).codex).toBeNull();
+    // Without Codex's list (or with one that says nothing was typed), the rest of the file is read.
+    expect((await importPlan({ codexSessions: path.join(root, "copy") })).codex?.chats).toBe(1);
+  });
+
+  it("finds what you typed on the same line as a big pasted picture, with no help from Codex's list", async () => {
+    const root = tmp();
+    const sessions = path.join(root, "codex", "sessions");
+    const file = codexSession(sessions, ID1, { typed: false });
+    const rows = fs.readFileSync(file, "utf8").split("\n");
+    rows.splice(3, 0, line({ timestamp: "2026-12-01T10:00:01.500Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64," + "A".repeat(5_000_000) }, { type: "input_text", text: "What's wrong with this \"page\"?" }] } }));
+    fs.writeFileSync(file, rows.join("\n"));
+    expect((await importPlan({ codexSessions: sessions })).codex?.chats).toBe(1);
+  });
+
+  it("says how many chats are too large to bring over, instead of leaving them out silently", async () => {
+    const root = tmp();
+    const sessions = path.join(root, "codex", "sessions");
+    const big = codexSession(sessions, ID1);
+    fs.appendFileSync(big, line({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "x".repeat(20_000) }] } }) + "\n");
+    codexSession(sessions, ID2);
+    process.env.CONVERSATIONS_TEST_MAX_CODEX_FILE = "10000";
+    try {
+      const plan = await importPlan({ codexSessions: sessions });
+      expect(plan.codex).toMatchObject({ chats: 1, tooBig: 1 });
+    } finally {
+      delete process.env.CONVERSATIONS_TEST_MAX_CODEX_FILE;
+    }
   });
 
   it("counts a chat once when Codex's list names its file another way (Windows' short and long names)", async () => {
