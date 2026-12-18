@@ -48,12 +48,12 @@ const SIZES = [
 type Agent = NonNullable<BrowserState["tabs"][number]["agent"]>;
 const WHO = { Anthropic: "Claude", OpenAI: "Codex" } as const;
 const LOGO = { Anthropic: "logo-claude", OpenAI: "logo-openai" } as const;
-const SAYS: Record<Agent["state"], string> = { working: "is using this tab", waiting: "is waiting for your OK", paused: "is paused: you're in control", idle: "opened this tab" };
+const SAYS: Record<Agent["state"], string> = { working: "is using this tab", waiting: "is waiting for your OK", idle: "opened this tab" };
 
 /**
  * The model using the tab, in the address bar (Figma: the Agent Indicator): its company's logo,
- * glowing in its colour while it works, amber while it waits for you, grey while you're in
- * control. Clicking it: take over, stop it, or hand back.
+ * glowing in its colour while it works, amber while it waits for you. You and it share the tab:
+ * clicking the logo stops it.
  */
 function AgentIndicator({ tabId, agent }: { tabId: number; agent: Agent }) {
   const [open, setOpen] = useState(false);
@@ -63,7 +63,7 @@ function AgentIndicator({ tabId, agent }: { tabId: number; agent: Agent }) {
     setOpen(false);
     if (refocus) button.current?.focus();
   };
-  // The state changed (handed back from the banner, the model waiting): the menu's choices did too.
+  // The state changed (the model waiting, working, idle): the menu's choices did too.
   useEffect(() => setOpen(false), [agent.state]);
   useEffect(() => {
     if (!open) return;
@@ -89,12 +89,11 @@ function AgentIndicator({ tabId, agent }: { tabId: number; agent: Agent }) {
     } else if (e.key === "Tab") close(false);
   };
   const who = WHO[agent.company];
-  const paused = agent.state === "paused";
   return (
     <div className="agent-ind-wrap" ref={ref}>
       <button ref={button} type="button" className={`agent-ind ${agent.state} ${agent.company === "OpenAI" ? "openai" : "claude"}`} aria-label={`${who} ${SAYS[agent.state]}`} title={`${who} ${SAYS[agent.state]}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name={LOGO[agent.company]} size={16} className={`logo ${LOGO[agent.company]}`} />
-        {(agent.state === "waiting" || paused) && <span className="badge" aria-hidden />}
+        {agent.state === "waiting" && <span className="badge" aria-hidden />}
       </button>
       {open && (
         <div className="menu agent-menu" role="menu" aria-label={`${who} in this tab`} onKeyDown={onMenuKey}>
@@ -102,17 +101,6 @@ function AgentIndicator({ tabId, agent }: { tabId: number; agent: Agent }) {
             <div className="title">{`${who} ${SAYS[agent.state]}`}</div>
             {agent.action && <div className="sub">{agent.action}</div>}
           </div>
-          {paused ? (
-            <button type="button" role="menuitem" className="menu-item" onClick={() => (close(true), void api.browser.handBack(tabId))}>
-              <Icon name="arrow-left-right" />
-              <span className="text">{`Hand back to ${who}`}</span>
-            </button>
-          ) : (
-            <button type="button" role="menuitem" className="menu-item" onClick={() => (close(true), void api.browser.takeOver(tabId))}>
-              <Icon name="mouse-pointer-click" />
-              <span className="text">Take over</span>
-            </button>
-          )}
           <button type="button" role="menuitem" className="menu-item" onClick={() => (close(true), void api.browser.stopAgent(tabId))}>
             <Icon name="x-stop-fill" />
             <span className="text">{`Stop ${who}`}</span>
@@ -292,16 +280,6 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
         </div>
       )}
       {active?.saveOffer && <SaveOffer tabId={active.id} offer={active.saveOffer} />}
-      {active?.agent?.state === "paused" && (
-        <div className="browser-control">
-          <Icon name="lock" size={14} />
-          <span role="status">{`${WHO[active.agent.company]} can't see or click this tab until you hand it back.`}</span>
-          <span className="spacer" />
-          <button type="button" className="btn btn-primary" onClick={() => void api.browser.handBack(active.id)}>
-            {`Hand back to ${WHO[active.agent.company]}`}
-          </button>
-        </div>
-      )}
       <div className={`browser-page${width ? " sized" : ""}`}>
         <div ref={spot} className="browser-spot" style={width ? { width } : undefined} />
       </div>
@@ -358,7 +336,7 @@ export function BrowserChip({ state }: { state: BrowserState }) {
       {active.agent ? (
         <span className={`agent-ind small ${active.agent.state} ${active.agent.company === "OpenAI" ? "openai" : "claude"}`} aria-hidden>
           <Icon name={LOGO[active.agent.company]} size={14} className={`logo ${LOGO[active.agent.company]}`} />
-          {(active.agent.state === "waiting" || active.agent.state === "paused") && <span className="badge" />}
+          {active.agent.state === "waiting" && <span className="badge" />}
         </span>
       ) : (
         <Icon name="globe" size={14} />

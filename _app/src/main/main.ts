@@ -826,9 +826,7 @@ function registerBrowser() {
     return r;
   });
   browserHandle("browser:setShown", (shown: unknown) => browser().setShown(shown === true));
-  // The glowing logo's menu: take the tab over, hand it back, or stop the chat using it.
-  browserHandle("browser:takeOver", (id: unknown) => (typeof id === "number" ? browser().takeOver(id) : undefined));
-  browserHandle("browser:handBack", (id: unknown) => (typeof id === "number" ? browser().handBack(id) : undefined));
+  // The glowing logo's menu: stop the chat using the tab.
   browserHandle("browser:stopAgent", async (id: unknown) => {
     const tab = typeof id === "number" ? browser().state().tabs.find((t) => t.id === id) : undefined;
     const chatId = tab?.agent?.conversationId;

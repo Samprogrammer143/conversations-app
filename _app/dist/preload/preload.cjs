@@ -154,8 +154,6 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       select: (id) => invoke("browser:select", id),
       close: (id) => invoke("browser:close", id),
       setShown: (shown) => invoke("browser:setShown", shown),
-      takeOver: (id) => invoke("browser:takeOver", id),
-      handBack: (id) => invoke("browser:handBack", id),
       stopAgent: (id) => invoke("browser:stopAgent", id),
       setBounds: (b) => send("browser:bounds", b)
     },

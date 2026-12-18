@@ -235,9 +235,6 @@ export interface ConversationsApi {
     close(tabId: number): Promise<void>;
     /** Beside the chat (true), or collapsed to the chip. */
     setShown(shown: boolean): Promise<void>;
-    /** The model's tab is yours: it can't act there until you hand it back. */
-    takeOver(tabId: number): Promise<void>;
-    handBack(tabId: number): Promise<void>;
     /** Stops the chat that is using this tab. */
     stopAgent(tabId: number): Promise<void>;
     /** Where the page goes in the window (CSS px); null: nowhere right now. */
@@ -410,8 +407,6 @@ export const CHANNELS = [
   "browser:select",
   "browser:close",
   "browser:setShown",
-  "browser:takeOver",
-  "browser:handBack",
   "browser:stopAgent",
   "copy:can",
   "copy:get",
@@ -529,7 +524,7 @@ export type BrowserPreferenceChange =
 export interface BrowserState {
   open: boolean;
   shown: boolean;
-  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI"; model: string; conversationId: string | null; state: "working" | "waiting" | "paused" | "idle"; action: string | null } | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
+  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI"; model: string; conversationId: string | null; state: "working" | "waiting" | "idle"; action: string | null } | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
   activeId: number | null;
   canGoBack: boolean;
   canGoForward: boolean;

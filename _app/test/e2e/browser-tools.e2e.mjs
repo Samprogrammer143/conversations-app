@@ -3,8 +3,8 @@
 // update_plan) and its permission modes. Drives the tools over the app's own MCP address exactly
 // as Claude Code or Codex would, against pages served here (no internet): each chat gets its own
 // tab, its logo glows in the address bar and the chip, password fields are refused (typed,
-// pressed into, or focused by the page), you can take a tab over and hand it back, popups and
-// frames stay guarded, and each mode asks (or doesn't) as it should.
+// pressed into, or focused by the page), you share a model's tab (your clicks never lock it), popups
+// and frames stay guarded, and each mode asks (or doesn't) as it should.
 //   node test/e2e/browser-tools.e2e.mjs [screenshot folder]
 import fs from "node:fs";
 import http from "node:http";
@@ -251,24 +251,17 @@ try {
   check("…it can't use the first chat's tab", borrowed?.isError === true && /isn't this chat's tab/.test(textOf(borrowed)), textOf(borrowed));
   check("…and the first chat's tab is untouched", /Clicked Ada/.test((await tabOf("chat-claude"))?.title ?? ""));
 
-  // 6. Take over and hand back, from the logo in the address bar
+  // 6. The logo in the address bar: you share the tab, so its menu only stops the model
   await win.evaluate(() => window.conversations.browser.setShown(true));
   await win.evaluate((id) => window.conversations.browser.select(id), t1wc);
   await until(() => win.locator(".browser-pane button.agent-ind.claude").count());
   await win.locator(".browser-pane button.agent-ind").click();
   await until(() => win.locator(".agent-menu").count());
   await win.screenshot({ path: path.join(out, "browser-agent-menu.png") });
-  await win.locator(".agent-menu .menu-item", { hasText: "Take over" }).click();
-  const paused = await until(async () => ((await tabOf("chat-claude"))?.agent?.state === "paused" ? true : null));
-  check("Take over pauses the model", !!paused);
-  check("…and says so above the page, with Hand back", (await until(() => win.locator(".browser-control", { hasText: "Hand back to Claude" }).count())) > 0);
-  await win.screenshot({ path: path.join(out, "browser-taken-over.png") });
-  const refused = await call(claudeUrl, "read_page", { tabId: t1wc });
-  check("a paused model can't act in the tab", refused?.isError === true && /taken over/.test(textOf(refused)), textOf(refused));
-  await win.locator(".browser-control .btn", { hasText: "Hand back" }).click();
-  await until(async () => ((await tabOf("chat-claude"))?.agent?.state !== "paused" ? true : null));
-  check("Hand back lets it act again", !(await call(claudeUrl, "read_page", { tabId: t1wc }))?.isError);
-  check("…and the banner goes", (await win.locator(".browser-control").count()) === 0);
+  // You share the tab with the model: nothing to take over or hand back, only Stop.
+  const items = await win.locator(".agent-menu .menu-item").allInnerTexts();
+  check("the model's menu offers Stop, and no take over or hand back", items.length === 1 && /^Stop Claude/.test(items[0].trim()), JSON.stringify(items));
+  await win.keyboard.press("Escape");
 
   // 7. Frames the page writes itself load; whole pages can't be data: addresses
   await call(claudeUrl, "navigate", { url: `${base}/frames`, tabId: t1wc });
@@ -281,7 +274,12 @@ try {
 
   // 8. A sign-in popup says which site it really is, whatever its page calls itself
   await call(claudeUrl, "navigate", { url: `${base}/opener`, tabId: t1wc });
-  await win.evaluate((id) => window.conversations.browser.takeOver(id), t1wc);
+  // (A popup comes from what you do in the page: a click of yours just before.)
+  await app.evaluate(({ webContents }, id) => {
+    const wc = webContents.fromId(id);
+    wc.sendInputEvent({ type: "mouseDown", x: 5, y: 5, button: "left", clickCount: 1 });
+    wc.sendInputEvent({ type: "mouseUp", x: 5, y: 5, button: "left", clickCount: 1 });
+  }, t1wc);
   await app.evaluate(({ webContents }, [id, u]) => webContents.fromId(id).executeJavaScript(`window.open("${u}", "signin", "popup,width=400,height=500"); null`, true), [t1wc, `${base}/popup`]);
   const popupTitle = await until(() => app.evaluate(({ BrowserWindow }, base) => {
     const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().startsWith(`${base}/popup`) && !x.webContents.isLoading());
@@ -294,8 +292,6 @@ try {
     return new Promise((r) => setTimeout(() => { const t = w.getTitle(); w.close(); r(t); }, 400));
   }, base);
   check("…even when the page changes its title", popupOwnTitle === new URL(base).host, popupOwnTitle);
-
-  await win.evaluate((id) => window.conversations.browser.handBack(id), t1wc);
 
   // 9. Muted while the window is away (hidden to the tray)
   await (await app.browserWindow(win)).evaluate((w) => w.hide());
@@ -359,13 +355,6 @@ try {
   await js(t1wc, "document.querySelector('#a').placeholder = 'First'");
 
   await hold();
-  const pausedCall = call(claudeUrl, "computer", { action: "type", text: "no takeover text", tabId: t1wc });
-  await pending();
-  await win.evaluate((id) => window.conversations.browser.takeOver(id), t1wc);
-  await win.evaluate((id) => window.conversations.browser.handBack(id), t1wc);
-  const cancelled = await pausedCall;
-  check("takeover cancels pending actions even when the tab is handed back", cancelled?.isError === true && /cancelled/.test(textOf(cancelled)), textOf(cancelled));
-  await hold();
   const acceptedCall = call(claudeUrl, "computer", { action: "type", text: "ok", tabId: t1wc });
   await pending();
   await answer(true);
@@ -382,6 +371,19 @@ try {
   const redirected = await call(claudeUrl, "navigate", { url: base + "/redirect-to-other-site", tabId: t1wc });
   check("a redirect to a blocked site is stopped before it loads", redirectVisits === 0);
   check("…and the model is told the load was stopped", /blocked for models/.test(textOf(redirected)), textOf(redirected));
+  // A click of yours a moment before doesn't open the model's way: once it acts, its rules apply.
+  await win.evaluate(() => window.conversations.browser.setShown(true));
+  await win.evaluate((id) => window.conversations.browser.select(id), t1wc);
+  await win.waitForTimeout(300);
+  await app.evaluate(({ webContents }, id) => {
+    const wc = webContents.fromId(id);
+    wc.sendInputEvent({ type: "mouseDown", x: 5, y: 5, button: "left", clickCount: 1 });
+    wc.sendInputEvent({ type: "mouseUp", x: 5, y: 5, button: "left", clickCount: 1 });
+  }, t1wc);
+  const started = Date.now();
+  const afterYou = await call(claudeUrl, "navigate", { url: base + "/redirect-to-other-site", tabId: t1wc });
+  check("…even straight after a click of yours (and the model waited for you to finish)", redirectVisits === 0 && /blocked for models/.test(textOf(afterYou)) && Date.now() - started >= 1000, `${Date.now() - started} ms ${textOf(afterYou).slice(0, 200)}`);
+  await win.evaluate(() => window.conversations.browser.setShown(false));
   const blocked = await call(claudeUrl, "navigate", { url: other + "/redirect-target", tabId: t1wc });
   check("navigating to a blocked site is refused", blocked?.isError === true && /blocked/.test(textOf(blocked)) && redirectVisits === 0, textOf(blocked));
   await prefs({ site: other, access: null });
@@ -400,7 +402,7 @@ try {
   await answer(false);
   await labelled;
 
-  // Your own click in a model's tab takes it over (it's yours now).
+  // Your own click in a model's tab doesn't lock it: you share it, and the model carries on.
   await win.evaluate(() => window.conversations.browser.setShown(true));
   await win.evaluate((id) => window.conversations.browser.select(id), t1wc);
   await win.waitForTimeout(300);
@@ -409,8 +411,8 @@ try {
     wc.sendInputEvent({ type: "mouseDown", x: 5, y: 5, button: "left", clickCount: 1 });
     wc.sendInputEvent({ type: "mouseUp", x: 5, y: 5, button: "left", clickCount: 1 });
   }, t1wc);
-  check("clicking in a model's tab takes it over", !!(await until(async () => ((await tabOf("chat-claude"))?.agent?.state === "paused" ? true : null))));
-  await win.evaluate((id) => window.conversations.browser.handBack(id), t1wc);
+  await win.waitForTimeout(300);
+  check("clicking in a model's tab doesn't take it from the model", !(await call(claudeUrl, "read_page", { tabId: t1wc }))?.isError && (await tabOf("chat-claude"))?.agent?.conversationId === "chat-claude");
   await win.evaluate(() => window.conversations.browser.setShown(false));
 
   // Passwords (Figma B6, B7): you sign in, the app offers to save; the model signs in without seeing it.
@@ -781,15 +783,14 @@ try {
   await call(revUrl, "computer", { action: "left_click", ref: refIn(tp3, "textbox", "Note"), tabId: revTab });
   await call(revUrl, "computer", { action: "key", text: "shift+1 shift+a", tabId: revTab });
   check("shift with a digit types its symbol", (await js(revTab, "document.getElementById('t').value")) === "!A", await js(revTab, "document.getElementById('t').value"));
-  // A key you press yourself right after the model's is still yours (the tab is taken over).
+  // The model's own keys never count as yours (what's yours isn't held to the model's rules): a
+  // page it sends to a blocked site straight after is still stopped.
   await call(revUrl, "computer", { action: "key", text: "Tab", tabId: revTab });
-  await app.evaluate(({ webContents }, id) => {
-    const wc = webContents.fromId(id);
-    wc.sendInputEvent({ type: "keyDown", keyCode: "x" });
-    wc.sendInputEvent({ type: "keyUp", keyCode: "x" });
-  }, revTab);
-  check("…your own key right after the model's takes the tab over", !!(await until(async () => ((await tabOf("chat-review"))?.agent?.state === "paused" ? true : null), 3000)));
-  await win.evaluate((id) => window.conversations.browser.handBack(id), revTab);
+  await app.evaluate(() => globalThis.testBrowserPrefs({ site: "https://blocked-after-keys.example", access: "block" }));
+  await js(revTab, `location.href = "https://blocked-after-keys.example/"`).catch(() => {});
+  const afterKeys = await call(revUrl, "computer", { action: "wait", duration: 1, tabId: revTab });
+  check("…and a page sent to a blocked site straight after the model's keys is still stopped", /blocked-after-keys\.example.*blocked for models/.test(textOf(afterKeys)), textOf(afterKeys).slice(0, 300));
+  await app.evaluate(() => globalThis.testBrowserPrefs({ site: "https://blocked-after-keys.example", access: null }));
   // A call waiting in the chat's queue goes by the mode when it runs.
   await call(revUrl, "navigate", { url: shop, tabId: revTab });
   const sr = await shopRefs(revUrl, revTab);
@@ -922,7 +923,7 @@ try {
   await act({ action: "screenshot" });
   const canvasTwice = await act({ action: "double_click", coordinate: [20, 20] });
   check("a double-click at a position reaches a canvas as one", /Canvas double/.test(textOf(canvasTwice)), textOf(canvasTwice).slice(0, 60));
-  check("…and the model's own presses and keys don't count as you taking the tab over", (await tabOf("chat-points"))?.agent?.state !== "paused" && !(await call(ptUrl, "read_page", { tabId: ptTab }))?.isError);
+  check("…and the model carries on in the tab after its own presses and keys", !(await call(ptUrl, "read_page", { tabId: ptTab }))?.isError);
 
   // Scripts: off unless turned on; then asked for with the code (Auto too), unless no restrictions.
   await call(ptUrl, "navigate", { url: `${other}/big`, tabId: ptTab });

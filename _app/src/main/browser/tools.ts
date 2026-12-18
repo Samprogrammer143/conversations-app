@@ -210,6 +210,8 @@ const IN_TAB = new Set(["navigate", "read_page", "find", "computer", "form_input
 
 /** Runs one tool for a chat; a refusal comes back as the tool's error text. */
 async function runToolNow(pane: BrowserPane, key: string, owner: AgentOwner, name: string, args: Record<string, unknown>): Promise<{ content: Content[]; isError?: boolean }> {
+  // You share the tab: while you're clicking or typing in it, the model's step waits.
+  if (IN_TAB.has(name)) await pane.yourTurn(key, owner);
   const text = (v: unknown): { content: Content[] } => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
   const image = (r: { data: string; note: string }): { content: Content[] } => ({ content: [{ type: "image", data: r.data, mimeType: "image/png" }, { type: "text", text: r.note }] });
   const refOf = (value: unknown, required = true): number | undefined => {

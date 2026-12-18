@@ -29,8 +29,8 @@ export interface TabAgent {
   company: "Anthropic" | "OpenAI";
   model: string;
   conversationId: string | null;
-  /** working: acting now; waiting: needs your OK; paused: you took over; idle: open, not acting. */
-  state: "working" | "waiting" | "paused" | "idle";
+  /** working: acting now; waiting: needs your OK; idle: open, not acting. */
+  state: "working" | "waiting" | "idle";
   /** What it is doing ("clicking Request indexing"), while working. */
   action: string | null;
 }
@@ -378,7 +378,8 @@ export class BrowserPane extends EventEmitter {
     this.session.webRequest.onBeforeRequest((request, done) => {
       const id = request.webContentsId;
       const owner = id != null ? this.owners.get(id) : undefined;
-      const controlled = request.resourceType === "mainFrame" && !!owner && !owner.takenOver;
+      // A model's tab keeps to the model's rules, except where you just sent it yourself.
+      const controlled = request.resourceType === "mainFrame" && !!owner && !this.yoursNow(id!);
       const cancel = controlled && !this.allowedForModel(request.url);
       if (cancel) this.blockedNav.set(id!, request.url);
       // Just after the app filled a saved password in: nothing may carry it in an address, nor post to another site.
@@ -442,7 +443,7 @@ export class BrowserPane extends EventEmitter {
     this.order.push(id);
     this.guard(wc);
     if (opts.agent) {
-      this.owners.set(id, { ...opts.agent, takenOver: false, idle: null, control: new AbortController() });
+      this.owners.set(id, { ...opts.agent, idle: null, control: new AbortController() });
     }
     wc.on("page-title-updated", (_e, title) => ((tab.title = title), this.changed()));
     wc.on("did-start-loading", () => ((tab.loading = true), this.changed()));
@@ -466,7 +467,8 @@ export class BrowserPane extends EventEmitter {
       // A model's own key presses (each noted as it's sent, by its key): neither the app's shortcuts nor yours.
       const ownKey = this.ownKeys.get(id);
       if (ownKey && ownKey.until > Date.now()) {
-        const at = ownKey.keys.indexOf(input.key.toLowerCase());
+        const k = input.key.toLowerCase();
+        const at = ownKey.keys.findIndex((names) => names.includes(k));
         if (at >= 0) {
           ownKey.keys.splice(at, 1);
           return;
@@ -480,7 +482,7 @@ export class BrowserPane extends EventEmitter {
       this.userActed(id);
       if (input.key === "Enter") this.lookForLogin(id, 1500, true);
     });
-    // You clicked or typed in a model's tab: it's yours now. (A model's own presses, at a
+    // You clicked or typed in a model's tab: noted as yours. (A model's own presses, at a
     // position or dragging, are counted as they're sent and don't count as yours.)
     wc.on("before-mouse-event", (_e, mouse) => {
       if (mouse.type !== "mouseDown") return;
@@ -525,7 +527,7 @@ export class BrowserPane extends EventEmitter {
     wc.on("unresponsive", () => log("browser", "a tab's page isn't responding"));
     wc.setWindowOpenHandler(({ url, disposition }) => {
       const owner = this.owners.get(wc.id);
-      if (!isPageUrl(url) || (owner && !owner.takenOver)) return { action: "deny" };
+      if (!isPageUrl(url) || (owner && !this.yoursNow(wc.id))) return { action: "deny" };
       // A real popup (a sign-in window that reports back to the page): a small window of its
       // own, same profile, nothing of the app; a few at most.
       const now = Date.now();
@@ -598,6 +600,8 @@ export class BrowserPane extends EventEmitter {
     this.ownKeys.delete(id);
     this.ownPresses.delete(id);
     this.blockedNav.delete(id);
+    this.youActed.delete(id);
+    this.lastInput.delete(id);
     this.pendingSave.delete(id);
     this.candidate.delete(id);
     this.fillGuards.delete(id);
@@ -642,10 +646,37 @@ export class BrowserPane extends EventEmitter {
     }
   }
 
+  /** You used the address bar, Back, Forward or Reload: where you send the tab goes, model's tab or not. */
   private manualControl() {
     if (this.activeId == null) return;
-    this.forgetTab(this.activeId);
-    this.takeOver(this.activeId);
+    this.yours(this.activeId, 10_000);
+  }
+
+  /**
+   * What you set off in a tab yourself isn't held to a model's rules: a page you open, or one a
+   * click of yours leads to (and its redirects). Only until the model acts there again, and only
+   * a moment (10 s after the address bar, Back or Reload; 3 s after a click or a key).
+   */
+  private youActed = new Map<number, { at: number; span: number }>();
+  /** When you last clicked or typed in a tab (a model's next step waits while you're busy there). */
+  private lastInput = new Map<number, number>();
+  private yours(id: number, span: number) {
+    this.youActed.set(id, { at: Date.now(), span });
+    this.lastInput.set(id, Date.now());
+    // A tab no chat owns any more is yours: no chat takes it back later.
+    if (!this.owners.has(id)) this.forgetTab(id);
+  }
+  private yoursNow(id: number) {
+    const y = this.youActed.get(id);
+    return !!y && Date.now() - y.at < y.span;
+  }
+
+  /** Before a model's step in its tab: while you're clicking or typing there, it waits (1.5 s quiet, at most 10 s). */
+  async yourTurn(key: string, owner: AgentOwner) {
+    const id = this.ownTab(key, owner);
+    if (id == null) return;
+    const until = Date.now() + 10_000;
+    while (Date.now() < until && Date.now() - (this.lastInput.get(id) ?? 0) < 1500 && !owner.signal.aborted) await this.pause(200);
   }
 
   private active(): WebContents | null {
@@ -720,8 +751,8 @@ export class BrowserPane extends EventEmitter {
 
   // ------------------------------------------------------------ a model using the browser
 
-  /** Which tab is whose (a chat's key), and whether you've taken it over. */
-  private owners = new Map<number, { key: string; owner: AgentOwner; takenOver: boolean; idle: NodeJS.Timeout | null; control: AbortController }>();
+  /** Which tab is whose (a chat's key). */
+  private owners = new Map<number, { key: string; owner: AgentOwner; idle: NodeJS.Timeout | null; control: AbortController }>();
   private ownTab(key: string, owner?: AgentOwner): number | null {
     let found: number | null = null;
     for (const [id, o] of this.owners) if (o.key === key && this.tabs.has(id)) found = id;
@@ -730,7 +761,7 @@ export class BrowserPane extends EventEmitter {
     const before = owner?.conversationId ? this.lastTab.get(owner.conversationId) : undefined;
     if (found == null && owner && before != null && this.tabs.has(before) && !this.owners.has(before)) {
       this.forgetTab(before);
-      this.owners.set(before, { key, owner, takenOver: false, idle: null, control: new AbortController() });
+      this.owners.set(before, { key, owner, idle: null, control: new AbortController() });
       found = before;
     }
     return found;
@@ -739,7 +770,7 @@ export class BrowserPane extends EventEmitter {
   private agentState(id: number, state: TabAgent["state"], action: string | null = null) {
     const t = this.tabs.get(id), o = this.owners.get(id);
     if (!t || !o) return;
-    t.tab.agent = { company: OPENAI.test(o.owner.model) ? "OpenAI" : "Anthropic", model: o.owner.model, conversationId: o.owner.conversationId, state: o.takenOver ? "paused" : state, action: o.takenOver ? null : action };
+    t.tab.agent = { company: OPENAI.test(o.owner.model) ? "OpenAI" : "Anthropic", model: o.owner.model, conversationId: o.owner.conversationId, state, action };
     if (o.idle) clearTimeout(o.idle);
     o.idle = state === "working" ? setTimeout(() => this.agentState(id, "idle"), IDLE_AFTER_MS) : null;
     this.changed();
@@ -753,6 +784,8 @@ export class BrowserPane extends EventEmitter {
     if (id == null) throw new AgentRefused(NO_TAB);
     const o = this.owners.get(id)!;
     o.owner = owner;
+    // The model acts here again: what you set off yourself no longer leaves its rules aside.
+    this.youActed.delete(id);
     const signal = AbortSignal.any([owner.signal, o.control.signal]);
     this.stillUsable(key, id, signal);
     return { id, wc: this.tabs.get(id)!.view.webContents, signal };
@@ -863,7 +896,7 @@ export class BrowserPane extends EventEmitter {
     this.requireReadable(wc);
     if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
     const prefs = this.preferences();
-    if (!prefs.signInForModels) throw new AgentRefused("Signing in for models is off in this workspace's browser settings. Ask the user to sign in (they can take over the tab).");
+    if (!prefs.signInForModels) throw new AgentRefused("Signing in for models is off in this workspace's browser settings. Ask the user to sign in in the browser beside the chat.");
     const origin = browserOrigin(wc.getURL());
     const host = origin ? hostOf(origin) : "this site";
     const vault = this.vault();
@@ -875,7 +908,7 @@ export class BrowserPane extends EventEmitter {
     } catch {
       throw new AgentRefused("The saved passwords couldn't be opened. Ask the user to sign in.");
     }
-    if (!login || !origin) throw new AgentRefused(`There's no saved password for ${host}. Ask the user to sign in (they can take over the tab); the app then offers to save it for next time.`);
+    if (!login || !origin) throw new AgentRefused(`There's no saved password for ${host}. Ask the user to sign in in the browser beside the chat; the app then offers to save it for next time.`);
     const who = OPENAI.test(owner.model) ? "Codex" : "Claude";
     // Without Windows Hello locking them (or with "Ask for Windows Hello first" off), the chat's approval card asks.
     // The app's own card always comes first and names the site and the model: Windows Hello's prompt
@@ -956,15 +989,15 @@ export class BrowserPane extends EventEmitter {
   /** Presses a model sends with real input (a canvas, a drag), so they aren't taken for yours. */
   private ownPresses = new Map<number, { count: number; until: number }>();
   private press(id: number, wc: WebContents, event: Electron.MouseInputEvent) {
+    this.youActed.delete(id);
     const own = this.ownPresses.get(id);
     this.ownPresses.set(id, { count: (own && own.until > Date.now() ? own.count : 0) + 1, until: Date.now() + 500 });
     wc.sendInputEvent(event);
   }
 
-  /** You clicked or typed in a model's tab. */
+  /** You clicked or typed in a model's tab: you share it (nothing to hand back); where you send it is yours. */
   private userActed(id: number) {
-    const o = this.owners.get(id);
-    if (o && !o.takenOver) this.takeOver(id);
+    this.yours(id, 3000);
   }
 
   /** What a model's action ended on, and a page load that was stopped because it wasn't allowed there. */
@@ -1073,7 +1106,9 @@ export class BrowserPane extends EventEmitter {
   private stillUsable(key: string, id: number, signal: AbortSignal) {
     const o = this.owners.get(id);
     if (!o || o.key !== key || !this.tabs.has(id)) throw new AgentRefused("This browser tab is no longer owned by this chat.");
-    if (o.takenOver) throw new AgentRefused("The user has taken over this browser tab. Wait until they hand it back.");
+    // Checked again just before the model's input goes out (after a card, say): a click of yours
+    // meanwhile doesn't leave its rules aside for what it does next.
+    this.youActed.delete(id);
     if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
   }
 
@@ -1549,13 +1584,17 @@ export class BrowserPane extends EventEmitter {
     return this.result(id, wc);
   }
 
-  /** Keys a model sends (as a key down names them), so they aren't taken for yours. */
-  private ownKeys = new Map<number, { keys: string[]; until: number }>();
+  /**
+   * Keys a model sends, so they aren't taken for yours (what's yours isn't held to a model's rules).
+   * Each by either name a key down can give it: its character ("!") or its key ("1" with Shift).
+   */
+  private ownKeys = new Map<number, { keys: string[][]; until: number }>();
   private sendKey(id: number, wc: WebContents, c: KeyPress) {
+    this.youActed.delete(id);
     const own = this.ownKeys.get(id);
     const dom: Record<string, string> = { Up: "arrowup", Down: "arrowdown", Left: "arrowleft", Right: "arrowright", Space: " " };
-    const name = (c.char && c.char !== "\r" ? c.char : dom[c.code] ?? c.code).toLowerCase();
-    this.ownKeys.set(id, { keys: [...(own && own.until > Date.now() ? own.keys : []), name].slice(-200), until: Date.now() + 1000 });
+    const names = [...new Set([c.char && c.char !== "\r" ? c.char : "", dom[c.code] ?? c.code, c.code].filter(Boolean).map((n) => n.toLowerCase()))];
+    this.ownKeys.set(id, { keys: [...(own && own.until > Date.now() ? own.keys : []), names].slice(-200), until: Date.now() + 1000 });
     wc.sendInputEvent({ type: "keyDown", keyCode: c.code, modifiers: c.modifiers });
     if (c.char) wc.sendInputEvent({ type: "char", keyCode: c.char, modifiers: c.modifiers });
     wc.sendInputEvent({ type: "keyUp", keyCode: c.code, modifiers: c.modifiers });
@@ -1970,32 +2009,13 @@ export class BrowserPane extends EventEmitter {
       o.control.abort();
       if (o.idle) clearTimeout(o.idle);
       this.owners.delete(id);
-      if (o.owner.conversationId && !o.takenOver) this.lastTab.set(o.owner.conversationId, id);
+      if (o.owner.conversationId) this.lastTab.set(o.owner.conversationId, id);
       const t = this.tabs.get(id);
       if (t) t.tab.agent = null;
     }
     this.plans.delete(key);
     this.seenMode.delete(key);
     this.changed();
-  }
-
-  /** You take the tab over: the model can't act in it until you hand it back. */
-  takeOver(tabId: number) {
-    const o = this.owners.get(tabId);
-    if (!o) return;
-    o.control.abort();
-    o.takenOver = true;
-    this.agentState(tabId, "paused");
-    this.select(tabId);
-    this.setShown(true);
-  }
-
-  handBack(tabId: number) {
-    const o = this.owners.get(tabId);
-    if (!o) return;
-    o.control = new AbortController();
-    o.takenOver = false;
-    this.agentState(tabId, "idle");
   }
 
   /** The window closed: every tab goes. */

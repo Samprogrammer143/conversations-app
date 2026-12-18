@@ -2299,10 +2299,6 @@
 .agent-ind.waiting {
   box-shadow: inset 0 0 0 1.5px var(--status-warning-dot), 0 0 10px 1px rgba(255, 149, 0, 0.55);
 }
-.agent-ind.paused {
-  box-shadow: inset 0 0 0 1.5px var(--label-tertiary);
-}
-.agent-ind.paused .logo,
 .agent-ind.idle .logo {
   opacity: 0.55;
 }
