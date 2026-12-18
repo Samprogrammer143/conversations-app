@@ -406,7 +406,8 @@ function textFromToolResult(content) {
 }
 var clip = (s, n) => s.length > n ? `${s.slice(0, n - 1)}\u2026` : s;
 function plainText(md) {
-  return md.replace(/```[\s\S]*?```/g, " ").replace(/`([^`]*)`/g, "$1").replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^#{1,6}\s+/gm, "").replace(/^\s*[-*+]\s+/gm, "").replace(/^\s*\d+\.\s+/gm, "").replace(/[*_~>|]/g, "").replace(/\s+/g, " ").trim();
+  const code = [];
+  return md.replace(/```[\s\S]*?```/g, " ").replace(/`([^`\n]*)`/g, (_, c) => `\uE000${code.push(c) - 1}\uE000`).replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^#{1,6}[ \t]+/gm, "").replace(/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm, " ").replace(/^[ \t]*[-*+][ \t]+/gm, "").replace(/^[ \t]*\d+\.[ \t]+/gm, "").replace(/^[ \t]*(?:>[ \t]?)+/gm, "").replace(/[*~|]/g, "").replace(/(^|[^\p{L}\p{N}\p{M}_])(__?)(?=[^\s_])([^_\n]*[^\s_])\2(?![\p{L}\p{N}\p{M}_]|\.[\p{L}\p{N}])/gu, "$1$3").replace(/\uE000(\d+)\uE000/g, (_, i) => code[Number(i)] ?? "").replace(/\s+/g, " ").trim();
 }
 function previewOf(md) {
   const plain = plainText(md);

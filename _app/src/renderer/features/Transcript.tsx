@@ -192,13 +192,13 @@ export function companySwitches(blocks: Block[]): Map<number, { model: string; t
   return out;
 }
 
-/** The line in the chat where it changed company: "Switched to GPT-6 Sol (OpenAI) · it has the whole conversation · 14:50". */
+/** The line in the chat where it changed company: "Switched to GPT-6 Sol (OpenAI) · 14:50". */
 function AgentSwitch({ model, ts }: { model: string; ts: string | null }) {
   const company = companyOf(model);
   return (
     <div className="agent-switch" role="separator">
       <Icon name="arrow-left-right" size={14} />
-      <span>{[`Switched to ${modelLabel(model)} (${company})`, "it has the whole conversation", time24(ts)].filter(Boolean).join(SEP)}</span>
+      <span>{[`Switched to ${modelLabel(model)} (${company})`, time24(ts)].filter(Boolean).join(SEP)}</span>
     </div>
   );
 }

@@ -357,6 +357,9 @@ function when(iso: string): string {
   return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
+/** when() inside a sentence: "today", "yesterday", or the date as it is ("6 Dec"). */
+const inSentence = (w: string) => (w === "Today" || w === "Yesterday" ? w.toLowerCase() : w);
+
 const errorText = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': Error: /, "");
 const minutes = (ms: number) => `${Math.max(0, Math.floor(ms / 60000))}:${String(Math.max(0, Math.floor((ms % 60000) / 1000))).padStart(2, "0")}`;
 
@@ -931,7 +934,7 @@ function PasswordSettings({ workspace, preferences, saving, save, part, goSecuri
                     : "Not set. Lets a new PC in when none of these is on."}
               </div>
             </div>
-            <Value>{sync.recovery ? `Set ${when(sync.recovery).toLowerCase()}` : "Set up"}</Value>
+            <Value>{sync.recovery ? `Set ${inSentence(when(sync.recovery))}` : "Set up"}</Value>
           </button>
           {sync.offline && <Row label="Not synced just now" detail="Can't reach this workspace's repository: the next sync tries again." />}
         </Group>
@@ -983,7 +986,7 @@ function PasswordSettings({ workspace, preferences, saving, save, part, goSecuri
         {shown.map((l) => (
           <Disclosure key={l.id} label={host(l.origin)} detail={l.username || "No username"} value={when(l.used ?? l.created)}>
             <div className="s-text">
-              <div className="s-detail">{l.used ? `Last used to sign in ${when(l.used).toLowerCase()}.` : "Not used to sign in yet."} The password is never shown to models.</div>
+              <div className="s-detail">{l.used ? `Last used to sign in ${inSentence(when(l.used))}.` : "Not used to sign in yet."} The password is never shown to models.</div>
             </div>
             {removing === l.id ? (
               <>

@@ -192,15 +192,22 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
 
 /** Plain text of markdown, for list previews and snippets. */
 export function plainText(md: string): string {
+  // Inline code is kept as written (its underscores and stars too): set aside while markdown goes.
+  const code: string[] = [];
   return md
     .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`([^`]*)`/g, "$1")
+    .replace(/`([^`\n]*)`/g, (_, c: string) => `\uE000${code.push(c) - 1}\uE000`)
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/^\s*[-*+]\s+/gm, "")
-    .replace(/^\s*\d+\.\s+/gm, "")
-    .replace(/[*_~>|]/g, "")
+    .replace(/^#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm, " ")
+    .replace(/^[ \t]*[-*+][ \t]+/gm, "")
+    .replace(/^[ \t]*\d+\.[ \t]+/gm, "")
+    .replace(/^[ \t]*(?:>[ \t]?)+/gm, "")
+    .replace(/[*~|]/g, "")
+    // _emphasis_ and __strong__ lose their marks; snake_case, _private and __init__ keep theirs.
+    .replace(/(^|[^\p{L}\p{N}\p{M}_])(__?)(?=[^\s_])([^_\n]*[^\s_])\2(?![\p{L}\p{N}\p{M}_]|\.[\p{L}\p{N}])/gu, "$1$3")
+    .replace(/\uE000(\d+)\uE000/g, (_, i: string) => code[Number(i)] ?? "")
     .replace(/\s+/g, " ")
     .trim();
 }
