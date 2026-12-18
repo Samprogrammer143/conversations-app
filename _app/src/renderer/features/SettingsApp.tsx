@@ -1133,7 +1133,7 @@ function ImportChatsSheet({ workspace, close }: { workspace: WorkspaceInfo; clos
       <div className="s-dialog-option">
         <div className="s-text">
           <div className="s-label">{label}</div>
-          <div className="s-detail">{`${plural(src.chats, "chat")} in ${plural(src.projects.length, "project")}${src.tooBig ? ` · ${plural(src.tooBig, "chat")} too large to bring over (over 300 MB)` : ""}`}</div>
+          <div className="s-detail">{`${plural(src.chats, "chat")} in ${plural(src.projects.length, "project")}`}</div>
         </div>
         <Toggle label={label} checked={on} disabled={busy} onChange={set} />
       </div>

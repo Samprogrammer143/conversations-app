@@ -821,7 +821,7 @@ import fs48 from "node:fs";
 import { execFile as execFile6, spawn as spawn13 } from "node:child_process";
 import os25 from "node:os";
 import path46 from "node:path";
-import { randomUUID as randomUUID12 } from "node:crypto";
+import { randomUUID as randomUUID13 } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 // src/main/alert.ts
@@ -2406,6 +2406,7 @@ var SyncScheduler = class extends EventEmitter3 {
 
 // src/main/import-chats.ts
 import fs17 from "node:fs";
+import { randomUUID as randomUUID3 } from "node:crypto";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 import fsp from "node:fs/promises";
 import os9 from "node:os";
@@ -2707,8 +2708,6 @@ function ancestors(p) {
 }
 
 // src/main/import-chats.ts
-var MAX_CLAUDE_FILE = 200 * 1024 * 1024;
-var MAX_CODEX_FILE = 300 * 1024 * 1024;
 async function* headLines(file4, maxBytes = 4 * 1024 * 1024) {
   const stream = fs17.createReadStream(file4, { encoding: "utf8", end: maxBytes - 1 });
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
@@ -2747,7 +2746,7 @@ async function claudeChats(projects) {
         if (!f.isFile() || !/^[0-9a-f-]{36}\.jsonl$/i.test(f.name)) continue;
         const file4 = path15.join(dir, f.name);
         const st = await fsp.stat(file4).catch(() => null);
-        if (!st || !st.size || st.size > MAX_CLAUDE_FILE) continue;
+        if (!st || !st.size) continue;
         folder ??= await cwdOf(file4) ?? d.name;
         out.push({ file: file4, project: d.name, folder, at: st.birthtimeMs || st.mtimeMs });
       }
@@ -2881,7 +2880,7 @@ async function typedAnywhere(file4, st) {
     stream.destroy();
   }
 }
-async function codexChats(root, notes = { tooBig: 0 }) {
+async function codexChats(root) {
   const out = [];
   const home = path15.dirname(root);
   const threads = codexThreads(home);
@@ -2901,7 +2900,6 @@ async function codexChats(root, notes = { tooBig: 0 }) {
     try {
       const st = await fsp.stat(file4);
       if (!st.size) continue;
-      const tooBig = st.size > (Number(process.env.CONVERSATIONS_TEST_MAX_CODEX_FILE) || MAX_CODEX_FILE);
       let meta = null;
       let typed = false;
       for await (const line of headLines(file4)) {
@@ -2930,10 +2928,6 @@ async function codexChats(root, notes = { tooBig: 0 }) {
       counted.add(id);
       const listed = threads.get(id);
       if (listed && (listed.archived || listed.helper || listed.originator === "conversations")) continue;
-      if (tooBig) {
-        notes.tooBig++;
-        continue;
-      }
       if (!typed && !listed?.typed && !await typedAnywhere(file4, st)) continue;
       const title = names.get(id) || listed?.title || void 0;
       out.push({ file: file4, id, folder: typeof meta.cwd === "string" ? meta.cwd : os9.homedir(), at: typeof meta.timestamp === "string" ? meta.timestamp : (/* @__PURE__ */ new Date(0)).toISOString(), ...title ? { title } : {} });
@@ -2964,7 +2958,7 @@ function resultOf(output) {
   const code = /(?:exited with code|^Exit code:)\s*(-?\d+)/im.exec(raw.slice(0, 2e3));
   return { text: raw, isError: !!code && Number(code[1]) !== 0 };
 }
-async function convertCodexSession(file4, sessionId, version) {
+async function* codexEntries(file4, sessionId, version) {
   let cwd = os9.homedir();
   let model = "codex";
   let n = 0;
@@ -2981,11 +2975,11 @@ async function convertCodexSession(file4, sessionId, version) {
     }
   }
   const w = new EntryWriter({ sessionId, cwd, threadId: sessionId, model, version }, null);
-  const out = [];
   const open2 = /* @__PURE__ */ new Map();
   const settle = () => {
-    for (const id of open2.values()) out.push(w.toolResult(id, "(no output: the step was stopped)", true));
+    const stopped = [...open2.values()].map((id) => w.toolResult(id, "(no output: the step was stopped)", true));
     open2.clear();
+    return stopped;
   };
   const lines = readline.createInterface({ input: fs17.createReadStream(file4, { encoding: "utf8" }), crlfDelay: Infinity });
   for await (const line of lines) {
@@ -3006,28 +3000,27 @@ async function convertCodexSession(file4, sessionId, version) {
     if (p.type === "message" && p.role === "user") {
       const t = userText(p.content);
       if (t) {
-        settle();
-        out.push(w.user(t));
+        yield* settle();
+        yield w.user(t);
       }
     } else if (p.type === "message" && p.role === "assistant") {
       const t = outputText(p.content);
-      if (t) out.push(w.assistantText(t));
+      if (t) yield w.assistantText(t);
     } else if ((p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") && typeof p.call_id === "string") {
       const name = p.type === "local_shell_call" ? "shell" : typeof p.name === "string" ? p.name : "tool";
       const input = p.type === "function_call" ? parseArgs(p.arguments) : p.type === "local_shell_call" ? p.action ?? {} : { input: String(p.input ?? "") };
       const use = SHELL_TOOLS.has(name) ? w.toolUse("Bash", { command: commandOf(input) }) : w.toolUse(name, input);
-      out.push(use.entry);
+      yield use.entry;
       open2.set(p.call_id, use.id);
     } else if ((p.type === "function_call_output" || p.type === "custom_tool_call_output" || p.type === "local_shell_call_output") && typeof p.call_id === "string") {
       const id = open2.get(p.call_id);
       if (!id) continue;
       open2.delete(p.call_id);
       const r = resultOf(p.output);
-      out.push(w.toolResult(id, r.text, r.isError));
+      yield w.toolResult(id, r.text, r.isError);
     }
   }
-  settle();
-  return out;
+  yield* settle();
 }
 var summary = (items) => {
   if (!items.length) return null;
@@ -3037,10 +3030,8 @@ var summary = (items) => {
   return { chats: items.length, projects: [...by].map(([folder, chats]) => ({ folder, chats })).sort((a, b) => b.chats - a.chats), since: since ? new Date(since).toISOString() : null };
 };
 async function importPlan(from = {}) {
-  const notes = { tooBig: 0 };
-  const [claude, codex] = await Promise.all([claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions(), notes)]);
-  const fromCodex = summary(codex) ?? (notes.tooBig ? { chats: 0, projects: [], since: null } : null);
-  return { claude: summary(claude), codex: fromCodex && notes.tooBig ? { ...fromCodex, tooBig: notes.tooBig } : fromCodex };
+  const [claude, codex] = await Promise.all([claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
+  return { claude: summary(claude), codex: summary(codex) };
 }
 var projectDir = (projects, folder) => {
   const enc2 = encodeCwd(folder);
@@ -3057,6 +3048,44 @@ async function copyFolder(from, to) {
     else if (e.isFile()) await fsp.copyFile(a, b, fs17.constants.COPYFILE_EXCL).catch((err) => {
       if (!exists(err)) log("app", `import left out ${e.name}: ${err.message}`);
     });
+  }
+}
+async function writeCodexChat(c, dest, version) {
+  await fsp.mkdir(path15.dirname(dest), { recursive: true });
+  const tmp = `${dest}.${randomUUID3()}.tmp`;
+  try {
+    const fh = await fsp.open(tmp, "wx");
+    let typed = false;
+    try {
+      let batch = c.title ? JSON.stringify(titleEntry(c.id, c.title)) + "\n" : "";
+      for await (const e of codexEntries(c.file, c.id, version)) {
+        if (e.type === "user") typed = true;
+        batch += JSON.stringify(e) + "\n";
+        if (batch.length > 1 << 20) {
+          await fh.write(batch);
+          batch = "";
+        }
+      }
+      if (batch) await fh.write(batch);
+    } finally {
+      await fh.close();
+    }
+    if (!typed) return false;
+    try {
+      await fsp.link(tmp, dest);
+    } catch (e) {
+      if (exists(e)) throw e;
+      try {
+        await fsp.copyFile(tmp, dest, fs17.constants.COPYFILE_EXCL);
+      } catch (err) {
+        if (!exists(err)) await fsp.rm(dest, { force: true }).catch(() => {
+        });
+        throw err;
+      }
+    }
+    return true;
+  } finally {
+    await fsp.rm(tmp, { force: true, maxRetries: 3 }).catch((e) => log("app", `import: ${path15.basename(tmp)} left behind: ${e.message}`));
   }
 }
 var titleEntry = (sessionId, title) => ({ type: "ai-title", aiTitle: title, sessionId });
@@ -3115,12 +3144,7 @@ async function importChats(opts) {
         continue;
       }
       try {
-        const entries = await convertCodexSession(c.file, c.id, opts.version);
-        if (!entries.some((e) => e.type === "user")) continue;
-        const lines = entries.map((e) => JSON.stringify(e));
-        if (c.title) lines.unshift(JSON.stringify(titleEntry(c.id, c.title)));
-        await fsp.mkdir(path15.dirname(dest), { recursive: true });
-        await fsp.writeFile(dest, lines.join("\n") + "\n", { flag: "wx" });
+        if (!await writeCodexChat(c, dest, opts.version)) continue;
       } catch (e) {
         if (!exists(e)) skip(c.file, e);
         continue;
@@ -4057,12 +4081,12 @@ function refresh(claudePath) {
 }
 
 // src/main/browser/owners.ts
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 
 // src/main/browser/preferences.ts
 import fs24 from "node:fs";
 import path23 from "node:path";
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 var DEFAULT_BROWSER_PREFERENCES = {
   enabled: true,
   showForModels: false,
@@ -4147,7 +4171,7 @@ function updateBrowserPreferences(dataDir, change) {
     if (patch.access) preferences2.sites.push({ origin, access: patch.access });
     preferences2.sites.sort((a, b) => a.origin.localeCompare(b.origin));
   }
-  const file4 = path23.join(dataDir, "browser.json"), temporary = file4 + "." + randomUUID3() + ".tmp";
+  const file4 = path23.join(dataDir, "browser.json"), temporary = file4 + "." + randomUUID4() + ".tmp";
   fs24.mkdirSync(dataDir, { recursive: true });
   fs24.writeFileSync(temporary, JSON.stringify(preferences2, null, 2));
   try {
@@ -4174,7 +4198,7 @@ function setToolServer(fn) {
   urlFor = fn;
 }
 function registerChat(who) {
-  const key = randomUUID4();
+  const key = randomUUID5();
   const url = preferences().enabled && urlFor ? urlFor(key) : null;
   let turn = new AbortController();
   if (url) owners.set(key, () => {
@@ -4358,7 +4382,7 @@ import fs26 from "node:fs";
 import http from "node:http";
 import https2 from "node:https";
 import path25 from "node:path";
-import { createHash as createHash2, randomBytes as randomBytes3, randomUUID as randomUUID5 } from "node:crypto";
+import { createHash as createHash2, randomBytes as randomBytes3, randomUUID as randomUUID6 } from "node:crypto";
 import { EventEmitter as EventEmitter4 } from "node:events";
 
 // src/main/mcp-hub/oauth.ts
@@ -4577,7 +4601,7 @@ var McpHub = class extends EventEmitter4 {
     const raw = this.stored();
     change(raw);
     fs26.mkdirSync(this.dataDir(), { recursive: true });
-    const tmp = `${this.file()}.${randomUUID5()}.tmp`;
+    const tmp = `${this.file()}.${randomUUID6()}.tmp`;
     fs26.writeFileSync(tmp, JSON.stringify(raw), { mode: 384 });
     fs26.renameSync(tmp, this.file());
   }
@@ -4879,7 +4903,7 @@ function parseEnvFile(text) {
 // src/main/chat/session.ts
 import fs29 from "node:fs";
 import path29 from "node:path";
-import { randomUUID as randomUUID6 } from "node:crypto";
+import { randomUUID as randomUUID7 } from "node:crypto";
 import { EventEmitter as EventEmitter5 } from "node:events";
 
 // src/main/chat/agents.ts
@@ -6380,7 +6404,7 @@ var ChatSession = class extends EventEmitter5 {
   }
   /** A message for Claude while it works: Claude Code holds it, and Claude reads it at its next step. */
   sendAhead(item) {
-    const uuid = randomUUID6();
+    const uuid = randomUUID7();
     this.used = true;
     this.sentAhead.set(uuid, { ...item, read: false });
     this.input.push(this.userMessage(item, uuid));
@@ -6422,7 +6446,7 @@ var ChatSession = class extends EventEmitter5 {
   handOver(item) {
     this.browserLink?.resume();
     this.used = true;
-    const uuid = randomUUID6();
+    const uuid = randomUUID7();
     const msg = this.userMessage(item, uuid);
     if (this.live) this.sentAhead.set(uuid, { ...item, read: false });
     this.turnDone = 0;
@@ -6683,7 +6707,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
   }
   confirmBrowser(approval, signal) {
     if (signal.aborted || this.ended || this.status.permissionMode === "plan") return Promise.resolve(false);
-    const requestId = randomUUID6();
+    const requestId = randomUUID7();
     const request = {
       ...approval,
       requestId,
@@ -7165,7 +7189,7 @@ import fs33 from "node:fs";
 import os19 from "node:os";
 import path33 from "node:path";
 import { EventEmitter as EventEmitter8 } from "node:events";
-import { randomUUID as randomUUID7 } from "node:crypto";
+import { randomUUID as randomUUID8 } from "node:crypto";
 
 // src/main/codex/server.ts
 import fs32 from "node:fs";
@@ -7645,7 +7669,7 @@ var CodexChatSession = class extends EventEmitter8 {
     if (this.busy) {
       const canJoin = this.turnId && !this.starting && !this.stopping && this.steerRefused !== this.turnId && this.threadId && this.threadServer?.alive;
       if (canJoin) {
-        const msg = { clientId: randomUUID7(), turnId: this.turnId, text, attachments, context };
+        const msg = { clientId: randomUUID8(), turnId: this.turnId, text, attachments, context };
         this.steered.push(msg);
         this.showQueued();
         this.steering = this.steering.then(() => this.steer(msg));
@@ -7739,7 +7763,7 @@ ${m.context}` : m.text) === first);
     this.set({ state: "starting", activity: this.threadId ? null : "Starting Codex", error: null, streamingText: "", turnTokens: null });
     try {
       if (!this.id) {
-        this.id = randomUUID7();
+        this.id = randomUUID8();
         this.file = path33.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
         fs33.mkdirSync(path33.dirname(this.file), { recursive: true });
       } else if (!this.file) this.file = path33.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
@@ -8017,7 +8041,7 @@ ${m.context}` : m.text) === first);
   }
   confirmBrowser(approval, signal) {
     if (signal.aborted || this.ended || this.mode === "plan") return Promise.resolve(false);
-    const requestId = randomUUID7();
+    const requestId = randomUUID8();
     const request = {
       ...approval,
       requestId,
@@ -9514,7 +9538,7 @@ function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "npm", ti
 
 // src/main/chat/own-copy.ts
 import { execFile as execFile4 } from "node:child_process";
-import { randomUUID as randomUUID8 } from "node:crypto";
+import { randomUUID as randomUUID9 } from "node:crypto";
 import fs39 from "node:fs";
 import os22 from "node:os";
 import path39 from "node:path";
@@ -9643,7 +9667,7 @@ function snapshot2(copy, fresh2 = false) {
   return entry.tip;
 }
 async function takeSnapshot(copy) {
-  const index2 = path39.join(os22.tmpdir(), `conversations-copy-${randomUUID8()}.index`);
+  const index2 = path39.join(os22.tmpdir(), `conversations-copy-${randomUUID9()}.index`);
   const env = { ...process.env, GIT_INDEX_FILE: index2 };
   try {
     await git(copy.path, ["read-tree", "HEAD"], { env });
@@ -9895,7 +9919,7 @@ import { createHash as createHash5, randomBytes as randomBytes6 } from "node:cry
 // src/main/browser/vault.ts
 import fs40 from "node:fs";
 import path40 from "node:path";
-import { constants, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash as createHash4, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, privateDecrypt, publicEncrypt, randomBytes as randomBytes5, randomUUID as randomUUID9, timingSafeEqual } from "node:crypto";
+import { constants, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash as createHash4, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, privateDecrypt, publicEncrypt, randomBytes as randomBytes5, randomUUID as randomUUID10, timingSafeEqual } from "node:crypto";
 
 // src/main/browser/words.ts
 import { randomBytes as randomBytes4, scrypt as scryptCb } from "node:crypto";
@@ -12257,7 +12281,7 @@ var sleep2 = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0
 var isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var str3 = (v, max = 1e5) => typeof v === "string" && v.length <= max;
 var idOk = (s) => typeof s === "string" && /^[A-Za-z0-9_-]{6,80}$/.test(s);
-var newId = () => randomUUID9().replace(/-/g, "").slice(0, 24);
+var newId = () => randomUUID10().replace(/-/g, "").slice(0, 24);
 var fresh = (at, windowMs = JOIN_VALID_MS) => {
   if (!str3(at, 40)) return false;
   const t = Date.parse(at);
@@ -12357,7 +12381,7 @@ var Vault = class {
    */
   write(f, { backup = true } = {}) {
     fs40.mkdirSync(this.dataDir, { recursive: true });
-    const tmp = `${this.file()}.${randomUUID9()}.tmp`;
+    const tmp = `${this.file()}.${randomUUID10()}.tmp`;
     const fd = fs40.openSync(tmp, "w");
     try {
       fs40.writeSync(fd, JSON.stringify(f));
@@ -16045,7 +16069,7 @@ function helloSign(challenge, reason) {
 // src/main/browser/vault-sync.ts
 import fs42 from "node:fs";
 import path42 from "node:path";
-import { randomUUID as randomUUID10 } from "node:crypto";
+import { randomUUID as randomUUID11 } from "node:crypto";
 import { EventEmitter as EventEmitter11 } from "node:events";
 var EVERY_MS2 = 5 * 6e4;
 var PasswordSync = class extends EventEmitter11 {
@@ -16105,7 +16129,7 @@ var PasswordSync = class extends EventEmitter11 {
     if (!changes.length) return true;
     const dir = path42.join(this.dataDir(), "tmp");
     fs42.mkdirSync(dir, { recursive: true });
-    const file4 = path42.join(dir, `browser-${randomUUID10()}.json`);
+    const file4 = path42.join(dir, `browser-${randomUUID11()}.json`);
     fs42.writeFileSync(file4, JSON.stringify(changes), { mode: 384 });
     try {
       const r = await runEngineSerial(["browser-write", "--file", file4, "--message", message, "--json"], { timeoutMs: 2 * 6e4 });
@@ -16449,7 +16473,7 @@ async function openCallback(url, fetcher = fetch, timeoutMs = 15e3) {
 // src/main/automations/runner.ts
 import fs44 from "node:fs";
 import path43 from "node:path";
-import { randomUUID as randomUUID11 } from "node:crypto";
+import { randomUUID as randomUUID12 } from "node:crypto";
 
 // src/shared/schedule.ts
 var HOUR_STEPS = [1, 2, 3, 4, 6, 8, 12];
@@ -16562,7 +16586,7 @@ var AutomationRunner = class {
     return this.data.automations.find((a) => a.id === id) ?? null;
   }
   create(a) {
-    const made = { ...a, id: randomUUID11(), machine: a.machine ?? this.d.machine(), createdAt: this.now().toISOString(), lastAt: null };
+    const made = { ...a, id: randomUUID12(), machine: a.machine ?? this.d.machine(), createdAt: this.now().toISOString(), lastAt: null };
     this.data.automations.push(made);
     this.save();
     return made;
@@ -16614,13 +16638,13 @@ var AutomationRunner = class {
       if (!due) continue;
       a.lastAt = due.toISOString();
       if (now.getTime() - due.getTime() > LATE_OK_MS) {
-        this.data.runs.push({ id: randomUUID11(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
+        this.data.runs.push({ id: randomUUID12(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
         this.d.log(`${a.name}: the ${due.toISOString()} run was missed (the app was closed)`);
         this.save();
       } else
         void this.run(a, due).then((r) => {
           if ("err" in r) {
-            this.data.runs.push({ id: randomUUID11(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: "Skipped: the last run was still going", files: null, durationMs: null, switchedTo: null, reviewed: true });
+            this.data.runs.push({ id: randomUUID12(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: "Skipped: the last run was still going", files: null, durationMs: null, switchedTo: null, reviewed: true });
             this.save();
           }
         });
@@ -16629,7 +16653,7 @@ var AutomationRunner = class {
   /** Starts a run now (Run now, Test run, or its time came). */
   async run(a, at = this.now()) {
     if (this.data.runs.some((r2) => r2.automationId === a.id && (r2.state === "running" || r2.state === "waiting"))) return { err: "It is running already." };
-    const run3 = { id: randomUUID11(), automationId: a.id, at: at.toISOString(), endedAt: null, conversationId: null, state: "running", summary: null, files: null, durationMs: null, switchedTo: null, reviewed: false };
+    const run3 = { id: randomUUID12(), automationId: a.id, at: at.toISOString(), endedAt: null, conversationId: null, state: "running", summary: null, files: null, durationMs: null, switchedTo: null, reviewed: false };
     this.data.runs.push(run3);
     this.save();
     const r = await this.d.start(a).catch((e) => ({ ok: false, err: e.message, conversationId: void 0 }));
@@ -18200,7 +18224,7 @@ function registerBrowser() {
     settingsWorkspace(event, id);
     dropImports();
     const { fingerprint, stamp, preview } = previewExport(file4, vault);
-    const token2 = randomUUID12();
+    const token2 = randomUUID13();
     pendingImports.set(token2, { workspaceId: workspace.id, file: file4, fingerprint, stamp, timer: setTimeout(() => pendingImports.delete(token2), 10 * 6e4) });
     if (settingsWin && !settingsWin.listeners("closed").includes(dropImports)) settingsWin.once("closed", dropImports);
     return { token: token2, fileName: path46.basename(file4), folder: path46.basename(path46.dirname(file4)), ...preview };

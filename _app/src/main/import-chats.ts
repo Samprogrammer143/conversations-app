@@ -9,6 +9,7 @@
 // app stays responsive however many sessions there are.
 
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -25,8 +26,6 @@ export interface ChatSource {
   projects: { folder: string; chats: number }[];
   /** The oldest one (ISO), or null with none. */
   since: string | null;
-  /** Chats left out for being larger than the app can bring over (said, never silently dropped). */
-  tooBig?: number;
 }
 
 export interface ImportPlan {
@@ -34,10 +33,8 @@ export interface ImportPlan {
   codex: ChatSource | null;
 }
 
-/** Larger sessions are left out. (A Codex one is read a line at a time and its pictures left out,
- * so a long chat full of pasted screenshots still comes over; its text is held to be written.) */
-const MAX_CLAUDE_FILE = 200 * 1024 * 1024;
-const MAX_CODEX_FILE = 300 * 1024 * 1024;
+// No size limit: a Claude Code chat is copied file to file, and a Codex one is read and written a
+// line at a time with its pictures left out, so a chat of any size comes over.
 
 /** The first lines of a file, read as a stream (never the whole of a large one). */
 async function* headLines(file: string, maxBytes = 4 * 1024 * 1024): AsyncGenerator<string> {
@@ -91,7 +88,7 @@ async function claudeChats(projects: string): Promise<ClaudeChat[]> {
         if (!f.isFile() || !/^[0-9a-f-]{36}\.jsonl$/i.test(f.name)) continue;
         const file = path.join(dir, f.name);
         const st = await fsp.stat(file).catch(() => null);
-        if (!st || !st.size || st.size > MAX_CLAUDE_FILE) continue;
+        if (!st || !st.size) continue;
         folder ??= (await cwdOf(file)) ?? d.name;
         out.push({ file, project: d.name, folder, at: st.birthtimeMs || st.mtimeMs });
       }
@@ -281,7 +278,7 @@ async function typedAnywhere(file: string, st: fs.Stats): Promise<boolean> {
  * "conversations"), not Codex's own helpers (subagents, reviews), and with a message you typed.
  * The start of each file is read, and the rest only when nothing typed shows there.
  */
-async function codexChats(root: string, notes: { tooBig: number } = { tooBig: 0 }): Promise<CodexChat[]> {
+async function codexChats(root: string): Promise<CodexChat[]> {
   const out: CodexChat[] = [];
   // Codex's own list (what its sidebar shows: names, archived, helpers) where there is one, and the
   // names in its index; the session files are what's read.
@@ -306,7 +303,6 @@ async function codexChats(root: string, notes: { tooBig: number } = { tooBig: 0 
     try {
       const st = await fsp.stat(file);
       if (!st.size) continue;
-      const tooBig = st.size > (Number(process.env.CONVERSATIONS_TEST_MAX_CODEX_FILE) || MAX_CODEX_FILE);
       let meta: Record<string, unknown> | null = null;
       let typed = false;
       for await (const line of headLines(file)) {
@@ -336,11 +332,6 @@ async function codexChats(root: string, notes: { tooBig: number } = { tooBig: 0 
       const listed = threads.get(id);
       // Archived in Codex, or one of its helpers there: not a chat you'd look for.
       if (listed && (listed.archived || listed.helper || listed.originator === "conversations")) continue;
-      // Larger than can be brought over: counted, so the sheet says so.
-      if (tooBig) {
-        notes.tooBig++;
-        continue;
-      }
       // Something typed in it: at its start, as Codex's list says, or further on (after pasted pictures).
       if (!typed && !listed?.typed && !(await typedAnywhere(file, st))) continue;
       const title = names.get(id) || listed?.title || undefined;
@@ -381,7 +372,7 @@ function resultOf(output: unknown): { text: string; isError: boolean } {
  * One Codex session as Claude Code transcript entries: your messages, its replies, and each
  * step it took (the step where it was taken, its outcome where it came back), at their own times.
  */
-export async function convertCodexSession(file: string, sessionId: string, version: string): Promise<Entry[]> {
+export async function* codexEntries(file: string, sessionId: string, version: string): AsyncGenerator<Entry> {
   let cwd = os.homedir();
   let model = "codex";
   let n = 0;
@@ -397,13 +388,13 @@ export async function convertCodexSession(file: string, sessionId: string, versi
     } catch {}
   }
   const w = new EntryWriter({ sessionId, cwd, threadId: sessionId, model, version }, null);
-  const out: Entry[] = [];
   const open = new Map<string, string>();
   // A step with no outcome (the turn was stopped, or the session ended): said so before anything
   // else is written, so every step is followed by its outcome as Claude expects.
   const settle = () => {
-    for (const id of open.values()) out.push(w.toolResult(id, "(no output: the step was stopped)", true));
+    const stopped = [...open.values()].map((id) => w.toolResult(id, "(no output: the step was stopped)", true));
     open.clear();
+    return stopped;
   };
   // Read a line at a time: a long session never sits in memory whole.
   const lines = readline.createInterface({ input: fs.createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
@@ -425,27 +416,33 @@ export async function convertCodexSession(file: string, sessionId: string, versi
     if (p.type === "message" && p.role === "user") {
       const t = userText(p.content);
       if (t) {
-        settle();
-        out.push(w.user(t));
+        yield* settle();
+        yield w.user(t);
       }
     } else if (p.type === "message" && p.role === "assistant") {
       const t = outputText(p.content);
-      if (t) out.push(w.assistantText(t));
+      if (t) yield w.assistantText(t);
     } else if ((p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") && typeof p.call_id === "string") {
       const name = p.type === "local_shell_call" ? "shell" : typeof p.name === "string" ? p.name : "tool";
       const input = p.type === "function_call" ? parseArgs(p.arguments) : p.type === "local_shell_call" ? ((p.action as Record<string, unknown>) ?? {}) : { input: String(p.input ?? "") };
       const use = SHELL_TOOLS.has(name) ? w.toolUse("Bash", { command: commandOf(input) }) : w.toolUse(name, input);
-      out.push(use.entry);
+      yield use.entry;
       open.set(p.call_id, use.id);
     } else if ((p.type === "function_call_output" || p.type === "custom_tool_call_output" || p.type === "local_shell_call_output") && typeof p.call_id === "string") {
       const id = open.get(p.call_id);
       if (!id) continue;
       open.delete(p.call_id);
       const r = resultOf(p.output);
-      out.push(w.toolResult(id, r.text, r.isError));
+      yield w.toolResult(id, r.text, r.isError);
     }
   }
-  settle();
+  yield* settle();
+}
+
+/** One Codex session as Claude Code transcript entries, all at once (the import writes them as they come instead). */
+export async function convertCodexSession(file: string, sessionId: string, version: string): Promise<Entry[]> {
+  const out: Entry[] = [];
+  for await (const e of codexEntries(file, sessionId, version)) out.push(e);
   return out;
 }
 
@@ -461,10 +458,8 @@ const summary = (items: { folder: string; at: string | number }[]): ChatSource |
 
 /** What this PC has to bring over (null for a source with nothing). */
 export async function importPlan(from: { claudeProjects?: string; codexSessions?: string } = {}): Promise<ImportPlan> {
-  const notes = { tooBig: 0 };
-  const [claude, codex] = await Promise.all([claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions(), notes)]);
-  const fromCodex = summary(codex) ?? (notes.tooBig ? { chats: 0, projects: [], since: null } : null);
-  return { claude: summary(claude), codex: fromCodex && notes.tooBig ? { ...fromCodex, tooBig: notes.tooBig } : fromCodex };
+  const [claude, codex] = await Promise.all([claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
+  return { claude: summary(claude), codex: summary(codex) };
 }
 
 const projectDir = (projects: string, folder: string) => {
@@ -485,6 +480,53 @@ async function copyFolder(from: string, to: string) {
     else if (e.isFile()) await fsp.copyFile(a, b, fs.constants.COPYFILE_EXCL).catch((err) => {
       if (!exists(err)) log("app", `import left out ${e.name}: ${(err as Error).message}`);
     });
+  }
+}
+
+/**
+ * Converts one Codex chat straight to its transcript file, a line at a time (memory stays small at
+ * any size): written under a name of its own first, then put in place, never over a file already
+ * there. False when there was nothing you typed in it. Nothing is ever left behind.
+ */
+async function writeCodexChat(c: CodexChat, dest: string, version: string): Promise<boolean> {
+  await fsp.mkdir(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.${randomUUID()}.tmp`;
+  try {
+    const fh = await fsp.open(tmp, "wx");
+    let typed = false;
+    try {
+      let batch = c.title ? JSON.stringify(titleEntry(c.id, c.title)) + "\n" : "";
+      for await (const e of codexEntries(c.file, c.id, version)) {
+        if (e.type === "user") typed = true;
+        batch += JSON.stringify(e) + "\n";
+        if (batch.length > 1 << 20) {
+          await fh.write(batch);
+          batch = "";
+        }
+      }
+      if (batch) await fh.write(batch);
+    } finally {
+      await fh.close();
+    }
+    if (!typed) return false;
+    // In place in one step; one already there (made meanwhile) stays as it is. A drive without
+    // hard links (FAT, some network folders) gets a copy instead, still never over a file.
+    try {
+      await fsp.link(tmp, dest);
+    } catch (e) {
+      if (exists(e)) throw e;
+      try {
+        await fsp.copyFile(tmp, dest, fs.constants.COPYFILE_EXCL);
+      } catch (err) {
+        // A copy cut short (a full disk): no half a chat left to pass for the whole one next time.
+        if (!exists(err)) await fsp.rm(dest, { force: true }).catch(() => {});
+        throw err;
+      }
+    }
+    return true;
+  } finally {
+    // (A temp file antivirus holds a moment is tried again; failing that, it's only noted.)
+    await fsp.rm(tmp, { force: true, maxRetries: 3 }).catch((e) => log("app", `import: ${path.basename(tmp)} left behind: ${(e as Error).message}`));
   }
 }
 
@@ -555,12 +597,7 @@ export async function importChats(opts: { toClaudeDir: string; claude: boolean; 
         continue;
       }
       try {
-        const entries = await convertCodexSession(c.file, c.id, opts.version);
-        if (!entries.some((e) => e.type === "user")) continue;
-        const lines = entries.map((e) => JSON.stringify(e));
-        if (c.title) lines.unshift(JSON.stringify(titleEntry(c.id, c.title)));
-        await fsp.mkdir(path.dirname(dest), { recursive: true });
-        await fsp.writeFile(dest, lines.join("\n") + "\n", { flag: "wx" });
+        if (!(await writeCodexChat(c, dest, opts.version))) continue;
       } catch (e) {
         if (!exists(e)) skip(c.file, e);
         continue;

@@ -391,7 +391,7 @@ export function WorkspaceSwitcher() {
 
 /** Adds a workspace: its name and repository, then its Claude account, then a switch to it. */
 type SetupStep = "form" | "working" | "signin" | "codex" | "chats" | "importing" | "ready";
-type ChatSource = { chats: number; projects: { folder: string; chats: number }[]; since: string | null; tooBig?: number };
+type ChatSource = { chats: number; projects: { folder: string; chats: number }[]; since: string | null };
 const sinceText = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : "numeric" }) : "");
 const folderName = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() ?? f;
 
@@ -710,7 +710,7 @@ export function AddWorkspaceSheet() {
                   <Icon name="logo-openai" className="logo logo-openai" />
                   <div style={{ flex: 1 }}>
                     <div className="t1">From Codex</div>
-                    <div className="t2">{`${plan.codex.chats} chat${plan.codex.chats === 1 ? "" : "s"} in ${plan.codex.projects.length} project${plan.codex.projects.length === 1 ? "" : "s"}${plan.codex.since ? ` · ${sinceText(plan.codex.since)} to today` : ""}${plan.codex.tooBig ? ` · ${plan.codex.tooBig} chat${plan.codex.tooBig === 1 ? "" : "s"} too large to bring over (over 300 MB)` : ""}`}</div>
+                    <div className="t2">{`${plan.codex.chats} chat${plan.codex.chats === 1 ? "" : "s"} in ${plan.codex.projects.length} project${plan.codex.projects.length === 1 ? "" : "s"}${plan.codex.since ? ` · ${sinceText(plan.codex.since)} to today` : ""}`}</div>
                   </div>
                   <Toggle label="From Codex" checked={useCodex} disabled={busy} onChange={setUseCodex} />
                 </div>

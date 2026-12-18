@@ -150,19 +150,23 @@ describe("importing earlier chats", () => {
     expect((await importPlan({ codexSessions: sessions })).codex?.chats).toBe(1);
   });
 
-  it("says how many chats are too large to bring over, instead of leaving them out silently", async () => {
+  it("brings a chat of any size over, written a line at a time, with what it said and its name", async () => {
     const root = tmp();
     const sessions = path.join(root, "codex", "sessions");
-    const big = codexSession(sessions, ID1);
-    fs.appendFileSync(big, line({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "x".repeat(20_000) }] } }) + "\n");
-    codexSession(sessions, ID2);
-    process.env.CONVERSATIONS_TEST_MAX_CODEX_FILE = "10000";
-    try {
-      const plan = await importPlan({ codexSessions: sessions });
-      expect(plan.codex).toMatchObject({ chats: 1, tooBig: 1 });
-    } finally {
-      delete process.env.CONVERSATIONS_TEST_MAX_CODEX_FILE;
-    }
+    const file = codexSession(sessions, ID1);
+    // A long chat: thousands of replies after the first message (several MB of transcript).
+    const more = Array.from({ length: 3000 }, (_, i) => line({ timestamp: "2026-12-01T10:01:00.000Z", type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: `Reply ${i} ` + "x".repeat(2000) }] } }));
+    fs.appendFileSync(file, more.join("\n") + "\n");
+    fs.writeFileSync(path.join(root, "codex", "session_index.jsonl"), line({ id: ID1, thread_name: "A long one" }) + "\n");
+    const to = path.join(root, "w");
+    expect(await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "t", from: { codexSessions: sessions } })).toEqual({ claude: 0, codex: 1, skipped: 0 });
+    const out = written(to, ID1);
+    const rows = fs.readFileSync(out, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    expect(rows[0]).toMatchObject({ type: "ai-title", aiTitle: "A long one" });
+    expect(rows.filter((r) => r.type === "assistant").length).toBeGreaterThan(3000);
+    expect(JSON.stringify(rows.at(-1))).toContain("Reply 2999");
+    // No leftovers from writing it.
+    expect(fs.readdirSync(path.dirname(out)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
   });
 
   it("counts a chat once when Codex's list names its file another way (Windows' short and long names)", async () => {
@@ -175,6 +179,17 @@ describe("importing earlier chats", () => {
     fs.copyFileSync(file, elsewhere);
     codexList(home, [{ id: ID1, file: elsewhere, name: "Once" }]);
     expect((await importPlan({ codexSessions: sessions }))?.codex?.chats).toBe(1);
+  });
+
+  it("keeps an enormous step output short (as every converted step is), so a big chat stays one that syncs", async () => {
+    const root = tmp();
+    const sessions = path.join(root, "codex", "sessions");
+    const file = codexSession(sessions, ID1);
+    fs.appendFileSync(file, line({ type: "response_item", payload: { type: "function_call", name: "shell", arguments: JSON.stringify({ command: ["cat", "big.log"] }), call_id: "c9" } }) + "\n" + line({ type: "response_item", payload: { type: "function_call_output", call_id: "c9", output: "START" + "y".repeat(6 * 1024 * 1024) } }) + "\n");
+    const entries = await convertCodexSession(file, ID1, "t");
+    const out = JSON.stringify(entries.at(-1)?.message?.content);
+    expect(out).toContain("START");
+    expect(out.length).toBeLessThan(100_000);
   });
 
   it("cleans Codex's markers out of a title, and gives none for a message Codex wrote itself", () => {
