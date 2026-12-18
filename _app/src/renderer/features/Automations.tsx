@@ -1,7 +1,7 @@
 // Automations (Figma: "Codex (for review)" A1 list and detail, A2 new automation): prompts
 // that run on a schedule on one PC, each run a chat of its own, on any model.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Automation, AutomationRun, ModelChoice } from "../../shared/types";
 import type { AutomationInput } from "../../shared/api";
 import { describeSchedule, describeWhen, HOUR_STEPS, type Schedule } from "../../shared/schedule";
@@ -12,6 +12,7 @@ import { modelLabel, plural, SEP, time24 } from "../lib/format";
 import { keyLabel } from "../lib/keys";
 import { allMenu, DEFAULT_MODEL, isChosen, matchingModel } from "../lib/models";
 import { Picker, type PickerOption } from "../components/Picker";
+import { ConfirmSheet, type Confirm } from "../components/ConfirmSheet";
 import { useStore } from "../lib/store";
 
 type Data = Awaited<ReturnType<typeof api.automations.list>>;
@@ -42,6 +43,16 @@ const MODES: { value: Automation["permissionMode"]; label: string }[] = [
   { value: "auto", label: "Auto" },
   { value: "plan", label: "Plan" },
 ];
+/** Setting an automation to Auto (Figma W2): it acts while nobody watches; more so with No restrictions. */
+const autoConfirm = (noRestrictions: boolean): Confirm => ({
+  title: "Run this automation on Auto?",
+  why: "It runs while you're away, so nobody sees what it does as it does it. On Auto it runs tools, edits files and browses without asking.",
+  box: noRestrictions ? "No restrictions is on in Settings > Browser: on websites it can also pay, buy and delete without asking." : null,
+  agree: "I understand this automation will act on its own while nobody is watching.",
+  confirm: "Use Auto",
+  keep: "Keep it as it was",
+  danger: true,
+});
 const TELL: { value: Automation["tellMe"]; label: string }[] = [
   { value: "needs", label: "Pause and notify me" },
   { value: "always", label: "Notify me after every run" },
@@ -422,6 +433,30 @@ export function AutomationSheet({ initial, onClose }: { initial?: Automation; on
   const [busy, setBusy] = useState(false);
   const [copyOk, setCopyOk] = useState<{ ok: boolean; err?: string } | null>(null);
   const set = (patch: Partial<AutomationInput>) => setF((x) => ({ ...x, ...patch }));
+  /**
+   * Asking before Auto: null, or whether No restrictions is on in this workspace's browser, and a
+   * save to finish once you've said yes (a new automation that starts on Auto, the default, asks then).
+   */
+  const [askAuto, setAskAuto] = useState<{ noRestrictions: boolean; thenSave?: boolean } | null>(null);
+  const [autoOk, setAutoOk] = useState(initial?.permissionMode === "auto");
+  const asking = useRef(0);
+  const askAboutAuto = (thenSave?: boolean) => {
+    const ask = ++asking.current;
+    const show = (noRestrictions: boolean) => ask === asking.current && setAskAuto({ noRestrictions, thenSave });
+    void api.workspace
+      .list()
+      .then((w) => api.browser.preferences(w.current))
+      .then(
+        (p) => show(!!p.noRestrictions),
+        () => show(false),
+      );
+  };
+  const chooseMode = (permissionMode: AutomationInput["permissionMode"]) => {
+    // Another choice while it was finding out: that one stands.
+    asking.current++;
+    if (permissionMode !== "auto" || autoOk) return set({ permissionMode });
+    askAboutAuto();
+  };
   useEffect(() => {
     let live = true;
     void api.copy.can(f.projectId, f.folder).then((r) => live && setCopyOk(r));
@@ -430,12 +465,14 @@ export function AutomationSheet({ initial, onClose }: { initial?: Automation; on
     };
   }, [f.projectId, f.folder]);
   useEffect(() => {
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // (While it asks about Auto, Escape is that question's.)
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && !askAuto && onClose();
     window.addEventListener("keydown", esc);
     return () => window.removeEventListener("keydown", esc);
-  }, [onClose]);
+  }, [onClose, askAuto]);
   const other = useMemo(() => matchingModel(f.model, models), [f.model, models]);
-  const save = async (thenRun: boolean) => {
+  const save = async (thenRun: boolean, autoConfirmed = autoOk) => {
+    if (f.permissionMode === "auto" && !autoConfirmed) return askAboutAuto(thenRun);
     setErr(null);
     setBusy(true);
     const input = { ...f, ownCopy: f.ownCopy && !!copyOk?.ok };
@@ -516,7 +553,7 @@ export function AutomationSheet({ initial, onClose }: { initial?: Automation; on
               Permissions
             </span>
             <span className="v">
-              <Picker label="Permissions" value={f.permissionMode} options={MODES} onChange={(permissionMode) => set({ permissionMode })} />
+              <Picker label="Permissions" value={f.permissionMode} options={MODES} onChange={chooseMode} />
             </span>
           </div>
           <div className="auto-row static two">
@@ -562,6 +599,19 @@ export function AutomationSheet({ initial, onClose }: { initial?: Automation; on
           </Button>
         </div>
       </div>
+      {askAuto && (
+        <ConfirmSheet
+          c={autoConfirm(askAuto.noRestrictions)}
+          close={(yes) => {
+            const then = askAuto.thenSave;
+            setAskAuto(null);
+            if (!yes) return;
+            setAutoOk(true);
+            set({ permissionMode: "auto" });
+            if (then !== undefined) void save(then, true);
+          }}
+        />
+      )}
     </div>
   );
 }

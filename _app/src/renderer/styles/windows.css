@@ -497,24 +497,19 @@ body[data-window="flyout"] {
 .s-dialog-note {
   color: var(--label-tertiary);
 }
-/* Let models act on any site (Figma A1, A2): the red warning under it, and its dialog. */
-.s-warning {
+/* A risky setting's confirmation (Figma B2, B3, W1 to W4): the warning sign, and the box you tick first. */
+.s-agree {
   display: flex;
+  align-items: flex-start;
   gap: 10px;
-  margin-top: 12px;
-  padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--status-danger) 35%, transparent);
-  border-radius: var(--radius-lg);
-  background: var(--status-danger-tint);
-  color: var(--status-danger-on-fill);
-  font: 400 12px/17px var(--font-ui);
+  cursor: pointer;
 }
-.s-warning .icon {
+.s-agree input {
   flex: none;
-  margin-top: 1px;
-}
-.s-warning p {
-  margin: 0;
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  accent-color: var(--bg-accent);
 }
 .s-dialog .s-danger-title {
   display: flex;

@@ -261,8 +261,6 @@ export class ChatSession extends EventEmitter {
   private planLimit: { resetsAt: number | null } | null = null;
   /** This chat's key with the built-in browser (its tab, its tool server address). */
   private browserLink: ReturnType<typeof registerChat> | null = null;
-  /** Browser actions were stopped by switching to Plan (and come back when you leave it). */
-  private browserPlanPaused = false;
 
   private set(patch: Partial<ChatStatus>) {
     const was = this.busy;
@@ -270,7 +268,8 @@ export class ChatSession extends EventEmitter {
     // A turn Claude starts by itself (a background command finishing, an agent reporting back)
     // may use the browser like one you start; never while stopping or paused for plan mode.
     // (Not while the turn you stopped is still ending, nor in plan mode.)
-    if (!was && this.busy && !this.stopping && !this.stopped && !this.browserPlanPaused && this.status.permissionMode !== "plan") this.browserLink?.resume();
+    // (In plan mode it may read: the browser refuses actions by the chat's mode.)
+    if (!was && this.busy && !this.stopping && !this.stopped) this.browserLink?.resume();
     this.touch();
     this.emit("status", this.status);
   }
@@ -313,6 +312,8 @@ export class ChatSession extends EventEmitter {
         model: this.status.model ?? this.opts.model ?? "",
         conversationId: this.id,
         auto: this.status.permissionMode === "auto" || this.status.permissionMode === "bypassPermissions",
+        // The mode now (it can change mid-chat): the browser asks, reads only or acts by it.
+        mode: this.status.permissionMode === "auto" || this.status.permissionMode === "bypassPermissions" ? "auto" : this.status.permissionMode === "acceptEdits" || this.status.permissionMode === "plan" ? this.status.permissionMode : "default",
         confirm: (request, signal) => this.confirmBrowser(request, signal),
       } : null);
     }
@@ -680,7 +681,7 @@ export class ChatSession extends EventEmitter {
 
   private askPermission(toolName: string, input: Record<string, unknown>, o: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
     // The app's browser service reviews the real call after it receives the exact arguments.
-    if (this.browserLink?.url && toolName.startsWith(`mcp__${BROWSER_SERVER}__browser_`))
+    if (this.browserLink?.url && toolName.startsWith(`mcp__${BROWSER_SERVER}__`))
       return Promise.resolve({ behavior: "allow", updatedInput: input });
     const requestId = o.toolUseID || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     // Claude asks you something: a question card, answered with your choices (not Allow/Deny).
@@ -877,7 +878,6 @@ export class ChatSession extends EventEmitter {
 
   async interrupt() {
     this.browserLink?.cancel();
-    this.browserPlanPaused = false;
     // Stop also calls off the messages Claude hasn't read: they go back to your message box,
     // never quietly away. (Ones it has read are in the conversation already.) A command's
     // record is not a request: the command has run, so it stays queued and is written once
@@ -975,20 +975,16 @@ export class ChatSession extends EventEmitter {
   }
 
   async setPermissionMode(mode: PermissionMode) {
-    // Plan stops browser actions at once (before Claude Code answers); leaving it lets them run again.
-    if (mode === "plan") {
-      this.browserLink?.cancel();
-      this.browserPlanPaused = true;
-    } else if (this.browserPlanPaused) {
-      this.browserPlanPaused = false;
-      this.browserLink?.resume();
-    }
+    // Plan stops browser actions under way at once (before Claude Code answers).
+    if (mode === "plan") this.browserLink?.cancel();
     try {
       await this.q?.setPermissionMode(mode);
       this.set({ permissionMode: mode });
     } catch (e) {
       log("chat", `setPermissionMode failed: ${(e as Error).message}`);
     }
+    // Then a turn under way may read the browser again (it refuses actions in plan mode itself).
+    if (mode === "plan" && this.busy && !this.stopping && !this.stopped) this.browserLink?.resume();
   }
 
   /** Marks the session used now (never shortening the hold an MCP sign-in put on it). */

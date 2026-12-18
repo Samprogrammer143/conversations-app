@@ -173,6 +173,9 @@
 .sync-note .icon.info {
   color: var(--accent-glyph);
 }
+.sync-note .icon.danger {
+  color: var(--status-danger);
+}
 .sync-note .text {
   flex: 1;
   min-width: 0;

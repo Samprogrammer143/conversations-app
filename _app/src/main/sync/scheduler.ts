@@ -10,7 +10,8 @@ import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
 import { net } from "electron";
 import type { DeviceSummary, SyncActivity, SyncPhase, SyncStatus } from "../../shared/types";
-import { appDataDir, readSyncConfig, repoDir, thisMachine } from "../paths";
+import { appDataDir, readSyncConfig, repoDir, syncDir, thisMachine } from "../paths";
+import { askGitHub, PublicWatch } from "./public-watch";
 import { settings } from "../settings";
 import { log } from "../log";
 import { stripUrlCredentials } from "../remote-display";
@@ -80,6 +81,8 @@ export class SyncScheduler extends EventEmitter {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private phase: SyncPhase = "idle";
+  /** The repository made public after setup: nothing syncs until it's private again (public-watch.ts). */
+  private publicWatch = new PublicWatch(syncDir, (repo) => askGitHub(repo, (url, init) => net.fetch(url, init)));
   /** Signed in during a look at GitHub: that look's answer is out of date, so another follows it. */
   private lookAgain = false;
   /** "signin" came from an upload GitHub refused: reading still works, so a good look doesn't clear it. */
@@ -236,6 +239,12 @@ export class SyncScheduler extends EventEmitter {
         this.phase = "offline";
         return;
       }
+      if (await this.publicWatch.isPublic(readSyncConfig()?.remote ?? "").catch(() => false)) {
+        if (this.phase !== "public") log("sync", "the conversations repository is public on GitHub: nothing syncs until it's private");
+        this.phase = "public";
+        return;
+      }
+      if (this.phase === "public") this.phase = "checking";
       // A problem stays on screen while it is looked at again, so its banner doesn't blink at every look.
       if (this.phase !== "offline" && this.phase !== "signin" && this.phase !== "attention") {
         this.phase = "checking";
@@ -360,6 +369,9 @@ export class SyncScheduler extends EventEmitter {
     } else if (paused) {
       headline = "Sync paused";
       detail = lastSync ? `Last synced ${time(lastSync)}` : "Resume in the sync menu";
+    } else if (this.phase === "public") {
+      headline = "Chat repository is public";
+      detail = "Nothing syncs until it's private";
     } else if (this.phase === "signin") {
       headline = "Sign in to GitHub";
       detail = "Chats aren't syncing";

@@ -1790,6 +1790,12 @@ export function pullFiles(from, to, allow = new Set()) {
 // commits were re-applied (so pushing again is right), but an upload's own commit was
 // set aside, and with redo the caller is told so it can merge again.
 function pushHead({ redo = false } = {}) {
+  // The repository was made public after setup (the app checks, and leaves this marker until it's
+  // private again): nothing goes up, from the app or from Claude Code in a terminal.
+  if (fs.existsSync(path.join(SYNC_DIR, "repo-public.json"))) {
+    noteSyncResult({ ok: false, error: PUBLIC_REPO_MESSAGE });
+    return { ok: false, code: "public-repo", err: PUBLIC_REPO_MESSAGE };
+  }
   let lastErr = "";
   for (let attempt = 0; attempt < 4; attempt++) {
     const p = git(["push", "--quiet", "origin", "HEAD"], { timeout: 20 * 60_000 });
@@ -1830,13 +1836,13 @@ export function commitAndPush(message, paths, { redo = false, hold = false } = {
     // Nothing new to commit, but an earlier commit may still be waiting to go up.
     if (hold || !aheadCount()) return { ok: true, nothing: true };
     const p = pushHead({ redo });
-    return p.ok ? { ok: true, nothing: true } : { ok: false, err: p.err, committed: !p.recovered, recovered: !!p.recovered };
+    return p.ok ? { ok: true, nothing: true } : { ok: false, err: p.err, ...(p.code ? { code: p.code } : {}), committed: !p.recovered, recovered: !!p.recovered };
   }
   const c = git(["commit", "--quiet", "-m", message]);
   if (!c.ok) return { ok: false, err: `git commit failed: ${c.err}`, code: "git-error" };
   if (hold) return { ok: true, held: true };
   const p = pushHead({ redo });
-  return p.ok ? { ok: true } : { ok: false, err: p.err, committed: !p.recovered, recovered: !!p.recovered };
+  return p.ok ? { ok: true } : { ok: false, err: p.err, ...(p.code ? { code: p.code } : {}), committed: !p.recovered, recovered: !!p.recovered };
 }
 
 export function findSessionKey(id) {

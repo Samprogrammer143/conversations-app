@@ -1697,5 +1697,19 @@ console.log(JSON.stringify({ ...r, asked }));`;
   check("browser: removing a file that isn't there doesn't stop the rest of the write", ask?.ok === true && ra2?.files?.["requests/pc-0000002.json"]?.name === "PC-B" && !ra2?.files?.["answers/pc-0000002.json"], JSON.stringify(ask));
 }
 
+// ---- A repository made public after setup: while the app's marker is there, nothing goes up.
+{
+  const marker = path.join(A.sync, "repo-public.json");
+  fs.writeFileSync(marker, JSON.stringify({ repo: "x/y" }));
+  const changes = path.join(T, "public-changes.json");
+  fs.writeFileSync(changes, JSON.stringify([{ path: "logins/login-000009.json", value: { id: "login-000009", meta: "M", secret: "S" } }]));
+  const refused = jsonOf(run(A, ["browser-write", "--file", changes, "--json"]));
+  fs.rmSync(marker, { force: true });
+  const rb = jsonOf(run(B, ["browser-read", "--json"]));
+  check("public repository: nothing uploads while the marker is there", refused?.ok === false && refused.code === "public-repo" && !rb?.files?.["logins/login-000009.json"], JSON.stringify(refused));
+  const again = jsonOf(run(A, ["browser-write", "--file", changes, "--json"]));
+  check("public repository: once it's private (marker gone), uploads carry on", again?.ok === true, JSON.stringify(again));
+}
+
 for (const x of results) console.log(`${x.ok ? "PASS" : "FAIL"}  ${x.name}${x.ok || !x.detail ? "" : `\n      ${String(x.detail).trim().slice(0, 500).replace(/\n/g, "\n      ")}`}`);
 console.log(`\n${results.filter((x) => x.ok).length}/${results.length} passed`);

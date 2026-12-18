@@ -843,16 +843,20 @@ function registerBrowser() {
       if (!app.isPackaged && process.env.CONVERSATIONS_TEST_BROWSER_TOOLS === "1") {
         const links = new Map<string, ReturnType<typeof registerChat>>();
         const holdNext = new Set<string>();
+        const modes = new Map<string, "default" | "acceptEdits" | "auto" | "plan">();
         const pending = new Map<string, { title: string; body: string; answer: (allow: boolean) => void }>();
         // Every card a pretend chat was shown (title and why), to tell what asked from what went ahead.
         const asked = new Map<string, { title: string; why?: string }[]>();
         Object.assign(globalThis, {
-          testBrowserChat: (model: string, conversationId: string, auto = false) => {
+          // The third argument: true (Auto, as before), false (Ask first), or a mode ("default", "acceptEdits", "auto", "plan").
+          testBrowserChat: (model: string, conversationId: string, auto: boolean | "default" | "acceptEdits" | "auto" | "plan" = false) => {
             links.get(conversationId)?.release();
+            modes.set(conversationId, auto === true ? "auto" : auto === false ? "default" : auto);
             const link = registerChat(() => ({
               model,
               conversationId,
-              auto,
+              auto: modes.get(conversationId) === "auto",
+              mode: modes.get(conversationId),
               confirm: async ({ title, body, why }, signal) => {
                 asked.set(conversationId, [...(asked.get(conversationId) ?? []), { title, why }]);
                 if (!holdNext.delete(conversationId)) return !signal.aborted;
@@ -873,6 +877,8 @@ function registerBrowser() {
             return link.url;
           },
           testBrowserRelease: (conversationId: string) => links.get(conversationId)?.release(),
+          // A pretend chat's mode changed mid-chat (as switching it in the composer does).
+          testBrowserMode: (conversationId: string, mode: "default" | "acceptEdits" | "auto" | "plan") => { modes.set(conversationId, mode); },
           testBrowserResetPasswords: () => vaultFor(currentWorkspace().dataDir).reset(),
           testBrowserHoldNext: (id: string) => { holdNext.add(id); },
           testBrowserPending: (id: string) => {

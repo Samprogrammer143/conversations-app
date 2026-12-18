@@ -19,8 +19,8 @@ import type { BrowserPreferences } from "../../shared/api";
 import { browserOrigin, browserSiteAccess } from "./preferences";
 import { VaultLocked, type Vault } from "./vault";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
-import { MARK_UPLOAD, POINT_TARGET } from "./page-script";
-import { CAN_CAPTURE, FILL_LOGIN, HAS_LOGIN_FORM, SENSITIVE_FRAME_HOST, TAKE_LOGIN, WATCH_LOGIN, CLICK_TARGET, KEY_FOCUSED, LOCATE, PREPARE_TARGET, READ_PAGE, SHOW_ACTION, TYPE_FOCUSED } from "./page-script";
+import { FIND, FOCUS_STATE, FORM_SET, HIT_TEST, MARK_UPLOAD, PAGE_TEXT, POINT_TARGET, READ_TREE, SCROLL_AT, SECRET_FILLED, TYPE_ACTIVE } from "./page-script";
+import { CAN_CAPTURE, FILL_LOGIN, HAS_LOGIN_FORM, SENSITIVE_FRAME_HOST, TAKE_LOGIN, WATCH_LOGIN, LOCATE, PREPARE_TARGET, SHOW_ACTION } from "./page-script";
 
 export { addressFor, isWebUrl };
 
@@ -55,117 +55,95 @@ export interface BrowserApproval {
   why?: string;
 }
 
+/** A chat's permission mode, as the browser reads it (as Claude in Chrome's: ask first, a plan, act, read only). */
+export type BrowserMode = "default" | "acceptEdits" | "auto" | "plan";
+
 export interface AgentOwner {
   model: string;
   conversationId: string | null;
-  /** The chat is on Auto (or skips permissions): actions on allowed sites go ahead without asking. */
+  /** The chat's permission mode now (read at each call: it can change mid-chat). */
+  mode?: BrowserMode;
+  /** The chat is on Auto (older callers; `mode` wins when both are given). */
   auto?: boolean;
   signal: AbortSignal;
   confirm: (request: BrowserApproval, signal: AbortSignal) => Promise<boolean>;
 }
 
-// What always asks, even on Auto (Figma A1 "Still asks on Auto"): the words on the thing clicked,
-// and the address of the page or where the action leads.
-const HELD_WORDS: [RegExp, string][] = [
-  [/\b(pay|payment|buy|purchase|check ?out|place (?:an |your )?order|order now|subscribe|upgrade|downgrade|renew|donate|tip|top ?up)\b/i, "this pays or buys"],
-  [/\b(transfer|withdraw|deposit|send money)\b/i, "this moves money"],
-  [/\b(delete|remove|erase|destroy|deactivate|close (?:my |the )?account|unsubscribe|cancel (?:my |the )?(?:plan|subscription|order|account))\b/i, "this deletes or cancels"],
-  [/\b(send|reply|forward|post|publish|tweet|share|comment|invite)\b/i, "this sends or publishes"],
-  [/\b(submit|confirm|approve|authori[sz]e|grant|allow access)\b/i, "this confirms or grants access"],
-  // The same in a few other languages (German, French, Spanish, Italian, Turkish): a partial list.
-  [/(senden|envoyer|enviar|inviare|gönder|löschen|supprimer|eliminar|borrar|elimina|sil\b|zahlen|bezahlen|kaufen|payer|acheter|pagar|comprar|paga\b|acquista|öde\b|satın al|bestätigen|confirmer|confirmar|onayla)/i, "this may send, pay or delete"],
-  [/\b(download|install)\b/i, "this downloads"],
-  [/\b(sign ?out|log ?out|change (?:your |my )?(?:password|email)|reset password|two-?factor|2fa|security)\b/i, "this changes the account"],
+/** The mode an owner is in (an owner without one is on Ask first, or Auto when it says so). */
+export const modeOf = (owner: AgentOwner): BrowserMode => owner.mode ?? (owner.auto ? "auto" : "default");
+
+// What asks even on Auto: a click (or Enter) on something whose label reads like paying, buying
+// or deleting, and acting on a payment or checkout page. A short list, as Claude in Chrome's.
+const AUTO_WORDS: [RegExp, string][] = [
+  [/\b(pay|payments?|buy|purchase|order now|place (?:an |your |the )?order|check ?out|subscribe)\b/i, "this pays or buys"],
+  [/\b(delete|remove permanently|close (?:my |your |the )?account)\b/i, "this deletes"],
 ];
-const HELD_PAGES: [RegExp, string][] = [
-  [/(checkout|billing|payment|\/pay\b|purchase|\/cart\b|\/order|subscription|invoice)/i, "this page handles payments"],
-  [/(\/settings|\/account|\/security|\/profile\/edit|oauth|\/authorize|consent)/i, "this page changes the account"],
-  [/(compose|\/send\b|\/new\b|\/post\b|publish)/i, "this page sends or publishes"],
-];
-// Addresses that do something just by being opened (a link in an email, say).
-const ACTION_ADDRESS = /(unsubscribe|opt-?out|log-?out|sign-?out|logoff|\/delete|\/remove|\/confirm|\/verify|\/approve|\/cancel|\/activate|\/reset|\/accept|\/decline|\/revoke)/i;
-// Where a model searches: an address with a query there sends nothing worth asking about.
-const SEARCH_HOSTS = /(^|\.)(google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.brave\.com|wikipedia\.org|youtube\.com)$/i;
+// A page that handles payments: the address of the page acted on, or where the action goes (a
+// link's address, the form a button or Enter sends).
+const PAYMENT_PAGE = /(checkout|billing|payment|\/pay\b|purchase|\/cart\b|\/order|subscription|invoice)/i;
+// Scripts never run on payment, account or compose pages.
+const SCRIPT_PAGES = [PAYMENT_PAGE, /(\/settings|\/account|\/security|\/profile\/edit|oauth|\/authorize|consent)/i, /(compose|\/send\b|\/new\b|\/post\b|publish)/i];
 
-/** What the page says about the element besides its name (Auto looks at these). */
-export interface TargetFacts {
-  editor: boolean;
-  rich: boolean;
-  filled: boolean;
-  formSends: boolean;
-  formWords: string;
-  link?: boolean;
-  viewOnly?: boolean;
-  toggles?: boolean;
-  inForm?: boolean;
-}
-
-/** Typing, or pressing Enter, on Auto: why it asks, or null. */
-export function heldTyping(f: TargetFacts | undefined, submit: boolean, name: string, pageUrl: string, destination: string): string | null {
-  if (!f) return "the page didn't say what this field is";
-  if (f.rich) return "this edits a document that saves itself";
-  if (f.filled && !submit) return "this replaces what's already there";
-  if (!submit) return heldOnAuto("", pageUrl, "");
-  if (f.editor) return "Enter here may send a message";
-  if (!name.trim()) return "it has no label to check";
-  if (f.formSends) return "this sends a form";
-  return heldOnAuto(`${name} ${f.formWords}`, pageUrl, destination);
-}
-
-/**
- * Opening an address (any site may be read without a card): why it asks first, or null. An
- * address that acts when opened, a payment or account page, or data carried to a site this chat
- * hasn't been to (the way a page could make a model send what it read elsewhere).
- */
-export function heldOpening(url: string, visited: Set<string>, allowed: boolean): string | null {
-  let u: URL;
-  try {
-    u = new URL(url);
-  } catch {
-    return "the address can't be read";
-  }
-  const where = u.pathname + u.search + u.hash;
-  if (ACTION_ADDRESS.test(where)) return "opening this address may do something (unsubscribe, sign out, confirm)";
-  // (Payment and account pages may be read: acting on them is what asks.)
-  if (allowed || visited.has(u.host) || SEARCH_HOSTS.test(u.hostname)) return null;
-  // Something that looks like a secret carried to a site this chat hasn't been allowed: a long,
-  // random-looking value (a key or token) in the address, or an address far longer than a page's.
-  // Ordinary addresses with a query (?id=42, ?ocid=…) open without asking.
-  let decoded = where;
-  try {
-    decoded = decodeURIComponent(where);
-  } catch {}
-  const pieces = decoded.split(/[/?&#=;,+:\s]+/);
-  const secretLike = pieces.some(
-    (piece) => (piece.length >= 24 && /\d/.test(piece) && /[a-z]/i.test(piece) && !/^[a-z]+(-[a-z]+)*$/i.test(piece)) || /^\d{20,}$/.test(piece) || /^[a-z]{40,}$/i.test(piece),
-  );
-  if (secretLike || where.length > 600) return "its address carries something that looks like a key or private data to a site this chat hasn't been allowed";
-  return null;
-}
-
-/** Why an action asks even on Auto, or null when it may go ahead. */
-export function heldOnAuto(name: string, pageUrl: string, destination: string): string | null {
-  const label = name.replace(/\s+/g, " ").trim().slice(0, 200);
-  for (const [re, why] of HELD_WORDS) if (re.test(label)) return why;
-  for (const address of [pageUrl, destination]) {
-    if (!address) continue;
-    let where = "";
+/** Why an action asks even on Auto (its label, the page's address, where it goes), or null when it may go ahead. */
+export function autoHeld(label: string, pageUrl: string, destination = ""): string | null {
+  const name = label.replace(/\s+/g, " ").trim().slice(0, 300);
+  for (const [re, why] of AUTO_WORDS) if (re.test(name)) return why;
+  for (const [address, why] of [[pageUrl, "this page handles payments"], [destination, "this goes to a payment page"]]) {
     try {
       const u = new URL(address);
-      where = u.pathname + u.search + u.hash;
-    } catch {
-      continue;
-    }
-    for (const [re, why] of HELD_PAGES) if (re.test(where)) return why;
-  }
-  if (destination) {
-    try {
-      if (new URL(destination).host !== new URL(pageUrl).host) return "this leaves the site";
-    } catch {
-      return "this leaves the site";
-    }
+      if (PAYMENT_PAGE.test(u.pathname + u.search + u.hash)) return why;
+    } catch {}
   }
   return null;
+}
+
+// Suffixes anyone can have a site under: a plan may never name one of these (all their sites at once).
+const PUBLIC_SUFFIXES = new Set(["co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "com.br", "com.tr", "co.in", "com.cn", "com.mx",
+  "github.io", "gitlab.io", "vercel.app", "netlify.app", "pages.dev", "workers.dev", "herokuapp.com", "appspot.com", "blogspot.com", "web.app", "firebaseapp.com",
+  "azurewebsites.net", "cloudfront.net", "s3.amazonaws.com", "glitch.me", "repl.co", "onrender.com", "fly.dev", "ngrok.io", "ngrok-free.app", "wordpress.com", "substack.com", "notion.site"]);
+
+/**
+ * A domain as a plan names it ("github.com", "https://www.github.com/x", "*.github.com",
+ * "localhost:5173"), as the host it stands for (with its port, when it gives one), or null: a host
+ * with a dot (or localhost), never a bare suffix such as "com" or one anyone has sites under.
+ */
+export function planDomain(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  let d = raw.trim().toLowerCase();
+  if (!d || d.length > 253) return null;
+  d = d.replace(/^\*\./, "");
+  let port = "";
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//.test(d) ? d : `https://${d}`);
+    d = u.hostname;
+    port = u.port;
+  } catch {
+    return null;
+  }
+  d = d.replace(/\.$/, "");
+  if (!/^[a-z0-9.-]+$|^\[[0-9a-f:]+\]$/.test(d) || d.startsWith(".") || d.includes("..")) return null;
+  if (PUBLIC_SUFFIXES.has(d)) return null;
+  if (!(d === "localhost" || d.includes(".") || d.startsWith("["))) return null;
+  return port ? `${d}:${port}` : d;
+}
+
+/** Whether an address is on one of a plan's domains (the same host, or one under it; only its port, when it names one). */
+export function inPlan(url: string, domains: Iterable<string>): boolean {
+  let host: string, port: string;
+  try {
+    const u = new URL(url);
+    host = u.hostname.toLowerCase().replace(/\.$/, "");
+    port = u.port;
+  } catch {
+    return false;
+  }
+  for (const d of domains) {
+    const at = d.startsWith("[") ? d.indexOf("]:") + 1 : d.lastIndexOf(":");
+    const name = at > 0 ? d.slice(0, at) : d;
+    if (at > 0 && d.slice(at + 1) !== port) continue;
+    if (host === name || host.endsWith("." + name)) return true;
+  }
+  return false;
 }
 
 /** Where the page is scrolled and how big it is: a screenshot's positions hold only while this is unchanged. */
@@ -295,6 +273,71 @@ export interface Bounds {
 }
 
 const PASSWORD_REFUSAL = "That's a password field: models never type or read passwords. Use browser_sign_in to have the app sign in with the user's saved password, or ask the user to sign in.";
+const FRAME_REFUSAL = "The keyboard is in a frame on the page, and the app doesn't type into frames. Ask the user to interact with that frame.";
+const PLAN_REFUSAL = "This chat is in Plan mode: read only. Reading the page (read_page, find, get_page_text, screenshots) still works; actions wait until the user leaves Plan mode.";
+const NO_TAB = "This chat has no tab yet: call tabs_context_mcp with createIfEmpty: true (or tabs_create_mcp), then use the tabId it gives.";
+
+/** Modifier keys as input events name them. */
+export type Modifier = "shift" | "control" | "alt" | "meta";
+
+/** "ctrl+shift", "cmd+alt": the modifiers a click or key is sent with (cmd is Ctrl off a Mac, as shortcuts there are). */
+export function parseModifiers(text: string, platform = process.platform): Modifier[] {
+  const out = new Set<Modifier>();
+  for (const part of text.toLowerCase().split("+").map((p) => p.trim()).filter(Boolean)) {
+    if (part === "ctrl" || part === "control") out.add("control");
+    else if (part === "shift") out.add("shift");
+    else if (part === "alt" || part === "option") out.add("alt");
+    else if (part === "cmd" || part === "command") out.add(platform === "darwin" ? "meta" : "control");
+    else if (part === "meta" || part === "win" || part === "windows" || part === "super") out.add("meta");
+    else throw new AgentRefused(`Unknown modifier "${part}": use ctrl, shift, alt, cmd (or meta) and win, joined with +.`);
+  }
+  return [...out];
+}
+
+/** One key press: the key as input events name it, the character it types (if any), and whether it edits text. */
+export interface KeyPress {
+  code: string;
+  char?: string;
+  modifiers: Modifier[];
+  edits: boolean;
+}
+
+const KEY_NAMES: Record<string, [string, string?]> = {
+  enter: ["Enter", "\r"], return: ["Enter", "\r"], tab: ["Tab"], escape: ["Escape"], esc: ["Escape"], backspace: ["Backspace"], delete: ["Delete"], del: ["Delete"],
+  space: ["Space", " "], arrowup: ["Up"], up: ["Up"], arrowdown: ["Down"], down: ["Down"], arrowleft: ["Left"], left: ["Left"], arrowright: ["Right"], right: ["Right"],
+  pageup: ["PageUp"], page_up: ["PageUp"], pagedown: ["PageDown"], page_down: ["PageDown"], home: ["Home"], end: ["End"], insert: ["Insert"],
+};
+// What shift makes of a digit or symbol (a US keyboard).
+const SHIFTED: Record<string, string> = { "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")", "-": "_", "=": "+", "[": "{", "]": "}", "\\": "|", ";": ":", "'": '"', ",": "<", ".": ">", "/": "?", "`": "~" };
+// Keys that only move (the focus, the cursor, the page): sent even with a password field focused.
+const MOVING = new Set(["Tab", "Escape", "Up", "Down", "Left", "Right", "PageUp", "PageDown", "Home", "End"]);
+
+/** The key action's text ("Backspace Delete", "ctrl+a", "shift+Tab"): space-separated keys, each with its modifiers. */
+export function parseKeys(text: string, platform = process.platform): KeyPress[] {
+  const keys = text.trim().split(/\s+/).filter(Boolean);
+  if (!keys.length || keys.length > 100) throw new AgentRefused("Give the keys to press, separated by spaces (such as \"Backspace Backspace\" or \"ctrl+a\").");
+  return keys.map((k) => {
+    // "+" itself (or "ctrl++"): the last part is the key.
+    const plus = k === "+" || k.endsWith("++");
+    const parts = (plus ? k.slice(0, -1) : k).split("+");
+    const name = plus ? "+" : parts.pop()!;
+    const modifiers = parseModifiers(parts.join("+"), platform);
+    const command = modifiers.includes("control") || modifiers.includes("meta");
+    if (command && ["=", "+", "-", "0", "_"].includes(name))
+      throw new AgentRefused(`Page zoom shortcuts (such as ${k}) are not supported: use the zoom action to magnify a region of the page instead.`);
+    const named = KEY_NAMES[name.toLowerCase()];
+    let code: string, char: string | undefined;
+    if (named) [code, char] = named;
+    else if (/^f([1-9]|1[0-2])$/i.test(name)) code = name.toUpperCase();
+    else if ([...name].length === 1) {
+      code = name;
+      char = modifiers.includes("shift") ? (/[a-z]/.test(name) ? name.toUpperCase() : SHIFTED[name] ?? name) : name;
+    } else throw new AgentRefused(`Unknown key "${name}". Use names such as Enter, Tab, Escape, Backspace, Delete, ArrowUp, PageDown, Home, Space or F5, or a single character.`);
+    // A shortcut sends no character (ctrl+a selects all, it doesn't type "a").
+    if (command || modifiers.includes("alt")) char = undefined;
+    return { code, char, modifiers, edits: !(MOVING.has(code) && !command && !modifiers.includes("alt")) && !/^F\d/.test(code) };
+  });
+}
 
 export class BrowserPane extends EventEmitter {
   private tabs = new Map<number, { view: WebContentsView; tab: BrowserTab }>();
@@ -309,11 +352,8 @@ export class BrowserPane extends EventEmitter {
   private lastBounds: Bounds | null = null;
   /** Each conversation's tab after its chat closed (it gets it back when it opens again). */
   private lastTab = new Map<string, number>();
-  private permittedOrigins = new Map<number, Set<string>>();
   /** Each tab's last screenshot: its address and how many page pixels one of its pixels is. */
-  private shots = new Map<number, { url: string; scale: number; view: string }>();
-  /** Hosts each model's tab has opened (an address with data to a new one asks first). */
-  private visitedHosts = new Map<number, Set<string>>();
+  private shots = new Map<number, { url: string; scale: number; view: string; width: number; height: number }>();
   /** A sign-in you just made, waiting for your answer to the offer to save it (the password stays here). */
   private pendingSave = new Map<number, { origin: string; username: string; password: string }>();
   /** A sign-in you just sent, kept until the next page shows it worked (no sign-in form left). */
@@ -339,7 +379,7 @@ export class BrowserPane extends EventEmitter {
       const id = request.webContentsId;
       const owner = id != null ? this.owners.get(id) : undefined;
       const controlled = request.resourceType === "mainFrame" && !!owner && !owner.takenOver;
-      const cancel = controlled && !this.allowedForModel(id!, request.url);
+      const cancel = controlled && !this.allowedForModel(request.url);
       if (cancel) this.blockedNav.set(id!, request.url);
       // Just after the app filled a saved password in: nothing may carry it in an address, nor post to another site.
       done({ cancel: cancel || (id != null && this.carriesPassword(id, request.url, request.method)) });
@@ -386,9 +426,10 @@ export class BrowserPane extends EventEmitter {
 
   /** A new tab with this address, made the active one (unless background), and the pane shown (unless show is false). */
   open(url: string, opts: { show?: boolean; background?: boolean; agent?: { key: string; owner: AgentOwner } } = {}): number | null {
-    if (!isWebUrl(url) || this.tabs.size >= MAX_TABS) return null;
+    // (A model may also have an empty tab: its chat's own, before it opens a page.)
+    if (!(isWebUrl(url) || (opts.agent && url === "about:blank")) || this.tabs.size >= MAX_TABS) return null;
     // A model's tab: its site checked before anything is made, so a refusal leaves nothing behind.
-    if (opts.agent) this.requireSite(url);
+    if (opts.agent && url !== "about:blank") this.requireSite(url);
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
     view.setBorderRadius?.(0);
     // A size from the start: a page out of the window (collapsed to the chip, a model working in
@@ -402,8 +443,6 @@ export class BrowserPane extends EventEmitter {
     this.guard(wc);
     if (opts.agent) {
       this.owners.set(id, { ...opts.agent, takenOver: false, idle: null, control: new AbortController() });
-      // Read only, until you let it act there (when any site may be read without asking).
-      if (!this.preferences().readAnySite) this.addOrigin(id, url);
     }
     wc.on("page-title-updated", (_e, title) => ((tab.title = title), this.changed()));
     wc.on("did-start-loading", () => ((tab.loading = true), this.changed()));
@@ -424,6 +463,15 @@ export class BrowserPane extends EventEmitter {
     // The app's own shortcuts work while the page has the keyboard (Ctrl+Shift+B, Ctrl+K, Ctrl+N…).
     wc.on("before-input-event", (e, input) => {
       if (input.type !== "keyDown") return;
+      // A model's own key presses (each noted as it's sent, by its key): neither the app's shortcuts nor yours.
+      const ownKey = this.ownKeys.get(id);
+      if (ownKey && ownKey.until > Date.now()) {
+        const at = ownKey.keys.indexOf(input.key.toLowerCase());
+        if (at >= 0) {
+          ownKey.keys.splice(at, 1);
+          return;
+        }
+      }
       if ((input.control || input.meta) && APP_KEYS.has(input.key.toLowerCase())) {
         e.preventDefault();
         this.emit("shortcut", { key: input.key, control: input.control, meta: input.meta, shift: input.shift, alt: input.alt });
@@ -546,9 +594,9 @@ export class BrowserPane extends EventEmitter {
     o?.control.abort();
     if (o?.idle) clearTimeout(o.idle);
     this.owners.delete(id);
-    this.permittedOrigins.delete(id);
-    this.visitedHosts.delete(id);
     this.shots.delete(id);
+    this.ownKeys.delete(id);
+    this.ownPresses.delete(id);
     this.blockedNav.delete(id);
     this.pendingSave.delete(id);
     this.candidate.delete(id);
@@ -597,8 +645,6 @@ export class BrowserPane extends EventEmitter {
   private manualControl() {
     if (this.activeId == null) return;
     this.forgetTab(this.activeId);
-    this.permittedOrigins.delete(this.activeId);
-    this.visitedHosts.delete(this.activeId);
     this.takeOver(this.activeId);
   }
 
@@ -703,7 +749,8 @@ export class BrowserPane extends EventEmitter {
   private usable(key: string, owner: AgentOwner) {
     if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
     const id = this.ownTab(key, owner);
-    if (id == null) throw new AgentRefused("Open a page with browser_open first.");
+    this.modeNow(key, owner);
+    if (id == null) throw new AgentRefused(NO_TAB);
     const o = this.owners.get(id)!;
     o.owner = owner;
     const signal = AbortSignal.any([owner.signal, o.control.signal]);
@@ -715,36 +762,6 @@ export class BrowserPane extends EventEmitter {
     const preferences = this.preferences();
     if (!preferences.enabled) throw new AgentRefused("Browser access is disabled for this workspace.");
     if (browserSiteAccess(preferences, url) === "block") throw new AgentRefused("This address is blocked for models in this workspace. Ask the user to open it themselves.");
-  }
-
-  /** The model's tab may load this site from now on; the returned function takes that back. */
-  private addOrigin(id: number, url: string): () => void {
-    const origin = browserOrigin(url);
-    if (!origin) return () => {};
-    const granted = this.permittedOrigins.get(id) ?? new Set<string>();
-    this.permittedOrigins.set(id, granted);
-    if (granted.has(origin)) return () => {};
-    granted.add(origin);
-    return () => granted.delete(origin);
-  }
-
-  /** A page an approved action leads to may load (read only, when any site may be read: acting there is asked for). */
-  private grantSite(id: number, url: string): () => void {
-    if (!url) return () => {};
-    this.requireSite(url);
-    if (this.preferences().readAnySite) return () => {};
-    return this.addOrigin(id, url);
-  }
-
-  /** An approved action that may take the page to `destination`: the grant goes again if it fails. */
-  private async performTo(id: number, wc: WebContents, destination: string, code: string) {
-    const revoke = this.grantSite(id, destination);
-    try {
-      await this.perform(wc, code);
-    } catch (e) {
-      revoke();
-      throw e;
-    }
   }
 
   /** After a moment: gather a sign-in you just sent (if `gather`), then offer it if it worked. */
@@ -843,7 +860,8 @@ export class BrowserPane extends EventEmitter {
    */
   async agentSignIn(key: string, owner: AgentOwner) {
     const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
+    this.requireReadable(wc);
+    if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
     const prefs = this.preferences();
     if (!prefs.signInForModels) throw new AgentRefused("Signing in for models is off in this workspace's browser settings. Ask the user to sign in (they can take over the tab).");
     const origin = browserOrigin(wc.getURL());
@@ -875,10 +893,8 @@ export class BrowserPane extends EventEmitter {
       this.agentWaiting(key, false);
     }
     this.stillUsable(key, id, signal);
-    this.requireApprovedPage(id, wc);
+    this.requireReadable(wc);
     if (browserOrigin(wc.getURL()) !== origin) throw new AgentRefused("The page moved to another site before the app signed in, so it didn't.");
-    // The site named on the card (never wherever the page went meanwhile) may now be acted on in this chat.
-    this.addOrigin(id, origin);
     this.blockedNav.delete(id);
     this.guardFill(id, origin, password);
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, login.username, password) }]).catch(() => "error");
@@ -955,7 +971,7 @@ export class BrowserPane extends EventEmitter {
   private result(id: number, wc: WebContents) {
     const blocked = this.blockedNav.get(id);
     this.blockedNav.delete(id);
-    return { url: this.redact(id, wc.getURL()), title: this.redact(id, wc.getTitle()), ...(blocked ? { stopped: `The page tried to go to ${this.redact(id, blocked)}, which this chat wasn't allowed to open. Open it with browser_open to ask the user.` } : {}) };
+    return { url: this.redact(id, wc.getURL()), title: this.redact(id, wc.getTitle()), ...(blocked ? { stopped: `The page tried to go to ${this.redact(id, blocked)}, which is blocked for models in this workspace, so it stayed here.` } : {}) };
   }
 
   /** An address or title as a model may see it: a password just filled in never in it (a stopped request's address can still show). */
@@ -970,67 +986,59 @@ export class BrowserPane extends EventEmitter {
     }
   }
 
-  /** Whether the model's tab may load (and read) this page. */
-  private allowedForModel(id: number, url: string): boolean {
+  /** Whether the model's tab may load (and read) this page: anything but a blocked site (or an empty tab). */
+  private allowedForModel(url: string): boolean {
     const preferences = this.preferences();
     if (!preferences.enabled) return false;
-    const access = browserSiteAccess(preferences, url);
-    if (access === "block") return false;
-    return preferences.readAnySite || this.actable(id, url);
+    if (url === "about:blank") return true;
+    return browserSiteAccess(preferences, url) !== "block";
   }
 
-  /** Whether the model may click, type and press keys on this page: an allowed site, or one you let it act on in this chat. */
-  private actable(id: number, url: string): boolean {
-    const preferences = this.preferences();
-    if (!preferences.enabled) return false;
-    const access = browserSiteAccess(preferences, url);
-    if (access === "block") return false;
-    const origin = browserOrigin(url);
-    return access === "allow" || preferences.actOnAnySite || (!!origin && this.permittedOrigins.get(id)?.has(origin) === true);
+  private requireReadable(wc: WebContents) {
+    if (!this.preferences().enabled) throw new AgentRefused("Browser access is disabled for this workspace.");
+    if (!this.allowedForModel(wc.getURL())) throw new AgentRefused("This site is blocked for models in this workspace. Ask the user to open it themselves.");
   }
 
-  private requireApprovedPage(id: number, wc: WebContents) {
-    if (!this.allowedForModel(id, wc.getURL())) throw new AgentRefused("This site needs approval. Open its address with browser_open.");
-  }
-
-  /** Right before an action: still a page it may act on. */
-  private requireActable(id: number, wc: WebContents) {
-    if (!this.actable(id, wc.getURL())) throw new AgentRefused("The page moved to a site this chat may only read.");
+  /** The plan approved in each chat (acceptEdits: its domains act without asking), until the chat's mode changes. */
+  private plans = new Map<string, Set<string>>();
+  private seenMode = new Map<string, BrowserMode>();
+  private modeNow(key: string, owner: AgentOwner): BrowserMode {
+    const mode = modeOf(owner);
+    if (this.seenMode.get(key) !== mode) {
+      this.plans.delete(key);
+      this.seenMode.set(key, mode);
+    }
+    return mode;
   }
 
   /**
-   * Before a click, typing or a key on a site it may only read: you're asked once to let it act
-   * there (on every setting, Auto included); then it counts as allowed for the rest of this chat.
+   * Before an action (a click, typing, a key, opening a page): refused on a blocked site and in
+   * Plan mode, and otherwise asked for as the chat's mode says. Ask first: always. A plan
+   * (acceptEdits): not on the plan's domains once you approved it. Auto: only before paying,
+   * buying or deleting. An allowed site never asks; with no restrictions nothing does. Scripts
+   * and uploads (`kind`) ask in every mode unless there are no restrictions.
    */
-  private async actHere(key: string, owner: AgentOwner, signal: AbortSignal, id: number, wc: WebContents, title?: string, grant = true) {
-    this.requireApprovedPage(id, wc);
-    if (this.actable(id, wc.getURL())) return;
-    const url = wc.getURL();
-    await this.approve(key, owner, signal, {
-      title: title ?? "Click and type on " + hostOf(url) + "?",
-      body: url,
-      why: grant ? "It has only read this site so far. Once you allow it, it may act there for the rest of this chat." : "It has only read this site so far. This allows this once.",
-    });
-    this.stillUsable(key, id, signal);
-    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
-    if (grant) this.addOrigin(id, url);
-  }
-
-  /** A click on Auto that only changes what's shown (a link it could open anyway, a tab, a section): no card for acting on a site it may only read. */
-  private looking(id: number, owner: AgentOwner, target: { destination: string; facts?: TargetFacts }) {
-    const preferences = this.preferences();
-    if (!owner.auto || !preferences.actOnAuto || !preferences.readAnySite || !target.facts?.viewOnly) return false;
-    if (!target.destination) return true;
-    return heldOpening(target.destination, this.visitedHosts.get(id) ?? new Set(), this.actable(id, target.destination)) === null;
-  }
-
-  /**
-   * An action on a site it may act on: on Auto it goes ahead, unless a fixed rule holds it
-   * (`held`: paying, deleting, sending, leaving the site and the like), which asks and says why.
-   */
-  private async approveAct(key: string, owner: AgentOwner, signal: AbortSignal, request: BrowserApproval, held: string | null) {
-    if (owner.auto && this.preferences().actOnAuto && !held) return;
-    await this.approve(key, owner, signal, owner.auto && held ? { ...request, why: `Asks even on Auto: ${held}.` } : request);
+  private async gate(key: string, owner: AgentOwner, signal: AbortSignal, request: BrowserApproval, at: { url: string; label?: string; destination?: string; kind?: "act" | "script" | "upload" | "frame" }) {
+    const prefs = this.preferences();
+    if (at.url !== "about:blank") this.requireSite(at.url);
+    if (at.destination) this.requireSite(at.destination);
+    if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
+    if (prefs.noRestrictions) return;
+    const mode = this.modeNow(key, owner);
+    if ((at.kind ?? "act") === "act") {
+      if (at.url !== "about:blank" && browserSiteAccess(prefs, at.url) === "allow" && (!at.destination || browserSiteAccess(prefs, at.destination) === "allow" || hostOf(at.destination) === hostOf(at.url))) return;
+      if (mode === "auto") {
+        const held = autoHeld(at.label ?? "", at.url, at.destination);
+        if (!held) return;
+        return this.approve(key, owner, signal, { ...request, why: `Asks even on Auto: ${held}.` });
+      }
+      if (mode === "acceptEdits") {
+        const plan = this.plans.get(key);
+        if (plan && inPlan(at.url, plan)) return;
+        return this.approve(key, owner, signal, { ...request, why: request.why ?? (plan ? `${hostOf(at.url)} isn't one of the sites in the plan you approved for this chat.` : "No plan has been approved in this chat yet, so each action asks.") });
+      }
+    }
+    await this.approve(key, owner, signal, request);
   }
 
   private async approve(key: string, owner: AgentOwner, signal: AbortSignal, request: BrowserApproval) {
@@ -1046,8 +1054,8 @@ export class BrowserPane extends EventEmitter {
   }
 
   private async prepareTarget(wc: WebContents, ref: number | null) {
-    const description = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: PREPARE_TARGET(ref) }]).catch(() => null)) as { name: string; destination: string; type: string; secret: boolean; facts?: TargetFacts } | null;
-    if (!description) throw new AgentRefused("The browser target changed. Read the page again.");
+    const description = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: PREPARE_TARGET(ref) }]).catch(() => null)) as { name: string; destination: string; type: string; secret: boolean; formWords: string; frame: boolean; frameUrl: string; file: boolean; editable: boolean } | null;
+    if (!description) throw new AgentRefused(ref == null ? "Nothing on the page has the keyboard. Click a field first." : `No element found with reference: "ref_${ref}". The element may no longer be on the page, or the reference may be from an earlier page. Read the page again (read_page or find) for current references.`);
     return description;
   }
 
@@ -1055,9 +1063,10 @@ export class BrowserPane extends EventEmitter {
     const result = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code }]).catch(() => "changed");
     if (result === "ok") return;
     if (result === "password" || result === "sensitive") throw new AgentRefused(PASSWORD_REFUSAL);
-    if (result === "frame") throw new AgentRefused("Ask the user to interact with that frame.");
-    if (result === "covered") throw new AgentRefused("Something on the page is covering the approved element.");
-    if (result === "unsupported") throw new AgentRefused("The approved field didn't accept typing.");
+    if (result === "frame") throw new AgentRefused(FRAME_REFUSAL);
+    if (result === "covered") throw new AgentRefused("Something on the page is covering the approved element. No mouse event was sent.");
+    if (result === "nothing") throw new AgentRefused("Nothing on the page has the keyboard. Click a field first (computer left_click), then type.");
+    if (result === "unsupported") throw new AgentRefused("What has the keyboard doesn't take text. Click a field first, then type.");
     throw new AgentRefused("The browser target changed after approval. Read the page again.");
   }
 
@@ -1081,64 +1090,192 @@ export class BrowserPane extends EventEmitter {
     });
   }
 
-  /** Opens a page for a chat: in its own tab (made for it the first time). */
-  async agentOpen(key: string, owner: AgentOwner, url: string): Promise<{ url: string; title: string }> {
-    if (!isWebUrl(url)) throw new AgentRefused("Only http and https addresses can be opened.");
-    this.requireSite(url);
-    const destination = new URL(url);
+  private pause(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((ok) => {
+      const t = setTimeout(done, ms);
+      function done() {
+        clearTimeout(t);
+        signal?.removeEventListener("abort", done);
+        ok();
+      }
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  // ------------------------------------------------------------ tabs
+
+  /**
+   * Refused unless tabId is this chat's own tab (each chat has one here; another chat's, or one
+   * of yours, is never acted on).
+   */
+  requireTab(key: string, owner: AgentOwner, tabId: unknown) {
+    if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+    this.modeNow(key, owner);
+    const own = this.ownTab(key, owner);
+    if (own == null) throw new AgentRefused(NO_TAB);
+    const asked = typeof tabId === "string" && /^\d+$/.test(tabId) ? Number(tabId) : tabId;
+    if (asked === own) return;
+    throw new AgentRefused(typeof asked === "number"
+      ? `Tab ${asked} isn't this chat's tab: each chat has one tab of its own in the Conversations browser. Use tabId ${own} (from tabs_context_mcp).`
+      : `tabId is required: this chat's tab is ${own} (from tabs_context_mcp).`);
+  }
+
+  /** A new empty tab for a chat (in its place beside the chat only when you've chosen that). */
+  private openBlank(key: string, owner: AgentOwner): number {
+    if (!this.preferences().enabled) throw new AgentRefused("Browser access is disabled for this workspace.");
+    const id = this.open("about:blank", { show: this.preferences().showForModels || this.shown, background: this.shown, agent: { key, owner } });
+    if (id == null) throw new AgentRefused(`The browser has ${MAX_TABS} tabs open, its most. Ask the user to close some.`);
+    this.agentState(id, "idle");
+    return id;
+  }
+
+  private tabInfo(id: number) {
+    const wc = this.tabs.get(id)!.view.webContents;
+    return { tabId: id, title: this.redact(id, wc.getTitle()), url: this.redact(id, wc.getURL()) };
+  }
+
+  /** tabs_context_mcp: this chat's tab (an empty one opened first if asked and there's none). */
+  agentTabsContext(key: string, owner: AgentOwner, createIfEmpty: boolean) {
+    if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+    if (!this.preferences().enabled) throw new AgentRefused("Browser access is disabled for this workspace.");
+    this.modeNow(key, owner);
     let id = this.ownTab(key, owner);
-    const existing = id == null ? null : this.usable(key, owner);
-    // Read any site without asking (A1): opening and reading need no card; acting there does. An
-    // address that acts by being opened, or carries data somewhere new, still asks (every mode).
-    const held = this.preferences().readAnySite ? heldOpening(destination.href, (id != null && this.visitedHosts.get(id)) || new Set(), this.actable(id ?? -1, destination.href)) : "";
-    if (held !== null)
-      await this.approve(key, owner, existing?.signal ?? owner.signal, {
-        title: "Open " + destination.host + "?",
-        body: destination.href,
-        ...(held ? { why: `Asks first: ${held}.` } : {}),
+    if (id == null && !createIfEmpty) return { availableTabs: [], note: "This chat has no tab yet. Call tabs_context_mcp with createIfEmpty: true (or tabs_create_mcp) to open one." };
+    if (id == null) id = this.openBlank(key, owner);
+    this.stillUsable(key, id, owner.signal);
+    return { availableTabs: [this.tabInfo(id)], note: "Each chat has one tab of its own in the Conversations browser (beside the chat): use this tabId with the other tools." };
+  }
+
+  /** tabs_create_mcp: this chat's tab, opened (empty) when it has none; a chat has only the one. */
+  agentTabsCreate(key: string, owner: AgentOwner) {
+    if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+    if (!this.preferences().enabled) throw new AgentRefused("Browser access is disabled for this workspace.");
+    this.modeNow(key, owner);
+    const had = this.ownTab(key, owner);
+    const id = had ?? this.openBlank(key, owner);
+    this.stillUsable(key, id, owner.signal);
+    return { ...this.tabInfo(id), note: had == null ? "Created a new empty tab for this chat." : "This chat already has its tab (each chat has one in the Conversations browser): use it." };
+  }
+
+  /** update_plan (acceptEdits): one card with the sites and the approach; then those sites act without asking. */
+  async agentPlan(key: string, owner: AgentOwner, domains: unknown[], approach: unknown[]) {
+    if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+    const mode = this.modeNow(key, owner);
+    if (mode === "plan") throw new AgentRefused(PLAN_REFUSAL);
+    if (this.preferences().noRestrictions || mode === "auto") return "No plan is needed in this chat: actions go ahead without asking" + (mode === "auto" && !this.preferences().noRestrictions ? " (only paying, buying or deleting asks first)." : ".");
+    if (mode === "default") return "This chat is on Ask first: the user approves each action as it comes, so a plan isn't used. Carry on.";
+    const hosts = domains.map(planDomain);
+    const bad = domains.filter((_, i) => !hosts[i]);
+    if (!domains.length || bad.length) throw new AgentRefused(`Give the plan's sites as domains (such as github.com)${bad.length ? `: ${bad.map((d) => JSON.stringify(d)).join(", ")} isn't one` : ""}.`);
+    const steps = approach.map((a) => (typeof a === "string" ? a.replace(/\s+/g, " ").trim().slice(0, 300) : "")).filter(Boolean);
+    if (!steps.length) throw new AgentRefused("Give the plan's approach: a few short steps.");
+    const sites = [...new Set(hosts as string[])];
+    const blocked = sites.filter((h) => browserSiteAccess(this.preferences(), `http://${h}/`) === "block" && browserSiteAccess(this.preferences(), `https://${h}/`) === "block");
+    try {
+      await this.approve(key, owner, owner.signal, {
+        title: `Act on ${sites.slice(0, 3).join(", ")}${sites.length > 3 ? ` and ${sites.length - 3} more` : ""} (and ${sites.length === 1 ? "its" : "their"} subdomains) with this plan?`,
+        body: `Sites:\n${sites.map((h) => `- ${h}`).join("\n")}\n\nApproach:\n${steps.map((s) => `- ${s}`).join("\n")}`,
+        why: "Once you allow it, actions on these sites (and their subdomains) don't ask again in this chat, until its mode changes. Scripts and uploads still ask.",
       });
-    this.requireSite(url);
-    if (id == null) {
-      // Beside the chat only when you've chosen that (Settings > Browser); when the browser is
-      // already open, behind the tab you're using.
-      const made = this.open(url, { show: this.preferences().showForModels || this.shown, background: this.shown, agent: { key, owner } });
-      if (made == null) throw new AgentRefused(`The browser has ${MAX_TABS} tabs open, its most. Ask the user to close some.`);
-      id = made;
-    } else {
-      this.stillUsable(key, id, existing!.signal);
-      this.grantSite(id, url);
-      this.blockedNav.delete(id);
-      void this.tabs.get(id)!.view.webContents.loadURL(url).catch(() => {});
+    } catch (e) {
+      if (e instanceof AgentRefused && /did not allow/.test(e.message)) throw new AgentRefused("The user didn't approve this plan. Ask them what they'd like instead; until a plan is approved, each action asks.");
+      throw e;
     }
-    // A site counts as been to only once you've approved a card for it (opening it plain doesn't).
-    if (held !== null) {
-      const seen = this.visitedHosts.get(id) ?? new Set<string>();
-      seen.add(destination.host);
-      this.visitedHosts.set(id, seen);
-    }
-    this.agentState(id, "working", `opening ${hostOf(url)}`);
-    const { wc, signal } = this.usable(key, owner);
+    this.plans.set(key, new Set(sites));
+    return `The user approved the plan: actions on ${sites.join(", ")} go ahead without asking in this chat.${blocked.length ? ` ${blocked.join(", ")} stay blocked for models in this workspace.` : ""}`;
+  }
+
+  // ------------------------------------------------------------ reading
+
+  /** Runs a reading script in the chat's tab (no card in any mode: reading never asks). */
+  private async readWith<T>(key: string, owner: AgentOwner, code: string, what: string): Promise<{ id: number; wc: WebContents; value: T }> {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.agentState(id, "working", what);
     await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    this.requireReadable(wc);
+    const value = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code }])) as T;
+    this.stillUsable(key, id, signal);
+    this.requireReadable(wc);
+    return { id, wc, value };
+  }
+
+  async agentReadPage(key: string, owner: AgentOwner, opts: { filter: "interactive" | "all"; depth: number; ref: number | null }) {
+    const { id, value } = await this.readWith<{ error?: string; title: string; url: string; viewport: string; text: string }>(key, owner, READ_TREE(opts), "reading the page");
+    if (value.error) throw new AgentRefused(value.error);
+    if (!this.allowedForModel(value.url)) throw new AgentRefused("The page moved to a blocked address.");
+    return { ...value, title: this.redact(id, value.title), url: this.redact(id, value.url) };
+  }
+
+  async agentFind(key: string, owner: AgentOwner, query: string) {
+    const { id, wc, value } = await this.readWith<{ total: number; matches: { ref: number; role: string; name: string; attrs: string; why: string }[] }>(key, owner, FIND(query), "finding " + query.slice(0, 40));
+    return { ...value, title: this.redact(id, wc.getTitle()), url: this.redact(id, wc.getURL()) };
+  }
+
+  async agentPageText(key: string, owner: AgentOwner) {
+    const { id, value } = await this.readWith<{ title: string; url: string; source: string; fellBack: boolean; text: string }>(key, owner, PAGE_TEXT, "reading the page");
+    if (!this.allowedForModel(value.url)) throw new AgentRefused("The page moved to a blocked address.");
+    return { ...value, title: this.redact(id, value.title), url: this.redact(id, value.url) };
+  }
+
+  // ------------------------------------------------------------ navigating
+
+  /** navigate: an address (https:// unless it says otherwise), or "back" or "forward" in the tab's history. */
+  async agentNavigate(key: string, owner: AgentOwner, raw: string, force: boolean) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.notInPlan(key, owner);
+    const t = raw.trim();
+    const word = t.toLowerCase();
+    if (word === "back" || word === "forward") {
+      const history = wc.navigationHistory;
+      const before = history.getActiveIndex();
+      const step = word === "back" ? -1 : 1;
+      const destination = history.getEntryAtIndex(before + step);
+      if (!destination) return { ...this.result(id, wc), note: `There's no page to go ${word} to.` };
+      await this.gate(key, owner, signal, { title: `Go ${word} to ${hostOf(destination.url)}?`, body: destination.url }, { url: destination.url });
+      this.stillUsable(key, id, signal);
+      if (history.getActiveIndex() !== before || history.getEntryAtIndex(before + step)?.url !== destination.url)
+        throw new AgentRefused("The browser history changed while you were asked. Try again.");
+      this.blockedNav.delete(id);
+      this.agentState(id, "working", `going ${word}`);
+      if (step < 0) history.goBack();
+      else history.goForward();
+      await this.pause(300);
+      await this.settled(wc);
+      this.stillUsable(key, id, signal);
+      return this.result(id, wc);
+    }
+    const url = isWebUrl(t) ? t : /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(t) || /\s/.test(t) || !t ? null : /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(t) ? `http://${t}` : `https://${t}`;
+    if (!url || !isWebUrl(url) || url.length > 8000) throw new AgentRefused("Only http and https addresses can be opened.");
+    const destination = new URL(url);
+    await this.gate(key, owner, signal, { title: "Open " + destination.host + "?", body: destination.href }, { url: destination.href });
+    this.stillUsable(key, id, signal);
+    // A page asking to keep unsaved changes ("Leave site?") stops the load, unless force says to discard them.
+    let kept = false;
+    const unload = (e: Electron.Event) => {
+      if (force) e.preventDefault();
+      else kept = true;
+    };
+    wc.on("will-prevent-unload", unload);
+    try {
+      this.blockedNav.delete(id);
+      this.agentState(id, "working", `opening ${hostOf(url)}`);
+      void wc.loadURL(destination.href).catch(() => {});
+      await this.pause(150);
+      await this.settled(wc);
+    } finally {
+      wc.off("will-prevent-unload", unload);
+    }
+    if (kept) throw new AgentRefused('The page shows a "Leave site?" dialog because of unsaved changes, so it didn\'t navigate. Call navigate again with force: true to discard them and go anyway.');
     this.stillUsable(key, id, signal);
     return this.result(id, wc);
   }
 
-  async agentRead(key: string, owner: AgentOwner) {
-    const { id, wc, signal } = this.usable(key, owner);
-    this.agentState(id, "working", "reading the page");
-    await this.settled(wc);
-    this.stillUsable(key, id, signal);
-    this.requireApprovedPage(id, wc);
-    const result = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: READ_PAGE }])) as { title: string; url: string; text: string; items: unknown[] };
-    this.stillUsable(key, id, signal);
-    this.requireApprovedPage(id, wc);
-    if (!this.allowedForModel(id, result.url)) throw new AgentRefused("The page moved to an unapproved address.");
-    return result;
-  }
+  // ------------------------------------------------------------ acting (the computer tool, form_input)
 
   private async locate(wc: WebContents, ref: number) {
-    const at = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: LOCATE(Math.floor(ref)) }])) as { x: number; y: number; left: number; top: number; width: number; height: number; name: string; password: boolean; editable: boolean } | null;
-    if (!at) throw new AgentRefused(`Element ${ref} isn't on the page any more: read the page again (browser_read) for fresh numbers.`);
+    const at = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: LOCATE(Math.floor(ref)) }]).catch(() => null)) as { x: number; y: number; left: number; top: number; width: number; height: number; name: string; shown: boolean } | null;
+    if (!at) throw new AgentRefused(`No element found with reference: "ref_${ref}". The element may no longer be on the page, or the reference may be from an earlier page. Read the page again (read_page or find) for current references.`);
     return at;
   }
 
@@ -1151,113 +1288,17 @@ export class BrowserPane extends EventEmitter {
     await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SHOW_ACTION(at, `${who} · ${action}`, color) }]).catch(() => {});
   }
 
-  async agentClick(key: string, owner: AgentOwner, ref: number, double = false) {
-    const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
-    let target = await this.prepareTarget(wc, ref);
-    // On Auto, following a link or opening a tab or section on a site it may only read is just
-    // looking: no card to act there, and acting isn't granted. (A link's address is opened, as
-    // browser_open would, rather than clicked, so none of the page's own code runs.)
-    // A double-click is for plain items (a file in a list, a row, a button that sends nothing):
-    // on a link, a form's button or a box it would act twice (a form sent twice, a box ticked
-    // and unticked). A link is opened by its address instead.
-    if (double && target.facts?.link && target.destination)
-      throw new AgentRefused(`This is a link: open its address with browser_open instead (${this.redact(id, target.destination)}).`);
-    if (double && (target.facts?.link || target.facts?.formSends || target.facts?.toggles || /^(a|checkbox|radio|select-one|select-multiple|file)$/i.test(target.type) || (target.facts?.inForm && /^(submit|image|reset)$/i.test(target.type))))
-      throw new AgentRefused("Double-click is for plain items such as a file in a list. Use a single click for form buttons and boxes.");
-    // A button named for an action (add, buy, like, follow, send…) would do it twice: a single click is meant.
-    if (double && /^(add|buy|order|book|like|unlike|follow|unfollow|vote|upvote|downvote|send|post|reply|share|subscribe|join|submit|save|star|pin|apply|accept|confirm|pay|checkout)\b/i.test(target.name.trim()))
-      throw new AgentRefused("This button does something when clicked: a double-click would do it twice. Use a single click.");
-    const looking = !double && this.looking(id, owner, target);
-    if (!looking) {
-      await this.actHere(key, owner, signal, id, wc);
-      target = await this.prepareTarget(wc, ref);
-    }
-    const at = await this.locate(wc, ref);
-    if (target.destination) this.requireSite(target.destination);
-    await this.approveAct(key, owner, signal, {
-      title: (double ? "Double-click " : "Click ") + (target.name || "the " + target.type) + " on " + hostOf(wc.getURL()) + "?",
-      body: target.destination ? wc.getURL() + "\n" + target.destination : wc.getURL(),
-    }, target.name.trim() ? heldOnAuto(`${target.name} ${target.facts?.formSends && /submit|image/i.test(target.type) ? target.facts.formWords : ""}`, wc.getURL(), target.destination) ?? (target.facts?.formSends && /submit|image/i.test(target.type) ? "this sends a form" : null) : "it has no label to check");
-    this.stillUsable(key, id, signal);
-    await this.show(id, wc, at, double ? "double-clicking" : "clicking", at.name);
-    this.stillUsable(key, id, signal);
-    if (looking) this.requireApprovedPage(id, wc);
-    else this.requireActable(id, wc);
-    this.blockedNav.delete(id);
-    if (looking && target.facts?.link && target.destination) {
-      this.grantSite(id, target.destination);
-      void wc.loadURL(target.destination).catch(() => {});
-    } else await this.performTo(id, wc, target.destination, CLICK_TARGET(ref, double));
-    await new Promise((r) => setTimeout(r, 400));
-    await this.settled(wc);
-    this.stillUsable(key, id, signal);
-    return this.result(id, wc);
-  }
-
-  async agentType(key: string, owner: AgentOwner, ref: number, text: string, submit: boolean) {
-    const { id, wc, signal } = this.usable(key, owner);
-    await this.actHere(key, owner, signal, id, wc);
-    const target = await this.prepareTarget(wc, ref);
-    const at = await this.locate(wc, ref);
-    if (target.secret || at.password) throw new AgentRefused(PASSWORD_REFUSAL);
-    if (!at.editable) throw new AgentRefused("This element is not a field you can type in.");
-    if (submit && target.destination) this.requireSite(target.destination);
-    await this.approveAct(key, owner, signal, {
-      title: "Type into " + (target.name || "the field") + " on " + hostOf(wc.getURL()) + (submit ? " and press Enter?" : "?"),
-      body: [wc.getURL(), submit ? target.destination : "", text].filter(Boolean).join("\n\n"),
-    }, heldTyping(target.facts, submit, target.name, wc.getURL(), target.destination));
-    this.stillUsable(key, id, signal);
-    await this.show(id, wc, at, "typing in", at.name);
-    this.stillUsable(key, id, signal);
-    this.requireActable(id, wc);
-    this.blockedNav.delete(id);
-    await this.perform(wc, TYPE_FOCUSED(text, ref));
-    if (submit) {
-      this.stillUsable(key, id, signal);
-      this.requireActable(id, wc);
-      await this.performTo(id, wc, target.destination, KEY_FOCUSED("Enter", ref));
-    }
-    await new Promise((r) => setTimeout(r, 300));
-    await this.settled(wc);
-    this.stillUsable(key, id, signal);
-    return this.result(id, wc);
-  }
-
-  async agentKey(key: string, owner: AgentOwner, keyName: string) {
-    const { id, wc, signal } = this.usable(key, owner);
-    await this.actHere(key, owner, signal, id, wc);
-    const allowed = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"];
-    if (!allowed.includes(keyName)) throw new AgentRefused("Supported keys: " + allowed.join(", "));
-    const target = await this.prepareTarget(wc, null);
-    if (target.secret && ["Enter", "Backspace", "Delete", "Space"].includes(keyName)) throw new AgentRefused(PASSWORD_REFUSAL);
-    const mayActivate = keyName === "Enter" || keyName === "Space";
-    if (mayActivate && target.destination) this.requireSite(target.destination);
-    await this.approveAct(key, owner, signal, {
-      title: "Press " + keyName + " on " + hostOf(wc.getURL()) + (target.name ? " in " + target.name : "") + "?",
-      body: [wc.getURL(), target.destination].filter(Boolean).join("\n"),
-    }, keyName === "Enter" ? heldTyping(target.facts, true, target.name, wc.getURL(), target.destination) : keyName === "Space" ? (target.name.trim() ? heldOnAuto(target.name, wc.getURL(), target.destination) : "it has no label to check") : null);
-    this.agentState(id, "working", "pressing " + keyName);
-    this.stillUsable(key, id, signal);
-    this.requireActable(id, wc);
-    this.blockedNav.delete(id);
-    await this.performTo(id, wc, mayActivate ? target.destination : "", KEY_FOCUSED(keyName));
-    await new Promise((r) => setTimeout(r, 300));
-    await this.settled(wc);
-    this.stillUsable(key, id, signal);
-    return this.result(id, wc);
-  }
-
   /**
-   * A point on the tab's last screenshot as page pixels: refused without one of this page as it
-   * is now (scrolled or resized since, the picture no longer shows what's there).
+   * A point on the tab's last screenshot as page pixels (coordinates are always in the
+   * screenshot's full-resolution frame): refused without one of this page as it is now.
    */
   private async pagePoint(id: number, wc: WebContents, x: number, y: number) {
     const shot = this.shots.get(id);
-    if (!shot || shot.url !== wc.getURL()) throw new AgentRefused("Take a screenshot of this page first (browser_screenshot): positions are on that picture.");
+    if (!shot || shot.url !== wc.getURL()) throw new AgentRefused("Take a screenshot of this page first (computer, action screenshot): coordinates are pixels on it.");
+    if (![x, y].every(Number.isFinite) || x < 0 || y < 0 || x >= shot.width + 2 || y >= shot.height + 2)
+      throw new AgentRefused(`Coordinate (${Math.round(x)}, ${Math.round(y)}) is outside the coordinate frame (${shot.width}x${shot.height}). Coordinates are pixels in the full-resolution frame, never in a scaled image's own pixels: if the page or window changed, take a new screenshot first.`);
     const now = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: VIEW_STATE }]).catch(() => "")) as string;
     if (now !== shot.view) throw new AgentRefused("The page has scrolled or changed size since the screenshot: take a new one.");
-    if (![x, y].every((n) => Number.isFinite(n) && n >= 0 && n < 20_000)) throw new AgentRefused("Give a position on the screenshot.");
     return { x: x * shot.scale, y: y * shot.scale };
   }
 
@@ -1267,96 +1308,333 @@ export class BrowserPane extends EventEmitter {
     return { x: Math.round(p.x * z), y: Math.round(p.y * z) };
   }
 
-  /** Clicks what's at a point of the last screenshot: the element there, with every check a numbered click gets. */
-  async agentClickAt(key: string, owner: AgentOwner, x: number, y: number, double = false) {
-    const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
-    const p = await this.pagePoint(id, wc, x, y);
+  /** Plan mode reads only: an action is refused before anything on the page moves. */
+  private notInPlan(key: string, owner: AgentOwner) {
+    if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
+  }
+
+  /**
+   * A frame an action lands in: the site it is on now, refused when that is blocked, a payment or
+   * sign-in site, or can't be told (the frame went somewhere its page doesn't say).
+   */
+  private frameSite(wc: WebContents, target: { frameUrl?: string }): string {
+    const page = wc.getURL();
+    let url = target.frameUrl ?? "";
+    // One the page wrote itself (srcdoc, about:blank) is the page's own.
+    if (/^about:/.test(url)) url = page;
+    let known = false;
+    try {
+      const want = new URL(url).origin;
+      known = url === page || wc.mainFrame.framesInSubtree.some((f) => f !== wc.mainFrame && /^https?:/.test(f.url) && new URL(f.url).origin === want);
+    } catch {}
+    if (!known) throw new AgentRefused("The app can't tell which site the frame there is on now, so it doesn't act in it. Ask the user.");
+    const host = new URL(url).hostname;
+    if (browserSiteAccess(this.preferences(), url) === "block" || SENSITIVE_FRAME_HOST.test(host))
+      throw new AgentRefused(`That's inside a frame from ${host}, a payment, sign-in or blocked site: models never act in it. Ask the user.`);
+    return new URL(url).host;
+  }
+
+  /** Where a pointer action lands: an element by its ref (scrolled into view), or a point of the last screenshot. */
+  private async aim(id: number, wc: WebContents, how: { ref?: number; coordinate?: number[] }) {
+    if (how.ref != null) {
+      const at = await this.locate(wc, how.ref);
+      if (!at.shown) throw new AgentRefused(`The element with reference "ref_${how.ref}" is not shown on the page right now. No mouse event was sent. Read the page again before you retry.`);
+      return { ref: how.ref, point: { x: at.x, y: at.y }, box: at, canvas: false, name: at.name };
+    }
+    if (!how.coordinate) throw new AgentRefused("Give a coordinate (from a screenshot) or a ref (from read_page or find).");
+    const p = await this.pagePoint(id, wc, how.coordinate[0], how.coordinate[1]);
     const hit = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(p.x, p.y) }]).catch(() => null)) as { ref: number; canvas: boolean } | null;
-    if (!hit) throw new AgentRefused("There's nothing to click there (or it's inside another site's frame).");
-    if (!hit.canvas) return this.agentClick(key, owner, hit.ref, double);
-    // A canvas (a map, a drawing, a game): clicked at the point itself, asking as an unlabelled click does.
-    await this.actHere(key, owner, signal, id, wc);
-    const url = wc.getURL();
-    await this.approveAct(key, owner, signal, { title: `${double ? "Double-click" : "Click"} the canvas on ${hostOf(url)} at ${Math.round(x)}, ${Math.round(y)}?`, body: url }, "it has no label to check");
-    this.stillUsable(key, id, signal);
-    this.requireActable(id, wc);
-    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
-    await this.pagePoint(id, wc, x, y);
-    const at = this.inputPoint(wc, p);
-    this.agentState(id, "working", double ? "double-clicking" : "clicking");
-    wc.sendInputEvent({ type: "mouseMove", ...at });
-    // (A double-click's second press isn't checked again: it is one gesture, as a mouse sends it.)
-    for (const clickCount of double ? [1, 2] : [1]) {
-      this.press(id, wc, { type: "mouseDown", ...at, button: "left", clickCount });
-      wc.sendInputEvent({ type: "mouseUp", ...at, button: "left", clickCount });
-    }
-    await new Promise((r) => setTimeout(r, 300));
-    this.stillUsable(key, id, signal);
-    return this.result(id, wc);
+    if (!hit) throw new AgentRefused("There's nothing there to act on (or it's inside another site's frame).");
+    return { ref: hit.ref, point: p, box: { left: p.x - 10, top: p.y - 10, width: 20, height: 20, x: p.x, y: p.y }, canvas: hit.canvas, name: "" };
   }
 
-  /** Moves the pointer over a point of the last screenshot (menus that open on hover), on a site it may act on. */
-  async agentHover(key: string, owner: AgentOwner, x: number, y: number) {
-    const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
-    if (!this.actable(id, wc.getURL())) throw new AgentRefused("Hovering works on sites it may act on: click something there first (you'll be asked), or read the page instead.");
-    const p = await this.pagePoint(id, wc, x, y);
-    this.agentState(id, "working", "pointing");
-    wc.sendInputEvent({ type: "mouseMove", ...this.inputPoint(wc, p) });
-    await new Promise((r) => setTimeout(r, 300));
-    this.stillUsable(key, id, signal);
-    return this.result(id, wc);
+  /** The aim again right before input: the same element, at the same place, nothing covering it. */
+  private async reaim(id: number, wc: WebContents, how: { ref?: number; coordinate?: number[] }, ref: number) {
+    const aim = await this.aim(id, wc, how);
+    if (aim.ref !== ref) throw new AgentRefused("The browser target changed after approval. Read the page again.");
+    await this.perform(wc, HIT_TEST(ref, aim.point.x, aim.point.y));
+    return aim;
   }
 
-  /** Drags from one point of the last screenshot to another (sliders, reordering): an action like a click. */
-  async agentDrag(key: string, owner: AgentOwner, from: { x: number; y: number }, to: { x: number; y: number }) {
+  /** left_click, right_click, double_click, triple_click: real mouse input at an element or a point. */
+  async agentClick(key: string, owner: AgentOwner, how: { ref?: number; coordinate?: number[]; button: "left" | "right"; count: number; modifiers: Modifier[] }) {
     const { id, wc, signal } = this.usable(key, owner);
-    await this.actHere(key, owner, signal, id, wc);
-    const a = await this.pagePoint(id, wc, from.x, from.y);
-    const b = await this.pagePoint(id, wc, to.x, to.y);
-    const src = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(a.x, a.y) }]).catch(() => null)) as { ref: number } | null;
-    if (!src) throw new AgentRefused("There's nothing to drag there.");
-    const target = await this.prepareTarget(wc, src.ref);
+    this.requireReadable(wc);
+    this.notInPlan(key, owner);
+    const first = await this.aim(id, wc, how);
+    const target = await this.prepareTarget(wc, first.ref);
+    if (target.file) throw new AgentRefused("That's a file field: clicking it opens a file picker you can't see. Use file_upload with its ref instead.");
     if (target.secret) throw new AgentRefused(PASSWORD_REFUSAL);
-    const dst = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(b.x, b.y) }]).catch(() => null)) as { ref: number } | null;
-    const onto = dst ? await this.prepareTarget(wc, dst.ref) : null;
+    if (target.destination) this.requireSite(target.destination);
+    // Inside a frame: never a payment, sign-in or blocked site's, and asked for in every mode (its label can't be read).
+    const frame = target.frame ? this.frameSite(wc, target) : null;
     const url = wc.getURL();
-    // Always asks (Auto too), naming what's dragged and where it's dropped: a drop can move, file or delete.
-    await this.approve(key, owner, signal, {
-      title: `Drag ${target.name || "the " + target.type} onto ${onto?.name || "the spot at " + Math.round(to.x) + ", " + Math.round(to.y)} on ${hostOf(url)}?`,
-      body: url,
-      why: "Dragging always asks: where something is dropped decides what happens to it.",
-    });
+    const verb = how.button === "right" ? "Right-click" : ["Click", "Double-click", "Triple-click"][how.count - 1];
+    const what = frame ? `inside the frame from ${frame}` : first.canvas ? `the canvas at ${Math.round(how.coordinate![0])}, ${Math.round(how.coordinate![1])}` : target.name || "the " + target.type.toLowerCase();
+    await this.gate(key, owner, signal, { title: `${verb} ${what} on ${hostOf(url)}?`, body: target.destination ? url + "\n" + target.destination : url, ...(frame ? { why: `It's a page from ${frame} inside this one: what's there can't be checked, so clicking in it always asks.` } : {}) }, { url, label: target.name, destination: target.destination, ...(frame ? { kind: "frame" as const } : {}) });
     this.stillUsable(key, id, signal);
-    this.requireActable(id, wc);
+    this.requireReadable(wc);
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
-    await this.pagePoint(id, wc, from.x, from.y);
-    this.agentState(id, "working", "dragging");
-    const at = (p: { x: number; y: number }) => this.inputPoint(wc, p);
-    wc.sendInputEvent({ type: "mouseMove", ...at(a) });
-    this.press(id, wc, { type: "mouseDown", ...at(a), button: "left", clickCount: 1 });
-    for (let i = 1; i <= 10; i++) {
-      wc.sendInputEvent({ type: "mouseMove", ...at({ x: a.x + ((b.x - a.x) * i) / 10, y: a.y + ((b.y - a.y) * i) / 10 }), button: "left" } as Electron.MouseInputEvent);
-      await new Promise((r) => setTimeout(r, 16));
+    await this.show(id, wc, first.box, verb.toLowerCase().replace(/k$/, "king"), first.name || target.name);
+    this.stillUsable(key, id, signal);
+    // The last check, then the presses at once: nothing waits between them.
+    const aim = await this.reaim(id, wc, how, first.ref);
+    if (frame && this.frameSite(wc, (await this.prepareTarget(wc, first.ref).catch(() => ({ frameUrl: "" })))) !== frame) throw new AgentRefused("The frame moved to another site while you were asked. Try again.");
+    if (frame) await this.perform(wc, HIT_TEST(first.ref, aim.point.x, aim.point.y));
+    this.stillUsable(key, id, signal);
+    const at = this.inputPoint(wc, aim.point);
+    const modifiers = how.modifiers;
+    // (A double or triple click is one gesture, as a mouse sends it: its presses aren't checked again in between.)
+    for (let clickCount = 1; clickCount <= how.count; clickCount++) {
+      this.press(id, wc, { type: "mouseDown", ...at, button: how.button, clickCount, modifiers });
+      wc.sendInputEvent({ type: "mouseUp", ...at, button: how.button, clickCount, modifiers });
     }
-    wc.sendInputEvent({ type: "mouseUp", ...at(b), button: "left", clickCount: 1 });
-    await new Promise((r) => setTimeout(r, 300));
+    await this.pause(400);
     await this.settled(wc);
     this.stillUsable(key, id, signal);
     return this.result(id, wc);
   }
 
+  /** hover: the pointer over an element or a point (menus and tooltips that open on hover). */
+  async agentHover(key: string, owner: AgentOwner, how: { ref?: number; coordinate?: number[] }) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireReadable(wc);
+    this.notInPlan(key, owner);
+    const first = await this.aim(id, wc, how);
+    const target = await this.prepareTarget(wc, first.ref);
+    const frame = target.frame ? this.frameSite(wc, target) : null;
+    const url = wc.getURL();
+    await this.gate(key, owner, signal, { title: `Point at ${frame ? `the frame from ${frame}` : target.name || "the " + target.type.toLowerCase()} on ${hostOf(url)}?`, body: url }, { url, label: target.name, ...(frame ? { kind: "frame" as const } : {}) });
+    this.stillUsable(key, id, signal);
+    this.requireReadable(wc);
+    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    const aim = await this.aim(id, wc, how);
+    if (aim.ref !== first.ref) throw new AgentRefused("The browser target changed after approval. Read the page again.");
+    this.agentState(id, "working", "pointing");
+    await this.drawn(id, async () => {
+      wc.sendInputEvent({ type: "mouseMove", ...this.inputPoint(wc, aim.point) });
+      await this.pause(300);
+    });
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  /** left_click_drag: from one point of the last screenshot to another (sliders, reordering). */
+  async agentDrag(key: string, owner: AgentOwner, from: number[], to: number[], modifiers: Modifier[]) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireReadable(wc);
+    this.notInPlan(key, owner);
+    const a = await this.pagePoint(id, wc, from[0], from[1]);
+    const b = await this.pagePoint(id, wc, to[0], to[1]);
+    const pointAt = async (p: { x: number; y: number }) => (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: POINT_TARGET(p.x, p.y) }]).catch(() => null)) as { ref: number } | null;
+    const src = await pointAt(a);
+    if (!src) throw new AgentRefused("There's nothing to drag there.");
+    const dst = await pointAt(b);
+    const onto = dst ? await this.prepareTarget(wc, dst.ref) : null;
+    const target = await this.prepareTarget(wc, src.ref);
+    if (target.secret) throw new AgentRefused(PASSWORD_REFUSAL);
+    const frames = [target.frame ? this.frameSite(wc, target) : null, onto?.frame ? this.frameSite(wc, onto) : null].filter(Boolean);
+    const url = wc.getURL();
+    await this.gate(key, owner, signal, {
+      title: `Drag ${target.name || "the " + target.type.toLowerCase()} onto ${onto?.name || "the spot at " + Math.round(to[0]) + ", " + Math.round(to[1])} on ${hostOf(url)}${frames.length ? ` (in the frame from ${frames.join(", ")})` : ""}?`,
+      body: url,
+    }, { url, label: `${target.name} ${onto?.name ?? ""}`, ...(frames.length ? { kind: "frame" as const } : {}) });
+    this.stillUsable(key, id, signal);
+    this.requireReadable(wc);
+    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    await this.pagePoint(id, wc, from[0], from[1]);
+    // Both ends again: what's there now is what the card named.
+    if ((await pointAt(a))?.ref !== src.ref || (await pointAt(b))?.ref !== dst?.ref) throw new AgentRefused("The browser target changed after approval. Read the page again.");
+    await this.perform(wc, HIT_TEST(src.ref, a.x, a.y));
+    this.agentState(id, "working", "dragging");
+    const at = (p: { x: number; y: number }) => this.inputPoint(wc, p);
+    wc.sendInputEvent({ type: "mouseMove", ...at(a), modifiers });
+    this.press(id, wc, { type: "mouseDown", ...at(a), button: "left", clickCount: 1, modifiers });
+    // (Moves with the button held say so, as a mouse's do: a page sees a drag.)
+    const held: Electron.MouseInputEvent["modifiers"] = [...modifiers, "leftbuttondown"];
+    for (let i = 1; i <= 10; i++) {
+      wc.sendInputEvent({ type: "mouseMove", ...at({ x: a.x + ((b.x - a.x) * i) / 10, y: a.y + ((b.y - a.y) * i) / 10 }), button: "left", modifiers: held } as Electron.MouseInputEvent);
+      await this.pause(16);
+    }
+    wc.sendInputEvent({ type: "mouseUp", ...at(b), button: "left", clickCount: 1, modifiers });
+    await this.pause(300);
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  /** type: text into what has the keyboard, at its cursor (never a password field or a frame). */
+  async agentType(key: string, owner: AgentOwner, text: string) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireReadable(wc);
+    this.notInPlan(key, owner);
+    const target = await this.prepareTarget(wc, null);
+    if (target.secret) throw new AgentRefused(PASSWORD_REFUSAL);
+    if (target.frame) throw new AgentRefused(FRAME_REFUSAL);
+    if (!target.editable) throw new AgentRefused("Nothing that takes text has the keyboard: click a field first (computer left_click), then type.");
+    const url = wc.getURL();
+    await this.gate(key, owner, signal, { title: "Type into " + (target.name || "the field") + " on " + hostOf(url) + "?", body: `${url}\n\n${text}` }, { url });
+    this.stillUsable(key, id, signal);
+    this.requireReadable(wc);
+    this.agentState(id, "working", "typing" + (target.name ? " in " + target.name.slice(0, 40) : ""));
+    this.blockedNav.delete(id);
+    await this.perform(wc, TYPE_ACTIVE(text));
+    await this.pause(200);
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  /** key: keys and shortcuts ("Backspace Delete", "ctrl+a"), repeated, as real key presses. */
+  async agentKey(key: string, owner: AgentOwner, text: string, repeat: number) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireReadable(wc);
+    this.notInPlan(key, owner);
+    const combos = parseKeys(text);
+    const focus = await this.prepareTarget(wc, null);
+    const edits = combos.some((c) => c.edits);
+    if (edits && focus.secret) throw new AgentRefused(PASSWORD_REFUSAL);
+    if (edits && focus.frame) throw new AgentRefused(FRAME_REFUSAL);
+    // Enter (or Space on a button) acts on what has the keyboard: on Auto its words, and its form's, are read.
+    const activates = combos.some((c) => c.code === "Enter" || (c.code === "Space" && !focus.editable));
+    const destination = activates ? focus.destination : "";
+    if (destination) this.requireSite(destination);
+    const url = wc.getURL();
+    await this.gate(key, owner, signal, {
+      title: "Press " + text.trim() + (repeat > 1 ? ` ${repeat} times` : "") + " on " + hostOf(url) + (focus.name ? " in " + focus.name : "") + "?",
+      body: [url, destination].filter(Boolean).join("\n"),
+    }, { url, label: activates ? `${focus.name} ${focus.formWords}` : "", destination });
+    this.stillUsable(key, id, signal);
+    this.requireReadable(wc);
+    this.agentState(id, "working", "pressing " + text.trim().slice(0, 40));
+    this.blockedNav.delete(id);
+    // What the keys were approved on; a key that acts (Enter, Space on a button) somewhere else is
+    // looked at, and asked for, again (Tab then Enter lands on another control).
+    let on = JSON.stringify([focus.name, focus.destination, focus.type]);
+    let sent = 0;
+    for (let i = 0; i < repeat; i++) {
+      for (const c of combos) {
+        if (sent > 0 && (c.code === "Enter" || c.code === "Space")) {
+          await this.pause(50);
+          const now = await this.prepareTarget(wc, null);
+          const acts = c.code === "Enter" || !now.editable;
+          if (acts && JSON.stringify([now.name, now.destination, now.type]) !== on) {
+            if (now.secret && c.edits) throw new AgentRefused(PASSWORD_REFUSAL);
+            if (now.frame) throw new AgentRefused(FRAME_REFUSAL);
+            const here = wc.getURL();
+            await this.gate(key, owner, signal, {
+              title: "Press " + (c.code === "Enter" ? "Enter" : "Space") + " on " + hostOf(here) + (now.name ? " in " + now.name : "") + "?",
+              body: [here, now.destination].filter(Boolean).join("\n"),
+            }, { url: here, label: `${now.name} ${now.formWords}`, destination: now.destination });
+            this.stillUsable(key, id, signal);
+            this.requireReadable(wc);
+            on = JSON.stringify([now.name, now.destination, now.type]);
+          }
+        }
+        // The page could move the keyboard between keys: each one that edits is checked as it goes.
+        if (c.edits) {
+          const now = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FOCUS_STATE }]).catch(() => null)) as { secret: boolean; frame: boolean } | null;
+          if (!now || now.secret) throw new AgentRefused(PASSWORD_REFUSAL);
+          if (now.frame) throw new AgentRefused(FRAME_REFUSAL);
+        }
+        this.stillUsable(key, id, signal);
+        this.sendKey(id, wc, c);
+        sent++;
+      }
+      if (repeat > 1) await this.pause(10);
+    }
+    await this.pause(300);
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  /** Keys a model sends (as a key down names them), so they aren't taken for yours. */
+  private ownKeys = new Map<number, { keys: string[]; until: number }>();
+  private sendKey(id: number, wc: WebContents, c: KeyPress) {
+    const own = this.ownKeys.get(id);
+    const dom: Record<string, string> = { Up: "arrowup", Down: "arrowdown", Left: "arrowleft", Right: "arrowright", Space: " " };
+    const name = (c.char && c.char !== "\r" ? c.char : dom[c.code] ?? c.code).toLowerCase();
+    this.ownKeys.set(id, { keys: [...(own && own.until > Date.now() ? own.keys : []), name].slice(-200), until: Date.now() + 1000 });
+    wc.sendInputEvent({ type: "keyDown", keyCode: c.code, modifiers: c.modifiers });
+    if (c.char) wc.sendInputEvent({ type: "char", keyCode: c.char, modifiers: c.modifiers });
+    wc.sendInputEvent({ type: "keyUp", keyCode: c.code, modifiers: c.modifiers });
+  }
+
+  /** scroll: what's under a point of the last screenshot (or the page) by a number of wheel ticks. */
+  async agentScroll(key: string, owner: AgentOwner, direction: "up" | "down" | "left" | "right", amount: number, coordinate?: number[]) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireReadable(wc);
+    let p: { x: number; y: number } | null = null;
+    if (coordinate) p = await this.pagePoint(id, wc, coordinate[0], coordinate[1]).catch(() => null);
+    const px = Math.round(amount * 100);
+    const dx = direction === "left" ? -px : direction === "right" ? px : 0, dy = direction === "up" ? -px : direction === "down" ? px : 0;
+    this.agentState(id, "working", `scrolling ${direction}`);
+    const r = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SCROLL_AT(p?.x ?? null, p?.y ?? null, dx, dy) }]).catch(() => null)) as { moved: boolean; page: number[] } | null;
+    await this.pause(150);
+    this.stillUsable(key, id, signal);
+    return { ...this.result(id, wc), scrolled: r?.moved ? `Scrolled ${direction} by ${amount} ticks.` : "Nothing scrolled (already at the end there, or nothing there scrolls)." };
+  }
+
+  /** scroll_to: an element into view by its ref. */
+  async agentScrollTo(key: string, owner: AgentOwner, ref: number) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireReadable(wc);
+    const at = await this.locate(wc, ref);
+    this.agentState(id, "working", "scrolling");
+    await this.pause(100);
+    this.stillUsable(key, id, signal);
+    return { ...this.result(id, wc), scrolled: at.shown ? `Scrolled ref_${ref} into view.` : `ref_${ref} is on the page but not shown (it has no size, or is hidden).` };
+  }
+
+  /** wait: up to 10 seconds (cancelled with the chat's request). */
+  async agentWait(key: string, owner: AgentOwner, seconds: number) {
+    const { id, wc, signal } = this.usable(key, owner);
+    await this.pause(Math.round(Math.min(10, Math.max(0, seconds)) * 1000), signal);
+    this.stillUsable(key, id, signal);
+    return this.result(id, wc);
+  }
+
+  /** form_input: a field's value set directly (a select by value or text, a box by true or false). */
+  async agentFormInput(key: string, owner: AgentOwner, ref: number, value: string | number | boolean) {
+    const { id, wc, signal } = this.usable(key, owner);
+    this.requireReadable(wc);
+    this.notInPlan(key, owner);
+    const target = await this.prepareTarget(wc, ref);
+    if (target.file) throw new AgentRefused("That's a file field: use file_upload with its ref.");
+    if (target.frame) throw new AgentRefused(FRAME_REFUSAL);
+    if (target.secret) throw new AgentRefused(PASSWORD_REFUSAL);
+    const url = wc.getURL();
+    const shown = typeof value === "boolean" ? (value ? "checked" : "unchecked") : `"${String(value).slice(0, 80)}"`;
+    await this.gate(key, owner, signal, { title: `Set ${target.name || "the " + target.type.toLowerCase()} to ${shown} on ${hostOf(url)}?`, body: `${url}\n\n${String(value)}` }, { url, label: target.name });
+    this.stillUsable(key, id, signal);
+    this.requireReadable(wc);
+    if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    const at = await this.locate(wc, ref);
+    await this.show(id, wc, at, "setting", at.name);
+    this.stillUsable(key, id, signal);
+    const r = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FORM_SET(ref, value) }]).catch(() => null)) as { changed?: boolean; sensitive?: boolean; error?: string; output?: string } | null;
+    if (!r || r.changed) throw new AgentRefused("The browser target changed after approval. Read the page again.");
+    if (r.sensitive) throw new AgentRefused(PASSWORD_REFUSAL);
+    if (r.error) throw new AgentRefused(r.error);
+    await this.pause(200);
+    await this.settled(wc);
+    this.stillUsable(key, id, signal);
+    return { ...this.result(id, wc), done: r.output ?? "done" };
+  }
+
   /**
-   * Runs a model's script in the page (Settings > Browser > Advanced, off unless you turn it on):
-   * only on a site it may act on, never on a page with a sign-in or payment field, a saved
-   * password, or a payment or account address; always asks first, showing the script.
+   * javascript_tool (Settings > Browser > Advanced, off unless you turn it on): never on a page
+   * with a sign-in or payment field, a site with a saved password, or a payment, account or
+   * compose address; asks first showing the code (unless there are no restrictions). Evaluated
+   * as a REPL in the page: top-level await, the last expression's value returned.
    */
   async agentScript(key: string, owner: AgentOwner, script: string) {
     const prefs = this.preferences();
     if (!prefs.allowScripts) throw new AgentRefused("Running scripts is off in this workspace's browser settings. Use the other browser tools, or ask the user.");
     const { id, wc, signal } = this.usable(key, owner);
-    await this.actHere(key, owner, signal, id, wc);
+    this.requireReadable(wc);
+    if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
     const url = wc.getURL();
     const origin = browserOrigin(url);
     let where = "";
@@ -1364,7 +1642,7 @@ export class BrowserPane extends EventEmitter {
       const u = new URL(url);
       where = u.pathname + u.search + u.hash;
     } catch {}
-    if (HELD_PAGES.some(([re]) => re.test(where))) throw new AgentRefused("Scripts never run on payment, account or compose pages.");
+    if (SCRIPT_PAGES.some((re) => re.test(where))) throw new AgentRefused("Scripts never run on payment, account or compose pages.");
     // Fails closed: if the saved passwords can't be checked, the script doesn't run.
     let saved = true;
     try {
@@ -1372,40 +1650,68 @@ export class BrowserPane extends EventEmitter {
       saved = !origin || !v || !v.available || v.forOrigin(origin).length > 0;
     } catch {}
     if (saved) throw new AgentRefused("Scripts never run on a site with a saved password (or when the saved passwords can't be checked).");
-    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(script))
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f​-‏‪-‮⁦-⁩﻿]/.test(script))
       throw new AgentRefused("The script has hidden or direction-changing characters, so it isn't shown or run. Write it in plain text.");
     const clean = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false);
     if (clean !== true) throw new AgentRefused("Scripts never run on a page showing a sign-in or payment field.");
-    await this.approve(key, owner, signal, {
+    if ((await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SECRET_FILLED }]).catch(() => true)) !== false) throw new AgentRefused("Scripts never run on a page where a password, code or card field holds something (shown or not).");
+    await this.gate(key, owner, signal, {
       title: "Run a script on " + hostOf(url) + "?",
       body: `${url}\n\n${script}`,
-      why: "A script can do anything this page can, signed in as you. Read all of it before allowing; it always asks, and the tab reloads after it.",
-    });
+      why: "A script can do anything this page can, signed in as you. Read all of it before allowing; the tab reloads after it.",
+    }, { url, kind: "script" });
     this.stillUsable(key, id, signal);
     if (!this.preferences().allowScripts) throw new AgentRefused("Running scripts was turned off meanwhile.");
-    this.requireActable(id, wc);
+    this.requireReadable(wc);
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked, so the script didn't run.");
     if ((await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false)) !== true) throw new AgentRefused("The page now shows a sign-in or payment field, so the script didn't run.");
+    if ((await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SECRET_FILLED }]).catch(() => true)) !== false) throw new AgentRefused("A password, code or card field on the page now holds something, so the script didn't run.");
     this.agentState(id, "working", "running a script");
     let t: NodeJS.Timeout | undefined;
     let timedOut = false;
+    const dbg = wc.debugger;
+    const attached = dbg.isAttached();
     try {
-      const value = await Promise.race([
-        // (No user gesture: a script can't open pop-ups or start what needs one.)
-        wc.executeJavaScript(`(async () => {\n${script}\n})()`, false),
-        new Promise<never>((_, no) => (t = setTimeout(() => ((timedOut = true), no(new Error("the script took longer than 20 seconds"))), 20_000))),
+      const show = (value: unknown) => {
+        if (value === undefined) return "undefined";
+        if (typeof value === "string") return value;
+        try {
+          return JSON.stringify(value, null, 2) ?? String(value);
+        } catch {
+          return String(value);
+        }
+      };
+      const run = async (): Promise<string> => {
+        // A REPL, as Claude in Chrome's (top-level await, the last expression's value); when the
+        // debugger can't be attached (developer tools open on the tab), the page's own evaluation.
+        let fallback = false;
+        if (!attached) {
+          try {
+            dbg.attach("1.3");
+          } catch {
+            fallback = true;
+          }
+        }
+        if (fallback) return show(await wc.executeJavaScript(script, false));
+        const r = (await dbg.sendCommand("Runtime.evaluate", { expression: script, replMode: true, awaitPromise: true, returnByValue: true, userGesture: false })) as { result?: { type: string; subtype?: string; value?: unknown; description?: string }; exceptionDetails?: { text?: string; exception?: { description?: string; value?: unknown } } };
+        if (r.exceptionDetails) throw new Error(String(r.exceptionDetails.exception?.description ?? r.exceptionDetails.exception?.value ?? r.exceptionDetails.text ?? "Unknown error"));
+        const v = r.result;
+        if (!v || v.type === "undefined") return "undefined";
+        if (v.type === "object" && v.subtype === "null") return "null";
+        if (v.type === "function" || v.subtype === "node") return v.description ?? String(v.type);
+        return v.value !== undefined ? show(v.value) : (v.description ?? "undefined");
+      };
+      let out = await Promise.race([
+        run(),
+        new Promise<never>((_, no) => (t = setTimeout(() => ((timedOut = true), no(new Error("Execution timeout: Code exceeded 20-second limit"))), 20_000))),
       ]);
-      let out: string;
-      try {
-        out = value === undefined ? "(no value)" : typeof value === "string" ? value : JSON.stringify(value);
-      } catch {
-        out = String(value);
-      }
-      return { url: wc.getURL(), title: wc.getTitle(), result: out.length > 20_000 ? out.slice(0, 20_000) + "…" : out, note: "The tab was loaded again after the script." };
+      if (out.length > 51_200) out = out.substring(0, 51_200) + "\n[OUTPUT TRUNCATED: Exceeded 50KB limit]";
+      return out;
     } catch (e) {
-      throw new AgentRefused(`The script failed: ${(e as Error).message}`);
+      throw new AgentRefused(`JavaScript execution error: ${(e as Error).message}`);
     } finally {
       clearTimeout(t);
+      if (!attached && dbg.isAttached()) dbg.detach();
       // Nothing a script left behind (a timer, a watcher on a field) outlives it: the page is
       // loaded afresh (its address again, never a form sent twice), one still running stopped
       // first, and the answer waits until it has loaded.
@@ -1413,7 +1719,7 @@ export class BrowserPane extends EventEmitter {
         const again = wc.getURL();
         if (timedOut) {
           wc.forcefullyCrashRenderer();
-          await new Promise((r) => setTimeout(r, 300));
+          await this.pause(300);
         }
         if (!wc.isDestroyed()) {
           await wc.loadURL(again).catch(() => {});
@@ -1423,135 +1729,122 @@ export class BrowserPane extends EventEmitter {
     }
   }
 
-  async agentScroll(key: string, owner: AgentOwner, direction: "up" | "down") {
-    const { id, wc } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
-    this.agentState(id, "working", `scrolling ${direction}`);
-    await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: `window.scrollBy({ top: ${direction === "down" ? 1 : -1} * Math.round(innerHeight * 0.8) })` }]);
-  }
-
-  async agentBack(key: string, owner: AgentOwner) {
-    const { id, wc, signal } = this.usable(key, owner);
-    await this.actHere(key, owner, signal, id, wc, "Go back from " + hostOf(wc.getURL()) + "?", false);
-    const history = wc.navigationHistory;
-    const before = history.getActiveIndex();
-    const destination = history.getEntryAtIndex(before - 1);
-    if (!destination) return { url: wc.getURL(), title: wc.getTitle() };
-    this.requireSite(destination.url);
-    await this.approveAct(key, owner, signal, { title: "Go back to " + hostOf(destination.url) + "?", body: destination.url }, heldOnAuto("", wc.getURL(), destination.url));
-    this.stillUsable(key, id, signal);
-    if (history.getActiveIndex() !== before || history.getEntryAtIndex(before - 1)?.url !== destination.url)
-      throw new AgentRefused("The browser history changed after approval.");
-    this.grantSite(id, destination.url);
-    this.blockedNav.delete(id);
-    this.agentState(id, "working", "going back");
-    history.goBack();
-    await new Promise((r) => setTimeout(r, 300));
-    await this.settled(wc);
-    this.stillUsable(key, id, signal);
-    return { url: wc.getURL(), title: wc.getTitle() };
-  }
-
   /**
-   * Puts a file from this PC into a page's file field (an upload). Always asks first, on every
-   * setting (Auto and "act on any site" included), naming the file, its size and the site; never
-   * a file from a folder of keys or sign-ins, or one named like a secret.
+   * file_upload: files from this PC into a page's file field. Asks first in every mode (unless
+   * there are no restrictions), naming the files, their size and the site; never a file from a
+   * folder of keys or sign-ins, or one named like a secret.
    */
-  async agentUpload(key: string, owner: AgentOwner, ref: number, file: string) {
+  async agentUpload(key: string, owner: AgentOwner, ref: number, files: string[]) {
     const { id, wc, signal } = this.usable(key, owner);
-    await this.actHere(key, owner, signal, id, wc);
-    if (typeof file !== "string") throw new AgentRefused("Give the file's full path.");
-    // Before anything touches the path: only a plain local file (never a share or a hidden stream).
-    const bad = uploadPathRefused(file);
-    if (bad) throw new AgentRefused(`That can't be uploaded: ${bad}.`);
-    let real: string;
-    let st: fs.Stats;
-    try {
-      // The real path, short names (CODING~1) made long and links followed, so no other name gets past the checks.
-      real = fs.realpathSync.native(file);
-      st = fs.statSync(real);
-    } catch {
-      throw new AgentRefused("There's no such file on this PC.");
-    }
-    if (!st.isFile()) throw new AgentRefused("That is a folder, not a file.");
-    if (st.size > MAX_UPLOAD) throw new AgentRefused("That file is larger than 2 GB.");
+    this.requireReadable(wc);
+    if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
+    if (!files.length || files.length > 20 || files.some((f) => typeof f !== "string" || !f || f.length > 1000)) throw new AgentRefused("Give the files' full paths on this PC (up to 20).");
     const home = fs.realpathSync.native(os.homedir());
-    const no = uploadPathRefused(real) ?? [appDataDir(), app.getPath("userData")].map((d) => uploadRefused(real, fs.existsSync(d) ? fs.realpathSync.native(d) : d, home)).find(Boolean);
-    if (no) throw new AgentRefused(`The app never uploads that file: ${no}. Ask the user to upload it themselves if they mean to.`);
-    const target = await this.prepareTarget(wc, ref);
-    const at = await this.locate(wc, ref);
-    const found = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, null) }]).catch(() => "changed")) as unknown;
-    if (found === "changed") throw new AgentRefused("The page changed. Read it again.");
-    if (!found) throw new AgentRefused("That isn't a file field, or a button that opens one. Read the page again and use the field or the attach button.");
-    // A private copy, taken now: the page gets exactly the file the card names, even if it changes after.
-    let snap: Awaited<ReturnType<typeof uploadSnapshot>>;
-    try {
-      snap = await uploadSnapshot(real);
-    } catch (e) {
-      throw new AgentRefused(`The file couldn't be read (${(e as Error).message}).`);
+    const picked: { real: string; st: fs.Stats }[] = [];
+    for (const file of files) {
+      // Before anything touches the path: only a plain local file (never a share or a hidden stream).
+      const bad = uploadPathRefused(file);
+      if (bad) throw new AgentRefused(`${file} can't be uploaded: ${bad}.`);
+      let real: string;
+      let st: fs.Stats;
+      try {
+        // The real path, short names (CODING~1) made long and links followed, so no other name gets past the checks.
+        real = fs.realpathSync.native(file);
+        st = fs.statSync(real);
+      } catch {
+        throw new AgentRefused(`There's no such file on this PC: ${file}`);
+      }
+      if (!st.isFile()) throw new AgentRefused(`${file} is a folder, not a file.`);
+      if (st.size > MAX_UPLOAD) throw new AgentRefused(`${file} is larger than 2 GB.`);
+      const no = uploadPathRefused(real) ?? [appDataDir(), app.getPath("userData")].map((d) => uploadRefused(real, fs.existsSync(d) ? fs.realpathSync.native(d) : d, home)).find(Boolean);
+      if (no) throw new AgentRefused(`The app never uploads ${path.basename(real)}: ${no}. Ask the user to upload it themselves if they mean to.`);
+      picked.push({ real, st });
     }
+    await this.prepareTarget(wc, ref);
+    const at = await this.locate(wc, ref);
+    const found = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, null) }]).catch(() => "changed")) as { multiple: boolean } | string | null;
+    if (found === "changed") throw new AgentRefused("The page changed. Read it again.");
+    if (!found || typeof found !== "object") throw new AgentRefused("That isn't a file field, or a button that opens one. Read the page again and use the file input (or the attach button).");
+    if (picked.length > 1 && !found.multiple) throw new AgentRefused("That file field takes one file: give one path.");
+    // Private copies, taken now: the page gets exactly the files the card names, even if they change after.
+    const snaps: Awaited<ReturnType<typeof uploadSnapshot>>[] = [];
     let handed = false;
-    const mb = st.size >= 1024 * 1024 ? `${(st.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(st.size / 1024))} KB`;
-    const shelf = ["documents", "downloads", "desktop"].some((d) => real.toLowerCase().startsWith(path.join(home, d).toLowerCase() + path.sep) || real.toLowerCase().startsWith(path.join(home, d).toLowerCase() + " "));
-    // Always asks: a file leaves this PC. (The copy goes again unless the page got it.)
     try {
-      await this.approve(key, owner, signal, {
-        title: `Upload ${shownName(path.basename(real))} (${mb}) to ${hostOf(wc.getURL())}?`,
-        body: `${shownName(real)}\n\n${wc.getURL()}`,
-        why: `Uploading a file from this ${process.platform === "darwin" ? "Mac" : "PC"} always asks, on every setting.${shelf ? "" : " It isn't in Documents, Downloads or Desktop: check it's the file you mean."}`,
-      });
-    this.stillUsable(key, id, signal);
-    this.requireActable(id, wc);
-    await this.show(id, wc, at, "uploading to", target.name || "the file field");
-    // Marked only now (the page can't have copied the mark onto a field of its own), and exactly one.
-    const nonce = randomBytes(12).toString("hex");
-    const marked = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, nonce) }]).catch(() => "changed")) as unknown;
-    if (!marked || marked === "changed") throw new AgentRefused("The page changed while you were asked. Read it again.");
-    const dbg = wc.debugger;
-    const attached = dbg.isAttached();
-    const cdp = <T,>(method: string, params: object) => {
-      let t: NodeJS.Timeout | undefined;
-      return Promise.race([dbg.sendCommand(method, params) as Promise<T>, new Promise<never>((_, no) => (t = setTimeout(() => no(new Error("the page didn't answer")), 10_000)))]).finally(() => clearTimeout(t));
-    };
-    try {
-      if (!attached) {
+      for (const p of picked) {
         try {
-          dbg.attach("1.3");
+          snaps.push(await uploadSnapshot(p.real));
         } catch (e) {
-          throw new AgentRefused(`The file couldn't be given to the page: close the developer tools on this tab, then try again (${(e as Error).message}).`);
+          throw new AgentRefused(`${path.basename(p.real)} couldn't be read (${(e as Error).message}).`);
         }
       }
-      const { root } = await cdp<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 0 });
-      const { nodeIds } = await cdp<{ nodeIds: number[] }>("DOM.querySelectorAll", { nodeId: root.nodeId, selector: `[data-cv-upload]` });
-      if (nodeIds.length !== 1) throw new AgentRefused("The page has more than one field marked for this upload, so nothing was uploaded. Read it again.");
-      const { nodeIds: ours } = await cdp<{ nodeIds: number[] }>("DOM.querySelectorAll", { nodeId: root.nodeId, selector: `input[type=file][data-cv-upload="${nonce}"]` });
-      if (ours.length !== 1 || ours[0] !== nodeIds[0]) throw new AgentRefused("The file field changed. Read the page again.");
+      const size = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+      const total = picked.reduce((s, p) => s + p.st.size, 0);
+      const shelf = picked.every(({ real }) => ["documents", "downloads", "desktop"].some((d) => real.toLowerCase().startsWith(path.join(home, d).toLowerCase() + path.sep) || real.toLowerCase().startsWith(path.join(home, d).toLowerCase() + " ")));
+      const url = wc.getURL();
+      await this.gate(key, owner, signal, {
+        title: picked.length === 1 ? `Upload ${shownName(path.basename(picked[0].real))} (${size(total)}) to ${hostOf(url)}?` : `Upload ${picked.length} files (${size(total)}) to ${hostOf(url)}?`,
+        body: `${picked.map((p) => shownName(p.real)).join("\n")}\n\n${url}`,
+        why: `Uploading from this ${process.platform === "darwin" ? "Mac" : "PC"} asks in every mode.${shelf ? "" : " Not every file is in Documents, Downloads or Desktop: check they're the files you mean."}`,
+      }, { url, kind: "upload" });
       this.stillUsable(key, id, signal);
-      // The very copy the card was about: refused if anything changed it meanwhile.
-      if ((await fileHash(snap.file)) !== snap.hash) throw new AgentRefused("The copy of the file changed after you said yes, so nothing was uploaded.");
-      await cdp("DOM.setFileInputFiles", { nodeId: ours[0], files: [snap.file] });
-      handed = true;
-    } catch (e) {
-      if (e instanceof AgentRefused) throw e;
-      throw new AgentRefused(`The file couldn't be given to the page (${(e as Error).message}).`);
+      this.requireReadable(wc);
+      await this.show(id, wc, at, "uploading to", "the file field");
+      // Marked only now (the page can't have copied the mark onto a field of its own), and exactly one.
+      const nonce = randomBytes(12).toString("hex");
+      const marked = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, nonce) }]).catch(() => "changed")) as unknown;
+      if (!marked || marked === "changed") throw new AgentRefused("The page changed while you were asked. Read it again.");
+      const dbg = wc.debugger;
+      const attached = dbg.isAttached();
+      const cdp = <T,>(method: string, params: object) => {
+        let t: NodeJS.Timeout | undefined;
+        return Promise.race([dbg.sendCommand(method, params) as Promise<T>, new Promise<never>((_, no) => (t = setTimeout(() => no(new Error("the page didn't answer")), 10_000)))]).finally(() => clearTimeout(t));
+      };
+      try {
+        if (!attached) {
+          try {
+            dbg.attach("1.3");
+          } catch (e) {
+            throw new AgentRefused(`The files couldn't be given to the page: close the developer tools on this tab, then try again (${(e as Error).message}).`);
+          }
+        }
+        const { root } = await cdp<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 0 });
+        const { nodeIds } = await cdp<{ nodeIds: number[] }>("DOM.querySelectorAll", { nodeId: root.nodeId, selector: `[data-cv-upload]` });
+        if (nodeIds.length !== 1) throw new AgentRefused("The page has more than one field marked for this upload, so nothing was uploaded. Read it again.");
+        const { nodeIds: ours } = await cdp<{ nodeIds: number[] }>("DOM.querySelectorAll", { nodeId: root.nodeId, selector: `input[type=file][data-cv-upload="${nonce}"]` });
+        if (ours.length !== 1 || ours[0] !== nodeIds[0]) throw new AgentRefused("The file field changed. Read the page again.");
+        this.stillUsable(key, id, signal);
+        // The very copies the card was about: refused if anything changed them meanwhile.
+        for (const s of snaps) if ((await fileHash(s.file)) !== s.hash) throw new AgentRefused("A copy of a file changed after you said yes, so nothing was uploaded.");
+        await cdp("DOM.setFileInputFiles", { nodeId: ours[0], files: snaps.map((s) => s.file) });
+        handed = true;
+      } catch (e) {
+        if (e instanceof AgentRefused) throw e;
+        throw new AgentRefused(`The files couldn't be given to the page (${(e as Error).message}).`);
+      } finally {
+        if (!attached && dbg.isAttached()) dbg.detach();
+        await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: `document.querySelectorAll("[data-cv-upload]").forEach((n) => n.removeAttribute("data-cv-upload"))` }]).catch(() => {});
+      }
     } finally {
-      if (!attached && dbg.isAttached()) dbg.detach();
-      await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: `document.querySelectorAll("[data-cv-upload]").forEach((n) => n.removeAttribute("data-cv-upload"))` }]).catch(() => {});
+      // Declined, or anything else on the way: the copies go (the page only reads ones it was given).
+      if (!handed) for (const s of snaps) s.drop();
     }
-    } finally {
-      // Declined, or anything else on the way: the copy goes (the page only reads one it was given).
-      if (!handed) snap.drop();
-    }
-    await new Promise((r) => setTimeout(r, 400));
+    await this.pause(400);
     this.stillUsable(key, id, signal);
     return this.result(id, wc);
   }
 
-  async agentScreenshot(key: string, owner: AgentOwner): Promise<string> {
+  // ------------------------------------------------------------ pictures
+
+  /**
+   * The page as a picture (its frame: at most 1280 wide, the coordinates every pointer action
+   * uses) and at full resolution (for zoom), refused on a page showing a sign-in or payment field
+   * or frame.
+   */
+  private async capture(key: string, owner: AgentOwner) {
     const { id, wc, signal } = this.usable(key, owner);
-    this.requireApprovedPage(id, wc);
+    this.requireReadable(wc);
     this.agentState(id, "working", "looking at the page");
-    const refuse = () => new AgentRefused("This page shows a sign-in or payment field, so no screenshot is taken. Read the page instead (browser_read), or ask the user.");
+    const refuse = () => new AgentRefused("This page shows a sign-in or payment field, so no screenshot is taken. Read the page instead (read_page or get_page_text), or ask the user.");
     const canCapture = async () => {
       if (!(await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false))) throw refuse();
       // Every frame where it is now (a frame can start on one site and go to another): a sign-in or
@@ -1574,14 +1867,12 @@ export class BrowserPane extends EventEmitter {
         if ((await frame.executeJavaScript(CAN_CAPTURE).catch(() => false)) !== true) throw refuse();
       }
       this.stillUsable(key, id, signal);
-      this.requireApprovedPage(id, wc);
+      this.requireReadable(wc);
     };
     await canCapture();
     const view = this.tabs.get(id)!.view;
     const win = this.win();
     const inWindow = !!win?.contentView.children.includes(view);
-    // A tab out of the window paints nothing (capturePage would wait for ever): for the picture
-    // it joins the window just past its left edge, where you can't see it, then leaves again.
     // Nothing may hang a model's call.
     const timeout = <T,>(p: Promise<T>): Promise<T> => {
       let t: NodeJS.Timeout | undefined;
@@ -1589,7 +1880,7 @@ export class BrowserPane extends EventEmitter {
     };
     // A page with no picture to hand ("UnknownVizError" after a while out of sight) is asked to
     // draw again, and tried once more.
-    const capture = async () => {
+    const grab = async () => {
       try {
         const first = await timeout(wc.capturePage());
         if (!first.isEmpty()) return first;
@@ -1597,37 +1888,73 @@ export class BrowserPane extends EventEmitter {
         if (/didn't draw in time/.test((e as Error).message)) throw e;
       }
       wc.invalidate();
-      await new Promise((r) => setTimeout(r, 250));
+      await this.pause(250);
       return await timeout(wc.capturePage());
     };
-    let img: Electron.NativeImage;
-    if (inWindow || !win) img = await capture();
-    else {
-      const size = this.offstage();
-      this.capturing.add(id);
-      win.contentView.addChildView(view, 0);
-      view.setBounds({ x: -size.width - 50, y: 0, width: size.width, height: size.height });
-      view.setVisible(true);
-      try {
-        await new Promise((r) => setTimeout(r, 150));
-        img = await capture();
-      } finally {
-        this.capturing.delete(id);
-        // Unless you opened it meanwhile, back out of the window.
-        if (this.tabs.has(id) && !win.isDestroyed() && !(id === this.activeId && this.shown && this.bounds)) {
-          view.setVisible(false);
-          win.contentView.removeChildView(view);
-          view.setBounds(size);
-        } else this.place(true);
-      }
-    }
+    const raw = inWindow || !win ? await grab() : await this.drawn(id, grab);
     await canCapture();
-    if (img.getSize().width > 1280) img = img.resize({ width: 1280 });
-    // Positions on this picture, for browser_click_at and the rest, map back to the page with this.
+    const frame = raw.getSize().width > 1280 ? raw.resize({ width: 1280 }) : raw;
     const seen = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: VIEW_STATE }]).catch(() => "")) as string;
-    const cssWidth = Number(seen.split(",")[2]);
-    if (cssWidth > 0 && img.getSize().width > 0) this.shots.set(id, { url: wc.getURL(), scale: cssWidth / img.getSize().width, view: seen });
-    return img.toPNG().toString("base64");
+    return { id, wc, raw, frame, seen, cssWidth: Number(seen.split(",")[2]) };
+  }
+
+  /**
+   * Runs `fn` with a tab that is out of the window drawn just past the window's left edge, where
+   * you can't see it, then out again: a tab out of the window paints nothing (capturePage would
+   * wait for ever, and pointer moves wait for a frame that never comes).
+   */
+  private async drawn<T>(id: number, fn: () => Promise<T>): Promise<T> {
+    const view = this.tabs.get(id)!.view;
+    const win = this.win();
+    if (!win || win.isDestroyed() || win.contentView.children.includes(view)) return fn();
+    const size = this.offstage();
+    this.capturing.add(id);
+    win.contentView.addChildView(view, 0);
+    view.setBounds({ x: -size.width - 50, y: 0, width: size.width, height: size.height });
+    view.setVisible(true);
+    try {
+      await this.pause(150);
+      return await fn();
+    } finally {
+      this.capturing.delete(id);
+      // Unless you opened it meanwhile, back out of the window.
+      if (this.tabs.has(id) && !win.isDestroyed() && !(id === this.activeId && this.shown && this.bounds)) {
+        view.setVisible(false);
+        win.contentView.removeChildView(view);
+        view.setBounds(size);
+      } else this.place(true);
+    }
+  }
+
+  /** screenshot: the frame (whose pixels every coordinate is in), returned scaled down if asked. */
+  async agentScreenshot(key: string, owner: AgentOwner, scale = 1): Promise<{ data: string; note: string }> {
+    const { id, wc, frame, seen, cssWidth } = await this.capture(key, owner);
+    const { width, height } = frame.getSize();
+    // Positions on this picture, for the pointer actions, map back to the page with this.
+    if (cssWidth > 0 && width > 0) this.shots.set(id, { url: wc.getURL(), scale: cssWidth / width, view: seen, width, height });
+    const img = scale < 1 ? frame.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }) : frame;
+    const s = img.getSize();
+    return {
+      data: img.toPNG().toString("base64"),
+      note: `Screenshot of tab ${id}: the coordinate frame is ${width}x${height}.` + (s.width !== width ? ` This image is scaled to ${s.width}x${s.height}: coordinates are still in the full-resolution ${width}x${height} frame.` : ""),
+    };
+  }
+
+  /** zoom: a region of the frame (x0, y0, x1, y1), cut from the full-resolution picture and enlarged. */
+  async agentZoom(key: string, owner: AgentOwner, region: number[], scale = 1): Promise<{ data: string; note: string }> {
+    const { raw, frame } = await this.capture(key, owner);
+    const { width: fw, height: fh } = frame.getSize();
+    const [x0, y0, x1, y1] = region;
+    if (![x0, y0, x1, y1].every(Number.isFinite) || x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0 || x1 > fw + 2 || y1 > fh + 2)
+      throw new AgentRefused(`The region must be (x0, y0, x1, y1) inside the ${fw}x${fh} coordinate frame, with x1 > x0 and y1 > y0.`);
+    const { width: rw, height: rh } = raw.getSize();
+    const k = rw / fw;
+    const left = Math.min(rw - 1, Math.round(x0 * k)), top = Math.min(rh - 1, Math.round(y0 * k));
+    const rect = { x: left, y: top, width: Math.max(1, Math.min(rw - left, Math.round((Math.min(x1, fw) - x0) * k))), height: Math.max(1, Math.min(rh - top, Math.round((Math.min(y1, fh) - y0) * k))) };
+    const fit = Math.min(1280 / rect.width, 800 / rect.height, 4) * scale;
+    const img = raw.crop(rect).resize({ width: Math.max(1, Math.round(rect.width * fit)), height: Math.max(1, Math.round(rect.height * fit)) });
+    const s = img.getSize();
+    return { data: img.toPNG().toString("base64"), note: `Zoomed into (${x0}, ${y0}) to (${x1}, ${y1}) of the ${fw}x${fh} coordinate frame: this image is ${s.width}x${s.height}. Coordinates for clicks are still in the ${fw}x${fh} frame.` };
   }
 
   /** A chat's question for you about this tab is waiting (its card), or answered. */
@@ -1647,6 +1974,8 @@ export class BrowserPane extends EventEmitter {
       const t = this.tabs.get(id);
       if (t) t.tab.agent = null;
     }
+    this.plans.delete(key);
+    this.seenMode.delete(key);
     this.changed();
   }
 

@@ -277,7 +277,15 @@ export function SyncPopover() {
           </div>
         ))}
       </div>
-      {sync.phase === "signin" ? (
+      {sync.phase === "public" ? (
+        <div className="sync-note" role="alert">
+          <Icon name="triangle-alert" className="danger" />
+          <div className="text">
+            <div className="t1">This workspace's chat repository is public</div>
+            <div className="t2">Anyone could read the chats in it, so nothing syncs until it's private again on github.com.</div>
+          </div>
+        </div>
+      ) : sync.phase === "signin" ? (
         <div className="sync-note">
           <Icon name="info" className="info" />
           <div className="text">

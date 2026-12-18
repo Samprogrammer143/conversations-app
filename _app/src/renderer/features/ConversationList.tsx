@@ -210,6 +210,17 @@ export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarTog
           ]}
         />
       </div>
+      {syncPhase === "public" && (
+        <div className="list-banner">
+          <div className="banner danger" role="alert">
+            <Icon name="triangle-alert" />
+            <div className="text">
+              <span className="title">This workspace's chat repository is public</span>
+              <span className="sub">Anyone could read the chats in it, so nothing syncs. Make it private on github.com (its Settings, then Change visibility).</span>
+            </div>
+          </div>
+        </div>
+      )}
       {syncPhase === "signin" && (
         <div className="list-banner">
           <div className="banner accent">

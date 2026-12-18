@@ -246,9 +246,19 @@ async function codexChats(root: string): Promise<CodexChat[]> {
   const threads = codexThreads(home);
   const names = codexNames(home);
   const files = await rollouts(root);
-  const seen = new Set(files.map((f) => path.resolve(f).toLowerCase()));
+  // The same file can be named two ways on Windows (C:\Users\CODING~1 and its long name): compared as it really is.
+  const real = (f: string) => {
+    try {
+      return fs.realpathSync.native(f).toLowerCase();
+    } catch {
+      return path.resolve(f).toLowerCase();
+    }
+  };
+  const seen = new Set(files.map(real));
   // A chat Codex lists whose file is kept somewhere else is read from there.
-  for (const t of threads.values()) if (t.file && !seen.has(path.resolve(t.file).toLowerCase()) && fs.existsSync(t.file)) files.push(t.file);
+  for (const t of threads.values()) if (t.file && fs.existsSync(t.file) && !seen.has(real(t.file))) files.push(t.file);
+  // And a chat counts once, however its file was found.
+  const counted = new Set<string>();
   for (const file of files) {
     try {
       const st = await fsp.stat(file);
@@ -277,6 +287,8 @@ async function codexChats(root: string): Promise<CodexChat[]> {
       if (meta.originator === "conversations") continue;
       if (meta.thread_source === "subagent" || meta.thread_source === "guardian_review") continue;
       const id = meta.id.toLowerCase();
+      if (counted.has(id)) continue;
+      counted.add(id);
       const listed = threads.get(id);
       // Codex's list knows whether you typed in it (the start of the file may be all a pasted picture).
       if (!typed && !listed?.typed) continue;

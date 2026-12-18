@@ -290,7 +290,7 @@ export interface SearchResult {
 
 // ------------------------------------------------------------------ sync
 
-export type SyncPhase = "idle" | "checking" | "downloading" | "uploading" | "offline" | "signin" | "attention" | "paused" | "not-set-up";
+export type SyncPhase = "idle" | "checking" | "downloading" | "uploading" | "offline" | "signin" | "attention" | "paused" | "not-set-up" | "public";
 
 export interface SyncActivity {
   at: string;

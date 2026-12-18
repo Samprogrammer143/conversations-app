@@ -700,7 +700,6 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   async interrupt() {
     this.browserLink?.cancel();
-    this.browserPlanPaused = false;
     if (this.starting) {
       this.starting.cancelled = true;
       // Shown as stopped at once; the start ends itself at its next step.
@@ -737,13 +736,11 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   async setPermissionMode(mode: PermissionMode) {
     this.mode = mode;
-    // Plan stops browser actions at once; leaving it lets them run again.
+    // Plan stops browser actions under way at once; a turn under way may then read the browser
+    // (it refuses actions in plan mode itself).
     if (mode === "plan") {
       this.browserLink?.cancel();
-      this.browserPlanPaused = true;
-    } else if (this.browserPlanPaused) {
-      this.browserPlanPaused = false;
-      this.browserLink?.resume();
+      if (this.busy && !this.ended) this.browserLink?.resume();
     }
     this.set({ permissionMode: mode });
   }
@@ -793,8 +790,6 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   /** The app's built-in browser, as this chat's own (its tab, its glowing logo). */
   private browserLink: ReturnType<typeof registerChat> | null = null;
-  /** Browser actions were stopped by switching to Plan (and come back when you leave it). */
-  private browserPlanPaused = false;
   private browserServer(): Record<string, unknown> {
     // Made again only if the browser's tools weren't running yet last time.
     if (!this.browserLink?.url) {
@@ -803,6 +798,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         model: this.model,
         conversationId: this.id,
         auto: this.mode === "auto",
+        // The mode now (it can change mid-chat): the browser asks, reads only or acts by it.
+        mode: this.mode,
         confirm: (request, signal) => this.confirmBrowser(request, signal),
       } : null);
     }

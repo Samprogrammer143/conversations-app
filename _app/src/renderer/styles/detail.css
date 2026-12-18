@@ -532,6 +532,13 @@
 .banner.accent > .icon {
   color: var(--accent-glyph);
 }
+/* The chats' repository is public: nothing syncs until it's private. */
+.banner.danger {
+  background: var(--status-danger-tint);
+}
+.banner.danger > .icon {
+  color: var(--status-danger);
+}
 .banner .text {
   display: flex;
   flex-direction: column;

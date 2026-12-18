@@ -14,61 +14,204 @@ const SECRET_FIELD = String.raw`
   }
 `;
 
-/** The page as a model reads it: its text and numbered controls. */
-export const READ_PAGE = String.raw`(() => {
+// Each element a model is told about keeps its number for the page's life (ref_12 stays ref_12
+// across reads), as Claude in Chrome's refs do.
+const REF_OF = String.raw`
+  function refOf(el) {
+    const refs = window.__cvRefs || (window.__cvRefs = []);
+    const ids = window.__cvRefIds || (window.__cvRefIds = new WeakMap());
+    const n = ids.get(el);
+    if (n && refs[n - 1] === el) return n;
+    if (refs.length >= 20000) refs.length = 0;
+    refs.push(el);
+    ids.set(el, refs.length);
+    return refs.length;
+  }
+`;
+
+// The page as an accessibility tree: each element's role and name, a ref to act on it, and
+// what it holds (never a password field's value).
+const TREE = String.raw`
   ${SECRET_FIELD}
-  const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
-  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=switch], [role=option], [contenteditable=""], [contenteditable=true], summary, label:has(input[type=file])';
-  const els = [...document.querySelectorAll(sel)].filter(vis).slice(0, 400);
-  window.__cvRefs = els;
-  const name = (el) => (el.getAttribute("aria-label") || el.innerText || el.value && !secretField(el) && el.value || el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("alt") || el.getAttribute("name") || "").replace(/\s+/g, " ").trim().slice(0, 120);
-  const items = els.map((el, i) => {
-    const tag = el.tagName.toLowerCase();
-    const role = el.getAttribute("role") || (tag === "a" ? "link" : tag === "input" ? (el.type || "text") : tag);
-    const out = { ref: i + 1, role, name: name(el) };
-    if (tag === "a") out.href = el.href;
-    if ((tag === "input" || tag === "textarea") && !secretField(el) && el.value) out.value = String(el.value).slice(0, 200);
-    if (secretField(el)) out.password = true;
-    if (el.disabled) out.disabled = true;
-    if (el.checked) out.checked = true;
-    return out;
-  });
-  const text = (document.body ? document.body.innerText : "").replace(/\n{3,}/g, "\n\n").slice(0, 20000);
-  return { title: document.title, url: location.href, text, items };
+  ${REF_OF}
+  const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
+  const INTERACTIVE = 'a[href], button, input:not([type=hidden]), textarea, select, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=checkbox], [role=radio], [role=switch], [role=option], [role=slider], [role=combobox], [role=textbox], [role=searchbox], [contenteditable=""], [contenteditable=true], label:has(input[type=file]), [onclick], [tabindex]:not([tabindex="-1"])';
+  const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "META", "LINK", "BR", "WBR"]);
+  // Named by what they show (their text), and not looked into further.
+  const LEAF = new Set(["button", "link", "img", "heading", "textbox", "searchbox", "spinbutton", "checkbox", "radio", "switch", "slider", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option", "file"]);
+  const TEXT_NAMED = new Set(["button", "link", "heading", "paragraph", "label", "cell", "columnheader", "option", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "generic", "switch", "checkbox", "radio", "summary"]);
+  const TAGS = { NAV: "navigation", MAIN: "main", HEADER: "banner", FOOTER: "contentinfo", ASIDE: "complementary", FORM: "form", DIALOG: "dialog", UL: "list", OL: "list", LI: "listitem", TABLE: "table", TR: "row", TD: "cell", TH: "columnheader", P: "paragraph", LABEL: "label", OPTION: "option", IFRAME: "iframe", CANVAS: "canvas", TEXTAREA: "textbox", SUMMARY: "button", IMG: "img", ARTICLE: "article" };
+  function roleOf(el) {
+    const own = (el.getAttribute("role") || "").split(" ")[0];
+    if (own && own !== "presentation" && own !== "none") return own;
+    const tag = el.tagName;
+    if (tag === "A") return el.hasAttribute("href") ? "link" : null;
+    if (/^H[1-6]$/.test(tag)) return "heading";
+    if (tag === "BUTTON") return "button";
+    if (tag === "SELECT") return el.multiple ? "listbox" : "combobox";
+    if (tag === "INPUT") {
+      const t = (el.type || "text").toLowerCase();
+      return { checkbox: "checkbox", radio: "radio", button: "button", submit: "button", reset: "button", image: "button", range: "slider", search: "searchbox", number: "spinbutton", file: "file", color: "button" }[t] || "textbox";
+    }
+    if (tag === "SECTION" && (el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby"))) return "region";
+    if (el.isContentEditable && (el.getAttribute("contenteditable") === "" || el.getAttribute("contenteditable") === "true")) return "textbox";
+    return TAGS[tag] || null;
+  }
+  function ownText(el) {
+    let t = "";
+    for (const n of el.childNodes) if (n.nodeType === 3) t += n.nodeValue + " ";
+    return clean(t);
+  }
+  function nameOf(el, role) {
+    const aria = clean(el.getAttribute("aria-label"));
+    if (aria) return aria;
+    const by = el.getAttribute("aria-labelledby");
+    if (by) {
+      const t = clean(by.split(/\s+/).map((id) => document.getElementById(id)?.innerText || "").join(" "));
+      if (t) return t;
+    }
+    if (el.tagName === "IMG") return clean(el.getAttribute("alt") || el.getAttribute("title"));
+    if (el.tagName === "INPUT" && ["submit", "button", "reset"].includes(el.type)) return clean(el.value);
+    if (el.tagName === "INPUT" && el.type === "image") return clean(el.alt || el.value);
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)) {
+      const label = el.labels && el.labels[0] ? clean(el.labels[0].innerText) : "";
+      return label || clean(el.getAttribute("placeholder")) || clean(el.getAttribute("title")) || clean(el.getAttribute("name"));
+    }
+    if (TEXT_NAMED.has(role)) return clean(el.innerText).slice(0, 150) || clean(el.getAttribute("title"));
+    return ownText(el).slice(0, 150) || clean(el.getAttribute("title"));
+  }
+  function visible(el) {
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none";
+  }
+  function attrs(el, role) {
+    const out = [];
+    const secret = (el.tagName === "INPUT" || el.tagName === "TEXTAREA") && secretField(el);
+    if (el.tagName === "A" && el.href) out.push('href="' + el.href.slice(0, 300) + '"');
+    if (el.tagName === "INPUT" && el.type && el.type !== "text") out.push('type="' + el.type + '"');
+    if (el.getAttribute("placeholder") && clean(el.getAttribute("placeholder")) !== nameOf(el, role)) out.push('placeholder="' + clean(el.getAttribute("placeholder")).slice(0, 100) + '"');
+    if (secret) out.push("(password or code field: its value is never read)");
+    else if ((el.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "reset", "image", "file"].includes(el.type)) || el.tagName === "TEXTAREA") {
+      if (el.value) out.push('value="' + String(el.value).slice(0, 200).replace(/\s+/g, " ") + '"');
+    } else if (el.tagName === "SELECT") {
+      const o = el.options[el.selectedIndex];
+      if (o) out.push('value="' + clean(o.text).slice(0, 100) + '"');
+    }
+    if (role === "checkbox" || role === "radio" || role === "switch" || role === "menuitemcheckbox" || role === "menuitemradio") {
+      const checked = el.tagName === "INPUT" ? el.checked : el.getAttribute("aria-checked") === "true";
+      out.push(checked ? "checked" : "unchecked");
+    }
+    if (el.tagName === "OPTION" && el.selected) out.push("selected");
+    if (el.hasAttribute("aria-expanded")) out.push("expanded=" + el.getAttribute("aria-expanded"));
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") out.push("disabled");
+    return out.join(" ");
+  }
+  /** The tree under root: [{ level, ref, role, name, attrs }], interactive ones only (flat) when asked. */
+  function tree(root, filter, maxDepth, limit) {
+    const nodes = [];
+    const walk = (el, level) => {
+      if (nodes.length >= limit || SKIP.has(el.tagName)) return;
+      if (el.tagName === "INPUT" && el.type === "hidden") return;
+      if (el.id === "__cv-agent") return;
+      let role = roleOf(el);
+      const interactive = el.matches(INTERACTIVE);
+      let include;
+      if (filter === "interactive") include = interactive && visible(el);
+      else {
+        if (!role && (interactive || ownText(el))) role = "generic";
+        include = !!role;
+      }
+      let next = level;
+      if (include) {
+        role = role || "generic";
+        nodes.push({ level: filter === "interactive" ? 0 : level, ref: refOf(el), role, name: nameOf(el, role), attrs: attrs(el, role), interactive });
+        next = level + 1;
+        if (LEAF.has(role)) return;
+      }
+      if (filter !== "interactive" && next > maxDepth) return;
+      for (const c of el.children) walk(c, next);
+      if (el.shadowRoot) for (const c of el.shadowRoot.children) walk(c, next);
+    };
+    walk(root, 0);
+    return nodes;
+  }
+  function rootFor(ref) {
+    if (ref == null) return document.body || document.documentElement;
+    const el = (window.__cvRefs || [])[ref - 1];
+    return el && el.isConnected ? el : null;
+  }
+`;
+
+/** read_page: the page (or one element of it) as an accessibility tree, a line per element. */
+export const READ_TREE = (opts: { filter: "interactive" | "all"; depth: number; ref: number | null }) => String.raw`(() => {
+  ${TREE}
+  const o = ${JSON.stringify(opts)};
+  const root = rootFor(o.ref);
+  if (!root) return { error: 'No element found with reference: "ref_' + o.ref + '". The element may no longer be on the page, or the reference may be from an earlier page or another tab. Read the page again (read_page or find) for current references.' };
+  const nodes = tree(root, o.filter, o.depth, 20000);
+  const text = nodes.map((n) => "  ".repeat(n.level) + n.role + (n.name ? ' "' + n.name.replace(/"/g, "'") + '"' : "") + " [ref_" + n.ref + "]" + (n.attrs ? " " + n.attrs : "")).join("\n");
+  return { title: document.title, url: location.href, viewport: innerWidth + "x" + innerHeight, text };
+})()`;
+
+/** find: elements whose role, name or hints share words with the query (no model asked), best first. */
+export const FIND = (query: string) => String.raw`(() => {
+  ${TREE}
+  const STOP = new Set(["the", "a", "an", "of", "for", "to", "in", "on", "with", "and", "or", "that", "this", "is", "it", "its", "containing", "element", "elements", "called", "named", "labelled", "labeled", "says", "text"]);
+  const ALSO = { textbox: "field input box text bar", searchbox: "search field input box bar", spinbutton: "number field input box", combobox: "dropdown select menu list", listbox: "list select", link: "link", button: "button btn", checkbox: "checkbox check box tick", radio: "radio option", switch: "switch toggle", img: "image picture icon photo", heading: "heading title header", file: "file upload attach input" };
+  const words = ${JSON.stringify(query)}.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !STOP.has(w));
+  if (!words.length) return { total: 0, matches: [] };
+  const scored = [];
+  for (const n of tree(document.body || document.documentElement, "all", 1000, 20000)) {
+    const hay = (n.role + " " + (ALSO[n.role] || "") + " " + n.name + " " + n.attrs).toLowerCase();
+    const hit = words.filter((w) => hay.includes(w));
+    if (!hit.length) continue;
+    // Its name or hints matching counts more than its role alone; something to act on first.
+    const named = words.filter((w) => (n.name + " " + n.attrs).toLowerCase().includes(w)).length;
+    scored.push({ n, hit, score: hit.length * 2 + named + (n.interactive ? 0.5 : 0) });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const best = scored.length ? scored[0].score : 0;
+  // Only those close to the best match (a query of three words isn't met by one of them).
+  const kept = scored.filter((s) => s.score >= Math.min(best, Math.max(2, best - 2)));
+  return { total: kept.length, matches: kept.slice(0, 20).map((s) => ({ ref: s.n.ref, role: s.n.role, name: s.n.name.slice(0, 100), attrs: s.n.attrs.slice(0, 120), why: "matches " + s.hit.join(", ") })) };
+})()`;
+
+/** get_page_text: the page's text, its main or article part first (never a field's value). */
+export const PAGE_TEXT = String.raw`(() => {
+  const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
+  const body = document.body || document.documentElement;
+  const main = document.querySelector("main, article, [role=main]");
+  const src = main && clean(main.innerText).length >= 200 ? main : body;
+  return { title: document.title, url: location.href, source: src.tagName.toLowerCase(), fellBack: !!main && src === body, text: (src.innerText || "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim() };
 })()`;
 
 /**
- * The element at a point of the page (CSS pixels, as on the last screenshot), numbered like
- * browser_read's so a click there goes through the same checks: the nearest one you can act on,
- * or what's there. null when nothing is (off the page, or another site's frame).
+ * The element at a point of the page (CSS pixels, as on the last screenshot), with its ref: the
+ * nearest one you can act on, or what's there. null when nothing is (off the page, or another
+ * site's frame).
  */
 export const POINT_TARGET = (x: number, y: number) => String.raw`(() => {
+  ${REF_OF}
   const x = ${Math.round(x)}, y = ${Math.round(y)};
   if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return null;
   const hit = document.elementFromPoint(x, y);
-  if (!hit || hit === document.documentElement || hit === document.body) return null;
-  // The nearest thing you act on (as browser_read lists them), never a whole dialog or row.
+  if (!hit || hit === document.documentElement) return null;
+  // The nearest thing you act on, never a whole dialog or row.
   const sel = 'a[href], button, input:not([type=hidden]), textarea, select, summary, label, [role=button], [role=link], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=option], [role=checkbox], [role=radio], [role=switch], [role=slider], [role=treeitem], [contenteditable=""], [contenteditable=true]';
   const canvas = hit.closest("canvas");
   const el = canvas || hit.closest(sel) || hit;
-  const refs = window.__cvRefs || (window.__cvRefs = []);
-  let at = refs.indexOf(el);
-  if (at < 0) {
-    if (refs.length >= 1000) refs.splice(400, refs.length - 400);
-    refs.push(el);
-    at = refs.length - 1;
-  }
-  return { ref: at + 1, canvas: !!canvas };
+  return { ref: refOf(el), canvas: !!canvas };
 })()`;
 
-/** Where a numbered element is now (scrolled into view first), in the view's coordinates. */
+/** Where an element is now (scrolled into view first), in the view's coordinates. */
 export const LOCATE = (ref: number) => String.raw`(() => {
   const el = (window.__cvRefs || [])[${ref} - 1];
   if (!el || !el.isConnected) return null;
-  el.scrollIntoView({ block: "center", inline: "center" });
+  el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const r = el.getBoundingClientRect();
   const name = (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || el.getAttribute("title") || "").replace(/\s+/g, " ").trim().slice(0, 60);
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, top: r.top, width: r.width, height: r.height, name, password: el.type === "password", editable: el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) };
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, top: r.top, width: r.width, height: r.height, name, shown: el.getClientRects().length > 0 && r.width > 0 && r.height > 0 };
 })()`;
 
 /** The ring around what it is about to click, its cursor and a label; gone after a moment. */
@@ -112,7 +255,7 @@ const TARGET_STATE = String.raw`
       // Where it can take the page: a link's address, or the form a submit button (or Enter in its field) sends.
       destination: web(el.href) || (submitter ? web(el.formAction) : entry ? web(el.form.action) : ""),
       type: el.type || el.tagName,
-      secret: secretField(el),
+      secret: secretField(el) || (el.tagName === "INPUT" && el.type === "file"),
     };
   }
   function confirmed(ref) {
@@ -120,11 +263,6 @@ const TARGET_STATE = String.raw`
     const el = target(ref);
     return !!saved && saved.ref === ref && saved.url === location.href && el?.isConnected && saved.el === el
       && saved.description === JSON.stringify(describe(el));
-  }
-  function covered(el) {
-    const r = el.getBoundingClientRect();
-    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-    return !hit || (hit !== el && !el.contains(hit));
   }
 `;
 
@@ -134,26 +272,149 @@ export const PREPARE_TARGET = (ref: number | null) => String.raw`(() => {
   if (!el?.isConnected) return null;
   const description = describe(el);
   window.__cvTarget = { ref, el, url: location.href, description: JSON.stringify(description) };
-  // What Auto looks at besides (not part of the description kept to confirm it: these change as it types).
+  // The words on the buttons of its form (Enter in a field sends the form: Auto reads these too).
   const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
   const form = el.form || el.closest("form");
-  const facts = {
-    editor: el.tagName === "TEXTAREA" || !!el.isContentEditable,
-    rich: !!el.isContentEditable,
-    filled: "value" in el && el.tagName !== "BUTTON" ? !!el.value : !!el.isContentEditable && !!clean(el.innerText),
-    formSends: !!form && (form.getAttribute("method") || "get").toLowerCase() !== "get",
-    formWords: form ? [...form.querySelectorAll("button,input[type=submit],input[type=image]")].map((b) => clean(b.innerText || b.value || b.getAttribute("aria-label") || b.alt)).join(" ").slice(0, 300) : "",
-    // A link to a web page (the app opens its address itself: none of the page's code runs).
-    link: el.tagName === "A" && /^https?:/i.test(el.href || "") && !el.hasAttribute("download"),
+  const formWords = form ? [...form.querySelectorAll("button,input[type=submit],input[type=image]")].map((b) => clean(b.innerText || b.value || b.getAttribute("aria-label") || b.alt)).join(" ").slice(0, 300) : "";
+  // A frame's address now: its own when it can be read (the same site), else what the page says it loads.
+  let frameUrl = "";
+  if (el.matches("iframe,frame")) {
+    try { frameUrl = el.contentWindow.location.href; } catch {}
+    if (!frameUrl) frameUrl = el.src || "";
+  }
+  return { ...description, formWords, frame: el.matches("iframe,frame"), frameUrl, file: el.matches("input[type=file]"), editable: el.isContentEditable || el.matches("textarea,input:not([type=button],[type=checkbox],[type=radio],[type=reset],[type=submit],[type=file],[type=image],[type=range],[type=color])") };
+})()`;
+
+/**
+ * Right before real input at a point: the approved element is still the one there ("ok"), or
+ * something covers it ("covered"), or it changed ("changed"). A password or file field: "sensitive".
+ */
+export const HIT_TEST = (ref: number, x: number, y: number) => String.raw`(() => {
+  ${TARGET_STATE}
+  const ref = ${ref};
+  if (!confirmed(ref)) return "changed";
+  const el = target(ref);
+  if (secretField(el) || el.type === "file") return "sensitive";
+  const hit = document.elementFromPoint(${Math.round(x)}, ${Math.round(y)});
+  if (!hit) return "covered";
+  const host = el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null;
+  return hit === el || el.contains(hit) || hit === host || (hit.contains(el) && hit.closest("label") === hit) ? "ok" : "covered";
+})()`;
+
+/** Types into the focused field (the approved one), at its cursor: never a password field or a frame. */
+export const TYPE_ACTIVE = (text: string) => String.raw`(() => {
+  ${TARGET_STATE}
+  if (!confirmed(null)) return "changed";
+  const field = activeTarget();
+  if (!field || field === document.body) return "nothing";
+  if (secretField(field) || field.type === "file") return "password";
+  if (field.matches("iframe,frame")) return "frame";
+  const editable = field.isContentEditable || field.matches("textarea,input:not([type=button],[type=checkbox],[type=radio],[type=reset],[type=submit],[type=file],[type=image],[type=range],[type=color])");
+  if (!editable) return "unsupported";
+  return document.execCommand("insertText", false, ${JSON.stringify(text)}) ? "ok" : "unsupported";
+})()`;
+
+/** What has the keyboard now: a password field, a frame (which can't be looked into), a field. */
+export const FOCUS_STATE = String.raw`(() => {
+  ${TARGET_STATE}
+  const el = activeTarget();
+  if (!el || el === document.body) return { secret: false, frame: false };
+  return { secret: secretField(el) || el.type === "file", frame: el.matches("iframe,frame") };
+})()`;
+
+/** Scrolls what's under a point (the nearest part that scrolls, or the page) by dx, dy CSS pixels. */
+export const SCROLL_AT = (x: number | null, y: number | null, dx: number, dy: number) => String.raw`(() => {
+  let el = ${x == null ? "null" : `document.elementFromPoint(${Math.round(x)}, ${Math.round(y ?? 0)})`};
+  const page = (e) => !e || e === document.body || e === document.documentElement;
+  while (!page(el)) {
+    const s = getComputedStyle(el);
+    if (/(auto|scroll|overlay)/.test(s.overflowY + " " + s.overflowX) && (el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1)) break;
+    el = el.parentElement;
+  }
+  const box = page(el) ? null : el;
+  const at = () => (box ? [box.scrollLeft, box.scrollTop] : [scrollX, scrollY]);
+  const before = at();
+  (box || window).scrollBy({ left: ${dx}, top: ${dy}, behavior: "instant" });
+  const after = at();
+  return { moved: after[0] !== before[0] || after[1] !== before[1], page: [Math.round(scrollX), Math.round(scrollY)] };
+})()`;
+
+/**
+ * form_input: sets the approved element's value (a select by its value or text, a box by true or
+ * false), as Claude in Chrome's does; never a password, code or file field.
+ */
+export const FORM_SET = (ref: number, value: string | number | boolean) => String.raw`(() => {
+  ${TARGET_STATE}
+  const ref = ${ref}, v = ${JSON.stringify(value)};
+  if (!confirmed(ref)) return { changed: true };
+  const o = target(ref);
+  const sensitive = secretField(o) || (o instanceof HTMLInputElement && (o.type === "hidden" || o.type === "file"));
+  if (sensitive) return { sensitive: true };
+  const events = (e) => { e.dispatchEvent(new Event("input", { bubbles: true, composed: true })); e.dispatchEvent(new Event("change", { bubbles: true })); };
+  const setValue = (e, s) => {
+    const own = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), "value");
+    if (own && own.set) own.set.call(e, s); else e.value = s;
   };
-  // Only changes what's shown: such a link, a section that opens and closes, or a tab of a panel.
-  // (These are clicked, so the page's code does run: what they're called is still checked on Auto.)
-  const panel = el.hasAttribute("aria-controls") && el.getAttribute("role") !== "menuitem" && (el.getAttribute("role") === "tab" || el.hasAttribute("aria-expanded"));
-  facts.viewOnly = !form && (facts.link || el.tagName === "SUMMARY" || panel);
-  // Something a second click would undo or repeat (a box, a switch, a link, a tab): no double-click.
-  facts.toggles = /^(checkbox|switch|radio|link|tab|menuitemcheckbox|menuitemradio)$/.test(el.getAttribute("role") || "") || el.hasAttribute("aria-pressed") || el.hasAttribute("aria-expanded") || el.tagName === "SUMMARY";
-  facts.inForm = !!form;
-  return { ...description, facts };
+  if (o.matches(":disabled")) return { error: "The element is disabled, so it can't be changed." };
+  if (o instanceof HTMLSelectElement) {
+    const before = o.value, s = String(v), opts = [...o.options];
+    const i = opts.findIndex((x) => x.value === s || x.text === s || x.text.trim() === s.trim());
+    if (i < 0) return { error: 'Option "' + s + '" not found. Available options: ' + opts.map((x) => '"' + x.text + '" (value: "' + x.value + '")').join(", ") };
+    o.selectedIndex = i;
+    o.focus();
+    events(o);
+    return { output: 'Selected option "' + s + '" in dropdown (previous: "' + before + '")' };
+  }
+  if (o instanceof HTMLInputElement && (o.type === "checkbox" || o.type === "radio")) {
+    if (o.type === "checkbox" && typeof v !== "boolean") return { error: "Checkbox requires a boolean value (true/false)" };
+    const want = o.type === "radio" ? true : v;
+    const before = o.checked;
+    if (o.checked !== want) { o.focus(); o.click(); }
+    if (o.checked !== want) return { error: "After the click, the " + o.type + " is still " + (o.checked ? "checked" : "unchecked") + ". The page may have refused the change. Take a screenshot before trying again." };
+    return { output: o.type === "radio" ? "Radio button selected (previous: " + (before ? "selected" : "not selected") + ")" : "Checkbox " + (o.checked ? "checked" : "unchecked") + " (previous: " + (before ? "checked" : "unchecked") + ")" };
+  }
+  if (o instanceof HTMLInputElement && (o.type === "range" || o.type === "number")) {
+    const before = o.value, n = Number(v);
+    if (isNaN(n) && v !== "") return { error: (o.type === "range" ? "Range" : "Number") + " input requires a numeric value" };
+    setValue(o, String(v));
+    o.focus();
+    events(o);
+    return { output: "Set " + (o.type === "range" ? "range" : "number input") + " to " + o.value + " (previous: " + before + ")" };
+  }
+  if (o instanceof HTMLInputElement || o instanceof HTMLTextAreaElement) {
+    const before = o.value;
+    setValue(o, String(v));
+    o.focus();
+    events(o);
+    return { output: "Set " + (o instanceof HTMLTextAreaElement ? "textarea" : o.type || "text") + ' value to "' + o.value + '" (previous: "' + before + '")' };
+  }
+  if (o.isContentEditable) {
+    o.focus();
+    const range = document.createRange();
+    range.selectNodeContents(o);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.execCommand("insertText", false, String(v));
+    return { output: 'Set the editable text to "' + String(v).slice(0, 200) + '"' };
+  }
+  return { error: 'Element type "' + o.tagName + '" is not a supported form input' };
+})()`;
+
+/** Whether any password, code or card field on the page holds a value (shown or not, in open shadow roots and readable frames). */
+export const SECRET_FILLED = String.raw`(() => {
+  ${SECRET_FIELD}
+  function filled(root) {
+    for (const field of root.querySelectorAll("input,textarea")) if (secretField(field) && field.value) return true;
+    for (const host of root.querySelectorAll("*")) if (host.shadowRoot && filled(host.shadowRoot)) return true;
+    for (const frame of root.querySelectorAll("iframe,frame")) {
+      let doc = null;
+      try { doc = frame.contentDocument; } catch {}
+      if (doc && filled(doc)) return true;
+    }
+    return false;
+  }
+  return filled(document);
 })()`;
 
 /**
@@ -176,93 +437,6 @@ export const MARK_UPLOAD = (ref: number, nonce: string | null) => String.raw`(()
     input.setAttribute("data-cv-upload", nonce);
   }
   return { multiple: !!input.multiple, accept: input.accept || "" };
-})()`;
-
-/** Activate the confirmed node directly, so layout shifts cannot redirect a click. */
-export const CLICK_TARGET = (ref: number, double = false) => String.raw`(() => {
-  ${TARGET_STATE}
-  const ref = ${ref};
-  if (!confirmed(ref)) return "changed";
-  const el = target(ref);
-  if (covered(el)) return "covered";
-  if (secretField(el) || el.type === "file") return "sensitive";
-  if (!${double}) {
-    el.click();
-    return "ok";
-  }
-  // A double-click (a file in a list opens on one): what a mouse sends, twice, then dblclick.
-  const r = el.getBoundingClientRect();
-  const at = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
-  for (const detail of [1, 2]) {
-    el.dispatchEvent(new PointerEvent("pointerdown", { ...at, detail, buttons: 1, pointerType: "mouse", isPrimary: true }));
-    el.dispatchEvent(new MouseEvent("mousedown", { ...at, detail, buttons: 1 }));
-    el.dispatchEvent(new PointerEvent("pointerup", { ...at, detail, pointerType: "mouse", isPrimary: true }));
-    el.dispatchEvent(new MouseEvent("mouseup", { ...at, detail }));
-    el.dispatchEvent(new MouseEvent("click", { ...at, detail }));
-  }
-  el.dispatchEvent(new MouseEvent("dblclick", { ...at, detail: 2 }));
-  return "ok";
-})()`;
-
-/** Focus and edit the exact approved field in one renderer call. */
-export const TYPE_FOCUSED = (text: string, ref: number) => String.raw`(() => {
-  ${TARGET_STATE}
-  const ref = ${ref};
-  if (!confirmed(ref)) return "changed";
-  const field = target(ref);
-  if (covered(field)) return "covered";
-  if (secretField(field) || field.type === "file") return "password";
-  field.focus({ preventScroll: true });
-  const active = activeTarget();
-  if (active && secretField(active)) return "password";
-  if (active?.matches("iframe,frame")) return "frame";
-  if (active !== field || !confirmed(ref)) return "changed";
-  if (field.matches("input,textarea")) field.select();
-  else if (field.isContentEditable) {
-    const range = document.createRange();
-    range.selectNodeContents(field);
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-  } else return "unsupported";
-  if (activeTarget() !== field || !confirmed(ref)) return "changed";
-  return document.execCommand("insertText", false, ${JSON.stringify(text)}) ? "ok" : "unsupported";
-})()`;
-
-/** Send the key to the confirmed node and handle its default without a native focus race. */
-export const KEY_FOCUSED = (key: string, ref: number | null = null) => String.raw`(() => {
-  ${TARGET_STATE}
-  const approvedRef = ${JSON.stringify(ref)}, key = ${JSON.stringify(key)};
-  const el = activeTarget();
-  if (!el || !confirmed(approvedRef) || target(approvedRef) !== el) return "changed";
-  if (el.matches("iframe,frame")) return "frame";
-  if (secretField(el) && ["Enter", "Space", "Backspace", "Delete"].includes(key)) return "password";
-  const event = { key: key === "Space" ? " " : key, code: key, bubbles: true, cancelable: true };
-  const performDefault = el.dispatchEvent(new KeyboardEvent("keydown", event));
-  if (performDefault && activeTarget() === el && confirmed(approvedRef)) {
-    const activation = el.matches("button,a[href],summary,input[type=button],input[type=checkbox],input[type=radio],input[type=reset],input[type=submit]");
-    const edit = el.isContentEditable || el.matches("textarea,input:not([type=button],[type=checkbox],[type=radio],[type=reset],[type=submit],[type=file])");
-    if ((key === "Enter" || key === "Space") && activation) el.click();
-    else if (key === "Enter" && el.matches("input") && el.form?.requestSubmit && el.type !== "file") el.form.requestSubmit();
-    else if (key === "Enter" && edit) document.execCommand("insertLineBreak");
-    else if (key === "Space" && edit) document.execCommand("insertText", false, " ");
-    else if (key === "Backspace" && edit) document.execCommand("delete");
-    else if (key === "Delete" && edit) document.execCommand("forwardDelete");
-    else if (key === "Tab") {
-      const controls = [...document.querySelectorAll("a[href],button,input,textarea,select,summary,[tabindex],[contenteditable=true]")]
-        .filter((item) => item.tabIndex >= 0 && !item.disabled && item.getClientRects().length && getComputedStyle(item).visibility === "visible");
-      const next = controls[(controls.indexOf(el) + 1) % controls.length];
-      next?.focus();
-    } else if (key === "Home") window.scrollTo({ top: 0 });
-    else if (key === "End") window.scrollTo({ top: document.documentElement.scrollHeight });
-    else if (key === "ArrowLeft" || key === "ArrowRight") window.scrollBy({ left: key === "ArrowLeft" ? -40 : 40 });
-    else {
-      const step = { ArrowUp: -40, ArrowDown: 40, PageUp: -innerHeight * .8, PageDown: innerHeight * .8, Space: innerHeight * .8 }[key];
-      if (step) window.scrollBy({ top: step });
-    }
-  }
-  el.dispatchEvent(new KeyboardEvent("keyup", event));
-  return "ok";
 })()`;
 
 /**

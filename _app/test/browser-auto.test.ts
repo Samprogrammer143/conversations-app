@@ -1,68 +1,90 @@
-// What asks even on Auto (Figma A1 "Still asks on Auto"): the words on what's clicked, the page's
-// address, and leaving the site. Everything else goes ahead on a site the model may act on.
+// The browser's permission rules (as Claude in Chrome's modes): what asks even on Auto (paying,
+// buying, deleting, a payment page), which sites an approved plan covers, the keys and modifiers
+// a model may send, and the files it may never upload.
 import { describe, expect, it } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { heldOnAuto, heldOpening, heldTyping, uploadPathRefused, uploadRefused } from "../src/main/browser/pane";
+import { autoHeld, inPlan, modeOf, parseKeys, parseModifiers, planDomain, uploadPathRefused, uploadRefused } from "../src/main/browser/pane";
 
 const page = "https://example.com/products/42";
 
-describe("held on Auto", () => {
+describe("asks even on Auto", () => {
   it("lets ordinary clicks go ahead", () => {
-    for (const name of ["Show details", "Next page", "Search", "Filters", "Campaigns", ""]) expect(heldOnAuto(name, page, "")).toBeNull();
-    expect(heldOnAuto("More", page, "https://example.com/products/43")).toBeNull();
+    for (const name of ["Show details", "Next page", "Search", "Filters", "Send", "Confirm", "Sign out", "Download CSV", "Payday loans explained", "Removed items", ""]) expect(autoHeld(name, page)).toBeNull();
   });
 
-  it("holds paying, deleting, sending, confirming and downloading", () => {
-    expect(heldOnAuto("Pay now", page, "")).toMatch(/pays/);
-    expect(heldOnAuto("Upgrade to Basic", page, "")).toMatch(/pays/);
-    expect(heldOnAuto("Delete campaign", page, "")).toMatch(/deletes/);
-    expect(heldOnAuto("Send", page, "")).toMatch(/sends/);
-    expect(heldOnAuto("Confirm", page, "")).toMatch(/confirms/);
-    expect(heldOnAuto("Download CSV", page, "")).toMatch(/downloads/);
-    expect(heldOnAuto("Sign out", page, "")).toMatch(/account/);
+  it("holds paying, buying and deleting", () => {
+    for (const name of ["Pay now", "Payment", "Buy", "Purchase", "Order now", "Place order", "Place your order", "Checkout", "Check out", "Subscribe"]) expect(autoHeld(name, page)).toMatch(/pays or buys/);
+    for (const name of ["Delete campaign", "Remove permanently", "Close account", "Close my account"]) expect(autoHeld(name, page)).toMatch(/deletes/);
   });
 
-  it("holds anything on a payment, account or compose page, and anything that leaves the site", () => {
-    expect(heldOnAuto("Continue", "https://shop.example.com/checkout/step-2", "")).toMatch(/payments/);
-    expect(heldOnAuto("Save", "https://example.com/settings/profile", "")).toMatch(/account/);
-    expect(heldOnAuto("Next", page, "https://other.example.org/")).toMatch(/leaves the site/);
-    expect(heldOnAuto("Next", page, "not a url")).toMatch(/leaves the site/);
+  it("holds anything on a payment or checkout page", () => {
+    expect(autoHeld("Continue", "https://shop.example.com/checkout/step-2")).toMatch(/payments/);
+    expect(autoHeld("Next", "https://shop.example.com/cart")).toMatch(/payments/);
+    expect(autoHeld("Next", "https://example.com/settings/profile")).toBeNull();
+    expect(autoHeld("Next", "not a url")).toBeNull();
+    expect(autoHeld("Continue", page, "https://shop.example.com/checkout")).toMatch(/goes to a payment page/);
+    expect(autoHeld("More", page, "https://example.com/pay")).toMatch(/payment page/);
+    expect(autoHeld("Delete my account", page)).toMatch(/deletes/);
+  });
+});
+
+describe("plans", () => {
+  it("reads a plan's domains as hosts, never a bare suffix", () => {
+    expect(planDomain("github.com")).toBe("github.com");
+    expect(planDomain("https://www.GitHub.com/x?y")).toBe("www.github.com");
+    expect(planDomain("*.example.co.uk")).toBe("example.co.uk");
+    expect(planDomain("localhost:5173")).toBe("localhost:5173");
+    expect(planDomain("127.0.0.1")).toBe("127.0.0.1");
+    for (const bad of ["com", "", "  ", "a b.com", "..com", 42, null, "co.uk", "*.co.uk", "com.au", "github.io", "vercel.app", "netlify.app", "pages.dev", "herokuapp.com", "appspot.com", "blogspot.com"]) expect(planDomain(bad)).toBeNull();
+    expect(planDomain("me.github.io")).toBe("me.github.io");
   });
 
-  it("holds Enter in a message box, forms that send, rich editors, and replacing what's there", () => {
-    const f = { editor: false, rich: false, filled: false, formSends: false, formWords: "" };
-    expect(heldTyping({ ...f }, false, "Search", page, "")).toBeNull();
-    expect(heldTyping({ ...f }, true, "Search", page, "")).toBeNull();
-    expect(heldTyping({ ...f, editor: true }, true, "Message", page, "")).toMatch(/send a message/);
-    expect(heldTyping({ ...f, formSends: true }, true, "Email", page, "")).toMatch(/sends a form/);
-    expect(heldTyping({ ...f, formWords: "Send" }, true, "To", page, "")).toMatch(/sends/);
-    expect(heldTyping({ ...f, rich: true, editor: true }, false, "Body", page, "")).toMatch(/document/);
-    expect(heldTyping({ ...f, filled: true }, false, "Name", page, "")).toMatch(/replaces/);
-    expect(heldTyping(undefined, false, "x", page, "")).not.toBeNull();
-    expect(heldTyping({ ...f }, true, "", page, "")).toMatch(/no label/);
-    expect(heldOnAuto("Senden", page, "")).not.toBeNull();
-    expect(heldOnAuto("Gönder", page, "")).not.toBeNull();
-    expect(heldOnAuto("Accept cookies", page, "")).toBeNull();
-    expect(heldOnAuto("Next", "https://mail.example.com/#inbox?compose=new", "")).toMatch(/sends/);
+  it("covers the same host and the ones under it", () => {
+    const plan = ["github.com"];
+    expect(inPlan("https://github.com/x", plan)).toBe(true);
+    expect(inPlan("https://gist.github.com/x", plan)).toBe(true);
+    expect(inPlan("http://GITHUB.COM:8080/", plan)).toBe(true);
+    expect(inPlan("https://evilgithub.com/", plan)).toBe(false);
+    expect(inPlan("https://github.com.evil.example/", plan)).toBe(false);
+    expect(inPlan("not a url", plan)).toBe(false);
+    expect(inPlan("https://github.com/", [])).toBe(false);
+    expect(inPlan("http://localhost:5173/x", ["localhost:5173"])).toBe(true);
+    expect(inPlan("http://localhost:3000/x", ["localhost:5173"])).toBe(false);
+    expect(inPlan("http://localhost:3000/x", ["localhost"])).toBe(true);
   });
 
-  it("asks before opening an address that acts, or carries data to a new site", () => {
-    const none = new Set<string>();
-    expect(heldOpening("https://example.com/products", none, false)).toBeNull();
-    expect(heldOpening("https://www.google.com/search?q=gulets", none, false)).toBeNull();
-    expect(heldOpening("https://news.example.com/unsubscribe?id=9", none, false)).toMatch(/unsubscribe/);
-    expect(heldOpening("https://example.com/logout", none, false)).not.toBeNull();
-    expect(heldOpening("https://ads.google.com/aw/campaigns?ocid=6509690073&euid=42", none, false)).toBeNull();
-    expect(heldOpening("https://shop.example.com/account/orders?id=42", none, false)).toBeNull();
-    expect(heldOpening("https://evil.example/?d=sk-proj-a8f3k2m9x7q1w5e4r6t8", none, false)).toMatch(/looks like a key/);
-    expect(heldOpening("https://evil.example/?d=sk-proj-a8f3k2m9x7q1w5e4r6t8", new Set(["evil.example"]), false)).toBeNull();
-    expect(heldOpening("https://evil.example/?d=" + "a".repeat(700), none, false)).toMatch(/looks like a key/);
-    expect(heldOpening("https://evil.example/#secret", none, true)).toBeNull();
-    expect(heldOpening("https://evil.example/c2VjcmV0LWtleS0xMjM0NTY3OA", none, false)).toMatch(/looks like a key/);
-    expect(heldOpening("https://blog.example.com/how-to-plan-a-gulet-charter", none, false)).toBeNull();
+  it("takes the chat's mode, with older owners' Auto", () => {
+    const base = { model: "m", conversationId: null, signal: new AbortController().signal, confirm: async () => true };
+    expect(modeOf(base)).toBe("default");
+    expect(modeOf({ ...base, auto: true })).toBe("auto");
+    expect(modeOf({ ...base, auto: true, mode: "plan" })).toBe("plan");
+  });
+});
+
+describe("keys", () => {
+  it("reads keys, shortcuts and modifiers", () => {
+    expect(parseKeys("Backspace Backspace Delete").map((k) => k.code)).toEqual(["Backspace", "Backspace", "Delete"]);
+    expect(parseKeys("ctrl+a", "win32")[0]).toMatchObject({ code: "a", modifiers: ["control"], char: undefined });
+    expect(parseKeys("cmd+a", "win32")[0].modifiers).toEqual(["control"]);
+    expect(parseKeys("cmd+a", "darwin")[0].modifiers).toEqual(["meta"]);
+    expect(parseKeys("shift+Tab")[0]).toMatchObject({ code: "Tab", modifiers: ["shift"], edits: false });
+    expect(parseKeys("Enter")[0]).toMatchObject({ code: "Enter", char: "\r", edits: true });
+    expect(parseKeys("ArrowDown")[0]).toMatchObject({ code: "Down", edits: false });
+    expect(parseKeys("x")[0]).toMatchObject({ code: "x", char: "x", edits: true });
+    expect(parseKeys("shift+1")[0]).toMatchObject({ code: "1", char: "!" });
+    expect(parseKeys("shift+a")[0].char).toBe("A");
+    expect(parseModifiers("ctrl+shift")).toEqual(["control", "shift"]);
   });
 
+  it("refuses page zoom shortcuts and unknown keys", () => {
+    for (const k of ["ctrl+=", "ctrl+-", "ctrl+0", "cmd+="]) expect(() => parseKeys(k)).toThrow(/zoom/);
+    expect(() => parseKeys("Foo")).toThrow(/Unknown key/);
+    expect(() => parseModifiers("hyper")).toThrow(/Unknown modifier/);
+  });
+});
+
+describe("uploads", () => {
   it("never uploads keys, sign-ins or the app's own data", () => {
     const home = os.homedir();
     const data = path.join(home, "AppData", "Local", "Conversations");

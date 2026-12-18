@@ -140,6 +140,18 @@ describe("importing earlier chats", () => {
     expect((await importPlan({ codexSessions: path.join(root, "copy") })).codex).toBeNull();
   });
 
+  it("counts a chat once when Codex's list names its file another way (Windows' short and long names)", async () => {
+    const root = tmp();
+    const home = path.join(root, "codex");
+    const sessions = path.join(home, "sessions");
+    const file = codexSession(sessions, ID1);
+    const elsewhere = path.join(root, "elsewhere", path.basename(file));
+    fs.mkdirSync(path.dirname(elsewhere), { recursive: true });
+    fs.copyFileSync(file, elsewhere);
+    codexList(home, [{ id: ID1, file: elsewhere, name: "Once" }]);
+    expect((await importPlan({ codexSessions: sessions }))?.codex?.chats).toBe(1);
+  });
+
   it("cleans Codex's markers out of a title, and gives none for a message Codex wrote itself", () => {
     expect(cleanTitle("<realtime_delegation> <input>Yeah, go on then. Can you check it?")).toBe("Yeah, go on then. Can you check it?");
     expect(cleanTitle("# Files mentioned by the user: ## codex-clipboard.png")).toBe("");

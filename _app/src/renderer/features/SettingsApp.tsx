@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AppInfo, CodexAccount, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
 import type { BrowserPreferenceChange, BrowserPreferences, ChatSource, PasswordImportPreview, PasswordSyncStatus, SavedLoginInfo } from "../../shared/api";
 import { Icon } from "../components/Icon";
+import { ConfirmSheet, type Confirm } from "../components/ConfirmSheet";
 import { Button, Segmented, Toggle } from "../components/controls";
 import { api } from "../lib/api";
 import { bytes, plural } from "../lib/format";
@@ -784,6 +785,8 @@ function PasswordSettings({ workspace, preferences, saving, save, part, goSecuri
   const [removing, setRemoving] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
   const [lockError, setLockError] = useState<string | null>(null);
+  const [askOff, setAskOff] = useState<"helloOff" | "keyCopyOff" | null>(null);
+  const confirmedOff = useRef(false);
   const [sync, setSync] = useState<PasswordSyncStatus | null>(null);
   const [republishing, setRepublishing] = useState(false);
   const [republishError, setRepublishError] = useState<string | null>(null);
@@ -825,6 +828,9 @@ function PasswordSettings({ workspace, preferences, saving, save, part, goSecuri
   // An http site is marked: its password travels unencrypted, unlike the https one of the same name.
   const host = (origin: string) => (origin.startsWith("http://") ? `${origin.slice(7)} (not secure)` : origin.replace(/^https:\/\//, ""));
   const setHello = (value: boolean) => {
+    // Turning it off is confirmed first (Figma W1).
+    if (!value && !confirmedOff.current) return setAskOff("helloOff");
+    confirmedOff.current = false;
     setLockError(null);
     void save({ setting: "helloFirst", value }).then((ok) => {
       if (!ok) setLockError(value ? "Windows Hello didn't confirm, so the passwords stay as they were." : "Windows Hello didn't confirm, so they stay locked by it.");
@@ -947,9 +953,23 @@ function PasswordSettings({ workspace, preferences, saving, save, part, goSecuri
           </Row>
         )}
           <Row label="Ask before a key is copied" detail="Copying a key's value from API keys needs your PIN, fingerprint or face.">
-            <Toggle label="Ask before a key is copied" checked={preferences.helloToCopyKeys} disabled={saving} onChange={(value) => void save({ setting: "helloToCopyKeys", value })} />
+            <Toggle label="Ask before a key is copied" checked={preferences.helloToCopyKeys} disabled={saving} onChange={(value) => (value ? void save({ setting: "helloToCopyKeys", value }) : setAskOff("keyCopyOff"))} />
           </Row>
         </Group>
+      )}
+      {askOff && (
+        <ConfirmSheet
+          c={CONFIRMS[askOff]}
+          close={(off) => {
+            const kind = askOff;
+            setAskOff(null);
+            if (!off) return;
+            if (kind === "helloOff") {
+              confirmedOff.current = true;
+              setHello(false);
+            } else void save({ setting: "helloToCopyKeys", value: false });
+          }}
+        />
       )}
       {part === "security" && lockError && <div className="s-detail" role="alert">{lockError}</div>}
       {part === "passwords" && (
@@ -1160,53 +1180,49 @@ function ImportChatsSheet({ workspace, close }: { workspace: WorkspaceInfo; clos
 }
 
 /** What each not-recommended switch says before it turns on (Figma A2's warning, as a pop-up). */
-const DANGERS = {
-  actOnAnySite: {
-    title: "Let models act on any site?",
-    why: "Not recommended. Pages can carry instructions written for a model, hidden from you. With this on, a model that reads such a page could click and type on any site it reaches, signed in as you.",
-    still: "Still asks every time: what looks like paying, deleting, sending or confirming, payment and account pages, and signing in with a saved password. Downloads never happen. These checks read a button's words and a page's address, so they can miss things.",
+/** The confirmations for risky settings (Figma "Browser like Chrome": B2, B3, W1, W3, W4). */
+const CONFIRMS = {
+  noRestrictions: {
+    title: "Turn off every safeguard?",
+    why: "Not recommended. With this on, models never ask you first, on any site, in any mode. Pages can carry instructions written for a model, hidden from you, and a model that reads one could act on them, signed in as you.",
+    box: "Nothing asks first: paying, buying, deleting, sending, publishing, or signing in with a saved password.",
+    agree: "I understand models can spend my money, delete things and send messages without asking me, and that this is my responsibility.",
+    confirm: "Turn on",
+    keep: "Keep it off",
+    danger: true,
   },
   allowScripts: {
     title: "Let models run scripts?",
     why: "Not recommended. A script can do anything the page can, signed in as you: read what's on it, change it, and send it anywhere. The checks on clicks and typing don't see what a script does.",
-    still: "A script always asks first and shows you all its code, and the tab reloads after it. It never runs on a page showing a sign-in or payment field, on a site with a saved password, or on payment and account pages. What it does while it runs isn't checked the way clicks and typing are.",
+    box: "Without No restrictions, each script asks first and shows you all its code. Never on sign-in or payment pages.",
+    agree: "I understand a script can read anything on a page and send it anywhere, signed in as me.",
+    confirm: "Turn on",
+    keep: "Keep it off",
+    danger: true,
   },
-} as const;
+  helloOff: {
+    title: "Stop asking before passwords are used?",
+    why: "Saved passwords would open without your PIN, fingerprint or face. Anything running as you on this PC, including the commands a model runs, could have them filled in on a site.",
+    box: "Models still never see a password: the app fills it in. On disk they stay encrypted either way.",
+    agree: "I understand anything running as me on this PC could use my saved passwords without asking me.",
+    confirm: "Turn off",
+    keep: "Keep asking",
+    danger: true,
+  },
+  keyCopyOff: {
+    title: "Copy keys without asking?",
+    why: "A key's value could then be copied from API keys without your PIN, fingerprint or face. Chats get keys the same way either way.",
+    confirm: "Turn off",
+    keep: "Keep asking",
+  },
+} satisfies Record<string, Confirm>;
 
-function DangerSheet({ kind, close }: { kind: keyof typeof DANGERS; close: (turnOn: boolean) => void }) {
-  const d = DANGERS[kind];
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close(false);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-  // Tab stays between its two buttons (it's modal).
-  const trap = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== "Tab") return;
-    const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>("button")];
-    const at = buttons.indexOf(document.activeElement as HTMLElement);
-    e.preventDefault();
-    buttons[(at + (e.shiftKey ? buttons.length - 1 : 1)) % buttons.length]?.focus();
-  };
-  return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close(false)}>
-      <div className="s-dialog" role="alertdialog" aria-modal="true" aria-labelledby="act-title" aria-describedby="act-why" onKeyDown={trap}>
-        <h2 id="act-title" className="s-danger-title">
-          <Icon name="triangle-alert" size={18} /> {d.title}
-        </h2>
-        <p className="s-detail" id="act-why">
-          {d.why}
-        </p>
-        <p className="s-detail s-dialog-box">{d.still}</p>
-        <p className="s-detail s-dialog-note">Leave it off unless you watch every chat that browses. You can turn it off again here at any time.</p>
-        <div className="s-actions-row">
-          <Button kind="danger" onClick={() => close(true)}>Turn on anyway</Button>
-          <Button kind="primary" autoFocus onClick={() => close(false)}>Keep it off</Button>
-        </div>
-      </div>
-    </div>
-  );
-}
+const keyToChats = (name: string): Confirm => ({
+  title: `Give ${name} to chats?`,
+  why: "Claude, Codex and the commands they run can read it, and a page or file written to trick a model could get it sent somewhere. Give chats only the keys they need.",
+  confirm: "Give to chats",
+  keep: "Cancel",
+});
 
 /** A workspace's browser preferences, and saving a change to them. */
 function useBrowserPreferences(workspace: WorkspaceInfo) {
@@ -1253,8 +1269,8 @@ function PasswordsPage({ workspace, part, goSecurity }: { workspace: WorkspaceIn
 function WorkspaceBrowserSettings({ workspace }: { workspace: WorkspaceInfo }) {
   const { preferences, saving, error, save } = useBrowserPreferences(workspace);
   const [address, setAddress] = useState("");
-  const [askDanger, setAskDanger] = useState<keyof typeof DANGERS | null>(null);
-  const anywhereRow = useRef<HTMLDivElement>(null);
+  const [ask, setAsk] = useState<"noRestrictions" | "allowScripts" | null>(null);
+  const advancedRows = useRef<HTMLDivElement>(null);
   const setSite = (access: "allow" | "block") => {
     const site = address.trim();
     void save({ site: site.includes("://") ? site : "https://" + site, access }).then((ok) => {
@@ -1282,24 +1298,21 @@ function WorkspaceBrowserSettings({ workspace }: { workspace: WorkspaceInfo }) {
             </Row>
           </Group>
           <GoogleAccounts workspace={workspace} />
+          <Group title="How models act (follows the chat's mode)">
+            <Row label="Ask first" detail="Asks before each click, typing, or page it opens.">
+              <Value chevron={null}>Every action</Value>
+            </Row>
+            <Row label="Accept edits" detail="Shows its plan and sites first. Once you approve, it acts there without asking.">
+              <Value chevron={null}>Once, with a plan</Value>
+            </Row>
+            <Row label="Auto" detail={preferences.noRestrictions ? "Acts on any site without asking. No restrictions is on, so it doesn't ask before paying, buying or deleting either." : "Acts on any site without asking. Still asks before paying, buying or deleting."}>
+              <Value chevron={null}>Doesn't ask</Value>
+            </Row>
+          </Group>
           <Group title="Sites">
-            <Row label="Read any site without asking" detail="To read only. Clicking and typing happen only on allowed sites. Addresses that act when opened (unsubscribe, sign out) still ask.">
-              <Toggle label="Read any site without asking" checked={preferences.readAnySite} disabled={saving} onChange={(value) => void save({ setting: "readAnySite", value })} />
-            </Row>
-          </Group>
-          <Group title="When a chat is on Auto">
-            <Row label="Act without asking on allowed sites" detail="On allowed sites, and ones you let it act on in that chat, clicks, typing and keys go ahead on their own. Other modes ask each time.">
-              <Toggle label="Act without asking on allowed sites" checked={preferences.actOnAuto} disabled={saving} onChange={(value) => void save({ setting: "actOnAuto", value })} />
-            </Row>
-            <Row label="Still asks on Auto" detail="What looks like paying, deleting, sending, publishing or confirming; payment and account pages; Enter in a message box; links to another site; buttons with no label. Downloads never happen." />
-            <Row label="Signing in with a saved password" detail="Always asks first, on every setting. Models never see the password.">
-              <Value chevron={null}>Always asks</Value>
-            </Row>
-          </Group>
-          <Group title="Allowed and blocked sites">
             {preferences.sites.map((site) => (
-              <Row key={site.origin} label={site.origin} detail={site.access === "allow" ? "Always allowed" : "Blocked for models"}>
-                <Button kind="plain" disabled={saving} aria-label={`Ask again for ${site.origin}`} onClick={() => void save({ site: site.origin, access: null })}>Ask again</Button>
+              <Row key={site.origin} label={site.origin} detail={site.access === "allow" ? "Allowed: never asks" : "Blocked: never opened"}>
+                <Button kind="plain" disabled={saving} aria-label={`Remove ${site.origin}`} onClick={() => void save({ site: site.origin, access: null })}>Remove</Button>
               </Row>
             ))}
             {/* Enter chooses nothing: allowing or blocking a site is always a button you press. */}
@@ -1309,35 +1322,35 @@ function WorkspaceBrowserSettings({ workspace }: { workspace: WorkspaceInfo }) {
               <Button type="button" disabled={saving || !address.trim()} onClick={() => setSite("block")}>Block</Button>
             </form>
           </Group>
-          <div className="s-detail">{preferences.readAnySite ? "Models may click and type on these, and on a site you allow in a chat (for that chat). Others they only read." : "Models ask before visiting a new site."}</div>
+          <div className="s-detail">Allowed: models act there without asking, in every mode. Blocked: never opened.</div>
           <Group title="Advanced">
-            <div ref={anywhereRow}>
-              <Row label="Let models act on any site" detail="Not recommended. Clicking and typing on every site, not only allowed ones.">
+            <div ref={advancedRows}>
+              <Row label="No restrictions" detail="Never asks, not even before paying, buying or deleting. Not recommended.">
                 <Toggle
-                  label="Let models act on any site"
-                  checked={preferences.actOnAnySite}
+                  label="No restrictions"
+                  checked={preferences.noRestrictions}
                   disabled={saving}
-                  onChange={(value) => (value ? setAskDanger("actOnAnySite") : void save({ setting: "actOnAnySite", value: false }))}
+                  onChange={(value) => (value ? setAsk("noRestrictions") : void save({ setting: "noRestrictions", value: false }))}
                 />
               </Row>
-              <Row label="Let models run scripts" detail="Not recommended. Their own JavaScript in pages, always asked first, never on sign-in or payment pages.">
+              <Row label="Let models run scripts" detail="Not recommended. Asks you to confirm when you turn it on.">
                 <Toggle
                   label="Let models run scripts"
                   checked={preferences.allowScripts}
                   disabled={saving}
-                  onChange={(value) => (value ? setAskDanger("allowScripts") : void save({ setting: "allowScripts", value: false }))}
+                  onChange={(value) => (value ? setAsk("allowScripts") : void save({ setting: "allowScripts", value: false }))}
                 />
               </Row>
             </div>
           </Group>
-          {askDanger && (
-            <DangerSheet
-              kind={askDanger}
+          {ask && (
+            <ConfirmSheet
+              c={CONFIRMS[ask]}
               close={(turnOn) => {
-                const kind = askDanger;
-                setAskDanger(null);
+                const kind = ask;
+                setAsk(null);
                 if (turnOn) void save({ setting: kind, value: true });
-                requestAnimationFrame(() => anywhereRow.current?.querySelector<HTMLElement>(`[role=switch][aria-label="${kind === "allowScripts" ? "Let models run scripts" : "Let models act on any site"}"]`)?.focus());
+                requestAnimationFrame(() => advancedRows.current?.querySelector<HTMLElement>(`[role=switch][aria-label="${kind === "allowScripts" ? "Let models run scripts" : "No restrictions"}"]`)?.focus());
               }}
             />
           )}
@@ -1439,6 +1452,7 @@ function KeySettings({ workspace, goSecurity }: { workspace: WorkspaceInfo; goSe
   const [removing, setRemoving] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
+  const [askChats, setAskChats] = useState<{ id: string; name: string } | null>(null);
   const addRow = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const load = () => void api.keys.list(workspace.id).then(setData, () => setData({ available: true, keys: [], error: "The saved keys couldn't be read." }));
@@ -1510,15 +1524,15 @@ function KeySettings({ workspace, goSecurity }: { workspace: WorkspaceInfo; goSe
                   label={`Who gets ${k.name}`}
                   value={k.chats ? "chats" : "you"}
                   options={[{ value: "you", label: "Only you" }, ...(k.reserved ? [] : [{ value: "chats", label: "Chats" }])]}
-                  onChange={(v) =>
-                    (v === "chats") !== k.chats &&
+                  onChange={(v) => {
+                    if ((v === "chats") === k.chats) return;
+                    // Giving a key to chats is confirmed first (Figma W3).
+                    if (v === "chats") return setAskChats({ id: k.id, name: k.name });
                     act(
-                      () => api.keys.setChats(workspace.id, k.id, v === "chats"),
-                      v === "chats"
-                        ? `${k.name} goes to chats started from now on.`
-                        : `${k.name} is Only you from now on. Chats already open still have it, and models could read it while chats had it: replace it where you got it if that matters.`,
-                    )
-                  }
+                      () => api.keys.setChats(workspace.id, k.id, false),
+                      `${k.name} is Only you from now on. Chats already open still have it, and models could read it while chats had it: replace it where you got it if that matters.`,
+                    );
+                  }}
                 />
                 <Button kind="danger" aria-label={`Remove ${k.name}`} onClick={() => setRemoving(k.id)}>Remove</Button>
               </>
@@ -1527,6 +1541,16 @@ function KeySettings({ workspace, goSecurity }: { workspace: WorkspaceInfo; goSe
         ))}
         {data && !keys.length && <Row label="No keys saved yet" detail="Add an API key once, and every chat in this workspace can use it." />}
       </Group>
+      {askChats && (
+        <ConfirmSheet
+          c={keyToChats(askChats.name)}
+          close={(yes) => {
+            const k = askChats;
+            setAskChats(null);
+            if (yes) act(() => api.keys.setChats(workspace.id, k.id, true), `${k.name} goes to chats started from now on.`);
+          }}
+        />
+      )}
       {data?.available !== false && (
         <Group title="Add">
           <button type="button" className="s-row s-link" ref={addRow} onClick={() => (setSaid(null), setAdding(true))}>
