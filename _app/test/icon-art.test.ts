@@ -1,37 +1,16 @@
 // The app icon's one drawing (scripts/icon-art.mjs), which the icon files, the window's own
-// badge and the website are all made from.
+// badge and the Android app are all made from.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { COLORS, iconSvg, markSvg, squirclePath, trayIconSvg, trayTemplateSvg } from "../scripts/icon-art.mjs";
 
-type Pt = [number, number];
-// The chat alone's prompt and cursor as drawn: their points, the stroke and the placing transform.
-function strokes(svg: string) {
-  const [tx, ty, s] = svg.match(/translate\(([-\d.]+) ([-\d.]+)\) scale\(([\d.]+)\)/)!.slice(1).map(Number);
-  const paths = [...svg.matchAll(/<path d="(M [^"]+)" fill="none" stroke="#fff" stroke-width="(\d+)"/g)];
-  const points = (d: string) => {
-    const t = d.split(" ");
-    const pts: Pt[] = [];
-    for (let i = 0; i < t.length; ) {
-      const c = t[i++];
-      if (c === "M" || c === "L") pts.push([Number(t[i++]), Number(t[i++])]);
-      else if (c === "H") pts.push([Number(t[i++]), pts[pts.length - 1][1]]);
-    }
-    return pts;
-  };
-  return { tx, ty, s, sw: Number(paths[0][2]), prompt: points(paths[0][1]), cursor: points(paths[1][1]) };
+// Where the bird's 168 box lands on the 1024 canvas (markSvg's placing transform), and a point of
+// the box on the canvas.
+function placing(svg: string) {
+  const [tx, ty, k, bx, by] = svg.match(/translate\(([-\d.]+) ([-\d.]+)\) scale\(([\d.]+)\) translate\(([-\d.]+) ([-\d.]+)\)/)!.slice(1).map(Number);
+  return (x: number, y: number): [number, number] => [tx + (x + bx) * k, ty + (y + by) * k];
 }
-// Closely spaced points along a line through these points.
-function along(pts: Pt[]): Pt[] {
-  const out: Pt[] = [];
-  for (let k = 0; k < pts.length - 1; k++) {
-    const [a, b] = [pts[k], pts[k + 1]];
-    for (let j = 0; j <= 40; j++) out.push([a[0] + ((b[0] - a[0]) * j) / 40, a[1] + ((b[1] - a[1]) * j) / 40]);
-  }
-  return out;
-}
-const nearest = (a: Pt[], b: Pt[]) => Math.min(...a.flatMap((p) => b.map((q) => Math.hypot(p[0] - q[0], p[1] - q[1]))));
 
 describe("the app icon's drawing", () => {
   it("draws the tile with continuous corners, closed, within its square", () => {
@@ -63,12 +42,13 @@ describe("the app icon's drawing", () => {
     expect(x).toBeLessThan(seen[0][0]);
   });
 
-  it("has the prompt and the cursor when large, the prompt alone when small", () => {
+  it("is the bird with its wing when large, the flat bird alone when small", () => {
     const big = iconSvg({ size: 256 });
     const small = iconSvg({ size: 16, small: true });
-    expect(big).toContain("M 522 572 H 632");
-    expect(small).not.toContain("M 522 572 H 632");
-    expect(small).toContain("M 466 452 L 546 512 L 466 572");
+    expect(big).toContain("url(#ci-w)");
+    expect(big).toContain("url(#ci-b)");
+    expect(small).not.toContain("url(#ci-w)");
+    expect(small).toContain("url(#ci-s)");
     expect(small).not.toContain("glow)");
   });
 
@@ -77,7 +57,7 @@ describe("the app icon's drawing", () => {
     const b = iconSvg({ ids: "two" });
     expect(a).toContain('id="one-tile"');
     expect(a).not.toContain("two-");
-    expect(b).toContain('url(#two-chat)');
+    expect(b).toContain("url(#two-b)");
   });
 
   it("only the Mac's drawing has the grid's margin and shadow", () => {
@@ -89,13 +69,15 @@ describe("the app icon's drawing", () => {
     for (const badge of [false, true]) {
       const svg = trayTemplateSvg(18, badge);
       const colours = new Set((svg.match(/(fill|stroke)="(#[0-9a-fA-F]{3,6})"/g) ?? []).map((m) => m.split('"')[1].toLowerCase()));
-      // (White only inside the mask, which cuts the prompt out.)
+      // (White only inside the mask, which cuts the eye out.)
       expect([...colours].every((c) => c === "#000" || c === "#fff")).toBe(true);
     }
-    expect(trayTemplateSvg(36, true)).toContain('cx="19.6"');
+    // Waiting: a dot of its own, in the mask and drawn.
+    expect(trayTemplateSvg(36, true).match(/<circle cx="11.02"/g)).toHaveLength(2);
+    expect(trayTemplateSvg(36, false)).not.toContain('cx="11.02"');
   });
 
-  it("the Windows tray icon gets an orange dot when Claude is waiting, in a gap cut out of the chat", () => {
+  it("the Windows tray icon gets an orange dot when Claude is waiting, in a gap cut out of the bird", () => {
     const svg = trayIconSvg(16, true);
     const circle = (fill: string) => svg.match(new RegExp(`<circle cx="([\\d.]+)" cy="([\\d.]+)" r="([\\d.]+)" fill="${fill}"/>`))!.slice(1).map(Number);
     const [gx, gy, gr] = circle("#000");
@@ -105,41 +87,38 @@ describe("the app icon's drawing", () => {
     expect(gr - dr).toBeGreaterThanOrEqual(40);
     expect(Math.min(dx - dr, dy - dr)).toBeGreaterThanOrEqual(0);
     expect(Math.max(dx + dr, dy + dr)).toBeLessThanOrEqual(1024);
-    // The gap cuts only the chat's corner, never the prompt or the cursor.
-    const { tx, ty, s, sw, prompt, cursor } = strokes(svg);
-    const drawn = [...along(prompt), ...along(cursor)].map(([x, y]) => Math.hypot(tx + x * s - gx, ty + y * s - gy));
-    expect(Math.min(...drawn) - (sw / 2) * s).toBeGreaterThan(gr);
+    // The gap is over the bird's back: it never reaches the eye or the beak.
+    const at = placing(svg);
+    const [ex, ey] = at(174, 99.5);
+    const [bx, by] = at(213, 103.5);
+    expect(Math.hypot(ex - gx, ey - gy)).toBeGreaterThan(gr + 6.4 * 6.1);
+    expect(Math.hypot(bx - gx, by - gy)).toBeGreaterThan(gr);
     expect(svg).toContain('mask="url(#tb-gap)"');
     const plain = trayIconSvg(16, false);
     expect(plain).not.toContain("#ff9500");
     expect(plain).not.toContain("<mask");
   });
 
-  it("Windows' icon is the chat alone: no tile, the prompt and cursor at every size, bolder when small", () => {
+  it("Windows' icon is the bird alone: no tile, the wing when large, a larger eye when small", () => {
     for (const svg of [markSvg({ size: 256 }), markSvg({ size: 16, small: true })]) expect(svg).not.toContain("-tile");
-    const big = strokes(markSvg({ size: 256 }));
-    const small = strokes(markSvg({ size: 16, small: true }));
-    for (const x of [big, small]) {
-      expect(x.prompt).toHaveLength(3);
-      expect(x.cursor).toHaveLength(2);
-    }
-    expect(small.sw).toBeGreaterThan(big.sw);
+    expect(markSvg({ size: 256 })).toContain("url(#mk-w)");
+    expect(markSvg({ size: 16, small: true })).not.toContain("url(#mk-w)");
+    const eye = (svg: string) => Number(svg.match(/<circle cx="[\d.]+" cy="[\d.]+" r="([\d.]+)" fill="#fff"/)![1]);
+    expect(eye(markSvg({ size: 16, small: true }))).toBeGreaterThan(eye(markSvg({ size: 256 })));
   });
 
-  it("keeps the prompt and the cursor apart, even at 16 px", () => {
-    // (Edge to edge, in pixels: at 16 px a bolder stroke once ran the two into one blob.)
-    for (const [small, px] of [[true, 16], [false, 40]] as const) {
-      const { s, sw, prompt, cursor } = strokes(markSvg({ small }));
-      const clear = (nearest(along(prompt), along(cursor)) - sw) * s;
-      expect((clear / 1024) * px).toBeGreaterThanOrEqual(0.5);
-    }
+  it("the bird fills the square without leaving it", () => {
+    const at = placing(markSvg());
+    // Its box's corners land on the canvas's.
+    expect(at(50, 40).map((v) => Math.round(v))).toEqual([0, 0]);
+    expect(at(218, 208).map((v) => Math.round(v))).toEqual([1024, 1024]);
   });
 
   it("each copy's mask and gradient follow its ids", () => {
     const svg = markSvg({ ids: "a", gap: { x: 800, y: 200, r: 100 } });
     expect(svg).toContain('id="a-gap"');
     expect(svg).toContain('mask="url(#a-gap)"');
-    expect(svg).toContain("url(#a-chat)");
+    expect(svg).toContain("url(#a-b)");
     expect(svg).not.toContain("mk-");
   });
 

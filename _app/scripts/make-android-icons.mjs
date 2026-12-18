@@ -1,7 +1,7 @@
 // The Android app's icons and splash, from the same drawing as the PC's (scripts/icon-art.mjs):
-//   adaptive icon: the dark tile as the background layer, the chat as the foreground (inside
-//   Android's safe zone), and the chat alone in one colour for themed icons (Android 13+);
-//   older launchers: the whole icon, square and round; the splash: the chat on the dark tile colour.
+//   adaptive icon: the dark tile as the background layer, the bird as the foreground (inside
+//   Android's safe zone), and the bird alone in one colour for themed icons (Android 13+);
+//   older launchers: the whole icon, square and round; the splash: the bird on the dark tile colour.
 //   node scripts/make-android-icons.mjs        (rendered with Chrome through Playwright)
 import fs from "node:fs";
 import path from "node:path";
@@ -14,16 +14,16 @@ const res = path.join(root, "android", "app", "src", "main", "res");
 const DENSITIES = { mdpi: 1, hdpi: 1.5, xhdpi: 2, xxhdpi: 3, xxxhdpi: 4 };
 
 // The pieces of iconSvg, taken apart: the tile's gradient and glow (filling the square: the launcher
-// cuts the shape), and the chat at the size it has on the 824 grid.
+// cuts the shape), and the bird at the size it has on the 824 grid.
 const full = iconSvg({ size: 1024, grid: "mac" });
 const defs = /<defs>([\s\S]*?)<\/defs>/.exec(full)[1];
 const art = /<g transform="([^"]+)">([\s\S]*?)<\/g>\s*<\/g>/.exec(full);
 const background = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><defs>${defs}</defs>
   <rect width="1024" height="1024" fill="url(#ci-tile)"/><rect width="1024" height="1024" fill="url(#ci-glow)"/></svg>`;
-// Foreground: 108 dp with a 66 dp safe zone; the chat (about 520 of 1024 on the mac grid) fits it as drawn.
+// Foreground: 108 dp with a 66 dp safe zone; the bird (about 690 of 1024 on the mac grid) is drawn a little smaller to fit it.
 const foreground = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><defs>${defs}</defs>
-  <g transform="${art[1]}">${art[2]}</g></svg>`;
-// Themed icons: one colour, the chat with the prompt cut out, in the same safe zone.
+  <g transform="translate(512 512) scale(0.86) translate(-512 -512)"><g transform="${art[1]}">${art[2]}</g></g></svg>`;
+// Themed icons: one colour, the bird with its eye cut out, in the same safe zone.
 const mono = trayTemplateSvg(1024).replace(/viewBox="([^"]+)"/, (m, vb) => {
   const [x, y, w, h] = vb.split(/\s+/).map(Number);
   const pad = w * 0.62;

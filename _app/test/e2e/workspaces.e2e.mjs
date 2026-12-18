@@ -319,7 +319,7 @@ try {
     label: document.querySelector(".ws-menu .menu-label")?.textContent ?? null,
   }));
   await win.screenshot({ path: path.join(out, "ws-disconnected-menu.png") });
-  check("the menu lists it apart, to reconnect", menu.label === `Not in Conversations on this ${process.platform === "darwin" ? "Mac" : "PC"}` && menu.items.some((t) => t.includes("Acme & Co") && t.includes("Disconnected · reconnect")), JSON.stringify(menu));
+  check("the menu lists it apart, to reconnect", menu.label === `Not in Pigeon on this ${process.platform === "darwin" ? "Mac" : "PC"}` && menu.items.some((t) => t.includes("Acme & Co") && t.includes("Disconnected · reconnect")), JSON.stringify(menu));
   check("the last connected workspace can't be disconnected (nothing else to show)", !menu.items.some((t) => t.startsWith("Disconnect")), JSON.stringify(menu.items));
   const keys = await win.evaluate(() => [...document.querySelectorAll(".ws-menu .shortcut")].map((s) => s.textContent));
   check("Ctrl+Shift numbers count only connected workspaces", keys.length === 0, JSON.stringify(keys));

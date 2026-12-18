@@ -6,7 +6,7 @@
 export const ISSUES_URL = "https://github.com/Samprogrammer143/conversations-app/issues";
 
 export function reportProblemUrl(version: string, system: "Windows" | "Mac"): string {
-  return `${ISSUES_URL}/new?${new URLSearchParams({ template: "problem.md", title: `Problem in Conversations ${version} on ${system}` }).toString()}`;
+  return `${ISSUES_URL}/new?${new URLSearchParams({ template: "problem.md", title: `Problem in Pigeon ${version} on ${system}` }).toString()}`;
 }
 
 /** What Copy chat link copies: pasted into another chat's message, the app gives Claude that chat to read. */

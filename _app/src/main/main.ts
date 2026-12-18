@@ -806,7 +806,7 @@ function registerBrowser() {
   const browserHandle = (channel: string, fn: (...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event, ...args) => {
       if (event.sender !== mainWin?.webContents || event.senderFrame !== mainWin.webContents.mainFrame)
-        throw new Error("Only the main Conversations window can control the browser.");
+        throw new Error("Only the main Pigeon window can control the browser.");
       return fn(...args);
     });
   };
@@ -922,7 +922,7 @@ async function startAutomation(a: Automation): Promise<{ ok: boolean; conversati
     model: a.model,
     permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default",
     effort: null,
-    context: `[Conversations app: this is a scheduled run of the automation "${a.name}". Nobody may be watching, so don't ask questions you could settle yourself; anything that needs permission waits for the user.${copy ? ` You are working in your own copy of the project (branch ${copy.branch}); don't merge it.` : ""}]`,
+    context: `[Pigeon app: this is a scheduled run of the automation "${a.name}". Nobody may be watching, so don't ask questions you could settle yourself; anything that needs permission waits for the user.${copy ? ` You are working in your own copy of the project (branch ${copy.branch}); don't merge it.` : ""}]`,
   });
   if (copy) {
     if (r.ok && r.conversationId) {
@@ -1096,10 +1096,10 @@ function workspaceLabel(): string | null {
   const connected = listWorkspaces().workspaces.filter((w) => !w.disconnected);
   return connected.length > 1 ? currentWorkspace().name : null;
 }
-/** "Conversations", or "<workspace> · Conversations" with more than one workspace here. */
+/** "Pigeon", or "<workspace> · Pigeon" with more than one workspace here. */
 function appLabel(): string {
   const w = workspaceLabel();
-  return w ? `${w} · Conversations` : "Conversations";
+  return w ? `${w} · Pigeon` : "Pigeon";
 }
 /** The window's title (the taskbar shows it) and the tray icon's name and menu, after a rename or a new workspace. */
 function refreshLabels() {
@@ -1111,7 +1111,7 @@ function refreshLabels() {
 function makeMain(show: boolean): BrowserWindow {
   const w = createMainWindow(files, { show });
   w.setTitle(appLabel());
-  // The page's own title ("Conversations") would take the workspace's name off the taskbar.
+  // The page's own title ("Pigeon") would take the workspace's name off the taskbar.
   w.on("page-title-updated", (e) => e.preventDefault());
   w.on("close", (e) => {
     // Closing the window keeps the tray agent (and sync) running.
@@ -1160,13 +1160,13 @@ function trayMenuTemplate(paused: boolean): Electron.MenuItemConstructorOptions[
   return [
     ...(updateReady ? ([{ label: `Restart to update to ${updateReady}`, click: () => restartForUpdate() }, { type: "separator" }] as Electron.MenuItemConstructorOptions[]) : []),
     // Each workspace's window has its own tray icon: its menu says which one.
-    { label: workspaceLabel() ? `Open ${workspaceLabel()}` : "Open Conversations", click: showMain },
+    { label: workspaceLabel() ? `Open ${workspaceLabel()}` : "Open Pigeon", click: showMain },
     { label: "Sync now", click: () => void scheduler.syncNow() },
     { label: "Pause sync", type: "checkbox", checked: paused, click: (item) => scheduler.setPaused(item.checked) },
     { type: "separator" },
     { label: "Settings", click: () => openSettings() },
     { type: "separator" },
-    { label: workspaceLabel() ? `Quit ${workspaceLabel()}` : "Quit Conversations", click: () => userQuit() },
+    { label: workspaceLabel() ? `Quit ${workspaceLabel()}` : "Quit Pigeon", click: () => userQuit() },
   ];
 }
 
@@ -1774,7 +1774,7 @@ function registerIpc() {
     if (target.disconnected) return { ok: true };
     const forWindow = workspacesForWindow().workspaces;
     const next = all.find((w) => w.id !== id && !w.disconnected && forWindow.some((f) => f.id === w.id && f.setUp));
-    if (!next) return { ok: false, err: "Add another workspace first: Conversations needs one to show" };
+    if (!next) return { ok: false, err: "Add another workspace first: Pigeon needs one to show" };
     // On a PC still on the old layout the app's updates come through the first workspace's
     // repository, which only its sync brings: it stays until this PC has the app's own.
     if (id === "main" && !fs.existsSync(path.join(appRepoDir(), ".git"))) return { ok: false, err: `This ${PC} still gets the app's updates through this workspace: it can be disconnected after its next update` };
@@ -2508,7 +2508,7 @@ void app.whenReady().then(async () => {
   // Not before the welcome is finished: a PC whose user didn't accept the terms doesn't start it at login.
   if (app.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin && !needsWelcome());
   if (isMac) {
-    Menu.setApplicationMenu(macAppMenu({ settings: () => openSettings(), reportProblem: () => void shell.openExternal(reportProblemUrl(APP_VERSION, "Mac")), quit: () => userQuit(), quitLabel: workspaceLabel() ? `Quit ${workspaceLabel()}` : "Quit Conversations" }));
+    Menu.setApplicationMenu(macAppMenu({ settings: () => openSettings(), reportProblem: () => void shell.openExternal(reportProblemUrl(APP_VERSION, "Mac")), quit: () => userQuit(), quitLabel: workspaceLabel() ? `Quit ${workspaceLabel()}` : `Quit ${app.name}` }));
     // The Dock shows the icon that came with the app's code while it runs (the bundle's own,
     // from its install, is what Finder shows when it isn't running). Never in the way of starting.
     const dockIcon = appIcon("icon-mac.png");

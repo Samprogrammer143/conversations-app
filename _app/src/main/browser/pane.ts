@@ -1151,7 +1151,7 @@ export class BrowserPane extends EventEmitter {
     const asked = typeof tabId === "string" && /^\d+$/.test(tabId) ? Number(tabId) : tabId;
     if (asked === own) return;
     throw new AgentRefused(typeof asked === "number"
-      ? `Tab ${asked} isn't this chat's tab: each chat has one tab of its own in the Conversations browser. Use tabId ${own} (from tabs_context_mcp).`
+      ? `Tab ${asked} isn't this chat's tab: each chat has one tab of its own in the Pigeon browser. Use tabId ${own} (from tabs_context_mcp).`
       : `tabId is required: this chat's tab is ${own} (from tabs_context_mcp).`);
   }
 
@@ -1178,7 +1178,7 @@ export class BrowserPane extends EventEmitter {
     if (id == null && !createIfEmpty) return { availableTabs: [], note: "This chat has no tab yet. Call tabs_context_mcp with createIfEmpty: true (or tabs_create_mcp) to open one." };
     if (id == null) id = this.openBlank(key, owner);
     this.stillUsable(key, id, owner.signal);
-    return { availableTabs: [this.tabInfo(id)], note: "Each chat has one tab of its own in the Conversations browser (beside the chat): use this tabId with the other tools." };
+    return { availableTabs: [this.tabInfo(id)], note: "Each chat has one tab of its own in the Pigeon browser (beside the chat): use this tabId with the other tools." };
   }
 
   /** tabs_create_mcp: this chat's tab, opened (empty) when it has none; a chat has only the one. */
@@ -1189,7 +1189,7 @@ export class BrowserPane extends EventEmitter {
     const had = this.ownTab(key, owner);
     const id = had ?? this.openBlank(key, owner);
     this.stillUsable(key, id, owner.signal);
-    return { ...this.tabInfo(id), note: had == null ? "Created a new empty tab for this chat." : "This chat already has its tab (each chat has one in the Conversations browser): use it." };
+    return { ...this.tabInfo(id), note: had == null ? "Created a new empty tab for this chat." : "This chat already has its tab (each chat has one in the Pigeon browser): use it." };
   }
 
   /** update_plan (acceptEdits): one card with the sites and the approach; then those sites act without asking. */

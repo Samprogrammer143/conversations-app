@@ -475,7 +475,7 @@ export function McpPanel({
           })
         )}
       </div>
-      {data?.servers.some((s) => s.scope === "hub") && <div className="mcp-foot">Conversations keeps the shared servers' sign-ins on this {pcWord()} and renews them. Claude and Codex both connect through it, so one sign-in covers both.</div>}
+      {data?.servers.some((s) => s.scope === "hub") && <div className="mcp-foot">Pigeon keeps the shared servers' sign-ins on this {pcWord()} and renews them. Claude and Codex both connect through it, so one sign-in covers both.</div>}
       {data && !data.live && data.servers.length > 0 && <div className="mcp-foot">{data.note ? `${data.note} This is what it would have.` : "This new chat hasn’t started yet, so this is what it will have. Its servers connect when you send the first message."}</div>}
     </div>
   );

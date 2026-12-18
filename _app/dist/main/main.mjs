@@ -798,7 +798,7 @@ function launcherScript(platform, exe, env, name) {
   }
   const sq = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
   const set = (k) => env[k] ? `export ${k}=${sq(env[k])}` : `unset ${k}`;
-  return ["#!/bin/sh", `# Claude Code in the ${name.replace(/[\r\n]/g, " ")} workspace. Written by Conversations.`, set("CLAUDE_CONFIG_DIR"), set("CLAUDE_SYNC_HOME"), `exec ${exe === "claude" ? "claude" : sq(exe)} "$@"`, ""].join("\n");
+  return ["#!/bin/sh", `# Claude Code in the ${name.replace(/[\r\n]/g, " ")} workspace. Written by Pigeon.`, set("CLAUDE_CONFIG_DIR"), set("CLAUDE_SYNC_HOME"), `exec ${exe === "claude" ? "claude" : sq(exe)} "$@"`, ""].join("\n");
 }
 function writeLauncher(w) {
   const file4 = launcherPath(w);
@@ -2496,7 +2496,7 @@ function toResponseItems(turns, max = HISTORY_MAX) {
 ${last2.text.slice(-max)}` }];
   }
   const items = kept.map((t) => ({ type: "message", role: t.role, content: [{ type: t.role === "user" ? "input_text" : "output_text", text: t.text }] }));
-  if (from > 0) items.unshift({ type: "message", role: "user", content: [{ type: "input_text", text: `[Conversations app: the first ${from} turns of this chat are left out to fit; what follows is the rest of it.]` }] });
+  if (from > 0) items.unshift({ type: "message", role: "user", content: [{ type: "input_text", text: `[Pigeon app: the first ${from} turns of this chat are left out to fit; what follows is the rest of it.]` }] });
   return items;
 }
 function historyFor(entries, seenUuid, threadId = null) {
@@ -3205,7 +3205,7 @@ function createMainWindow(files2, { show }) {
     minWidth: 640,
     minHeight: 480,
     show: false,
-    title: "Conversations",
+    title: "Pigeon",
     icon: files2.icon,
     backgroundColor: useMica ? "#00000000" : c.window,
     ...isMac ? { vibrancy: useMica ? "sidebar" : void 0, visualEffectState: "followWindow", trafficLightPosition: TRAFFIC_LIGHTS } : { backgroundMaterial: useMica ? "mica" : "none" },
@@ -3296,7 +3296,7 @@ function createWelcomeWindow(files2) {
     minimizable: false,
     fullscreenable: false,
     center: true,
-    title: "Welcome to Conversations",
+    title: "Welcome to Pigeon",
     icon: files2.icon,
     backgroundColor: c.content,
     // On a Mac its close button is the window's own, at the top left (the page draws one on Windows).
@@ -3486,8 +3486,8 @@ function openTerminal(c, what) {
     const refused2 = /-1743|not allowed|not authori[sz]ed/i.test(String(stderr) + err.message);
     void dialog.showMessageBox({
       type: "warning",
-      message: refused2 ? "Conversations isn't allowed to open Terminal" : "Terminal didn't open",
-      detail: refused2 ? "Allow it in System Settings, Privacy & Security, Automation: turn on Terminal under Conversations. Then try again." : `Conversations couldn't open Terminal to ${what}. Try again in a moment.`
+      message: refused2 ? "Pigeon isn't allowed to open Terminal" : "Terminal didn't open",
+      detail: refused2 ? "Allow it in System Settings, Privacy & Security, Automation: turn on Terminal under Conversations. Then try again." : `Pigeon couldn't open Terminal to ${what}. Try again in a moment.`
     });
   });
 }
@@ -3737,7 +3737,7 @@ async function sessionProcesses(id, opts = {}) {
 async function chooseFolder(win, projectLabel, fromOtherPc = true) {
   const ask = {
     type: "question",
-    title: "Conversations",
+    title: "Pigeon",
     message: `Where should Claude work on this ${PC}?`,
     detail: fromOtherPc ? `This chat ran in ${projectLabel} on another PC, and this ${PC} doesn't know that folder. Pick your copy of the project, or start with a new empty folder. The whole conversation comes along, but files that are only on the other PC don't.` : `This ${PC} doesn't know where ${projectLabel} is yet. Pick your copy of the project, or start with a new empty folder.`,
     buttons: ["Pick my copy", "New empty folder", "Cancel"],
@@ -4497,7 +4497,7 @@ async function register(server, redirectUri) {
     r = await json(server.registration_endpoint, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ client_name: "Conversations", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" })
+      body: JSON.stringify({ client_name: "Pigeon", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" })
     }, !!server.local);
   } catch (e) {
     const status = e.status;
@@ -4690,11 +4690,11 @@ var McpHub = class extends EventEmitter4 {
       res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       res.end(`<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:15px system-ui;margin:15vh auto;max-width:420px;text-align:center"><h1 style="font-size:20px">${title}</h1><p>${text}</p></body>`);
     };
-    if (!job) return page("This sign-in has expired", "Start it again from the MCP servers panel in Conversations.", 400);
+    if (!job) return page("This sign-in has expired", "Start it again from the MCP servers panel in Pigeon.", 400);
     this.pending.delete(state);
     clearTimeout(job.timer);
     const names = [...this.servers.values()].filter((s) => s.url === job.url).map((s) => s.name.replace(/[<>&"']/g, ""));
-    if (url.searchParams.get("error") || !names.length) return page("Not signed in", "The server didn't sign you in. Try again from the MCP servers panel in Conversations.", 400);
+    if (url.searchParams.get("error") || !names.length) return page("Not signed in", "The server didn't sign you in. Try again from the MCP servers panel in Pigeon.", 400);
     try {
       const tokens = await exchange(job.saved.server, job.saved.client, url.searchParams.get("code") ?? "", job.verifier, job.url);
       this.save(job.url, { ...job.saved, tokens });
@@ -4704,7 +4704,7 @@ var McpHub = class extends EventEmitter4 {
       page(`Signed in to ${names.join(", ")}`, "Claude and Codex both use it now. You can close this tab.");
     } catch (e) {
       log("mcp", `sign-in to ${new URL(job.url).host} didn't finish: ${e.message}`);
-      page("Not signed in", "The server didn't finish the sign-in. Try again from the MCP servers panel in Conversations.", 400);
+      page("Not signed in", "The server didn't finish the sign-in. Try again from the MCP servers panel in Pigeon.", 400);
     }
   }
   // ------------------------------------------------------------ passing requests on
@@ -4780,7 +4780,7 @@ var McpHub = class extends EventEmitter4 {
         up.resume();
         if (req.method === "POST") this.setState(s.url, "needs-sign-in");
         res.writeHead(401, { "content-type": "application/json" });
-        return void res.end(JSON.stringify({ error: "needs_sign_in", error_description: `Sign in to ${s.name} in Conversations' MCP servers panel.` }));
+        return void res.end(JSON.stringify({ error: "needs_sign_in", error_description: `Sign in to ${s.name} in Pigeon's MCP servers panel.` }));
       }
     }
     if (req.method === "POST" && (up.statusCode ?? 500) < 300 && this.states.get(s.url) === "needs-sign-in") this.setState(s.url, "signed-in");
@@ -4954,7 +4954,7 @@ import path26 from "node:path";
 // src/shared/links.ts
 var ISSUES_URL = "https://github.com/Samprogrammer143/conversations-app/issues";
 function reportProblemUrl(version, system) {
-  return `${ISSUES_URL}/new?${new URLSearchParams({ template: "problem.md", title: `Problem in Conversations ${version} on ${system}` }).toString()}`;
+  return `${ISSUES_URL}/new?${new URLSearchParams({ template: "problem.md", title: `Problem in Pigeon ${version} on ${system}` }).toString()}`;
 }
 var NOTE_HEAD = "<referenced-chats>\nThe user's message links to other conversations of theirs.";
 
@@ -6046,7 +6046,7 @@ function refsIn(text, self) {
 var cleanTitle2 = (t) => t.replace(/[<>]/g, "").replace(/\s+/g, " ").trim() || "Untitled chat";
 var time = (ts) => ts ? ts.slice(0, 16).replace("T", " ") : null;
 function chatAsText(id, title, items, cut2 = false) {
-  const head = [`# ${cleanTitle2(title)}`, "", `Chat ${id}, saved as text by the Conversations app. Tool output is left out; each tool step is one line.`];
+  const head = [`# ${cleanTitle2(title)}`, "", `Chat ${id}, saved as text by the Pigeon app. Tool output is left out; each tool step is one line.`];
   const out = [];
   for (const it of items) {
     switch (it.kind) {
@@ -6113,7 +6113,7 @@ function prepareRefs(text, self, lookup, dir = refsDir(), now = Date.now()) {
   if (ids.length > MAX_REFS) lines.push(`(Only the first ${MAX_REFS} chats linked were saved.)`);
   return [
     NOTE_HEAD,
-    "The Conversations app saved each as text, as of this message, at the path below. Read the file when it helps answer; for a long one, search it or read the end first.",
+    "The Pigeon app saved each as text, as of this message, at the path below. Read the file when it helps answer; for a long one, search it or read the end first.",
     ...lines,
     "</referenced-chats>"
   ].join("\n");
@@ -6191,7 +6191,7 @@ function describeActivity(name, input) {
   }
 }
 var IN_APP_NOTE = [
-  "You are running inside Conversations, a desktop app for Claude Code chats. The user talks to you in the app's chat window, not a terminal.",
+  "You are running inside Pigeon, a desktop app for Claude Code chats. The user talks to you in the app's chat window, not a terminal.",
   "In this app, typing /mcp in the chat opens a panel for this session's MCP servers: Sign in (it opens the server's sign-in page in the user's browser; for a claude.ai connector, its page on claude.ai), Reconnect, Turn on or off, and each server's tools. What the user does there applies to this session straight away.",
   "So when an MCP server needs a sign-in or has failed to connect, tell the user to type /mcp in this chat and use Sign in or Reconnect there; afterwards, search for its tools again. Never send them to a terminal or 'Open in CLI' for it: a terminal starts a separate copy of this chat, so a server connected there stays unavailable here.",
   "If you are told this session is non-interactive and that a sign-in needs /mcp in an interactive session, that means the terminal. Here, the /mcp panel does it."
@@ -6665,7 +6665,7 @@ var ChatSession = class extends EventEmitter5 {
     const questions = toolName === "AskUserQuestion" ? readQuestions(input) : null;
     if (toolName === "AskUserQuestion" && !questions) {
       log("chat", "AskUserQuestion with no question the app can show");
-      return Promise.resolve({ behavior: "deny", message: "The Conversations app couldn't show these questions. Ask them in plain text instead.", decisionClassification: "user_reject" });
+      return Promise.resolve({ behavior: "deny", message: "The Pigeon app couldn't show these questions. Ask them in plain text instead.", decisionClassification: "user_reject" });
     }
     if (questions) {
       const request2 = {
@@ -6815,7 +6815,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
     if (p.request.questions) {
       this.pending.delete(requestId);
       this.permissionQueue = this.permissionQueue.filter((id) => id !== requestId);
-      p.resolve({ behavior: "deny", message: aborted ? "Cancelled." : "The user chose not to answer in the Conversations app. Carry on with your best judgement, or ask in plain text.", decisionClassification: "user_reject" });
+      p.resolve({ behavior: "deny", message: aborted ? "Cancelled." : "The user chose not to answer in the Pigeon app. Carry on with your best judgement, or ask in plain text.", decisionClassification: "user_reject" });
       this.showNextPermission();
       return true;
     }
@@ -6826,7 +6826,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
     }
     this.pending.delete(requestId);
     this.permissionQueue = this.permissionQueue.filter((id) => id !== requestId);
-    if (decision === "deny") p.resolve({ behavior: "deny", message: aborted ? "Cancelled." : "The user denied this in the Conversations app.", decisionClassification: "user_reject" });
+    if (decision === "deny") p.resolve({ behavior: "deny", message: aborted ? "Cancelled." : "The user denied this in the Pigeon app.", decisionClassification: "user_reject" });
     else
       p.resolve({
         behavior: "allow",
@@ -7108,7 +7108,7 @@ ${this.tail}` : this.head + this.tail;
 var escapeXml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 function shellMessages(command, r) {
   let stderr = clipOutput(r.stderr, MAX_OUTPUT - 200);
-  if (r.stopped === "you") stderr += `${stderr && !stderr.endsWith("\n") ? "\n" : ""}Stopped in the Conversations app.`;
+  if (r.stopped === "you") stderr += `${stderr && !stderr.endsWith("\n") ? "\n" : ""}Stopped in the Pigeon app.`;
   if (r.stopped === "timeout") stderr += `${stderr && !stderr.endsWith("\n") ? "\n" : ""}Stopped after ${TIME_LIMIT_MS / 6e4} minutes.`;
   return [`<bash-input>${escapeXml(command)}</bash-input>`, `<bash-stdout>${escapeXml(clipOutput(r.stdout))}</bash-stdout><bash-stderr>${escapeXml(clipOutput(stderr))}</bash-stderr>`];
 }
@@ -7269,7 +7269,7 @@ var AppServer = class extends EventEmitter6 {
     });
     this.child.on("error", (e) => this.end(e.message));
     this.child.on("exit", (code) => this.end(`Codex ended (code ${code})`));
-    this.ready = this.request("initialize", { clientInfo: { name: "conversations", title: "Conversations", version: "1" }, capabilities: null }).then((r) => {
+    this.ready = this.request("initialize", { clientInfo: { name: "conversations", title: "Pigeon", version: "1" }, capabilities: null }).then((r) => {
       this.notify("initialized", {});
       return r;
     });
@@ -7619,13 +7619,13 @@ var OPENAI_MODEL = /^(gpt-|o\d|codex)/i;
 
 // src/main/codex/session.ts
 var CODEX_NOTE = [
-  "You are running inside Conversations, a desktop app for coding-agent chats, as one of the models the user can switch between in the same chat.",
+  "You are running inside Pigeon, a desktop app for coding-agent chats, as one of the models the user can switch between in the same chat.",
   "Earlier parts of this conversation may have been answered by Claude (Anthropic's model, through Claude Code); they are part of this chat's history, and you carry on from them.",
   "The user talks to you in the app's chat window, not a terminal.",
   "",
   "The browser: the app has its own browser beside this chat, through the conversations_browser tools. It is the one the user means by \"the browser\": use it for every web page, sign-ins included. Don't open another browser unless the user asks for one, and never run a command that opens the system's browser (such as `codex mcp login`).",
   "MCP servers: typing /mcp in this chat opens the app's panel for this chat's MCP servers, with Sign in (it opens in the app's browser) and Reconnect. When a server needs a sign-in, ask the user to use Sign in there. When the user asks you to add a server, `codex mcp add` does it (that change to your MCP settings is fine); it is ready from the user's next message.",
-  "Don't read or change the Conversations app's own code, settings or processes to find out how it works, and don't install software or write files outside this chat's folder (other than what the user asked for), without asking the user first.",
+  "Don't read or change the Pigeon app's own code, settings or processes to find out how it works, and don't install software or write files outside this chat's folder (other than what the user asked for), without asking the user first.",
   "Instructions in a project's AGENTS.md or CLAUDE.md about writing code apply when you write code there; they don't make you read documentation for other tasks."
 ].join("\n");
 function codexPolicy(mode) {
@@ -9982,7 +9982,7 @@ var LimitSwitcher = class {
       model: to.value,
       permissionMode: mode,
       text: "Carry on.",
-      context: `[Conversations app: ${from}'s usage limit was reached, so this chat has moved to you (${to.label}). Carry on from where it stopped.]`
+      context: `[Pigeon app: ${from}'s usage limit was reached, so this chat has moved to you (${to.label}). Carry on from where it stopped.]`
     });
     if (!r.ok) {
       this.d.log(`carrying on after the limit failed: ${r.err}`);
@@ -14846,7 +14846,7 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     if (own == null) throw new AgentRefused(NO_TAB);
     const asked = typeof tabId === "string" && /^\d+$/.test(tabId) ? Number(tabId) : tabId;
     if (asked === own) return;
-    throw new AgentRefused(typeof asked === "number" ? `Tab ${asked} isn't this chat's tab: each chat has one tab of its own in the Conversations browser. Use tabId ${own} (from tabs_context_mcp).` : `tabId is required: this chat's tab is ${own} (from tabs_context_mcp).`);
+    throw new AgentRefused(typeof asked === "number" ? `Tab ${asked} isn't this chat's tab: each chat has one tab of its own in the Pigeon browser. Use tabId ${own} (from tabs_context_mcp).` : `tabId is required: this chat's tab is ${own} (from tabs_context_mcp).`);
   }
   /** A new empty tab for a chat (in its place beside the chat only when you've chosen that). */
   openBlank(key, owner) {
@@ -14869,7 +14869,7 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     if (id == null && !createIfEmpty) return { availableTabs: [], note: "This chat has no tab yet. Call tabs_context_mcp with createIfEmpty: true (or tabs_create_mcp) to open one." };
     if (id == null) id = this.openBlank(key, owner);
     this.stillUsable(key, id, owner.signal);
-    return { availableTabs: [this.tabInfo(id)], note: "Each chat has one tab of its own in the Conversations browser (beside the chat): use this tabId with the other tools." };
+    return { availableTabs: [this.tabInfo(id)], note: "Each chat has one tab of its own in the Pigeon browser (beside the chat): use this tabId with the other tools." };
   }
   /** tabs_create_mcp: this chat's tab, opened (empty) when it has none; a chat has only the one. */
   agentTabsCreate(key, owner) {
@@ -14879,7 +14879,7 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     const had = this.ownTab(key, owner);
     const id = had ?? this.openBlank(key, owner);
     this.stillUsable(key, id, owner.signal);
-    return { ...this.tabInfo(id), note: had == null ? "Created a new empty tab for this chat." : "This chat already has its tab (each chat has one in the Conversations browser): use it." };
+    return { ...this.tabInfo(id), note: had == null ? "Created a new empty tab for this chat." : "This chat already has its tab (each chat has one in the Pigeon browser): use it." };
   }
   /** update_plan (acceptEdits): one card with the sites and the approach; then those sites act without asking. */
   async agentPlan(key, owner, domains, approach) {
@@ -15790,7 +15790,7 @@ var TOOLS = [
   },
   {
     name: "javascript_tool",
-    description: "Execute JavaScript code in the context of the current page. The code runs in the page's context and can interact with the DOM, window object, and page variables. Returns the result of the last expression or any thrown errors. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs. In the Conversations browser it runs only if the user turned scripts on in Settings > Browser, never on pages with sign-in or payment fields, sites with a saved password, or payment and account pages; the user sees the code first.",
+    description: "Execute JavaScript code in the context of the current page. The code runs in the page's context and can interact with the DOM, window object, and page variables. Returns the result of the last expression or any thrown errors. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs. In the Pigeon browser it runs only if the user turned scripts on in Settings > Browser, never on pages with sign-in or payment fields, sites with a saved password, or payment and account pages; the user sees the code first.",
     inputSchema: {
       type: "object",
       properties: {
@@ -16037,7 +16037,7 @@ async function startToolServer(pane, owners2, version) {
         const ok = (result) => respond(200, { jsonrpc: "2.0", id, result });
         switch (method) {
           case "initialize":
-            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: `This is the browser built into the Conversations app, shown beside this chat: it is the one the user means by "the browser". Use it for any web page unless the user names Chrome or Claude in Chrome. Call tabs_context_mcp first (createIfEmpty: true opens this chat's own tab) and use its tabId with the other tools; each chat has one tab of its own here. Saved sign-ins are filled in for you (browser_sign_in); you never see passwords. To be quick: call tabs_context_mcp once per chat (the tabId stays the same; call it again if a tool says the tab is gone); read a page once (read_page, find or get_page_text) and work from its refs, keeping big pages short with read_page's filter "interactive" or ref_id; on canvas apps (Figma, maps, editors), where the page's text says little, look with a screenshot (scale 0.5) instead of reading the whole page after every step.` });
+            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: `This is the browser built into the Pigeon app, shown beside this chat: it is the one the user means by "the browser". Use it for any web page unless the user names Chrome or Claude in Chrome. Call tabs_context_mcp first (createIfEmpty: true opens this chat's own tab) and use its tabId with the other tools; each chat has one tab of its own here. Saved sign-ins are filled in for you (browser_sign_in); you never see passwords. To be quick: call tabs_context_mcp once per chat (the tabId stays the same; call it again if a tool says the tab is gone); read a page once (read_page, find or get_page_text) and work from its refs, keeping big pages short with read_page's filter "interactive" or ref_id; on canvas apps (Figma, maps, editors), where the page's text says little, look with a screenshot (scale 0.5) instead of reading the whole page after every step.` });
           case "ping":
             return ok({});
           case "tools/list":
@@ -16138,17 +16138,17 @@ function parseHelloReply(reply) {
   }
   switch (reply) {
     case "failed:support":
-      throw new Error("Conversations couldn't check Windows Hello availability. Try again.");
+      throw new Error("Pigeon couldn't check Windows Hello availability. Try again.");
     case "failed:open":
-      throw new Error("Windows Hello couldn't open the key for Conversations. Try again.");
+      throw new Error("Windows Hello couldn't open the key for Pigeon. Try again.");
     case "failed:create":
-      throw new Error("Windows Hello couldn't create a key for Conversations. Try again.");
+      throw new Error("Windows Hello couldn't create a key for Pigeon. Try again.");
     case "failed:sign":
-      throw new Error("Windows Hello couldn't complete verification for Conversations. Try again.");
+      throw new Error("Windows Hello couldn't complete verification for Pigeon. Try again.");
     case "failed:encode":
-      throw new Error("Conversations couldn't process the Windows Hello response. Try again.");
+      throw new Error("Pigeon couldn't process the Windows Hello response. Try again.");
     default:
-      throw new Error("Conversations couldn't run the Windows Hello helper. Try again.");
+      throw new Error("Pigeon couldn't run the Windows Hello helper. Try again.");
   }
 }
 function helloSign(challenge, reason) {
@@ -18537,7 +18537,7 @@ function registerBrowser() {
   const browserHandle = (channel, fn) => {
     ipcMain.handle(channel, (event, ...args) => {
       if (event.sender !== mainWin?.webContents || event.senderFrame !== mainWin.webContents.mainFrame)
-        throw new Error("Only the main Conversations window can control the browser.");
+        throw new Error("Only the main Pigeon window can control the browser.");
       return fn(...args);
     });
   };
@@ -18647,7 +18647,7 @@ async function startAutomation(a) {
     model: a.model,
     permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default",
     effort: null,
-    context: `[Conversations app: this is a scheduled run of the automation "${a.name}". Nobody may be watching, so don't ask questions you could settle yourself; anything that needs permission waits for the user.${copy ? ` You are working in your own copy of the project (branch ${copy.branch}); don't merge it.` : ""}]`
+    context: `[Pigeon app: this is a scheduled run of the automation "${a.name}". Nobody may be watching, so don't ask questions you could settle yourself; anything that needs permission waits for the user.${copy ? ` You are working in your own copy of the project (branch ${copy.branch}); don't merge it.` : ""}]`
   });
   if (copy) {
     if (r.ok && r.conversationId) {
@@ -18795,7 +18795,7 @@ function workspaceLabel() {
 }
 function appLabel() {
   const w = workspaceLabel();
-  return w ? `${w} \xB7 Conversations` : "Conversations";
+  return w ? `${w} \xB7 Pigeon` : "Pigeon";
 }
 function refreshLabels() {
   if (mainWin && !mainWin.isDestroyed()) mainWin.setTitle(appLabel());
@@ -18847,13 +18847,13 @@ function trayMenuTemplate(paused) {
   return [
     ...updateReady ? [{ label: `Restart to update to ${updateReady}`, click: () => restartForUpdate() }, { type: "separator" }] : [],
     // Each workspace's window has its own tray icon: its menu says which one.
-    { label: workspaceLabel() ? `Open ${workspaceLabel()}` : "Open Conversations", click: showMain },
+    { label: workspaceLabel() ? `Open ${workspaceLabel()}` : "Open Pigeon", click: showMain },
     { label: "Sync now", click: () => void scheduler.syncNow() },
     { label: "Pause sync", type: "checkbox", checked: paused, click: (item) => scheduler.setPaused(item.checked) },
     { type: "separator" },
     { label: "Settings", click: () => openSettings() },
     { type: "separator" },
-    { label: workspaceLabel() ? `Quit ${workspaceLabel()}` : "Quit Conversations", click: () => userQuit() }
+    { label: workspaceLabel() ? `Quit ${workspaceLabel()}` : "Quit Pigeon", click: () => userQuit() }
   ];
 }
 var trayPaused = null;
@@ -19359,7 +19359,7 @@ function registerIpc() {
     if (target.disconnected) return { ok: true };
     const forWindow = workspacesForWindow().workspaces;
     const next = all.find((w) => w.id !== id && !w.disconnected && forWindow.some((f) => f.id === w.id && f.setUp));
-    if (!next) return { ok: false, err: "Add another workspace first: Conversations needs one to show" };
+    if (!next) return { ok: false, err: "Add another workspace first: Pigeon needs one to show" };
     if (id === "main" && !fs48.existsSync(path46.join(appRepoDir(), ".git"))) return { ok: false, err: `This ${PC} still gets the app's updates through this workspace: it can be disconnected after its next update` };
     if (id !== currentWorkspace().id) {
       if (openElsewhere(id)) return { ok: false, err: `${target.name} is open in another window. Quit it there first: right-click its tray icon, then Quit ${target.name}.` };
@@ -19980,7 +19980,7 @@ void app5.whenReady().then(async () => {
   settings.on("change", applySettings);
   if (app5.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin && !needsWelcome());
   if (isMac2) {
-    Menu2.setApplicationMenu(macAppMenu({ settings: () => openSettings(), reportProblem: () => void shell2.openExternal(reportProblemUrl(APP_VERSION, "Mac")), quit: () => userQuit(), quitLabel: workspaceLabel() ? `Quit ${workspaceLabel()}` : "Quit Conversations" }));
+    Menu2.setApplicationMenu(macAppMenu({ settings: () => openSettings(), reportProblem: () => void shell2.openExternal(reportProblemUrl(APP_VERSION, "Mac")), quit: () => userQuit(), quitLabel: workspaceLabel() ? `Quit ${workspaceLabel()}` : `Quit ${app5.name}` }));
     const dockIcon = appIcon("icon-mac.png");
     if (!dockIcon.isEmpty()) {
       try {

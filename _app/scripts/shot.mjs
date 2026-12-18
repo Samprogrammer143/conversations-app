@@ -36,7 +36,7 @@ win.on("console", (m) => console.log(`[page:${m.type()}] ${m.text()}`));
 win.on("pageerror", (e) => console.log(`[page:error] ${e.message}`));
 await app.evaluate(({ BrowserWindow, nativeTheme }, { width, height, dark }) => {
   nativeTheme.themeSource = dark ? "dark" : "light";
-  const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === "Conversations") ?? BrowserWindow.getAllWindows()[0];
+  const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === "Pigeon") ?? BrowserWindow.getAllWindows()[0];
   w.unmaximize();
   w.setContentSize(width, height);
   w.center();

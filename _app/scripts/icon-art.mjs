@@ -1,10 +1,9 @@
-// The app icon, drawn once (designed in Figma: "Conversations · Showcase", page "App icon",
-// concept C · Prompt): a blue chat with a prompt in it. On the Mac it sits on a graphite tile,
-// because macOS 26 puts any app icon that isn't a full tile on a plain grey one. On Windows, whose
-// app icons are free shapes, and on the website, it is the chat alone (markSvg). Everything that
-// shows the icon is made from these: the Windows and Mac icons and the tray icons
-// (scripts/make-icons.cjs, scripts/make-mac-icons.mjs), the window's own badge
-// (src/renderer/components/AppMark.tsx) and the website.
+// The app icon, drawn once: Pigeon's dusty-blue bird (as on the website, conversations-landing's
+// assets/icon.svg). On the Mac it sits on a graphite tile, because macOS 26 puts any app icon that
+// isn't a full tile on a plain grey one. On Windows, whose app icons are free shapes, and on the
+// website, it is the bird alone (markSvg). Everything that shows the icon is made from these: the
+// Windows and Mac icons and the tray icons (scripts/make-icons.cjs, scripts/make-mac-icons.mjs),
+// the window's own badge (src/renderer/components/AppMark.tsx) and the Android app's.
 //
 // Drawn on a 1024 canvas. The tile's corners are continuous, as Apple's are (Figma's corner
 // smoothing at 60%), not plain rounded.
@@ -46,24 +45,50 @@ export function squirclePath(x, y, size, radius, smoothing = 0.6) {
   ].join(" ");
 }
 
-// The chat, the prompt and the cursor, as drawn on Apple's grid (824 tile, 100 in).
-const CHAT = "M 372 320 H 652 A 120 120 0 0 1 772 440 V 580 A 120 120 0 0 1 652 700 H 440 C 400 744 336 780 266 792 C 290 762 300 732 300 692 C 270 670 252 630 252 580 V 440 A 120 120 0 0 1 372 320 Z";
-const PROMPT = "M 392 452 L 472 512 L 392 572";
-// Alone (the tile's small drawing and the menu bar), the prompt sits in the middle of the chat.
-const PROMPT_ALONE = "M 466 452 L 546 512 L 466 572";
-const CURSOR = "M 522 572 H 632";
-// The chat alone, small: the stroke is bolder, so the prompt and the cursor move apart, or at 16 to
-// 24 px they run together.
-const PROMPT_SMALL = "M 384 452 L 464 512 L 384 572";
-const CURSOR_SMALL = "M 542 572 H 648";
+// The bird, as drawn for the website: a 168 box from (50, 40). Big, its body with the wing in a
+// lighter blue over it; small (32 px and under, and the tray), one flat shape with a larger eye.
+const BOX = { x: 50, y: 40, size: 168 };
+const BODY = "M 211.5 101.6 C 213.4 102.4 213.4 104.6 211.5 105.4 L 193 111 C 192.5 142 175 168 146 171 C 132 172.5 114 171.5 104 169 C 98 170.5 95 174 90 175.5 C 86 176.5 81 176 77 174 C 72 171.5 66 168.5 62 165.5 C 57 162 57 156 62 154 C 72 150.5 86 148 94 145.6 C 96 145 96.2 144.4 95.2 143.5 C 83.5 133 70.5 108 67.5 82 C 66.8 74.5 72.5 70.5 78.5 74 C 100 88 116 102 133 107.5 C 139 109.5 144.5 108 146 101.5 C 149 90 158 84 171 83.5 C 183 83 191 89 193 96.5 Z";
+const WING = "M 75.9 78 C 97 92 113.5 105.5 128 111 C 132 112.5 134.5 115 134 119 C 132 129 126 136 117 138.5 C 109 140.5 103.5 143 99.2 141.5 C 88.3 132.1 75.1 106.6 72.3 82.5 C 72 79.6 73.4 77.6 75.9 78 Z";
+const EYE = { cx: 174.5, cy: 99.5, r: 4.9 };
+const BODY_SMALL = "M 211 100.4 C 214.2 101.4 214.2 105.6 211 106.6 L 193 112.5 C 192.5 142 175 168 146 171 C 132 172.5 114 171.5 104 169 C 98 170.5 95 174 90 175.5 C 86 176.5 81 176 77 174 C 72 171.5 66 168.5 62 165.5 C 57 162 57 156 62 154 C 72 150.5 86 148 94 145.6 C 96 145 96.2 144.4 95.2 143.5 C 83.5 133 70.5 108 67.5 82 C 66.8 74.5 72.5 70.5 78.5 74 C 100 88 116 102 133 107.5 C 139 109.5 144.5 108 146 101.5 C 149 90 158 84 171 83.5 C 183 83 190.5 88 192.5 95 Z";
+const EYE_SMALL = { cx: 174, cy: 99.5, r: 6.4 };
 // (The tile is a mid graphite, not near-black, so the icon doesn't sink into a dark Dock.)
-export const COLORS = { tileTop: "#5B5B62", tileBottom: "#2A2A2F", chatTop: "#3B8BFF", chatBottom: "#4B52EC", glow: "#3B6BFF" };
+export const COLORS = {
+  tileTop: "#5B5B62",
+  tileBottom: "#2A2A2F",
+  bodyTop: "#8396BC",
+  bodyBottom: "#5B6A8E",
+  wingTop: "#AABAD6",
+  wingBottom: "#7A8CB0",
+  smallTop: "#A3B3D4",
+  smallBottom: "#7183AB",
+  glow: "#6E80AC",
+};
+
+/** The bird's gradients and shapes, in its own 168 box (place it with a transform). */
+function bird(ids, small) {
+  const defs = small
+    ? `<linearGradient id="${ids}-s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${COLORS.smallTop}"/><stop offset="1" stop-color="${COLORS.smallBottom}"/></linearGradient>`
+    : `<linearGradient id="${ids}-b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${COLORS.bodyTop}"/><stop offset="1" stop-color="${COLORS.bodyBottom}"/></linearGradient><linearGradient id="${ids}-w" x1=".3" y1="0" x2=".6" y2="1"><stop offset="0" stop-color="${COLORS.wingTop}"/><stop offset="1" stop-color="${COLORS.wingBottom}"/></linearGradient>`;
+  const eye = small ? EYE_SMALL : EYE;
+  const shapes = small
+    ? `<path d="${BODY_SMALL}" fill="url(#${ids}-s)"/>`
+    : `<path d="${BODY}" fill="url(#${ids}-b)"/><path d="${WING}" fill="url(#${ids}-w)"/>`;
+  return { defs, shapes: `${shapes}<circle cx="${eye.cx}" cy="${eye.cy}" r="${eye.r}" fill="#fff"/>` };
+}
+
+/** Places the bird's 168 box as a square of `side` centred on (cx, cy) of the canvas. */
+const place = (cx, cy, side) => {
+  const k = side / BOX.size;
+  return `translate(${(cx - side / 2).toFixed(2)} ${(cy - side / 2).toFixed(2)}) scale(${k.toFixed(5)}) translate(${-BOX.x} ${-BOX.y})`;
+};
 
 /**
  * The icon as SVG markup.
  *   grid "mac": Apple's grid, the tile 824 of 1024 with its soft shadow (the .icns).
  *   grid "full": the tile almost to the edges (Windows, the web); inset is a share of the size.
- *   small: for 32 px and under: no glow or shadows, the chat larger, the prompt only, bolder.
+ *   small: for 32 px and under: no glow or shadows, the flat bird, a little larger.
  * ids: a prefix for the gradient and filter ids, so several icons can share one page.
  */
 export function iconSvg({ size = 1024, grid = "full", inset = 0.06, small = false, ids = "ci" } = {}) {
@@ -71,15 +96,13 @@ export function iconSvg({ size = 1024, grid = "full", inset = 0.06, small = fals
   const tileX = (1024 - tileSize) / 2;
   const radius = tileSize * (185 / 824);
   const tile = squirclePath(tileX, tileX, tileSize, radius);
-  // The art inside is drawn for the 824 grid; it scales with the tile, about the centre. Small, the
-  // chat is a little bigger, but its tail stays clear of the tile's rounded corner.
-  const k = (tileSize / 824) * (small ? 1.12 : 1);
-  const art = `translate(512 ${small ? 492 : 512}) scale(${k.toFixed(4)}) translate(-512 -512)`;
-  const sw = small ? 76 : 48;
+  // The bird's box (with its own margin) fills most of the tile; small, a little more of it.
+  const side = tileSize * (small ? 0.96 : 0.9);
   const shadow = grid === "mac" && !small;
+  const b = bird(ids, small);
   const defs = `
     <linearGradient id="${ids}-tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${COLORS.tileTop}"/><stop offset="1" stop-color="${COLORS.tileBottom}"/></linearGradient>
-    <linearGradient id="${ids}-chat" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${COLORS.chatTop}"/><stop offset="1" stop-color="${COLORS.chatBottom}"/></linearGradient>
+    ${b.defs}
     <radialGradient id="${ids}-glow" cx="512" cy="490" r="420" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="${COLORS.glow}" stop-opacity="0.3"/><stop offset="1" stop-color="${COLORS.glow}" stop-opacity="0"/></radialGradient>
     <clipPath id="${ids}-clip"><path d="${tile}"/></clipPath>
     ${shadow ? `<filter id="${ids}-tshadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="#000" flood-opacity="0.22"/><feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#000" flood-opacity="0.18"/></filter>` : ""}
@@ -89,70 +112,60 @@ export function iconSvg({ size = 1024, grid = "full", inset = 0.06, small = fals
   <path d="${tile}" fill="url(#${ids}-tile)"${shadow ? ` filter="url(#${ids}-tshadow)"` : ""}/>
   <g clip-path="url(#${ids}-clip)">
     ${small ? "" : `<rect x="0" y="0" width="1024" height="1024" fill="url(#${ids}-glow)"/>`}
-    <g transform="${art}">
-      <path d="${CHAT}" fill="url(#${ids}-chat)"${small ? "" : ` filter="url(#${ids}-cshadow)"`}/>
-      <path d="${small ? PROMPT_ALONE : PROMPT}" fill="none" stroke="#fff" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>
-      ${small ? "" : `<path d="${CURSOR}" fill="none" stroke="#fff" stroke-width="${sw}" stroke-linecap="round"/>`}
-    </g>
+    <g${small ? "" : ` filter="url(#${ids}-cshadow)"`}><g transform="${place(512, 512, side)}">${b.shapes}</g></g>
   </g>
   <path d="${tile}" fill="none" stroke="#fff" stroke-opacity="${small ? 0.14 : 0.1}" stroke-width="${small ? 24 : 8}" clip-path="url(#${ids}-clip)"/>
 </svg>`;
 }
 
 /**
- * The mark alone: the chat with the prompt, no tile, filling the square. The Windows icons, and the
- * website, where a tab bar may be dark or light and a dark tile would vanish on a dark one.
- *   small: for 32 px and under (and the tray), the prompt and cursor a little bolder and further apart.
- *   gap: a clear circle cut out of the chat (x, y, r), for the tray's dot to sit in.
+ * The mark alone: the bird, no tile, filling the square. The Windows icons, and the website, where
+ * a tab bar may be dark or light and a dark tile would vanish on a dark one.
+ *   small: for 32 px and under (and the tray), the flat bird with the larger eye.
+ *   gap: a clear circle cut out of the bird (x, y, r on the 1024 canvas), for the tray's dot to sit in.
  */
 export function markSvg({ size = 1024, ids = "mk", small = false, gap = null } = {}) {
-  // The chat's own box is x 252..772, y 320..792; fitted with a small margin and centred.
-  const s = 1.8;
-  const tx = (1024 - 520 * s) / 2 - 252 * s;
-  const ty = (1024 - 472 * s) / 2 - 320 * s;
-  const sw = small ? 72 : 62;
+  const b = bird(ids, small);
   const mask = gap ? `<mask id="${ids}-gap" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><rect width="1024" height="1024" fill="#fff"/><circle cx="${gap.x}" cy="${gap.y}" r="${gap.r}" fill="#000"/></mask>` : "";
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 1024 1024">
-  <defs><linearGradient id="${ids}-chat" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${COLORS.chatTop}"/><stop offset="1" stop-color="${COLORS.chatBottom}"/></linearGradient>${mask}</defs>
-  <g${gap ? ` mask="url(#${ids}-gap)"` : ""}><g transform="translate(${tx.toFixed(1)} ${ty.toFixed(1)}) scale(${s})">
-    <path d="${CHAT}" fill="url(#${ids}-chat)"/>
-    <path d="${small ? PROMPT_SMALL : PROMPT}" fill="none" stroke="#fff" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="${small ? CURSOR_SMALL : CURSOR}" fill="none" stroke="#fff" stroke-width="${sw}" stroke-linecap="round"/>
-  </g></g>
+  <defs>${b.defs}${mask}</defs>
+  <g${gap ? ` mask="url(#${ids}-gap)"` : ""}><g transform="${place(512, 512, 1024)}">${b.shapes}</g></g>
 </svg>`;
 }
 
+// Where the tray's dot goes: over the bird's back, between the raised tail and the head (on the
+// 1024 canvas; the box's top band is clear there).
+const DOT = { x: 470, y: 170 };
+
 /**
  * The Mac menu bar icon: a template image (black on clear; macOS draws it light or dark). The
- * chat in black with the prompt cut out of it; with a dot at the top right, cut clear of the
- * chat, when Claude is waiting for you (a template can't be orange: the dot says it by shape).
+ * bird in black with its eye cut out; with a dot over its back, cut clear of it, when Claude is
+ * waiting for you (a template can't be orange: the dot says it by shape).
  */
 export function trayTemplateSvg(px, badge = false) {
-  // The chat's own box is x 252..772, y 320..792 on the grid; fitted into 24 units with a margin.
-  const s = 21 / 520;
-  const place = `translate(1.5 ${(24 - 472 * s) / 2 + 0.6}) scale(${s.toFixed(5)}) translate(-252 -320)`;
-  const sw = px <= 18 ? 92 : 84;
+  const k = 24 / 1024;
+  const at = place(12, 12, 24);
+  const d = { x: DOT.x * k, y: DOT.y * k };
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 24 24">
   <defs>
     <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
       <rect width="24" height="24" fill="#fff"/>
-      <g transform="${place}"><path d="${PROMPT_ALONE}" fill="none" stroke="#000" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/></g>
-      ${badge ? `<circle cx="19.6" cy="4.4" r="6" fill="#000"/>` : ""}
+      <g transform="${at}"><circle cx="${EYE_SMALL.cx}" cy="${EYE_SMALL.cy}" r="${EYE_SMALL.r}" fill="#000"/></g>
+      ${badge ? `<circle cx="${d.x.toFixed(2)}" cy="${d.y.toFixed(2)}" r="5.4" fill="#000"/>` : ""}
     </mask>
   </defs>
-  <g mask="url(#m)"><g transform="${place}"><path d="${CHAT}" fill="#000"/></g></g>
-  ${badge ? `<circle cx="19.6" cy="4.4" r="4.1" fill="#000"/>` : ""}
+  <g mask="url(#m)"><g transform="${at}"><path d="${BODY_SMALL}" fill="#000"/></g></g>
+  ${badge ? `<circle cx="${d.x.toFixed(2)}" cy="${d.y.toFixed(2)}" r="3.7" fill="#000"/>` : ""}
 </svg>`;
 }
 
 /**
- * The Windows tray icon: the chat alone, with an orange dot at its top right when Claude is
- * waiting for you. The dot sits in a gap cut out of the chat, so it stands apart from the blue on
- * a light or a dark taskbar.
+ * The Windows tray icon: the bird alone, with an orange dot over its back when Claude is waiting
+ * for you. The dot sits in a gap cut out of the bird, so it stands apart from the blue on a light
+ * or a dark taskbar.
  */
 export function trayIconSvg(size, badge = false) {
-  const dot = { x: 838, y: 186 };
-  const base = markSvg({ size, small: true, ids: badge ? "tb" : "t", gap: badge ? { ...dot, r: 232 } : null });
+  const base = markSvg({ size, small: true, ids: badge ? "tb" : "t", gap: badge ? { ...DOT, r: 225 } : null });
   if (!badge) return base;
-  return base.replace("</svg>", `<circle cx="${dot.x}" cy="${dot.y}" r="176" fill="#ff9500"/></svg>`);
+  return base.replace("</svg>", `<circle cx="${DOT.x}" cy="${DOT.y}" r="160" fill="#ff9500"/></svg>`);
 }

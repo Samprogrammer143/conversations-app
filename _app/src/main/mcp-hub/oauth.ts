@@ -109,7 +109,7 @@ export async function register(server: AuthServer, redirectUri: string): Promise
     r = await json(server.registration_endpoint, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ client_name: "Conversations", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }),
+      body: JSON.stringify({ client_name: "Pigeon", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }),
     }, !!server.local);
   } catch (e) {
     // Refused (only apps it knows): as good as no registration at all.

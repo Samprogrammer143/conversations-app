@@ -1,6 +1,6 @@
 // The app's icon in the window itself (the tray popup, the workspace button, the welcome): the
-// same drawing as the computer's own icon (scripts/icon-art.mjs). On a Mac the chat on its tile,
-// the small one at 32 px and under; on Windows the chat alone, as its taskbar shows it.
+// same drawing as the computer's own icon (scripts/icon-art.mjs). On a Mac the bird on its tile,
+// the small one at 32 px and under; on Windows the bird alone, as its taskbar shows it.
 import { useId, useMemo } from "react";
 import { iconSvg, markSvg } from "../../../scripts/icon-art.mjs";
 import { isMac } from "../lib/platform";

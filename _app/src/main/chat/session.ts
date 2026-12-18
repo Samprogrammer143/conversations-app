@@ -128,7 +128,7 @@ export function describeActivity(name: string, input: Record<string, unknown>): 
 
 /** What Claude is told about where it runs: the app, where /mcp is a panel (not a terminal's). */
 export const IN_APP_NOTE = [
-  "You are running inside Conversations, a desktop app for Claude Code chats. The user talks to you in the app's chat window, not a terminal.",
+  "You are running inside Pigeon, a desktop app for Claude Code chats. The user talks to you in the app's chat window, not a terminal.",
   "In this app, typing /mcp in the chat opens a panel for this session's MCP servers: Sign in (it opens the server's sign-in page in the user's browser; for a claude.ai connector, its page on claude.ai), Reconnect, Turn on or off, and each server's tools. What the user does there applies to this session straight away.",
   "So when an MCP server needs a sign-in or has failed to connect, tell the user to type /mcp in this chat and use Sign in or Reconnect there; afterwards, search for its tools again. Never send them to a terminal or 'Open in CLI' for it: a terminal starts a separate copy of this chat, so a server connected there stays unavailable here.",
   "If you are told this session is non-interactive and that a sign-in needs /mcp in an interactive session, that means the terminal. Here, the /mcp panel does it.",
@@ -688,7 +688,7 @@ export class ChatSession extends EventEmitter {
     const questions = toolName === "AskUserQuestion" ? readQuestions(input) : null;
     if (toolName === "AskUserQuestion" && !questions) {
       log("chat", "AskUserQuestion with no question the app can show");
-      return Promise.resolve({ behavior: "deny", message: "The Conversations app couldn't show these questions. Ask them in plain text instead.", decisionClassification: "user_reject" });
+      return Promise.resolve({ behavior: "deny", message: "The Pigeon app couldn't show these questions. Ask them in plain text instead.", decisionClassification: "user_reject" });
     }
     if (questions) {
       const request: PermissionRequest = {
@@ -849,7 +849,7 @@ export class ChatSession extends EventEmitter {
     if (p.request.questions) {
       this.pending.delete(requestId);
       this.permissionQueue = this.permissionQueue.filter((id) => id !== requestId);
-      p.resolve({ behavior: "deny", message: aborted ? "Cancelled." : "The user chose not to answer in the Conversations app. Carry on with your best judgement, or ask in plain text.", decisionClassification: "user_reject" });
+      p.resolve({ behavior: "deny", message: aborted ? "Cancelled." : "The user chose not to answer in the Pigeon app. Carry on with your best judgement, or ask in plain text.", decisionClassification: "user_reject" });
       this.showNextPermission();
       return true;
     }
@@ -862,7 +862,7 @@ export class ChatSession extends EventEmitter {
     }
     this.pending.delete(requestId);
     this.permissionQueue = this.permissionQueue.filter((id) => id !== requestId);
-    if (decision === "deny") p.resolve({ behavior: "deny", message: aborted ? "Cancelled." : "The user denied this in the Conversations app.", decisionClassification: "user_reject" });
+    if (decision === "deny") p.resolve({ behavior: "deny", message: aborted ? "Cancelled." : "The user denied this in the Pigeon app.", decisionClassification: "user_reject" });
     else
       p.resolve({
         behavior: "allow",

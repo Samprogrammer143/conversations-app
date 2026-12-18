@@ -359,8 +359,8 @@ export const useStore = create<State>((set, get) => ({
     api.on("model-switched", (r) => get().setPrefs(r.conversationId, { model: r.model }));
     // An update stays on screen until you act on it.
     const offerUpdate = (v: string | null) => {
-      if (!v || get().toasts.some((t) => t.text.startsWith("Conversations "))) return;
-      get().toast({ text: `Conversations ${v} is ready to install`, icon: "check", actionLabel: "Restart", onAction: () => void api.app.restart(), durationMs: 24 * 60 * 60 * 1000 });
+      if (!v || get().toasts.some((t) => t.text.startsWith("Pigeon "))) return;
+      get().toast({ text: `Pigeon ${v} is ready to install`, icon: "check", actionLabel: "Restart", onAction: () => void api.app.restart(), durationMs: 24 * 60 * 60 * 1000 });
     };
     api.on("update-ready", offerUpdate);
     void api.app.updateReady().then(offerUpdate);

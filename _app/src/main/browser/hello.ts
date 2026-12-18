@@ -67,12 +67,12 @@ export function parseHelloReply(reply: string): Buffer | "refused" | "unavailabl
     if (bytes.length && bytes.toString("base64") === value) return bytes;
   }
   switch (reply) {
-    case "failed:support": throw new Error("Conversations couldn't check Windows Hello availability. Try again.");
-    case "failed:open": throw new Error("Windows Hello couldn't open the key for Conversations. Try again.");
-    case "failed:create": throw new Error("Windows Hello couldn't create a key for Conversations. Try again.");
-    case "failed:sign": throw new Error("Windows Hello couldn't complete verification for Conversations. Try again.");
-    case "failed:encode": throw new Error("Conversations couldn't process the Windows Hello response. Try again.");
-    default: throw new Error("Conversations couldn't run the Windows Hello helper. Try again.");
+    case "failed:support": throw new Error("Pigeon couldn't check Windows Hello availability. Try again.");
+    case "failed:open": throw new Error("Windows Hello couldn't open the key for Pigeon. Try again.");
+    case "failed:create": throw new Error("Windows Hello couldn't create a key for Pigeon. Try again.");
+    case "failed:sign": throw new Error("Windows Hello couldn't complete verification for Pigeon. Try again.");
+    case "failed:encode": throw new Error("Pigeon couldn't process the Windows Hello response. Try again.");
+    default: throw new Error("Pigeon couldn't run the Windows Hello helper. Try again.");
   }
 }
 

@@ -108,7 +108,7 @@ try {
   check("the browser keeps its embedded Electron user agent", /Electron\//.test(ua), ua);
   await win.screenshot({ path: path.join(out, "browser-beside.png") });
   // A toast (one that stays, like "ready to install") sits beside the page, so the page stays showing.
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.webContents.send("event:toast", { text: "Conversations 9.9.9 is ready to install. A long toast to be sure it would have reached the page." })));
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.webContents.send("event:toast", { text: "Pigeon 9.9.9 is ready to install. A long toast to be sure it would have reached the page." })));
   await win.locator(".toast").first().waitFor();
   await win.waitForTimeout(500);
   const apart = await win.evaluate(() => document.querySelector(".toast").getBoundingClientRect().right <= document.querySelector(".browser-spot").getBoundingClientRect().left);

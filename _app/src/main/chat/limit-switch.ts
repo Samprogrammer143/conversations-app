@@ -65,7 +65,7 @@ export class LimitSwitcher {
       model: to.value,
       permissionMode: mode,
       text: "Carry on.",
-      context: `[Conversations app: ${from}'s usage limit was reached, so this chat has moved to you (${to.label}). Carry on from where it stopped.]`,
+      context: `[Pigeon app: ${from}'s usage limit was reached, so this chat has moved to you (${to.label}). Carry on from where it stopped.]`,
     });
     if (!r.ok) {
       this.d.log(`carrying on after the limit failed: ${r.err}`);

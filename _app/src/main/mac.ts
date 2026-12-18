@@ -117,8 +117,8 @@ export function openTerminal(c: { file: string; args: string[] }, what: string):
     const refused = /-1743|not allowed|not authori[sz]ed/i.test(String(stderr) + err.message);
     void dialog.showMessageBox({
       type: "warning",
-      message: refused ? "Conversations isn't allowed to open Terminal" : "Terminal didn't open",
-      detail: refused ? "Allow it in System Settings, Privacy & Security, Automation: turn on Terminal under Conversations. Then try again." : `Conversations couldn't open Terminal to ${what}. Try again in a moment.`,
+      message: refused ? "Pigeon isn't allowed to open Terminal" : "Terminal didn't open",
+      detail: refused ? "Allow it in System Settings, Privacy & Security, Automation: turn on Terminal under Conversations. Then try again." : `Pigeon couldn't open Terminal to ${what}. Try again in a moment.`,
     });
   });
 }

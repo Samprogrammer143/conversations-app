@@ -155,7 +155,7 @@ try {
       return document.querySelector(".detail")?.getAttribute("aria-label") !== "New chat" && run ? { cmd: run.querySelector(".shell-command")?.textContent ?? "", out: run.querySelector(".shell-output")?.textContent ?? "" } : null;
     });
   }
-  check("Stop ends it, and the new chat opens with what it printed", !!made && made.out.includes("first-line") && made.out.includes("Stopped in the Conversations app.") && !made.out.includes("never") && Date.now() - t0 < 25_000, JSON.stringify({ made, s: Math.round((Date.now() - t0) / 1000) }));
+  check("Stop ends it, and the new chat opens with what it printed", !!made && made.out.includes("first-line") && made.out.includes("Stopped in the Pigeon app.") && !made.out.includes("never") && Date.now() - t0 < 25_000, JSON.stringify({ made, s: Math.round((Date.now() - t0) / 1000) }));
   await win.screenshot({ path: path.join(out, "new-chat-shell.png") });
 } finally {
   await app.close();

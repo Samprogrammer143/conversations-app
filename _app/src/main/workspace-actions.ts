@@ -235,7 +235,7 @@ export function launcherScript(platform: NodeJS.Platform, exe: string, env: { CL
   }
   const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
   const set = (k: keyof typeof env) => (env[k] ? `export ${k}=${sq(env[k]!)}` : `unset ${k}`);
-  return ["#!/bin/sh", `# Claude Code in the ${name.replace(/[\r\n]/g, " ")} workspace. Written by Conversations.`, set("CLAUDE_CONFIG_DIR"), set("CLAUDE_SYNC_HOME"), `exec ${exe === "claude" ? "claude" : sq(exe)} "$@"`, ""].join("\n");
+  return ["#!/bin/sh", `# Claude Code in the ${name.replace(/[\r\n]/g, " ")} workspace. Written by Pigeon.`, set("CLAUDE_CONFIG_DIR"), set("CLAUDE_SYNC_HOME"), `exec ${exe === "claude" ? "claude" : sq(exe)} "$@"`, ""].join("\n");
 }
 
 /**

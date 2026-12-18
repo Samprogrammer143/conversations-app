@@ -54,7 +54,7 @@ export class AppServer extends EventEmitter {
     this.child.on("error", (e) => this.end(e.message));
     this.child.on("exit", (code) => this.end(`Codex ended (code ${code})`));
     // Nothing is sent before the handshake: Codex refuses requests until then.
-    this.ready = this.request<{ codexHome?: string; userAgent?: string }>("initialize", { clientInfo: { name: "conversations", title: "Conversations", version: "1" }, capabilities: null }).then((r) => {
+    this.ready = this.request<{ codexHome?: string; userAgent?: string }>("initialize", { clientInfo: { name: "conversations", title: "Pigeon", version: "1" }, capabilities: null }).then((r) => {
       this.notify("initialized", {});
       return r;
     });

@@ -1,7 +1,6 @@
-// Renders the Windows app and tray icons (scripts/icon-art.mjs: the chat with its prompt alone,
-// no tile, as Windows 11's own app icons are free shapes) at every Windows size and packs them
-// into .ico files. At 32 px and under (and in the tray icons at every size) the prompt and cursor
-// are drawn a little bolder and further apart.
+// Renders the Windows app and tray icons (scripts/icon-art.mjs: the bird alone, no tile, as
+// Windows 11's own app icons are free shapes) at every Windows size and packs them into .ico
+// files. At 32 px and under (and in the tray icons at every size) it is the flat bird.
 // Run with Electron:  npx electron scripts/make-icons.cjs
 const { app, BrowserWindow } = require("electron");
 const fs = require("node:fs");

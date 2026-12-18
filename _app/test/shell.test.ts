@@ -31,7 +31,7 @@ describe("the record a command leaves", () => {
 
   it("says when it was stopped, and keeps the start and end of very long output", () => {
     const [, out] = shellMessages("sleep 99", { stdout: "", stderr: "", code: null, stopped: "you" });
-    expect(out).toContain("Stopped in the Conversations app.");
+    expect(out).toContain("Stopped in the Pigeon app.");
     const long = `${"a".repeat(MAX_OUTPUT)}MIDDLE${"z".repeat(MAX_OUTPUT)}`;
     const kept = clipOutput(long);
     expect(kept.length).toBeLessThan(MAX_OUTPUT + 100);
@@ -323,7 +323,7 @@ describe("the manager running a command", () => {
     expect(runs[0].stop).toHaveBeenCalled();
     expect(await p).toMatchObject({ ok: true });
     expect(created[0].shells[0][1]).toContain("partial");
-    expect(created[0].shells[0][1]).toContain("Stopped in the Conversations app.");
+    expect(created[0].shells[0][1]).toContain("Stopped in the Pigeon app.");
   });
 
   it("never writes a chat a terminal on this PC has open", async () => {

@@ -411,7 +411,7 @@ body[data-window="flyout"] {
   color: var(--label-secondary);
 }
 .s-words-input li:focus-within {
-  box-shadow: inset 0 0 0 2px var(--accent-default, #0a84ff);
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
 }
 .s-words-input input {
   flex: 1;

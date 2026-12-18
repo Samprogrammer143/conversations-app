@@ -310,7 +310,7 @@ export function SyncPopover() {
             <Icon name="triangle-alert" className="warn" />
             <div className="text">
               <div className="t1">{behind.length === 1 ? `${behind[0].name} still runs the old sync` : `${behind.length} PCs still run the old sync`}</div>
-              <div className="t2">{behind.length === 1 ? "Run the one-line upgrade on it, or install Conversations there." : "Run the one-line upgrade on each of them, or install Conversations there."}</div>
+              <div className="t2">{behind.length === 1 ? "Run the one-line upgrade on it, or install Pigeon there." : "Run the one-line upgrade on each of them, or install Pigeon there."}</div>
             </div>
             <Button kind="plain" onClick={() => void api.app.openExternal("https://github.com/Samprogrammer143/conversations-app#upgrade-a-pc-that-already-has-it")}>
               How
@@ -678,11 +678,11 @@ function WelcomeContent({ info, pcs, total, onDone, onClose }: { info: AppInfo; 
   };
   return (
     <>
-        {onClose && <IconButton icon="x" label={accepted ? "Close" : "Close: Conversations won't start until you accept"} className="close" onClick={accepted ? done : onClose} />}
+        {onClose && <IconButton icon="x" label={accepted ? "Close" : "Close: Pigeon won't start until you accept"} className="close" onClick={accepted ? done : onClose} />}
         <div className="welcome-icon">
           <AppMark size={72} />
         </div>
-        <h1 id="welcome-title">Welcome to Conversations</h1>
+        <h1 id="welcome-title">Welcome to Pigeon</h1>
         <p className="lede">Every Claude Code chat from all your {computerWord()}s, in one place and kept in sync.</p>
         <div className="checklist">
           <div className="check-row">
@@ -736,7 +736,7 @@ function WelcomeContent({ info, pcs, total, onDone, onClose }: { info: AppInfo; 
           </span>
         </label>
         <div className="terms-note" id="welcome-terms-note">
-          Conversations is free under the MIT licence and comes with no warranty. It runs Claude Code with your own Claude account.
+          Pigeon is free under the MIT licence and comes with no warranty. It runs Claude Code with your own Claude account.
         </div>
         {claude?.found ? (
           <>

@@ -105,9 +105,9 @@ try {
   await win.evaluate(() => window.conversations.workspace.list());
   const mainPid = await app.evaluate(() => process.pid);
   check("this window's copy records its workspace as open", mark("main")?.pid === mainPid, JSON.stringify(mark("main")));
-  const title = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle().includes("Conversations"))?.getTitle());
-  // (The title is set when the window is made: with one workspace then, it says only "Conversations".)
-  check("the window is called Conversations", !!title?.includes("Conversations"), title ?? "");
+  const title = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle().includes("Pigeon"))?.getTitle());
+  // (The title is set when the window is made: with one workspace then, it says only "Pigeon".)
+  check("the window is called Pigeon", !!title?.includes("Pigeon"), title ?? "");
 
   // The switcher: another workspace has a button to open it in a new window.
   await win.click(".ws-button");
@@ -196,8 +196,8 @@ try {
   if (again) others.add(again.pid);
   check("a plain start opens again the window left open", !!again, JSON.stringify(mark(wsId)));
   check("...and this window is the default workspace", (await win.evaluate(() => document.querySelector(".ws-name")?.textContent)) === "Main");
-  const title = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()).find((t) => t.includes("Conversations")));
-  check("with two workspaces, the window's title names its workspace", title === "Main · Conversations", title ?? "");
+  const title = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()).find((t) => t.includes("Pigeon")));
+  check("with two workspaces, the window's title names its workspace", title === "Main · Pigeon", title ?? "");
 } catch (e) {
   check("no error in the second part", false, e.stack ?? e.message);
 } finally {

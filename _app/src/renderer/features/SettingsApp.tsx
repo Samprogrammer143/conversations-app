@@ -1719,7 +1719,7 @@ export function SettingsApp() {
               <Group title={`This ${pcWord()}`}>
                 <MachineName name={info.machine} />
                 <Row label="Version">
-                  <Value chevron={null}>Conversations {info.version}</Value>
+                  <Value chevron={null}>Pigeon {info.version}</Value>
                 </Row>
               </Group>
               <Accounts info={info} settings={settings} set={set} part="installed" />

@@ -219,11 +219,11 @@ export class McpHub extends EventEmitter {
       res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       res.end(`<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:15px system-ui;margin:15vh auto;max-width:420px;text-align:center"><h1 style="font-size:20px">${title}</h1><p>${text}</p></body>`);
     };
-    if (!job) return page("This sign-in has expired", "Start it again from the MCP servers panel in Conversations.", 400);
+    if (!job) return page("This sign-in has expired", "Start it again from the MCP servers panel in Pigeon.", 400);
     this.pending.delete(state);
     clearTimeout(job.timer);
     const names = [...this.servers.values()].filter((s) => s.url === job.url).map((s) => s.name.replace(/[<>&"']/g, ""));
-    if (url.searchParams.get("error") || !names.length) return page("Not signed in", "The server didn't sign you in. Try again from the MCP servers panel in Conversations.", 400);
+    if (url.searchParams.get("error") || !names.length) return page("Not signed in", "The server didn't sign you in. Try again from the MCP servers panel in Pigeon.", 400);
     try {
       const tokens = await exchange(job.saved.server, job.saved.client, url.searchParams.get("code") ?? "", job.verifier, job.url);
       this.save(job.url, { ...job.saved, tokens });
@@ -233,7 +233,7 @@ export class McpHub extends EventEmitter {
       page(`Signed in to ${names.join(", ")}`, "Claude and Codex both use it now. You can close this tab.");
     } catch (e) {
       log("mcp", `sign-in to ${new URL(job.url).host} didn't finish: ${(e as Error).message}`);
-      page("Not signed in", "The server didn't finish the sign-in. Try again from the MCP servers panel in Conversations.", 400);
+      page("Not signed in", "The server didn't finish the sign-in. Try again from the MCP servers panel in Pigeon.", 400);
     }
   }
 
@@ -319,7 +319,7 @@ export class McpHub extends EventEmitter {
         if (req.method === "POST") this.setState(s.url, "needs-sign-in");
         // No WWW-Authenticate: Claude and Codex mustn't start their own sign-in against the hub.
         res.writeHead(401, { "content-type": "application/json" });
-        return void res.end(JSON.stringify({ error: "needs_sign_in", error_description: `Sign in to ${s.name} in Conversations' MCP servers panel.` }));
+        return void res.end(JSON.stringify({ error: "needs_sign_in", error_description: `Sign in to ${s.name} in Pigeon's MCP servers panel.` }));
       }
     }
     if (req.method === "POST" && (up.statusCode ?? 500) < 300 && this.states.get(s.url) === "needs-sign-in") this.setState(s.url, "signed-in");

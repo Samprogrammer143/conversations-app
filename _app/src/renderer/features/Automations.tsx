@@ -142,7 +142,7 @@ export function AutomationList({ showSidebarToggle, onOpen }: { showSidebarToggl
               <Icon name="clock" size={16} />
             </span>
             <div className="title">No automations yet</div>
-            <div className="line">A prompt that runs on a schedule, on this {useStore.getState().info?.machine ?? "PC"}, while Conversations is open or in the tray.</div>
+            <div className="line">A prompt that runs on a schedule, on this {useStore.getState().info?.machine ?? "PC"}, while Pigeon is open or in the tray.</div>
             <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
               <Icon name="plus" />
               New automation
@@ -580,7 +580,7 @@ export function AutomationSheet({ initial, onClose }: { initial?: Automation; on
             </span>
           </div>
         </div>
-        <p className="auto-foot">{`Runs while Conversations is open or in the tray on ${initial?.machine ?? machine}. If the PC is off, the run is skipped and noted.`}</p>
+        <p className="auto-foot">{`Runs while Pigeon is open or in the tray on ${initial?.machine ?? machine}. If the PC is off, the run is skipped and noted.`}</p>
         {err && (
           <p className="auto-err" role="alert">
             {err}

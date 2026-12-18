@@ -15,7 +15,7 @@ fs.mkdirSync(shots, { recursive: true });
 const app = await electron.launch({ executablePath: exe, args: [], env: launchEnv(), colorScheme: "light", timeout: 60_000 });
 const win = await app.firstWindow();
 await app.evaluate(({ BrowserWindow }) => {
-  const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === "Conversations") ?? BrowserWindow.getAllWindows()[0];
+  const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === "Pigeon") ?? BrowserWindow.getAllWindows()[0];
   w.setContentSize(1280, 800);
   w.show();
 });

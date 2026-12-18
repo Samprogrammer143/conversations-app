@@ -25,7 +25,7 @@ import { PC } from "./words";
 export async function chooseFolder(win: BrowserWindow | null, projectLabel: string, fromOtherPc = true): Promise<string | null> {
   const ask: Electron.MessageBoxOptions = {
     type: "question",
-    title: "Conversations",
+    title: "Pigeon",
     message: `Where should Claude work on this ${PC}?`,
     detail: fromOtherPc
       ? `This chat ran in ${projectLabel} on another PC, and this ${PC} doesn't know that folder. Pick your copy of the project, or start with a new empty folder. The whole conversation comes along, but files that are only on the other PC don't.`

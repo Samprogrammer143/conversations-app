@@ -290,7 +290,7 @@ export function WorkspaceSwitcher() {
         ) : (
           <AppMark size={20} />
         )}
-        <span className="ws-name ellipsis">{current?.name ?? "Conversations"}</span>
+        <span className="ws-name ellipsis">{current?.name ?? "Pigeon"}</span>
         <Icon name="chevrons-up-down" size={13} className="ws-chev" />
       </button>
       {open && (
@@ -366,7 +366,7 @@ export function WorkspaceSwitcher() {
           {off.length > 0 && (
             <>
               <div className="menu-sep" role="separator" />
-              <div className="menu-label">Not in Conversations on this {pcWord()}</div>
+              <div className="menu-label">Not in Pigeon on this {pcWord()}</div>
               {off.map((w) => {
                 const i = at((it) => "reconnect" in it && it.reconnect.id === w.id);
                 return (
@@ -894,7 +894,7 @@ export function DisconnectWorkspaceSheet() {
         <IconButton icon="x" label="Close" className="close" onClick={close} />
         <h1 id="ws-off-title">Disconnect {w.name}?</h1>
         <p className="lede">
-          Conversations stops showing and syncing {w.name}'s chats on this {pcWord()}{next ? `, and switches to ${next.name}` : ""}. Nothing is deleted: Claude Code keeps them as they are, and you can reconnect {w.name} from this menu any time.
+          Pigeon stops showing and syncing {w.name}'s chats on this {pcWord()}{next ? `, and switches to ${next.name}` : ""}. Nothing is deleted: Claude Code keeps them as they are, and you can reconnect {w.name} from this menu any time.
         </p>
         {error && <p className="ws-error" role="alert">{error}</p>}
         <div className="row-actions">

@@ -63,7 +63,7 @@ const time = (ts: string | null) => (ts ? ts.slice(0, 16).replace("T", " ") : nu
  * output. `cut`: the items are only the latest ones. Past MAX_CHARS, the start is left out.
  */
 export function chatAsText(id: string, title: string, items: TranscriptItem[], cut = false): string {
-  const head = [`# ${cleanTitle(title)}`, "", `Chat ${id}, saved as text by the Conversations app. Tool output is left out; each tool step is one line.`];
+  const head = [`# ${cleanTitle(title)}`, "", `Chat ${id}, saved as text by the Pigeon app. Tool output is left out; each tool step is one line.`];
   const out: string[] = [];
   for (const it of items) {
     switch (it.kind) {
@@ -139,7 +139,7 @@ export function prepareRefs(text: string, self: string | null, lookup: (id: stri
   if (ids.length > MAX_REFS) lines.push(`(Only the first ${MAX_REFS} chats linked were saved.)`);
   return [
     NOTE_HEAD,
-    "The Conversations app saved each as text, as of this message, at the path below. Read the file when it helps answer; for a long one, search it or read the end first.",
+    "The Pigeon app saved each as text, as of this message, at the path below. Read the file when it helps answer; for a long one, search it or read the end first.",
     ...lines,
     "</referenced-chats>",
   ].join("\n");

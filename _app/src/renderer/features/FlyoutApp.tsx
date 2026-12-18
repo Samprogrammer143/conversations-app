@@ -72,7 +72,7 @@ export function FlyoutApp() {
       <div className="fly-head">
         <AppMark size={24} />
         <div className="fly-title">
-          <div className="t1">Conversations</div>
+          <div className="t1">Pigeon</div>
           <div className="t2">
             <span className={`status-dot ${sync?.phase === "attention" || sync?.phase === "public" ? "danger" : behind || sync?.phase === "offline" || sync?.phase === "signin" ? "warning" : "success"}`} />
             {sync?.headline ?? "Starting…"}
@@ -126,7 +126,7 @@ export function FlyoutApp() {
       ))}
       <div className="fly-foot">
         <button type="button" className="btn btn-secondary wide" onClick={() => void api.app.showMain()}>
-          Open Conversations
+          Open Pigeon
         </button>
         <button type="button" className="btn btn-secondary" onClick={() => void api.sync.setPaused(!sync?.paused)}>
           {sync?.paused ? "Resume sync" : "Pause sync"}

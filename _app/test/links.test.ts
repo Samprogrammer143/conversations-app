@@ -9,6 +9,6 @@ describe("the report-a-problem link", () => {
     expect(`${url.origin}${url.pathname}`).toBe("https://github.com/Samprogrammer143/conversations-app/issues/new");
     expect([...url.searchParams.keys()]).toEqual(["template", "title"]);
     expect(url.searchParams.get("template")).toBe("problem.md");
-    expect(url.searchParams.get("title")).toBe("Problem in Conversations 0.5.27 on Mac");
+    expect(url.searchParams.get("title")).toBe("Problem in Pigeon 0.5.27 on Mac");
   });
 });

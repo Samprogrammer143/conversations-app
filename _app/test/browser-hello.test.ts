@@ -37,7 +37,7 @@ describe("Windows Hello helper replies", () => {
 
   it("uses a fixed message on a malformed response and never repeats process output", () => {
     for (const text of ["", "sig:", "sig:???", "unexpected fixture output", "failed:sign\\nmore output"]) {
-      expect(() => parseHelloReply(text)).toThrow("Conversations couldn't run the Windows Hello helper. Try again.");
+      expect(() => parseHelloReply(text)).toThrow("Pigeon couldn't run the Windows Hello helper. Try again.");
     }
   });
 });

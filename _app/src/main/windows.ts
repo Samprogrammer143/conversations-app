@@ -72,7 +72,7 @@ export function createMainWindow(files: WindowFiles, { show }: { show: boolean }
     minWidth: 640,
     minHeight: 480,
     show: false,
-    title: "Conversations",
+    title: "Pigeon",
     icon: files.icon,
     backgroundColor: useMica ? "#00000000" : c.window,
     ...(isMac ? { vibrancy: useMica ? ("sidebar" as const) : undefined, visualEffectState: "followWindow" as const, trafficLightPosition: TRAFFIC_LIGHTS } : { backgroundMaterial: useMica ? ("mica" as const) : ("none" as const) }),
@@ -173,7 +173,7 @@ export function createWelcomeWindow(files: WindowFiles): BrowserWindow {
     minimizable: false,
     fullscreenable: false,
     center: true,
-    title: "Welcome to Conversations",
+    title: "Welcome to Pigeon",
     icon: files.icon,
     backgroundColor: c.content,
     // On a Mac its close button is the window's own, at the top left (the page draws one on Windows).

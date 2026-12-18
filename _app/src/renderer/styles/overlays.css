@@ -380,12 +380,12 @@
   white-space: nowrap;
 }
 .toast .action {
-  color: var(--accent-glyph);
+  color: #4d5d85;
   font-weight: 500;
 }
 @media (prefers-color-scheme: light) {
   .toast .action {
-    color: #2997ff;
+    color: #aabad6;
   }
 }
 @keyframes toast-in {
