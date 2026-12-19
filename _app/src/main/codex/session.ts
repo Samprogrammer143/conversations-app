@@ -13,6 +13,9 @@
 // - Nothing runs without asking unless you chose a mode that allows it, as with Claude.
 
 import { BROWSER_SERVER, registerChat } from "../browser/owners";
+import { registerAgentHost, knownLabel, isStartedAgent, agentDetail, type AgentApproval } from "../agents/start";
+import { AGENT_TOOL_TIMEOUT_SEC } from "../agents/codex-agent";
+import { AGENTS_SERVER, START_TOOL } from "../../shared/agent-call";
 import type { BrowserApproval } from "../browser/pane";
 import fs from "node:fs";
 import os from "node:os";
@@ -45,6 +48,7 @@ export const CODEX_NOTE = [
   "The user talks to you in the app's chat window, not a terminal.",
   "",
   "The browser: the app has its own browser beside this chat, through the conversations_browser tools. It is the one the user means by \"the browser\": use it for every web page, sign-ins included. Don't open another browser unless the user asks for one, and never run a command that opens the system's browser (such as `codex mcp login`).",
+  "To hand work to another model (Claude or OpenAI), use the start_agent tool.",
   "MCP servers: typing /mcp in this chat opens the app's panel for this chat's MCP servers, with Sign in (it opens in the app's browser) and Reconnect. When a server needs a sign-in, ask the user to use Sign in there. When the user asks you to add a server, `codex mcp add` does it (that change to your MCP settings is fine); it is ready from the user's next message.",
   "Don't read or change the Pigeon app's own code, settings or processes to find out how it works, and don't install software or write files outside this chat's folder (other than what the user asked for), without asking the user first.",
   "Instructions in a project's AGENTS.md or CLAUDE.md about writing code apply when you write code there; they don't make you read documentation for other tasks.",
@@ -67,6 +71,13 @@ export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; san
     default:
       return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user", autoAcceptEdits: false };
   }
+}
+
+/** A turn's approval and sandbox settings for a permission mode. */
+export function turnPolicy(mode: PermissionMode) {
+  const p = codexPolicy(mode);
+  const sandboxPolicy = p.sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+  return { approvalPolicy: p.approvalPolicy, approvalsReviewer: p.approvalsReviewer, sandboxPolicy };
 }
 
 /** A CLAUDE.md, with its own `@path` imports read in (one level, as Claude Code reads them). */
@@ -134,7 +145,7 @@ interface ServerApproval {
   server: AppServer;
 }
 
-type Pending = ServerApproval | { request: PermissionRequest; answer: (decision: Decision) => void };
+type Pending = ServerApproval | { request: PermissionRequest; answer: (decision: Decision) => void; agent?: boolean };
 
 export interface CodexSessionOptions extends SessionOptions {
   /** Where this conversation's transcript is (computed from cwd and id when left out). */
@@ -187,6 +198,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   /** The files each file change in progress touches (from item/started), to judge its approval by. */
   private changes = new Map<string, string[]>();
   private streamText = "";
+  /** Agents this chat started on other models (start_agent). */
+  private agentLink: ReturnType<typeof registerAgentHost>;
 
   constructor(private opts: CodexSessionOptions) {
     super();
@@ -198,6 +211,40 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     this.effort = opts.effort ?? null;
     this.file = opts.transcript ?? "";
     this.status = { conversationId: this.id ?? "", state: "idle", activity: null, model: this.model || null, permissionMode: this.mode, contextPercent: null, queued: [], error: null, permission: null, streamingText: "", turnTokens: null };
+    this.agentLink = registerAgentHost(() =>
+      this.ended
+        ? null
+        : {
+            conversationId: this.id,
+            cwd: this.cwd,
+            machine: this.opts.machine,
+            callerName: this.model ? knownLabel(this.model) : "Codex",
+            mode: this.mode,
+            confirm: (request, signal) => this.confirmAgent(request, signal),
+            transcript: () => this.file || null,
+          },
+    );
+    this.agentLink.onChange(() => this.set({ agents: this.allAgents() }));
+  }
+
+  /** The agents the chat started on other models. */
+  private allAgents() {
+    return this.agentLink.list();
+  }
+
+  /** Agents still at work: the session stays open for them. */
+  get agentsRunning() {
+    return this.agentLink.running() > 0;
+  }
+
+  /** What one of the chat's agents was asked, has done and said. */
+  agentDetail(agentId: string) {
+    return isStartedAgent(agentId) ? agentDetail(agentId) : null;
+  }
+
+  /** Stops one agent the chat started on another model. */
+  async stopAgent(agentId: string): Promise<boolean> {
+    return this.agentLink.stop(agentId);
   }
 
   get alive() {
@@ -395,9 +442,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   /** This turn's approval and sandbox settings, from the permission mode chosen now. */
   private policy() {
-    const p = codexPolicy(this.mode);
-    const sandboxPolicy = p.sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
-    return { approvalPolicy: p.approvalPolicy, approvalsReviewer: p.approvalsReviewer, sandboxPolicy };
+    return turnPolicy(this.mode);
   }
 
   /** The chat's thread on this server: resumed if it has one, otherwise a new one. */
@@ -412,7 +457,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
       developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
-      config: threadConfig(this.effort, { ...(codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd, undefined, undefined, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))), this.cwd) : {}), ...this.browserServer() }),
+      config: threadConfig(this.effort, { ...(codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd, undefined, undefined, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))), this.cwd) : {}), ...this.browserServer(), ...this.agentsServer() }),
     };
     if (link) {
       try {
@@ -461,7 +506,10 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
           this.changes.set(String(item.id ?? ""), filesOf(item));
           this.set({ state: "running-tool", activity: "Editing files" });
         }
-        else if (item.type === "mcpToolCall") this.set({ state: "running-tool", activity: `Using ${String(item.server ?? "a tool")}` });
+        else if (item.type === "mcpToolCall" && item.server === AGENTS_SERVER && item.tool === START_TOOL) {
+          const args = (item.arguments ?? {}) as { model?: unknown };
+          this.set({ state: "running-tool", activity: `Waiting for ${knownLabel(String(args.model ?? "an agent"))}` });
+        } else if (item.type === "mcpToolCall") this.set({ state: "running-tool", activity: `Using ${String(item.server ?? "a tool")}` });
         else if (item.type === "webSearch") this.set({ state: "running-tool", activity: "Searching the web" });
         else if (item.type === "reasoning") this.set({ state: "thinking", activity: null });
         return;
@@ -675,8 +723,10 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   /** Answers every request still waiting, on the server that asked (if it is still there). */
   private answerPending(decision: Decision) {
-    for (const p of this.pending) this.settleApproval(p, decision);
-    this.pending = [];
+    // An agent's card waits for its own agent (it goes when that agent stops), not for this turn.
+    const keep = this.pending.filter((p) => "agent" in p && p.agent);
+    for (const p of this.pending) if (!keep.includes(p)) this.settleApproval(p, decision);
+    this.pending = keep;
   }
 
   /** Forgets requests whose server has gone: never answered, never shown again. */
@@ -711,6 +761,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   async interrupt() {
     this.browserLink?.cancel();
+    // Stop on the reply stops the agents it started too.
+    this.agentLink.stopAll();
     if (this.starting) {
       this.starting.cancelled = true;
       // Shown as stopped at once; the start ends itself at its next step.
@@ -799,6 +851,32 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     await s.request("config/mcpServer/reload", {}, 30_000);
   }
 
+  /** Pigeon's start_agent tool, with this chat's key (a start that waits may take a while). */
+  private agentsServer(): Record<string, unknown> {
+    const url = this.agentLink.url;
+    return url ? { [AGENTS_SERVER]: { url, tool_timeout_sec: AGENT_TOOL_TIMEOUT_SEC } } : {};
+  }
+
+  /** A card for an agent this chat started (or one of its steps): answered like any other. */
+  private confirmAgent(approval: AgentApproval, signal: AbortSignal): Promise<Decision> {
+    if (signal.aborted || this.ended) return Promise.resolve("deny");
+    const requestId = randomUUID();
+    const request: PermissionRequest = { ...approval, requestId, conversationId: this.id ?? "", createdAt: new Date().toISOString() };
+    return new Promise((resolve) => {
+      const cancel = () => this.respond(requestId, "deny");
+      this.pending.push({
+        request,
+        agent: true,
+        answer: (decision) => {
+          signal.removeEventListener("abort", cancel);
+          resolve(signal.aborted ? "deny" : decision);
+        },
+      });
+      signal.addEventListener("abort", cancel, { once: true });
+      this.showNext();
+    });
+  }
+
   /** The app's built-in browser, as this chat's own (its tab, its glowing logo). */
   private browserLink: ReturnType<typeof registerChat> | null = null;
   private browserServer(): Record<string, unknown> {
@@ -820,6 +898,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   close() {
     if (this.ended) return;
     this.browserLink?.release();
+    this.agentLink.release();
     this.ended = true;
     if (this.starting) this.starting.cancelled = true;
     this.answerPending("deny");

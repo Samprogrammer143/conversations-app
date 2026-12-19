@@ -1,0 +1,338 @@
+// start_agent: a chat starting an agent on another model. Checked with stand-in engines (nothing
+// reaches a model): what the tool accepts, Settings, the Ask first card, the limits (4 running,
+// two levels), waiting and not waiting, Stop, the tool server (JSON and event stream), and the
+// result text the chat's card is drawn from.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../src/main/log", () => ({ log: () => {} }));
+
+const start = await import("../src/main/agents/start");
+const { startAgentServer } = await import("../src/main/agents/server");
+const { formatResult, readResult, doneLine, took, clock, shortName } = await import("../src/shared/agent-call");
+import type { AgentHost, Engine, EngineArgs, EngineOutcome } from "../src/main/agents/start";
+import type { Decision } from "../src/main/validate";
+
+const MODELS = [
+  { value: "opus", label: "Opus 5.5", hint: "", current: true, company: "Anthropic" as const },
+  { value: "sonnet", label: "Sonnet 5.5", hint: "", current: true, company: "Anthropic" as const },
+  { value: "gpt-6.3-astra", label: "GPT-6.3 Astra", hint: "", current: true, company: "OpenAI" as const },
+  { value: "gpt-6-luna", label: "GPT-6 Luna", hint: "", current: true, company: "OpenAI" as const },
+];
+
+/** A stand-in engine: each run is held until the test finishes it. */
+function standIn() {
+  const runs: { args: EngineArgs; finish: (o: EngineOutcome) => void; stopped: boolean }[] = [];
+  const engine: Engine = (args) => {
+    let finish!: (o: EngineOutcome) => void;
+    const done = new Promise<EngineOutcome>((r) => (finish = r));
+    const run = { args, finish, stopped: false };
+    runs.push(run);
+    return {
+      done,
+      stop: () => {
+        run.stopped = true;
+        finish({ status: "stopped", answer: null });
+      },
+    };
+  };
+  return { engine, runs };
+}
+
+let settings = { enabled: true, claude: true, openai: true };
+let ready: (c: string) => Promise<string | null> = async () => null;
+let claude = standIn();
+let openai = standIn();
+const asked: { title: string; mark?: string; context: string; body: string | null }[] = [];
+let answer: Decision = "allow";
+
+function host(mode: AgentHost["mode"] = "default", id = "11111111-2222-4333-8444-555555555555"): AgentHost {
+  return {
+    conversationId: id,
+    cwd: "C:\\work\\stone-keep",
+    machine: "Home PC",
+    callerName: "Claude",
+    mode,
+    confirm: async (r) => {
+      asked.push({ title: r.title, mark: r.mark, context: r.context, body: r.body });
+      return answer;
+    },
+    transcript: () => null,
+  };
+}
+
+const signal = () => new AbortController().signal;
+const until = async (test: () => boolean, ms = 3000) => {
+  const t0 = Date.now();
+  while (!test()) {
+    if (Date.now() - t0 > ms) throw new Error("timed out");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+
+beforeEach(() => {
+  start.resetAgentsForTests();
+  settings = { enabled: true, claude: true, openai: true };
+  ready = async () => null;
+  claude = standIn();
+  openai = standIn();
+  asked.length = 0;
+  answer = "allow";
+  start.configureAgents({ models: async () => MODELS, settings: () => settings, ready: (c) => ready(c), engines: { Anthropic: claude.engine, OpenAI: openai.engine }, urlFor: (k) => `http://127.0.0.1:1/mcp/s/${k}` });
+});
+
+describe("start_agent: what it accepts", () => {
+  it("refuses a call without a model or a prompt, or with a bad wait or context", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    expect((await start.startAgent(h.key, { prompt: "x" }, signal())).text).toMatch(/Give model/);
+    expect((await start.startAgent(h.key, { model: "opus" }, signal())).text).toMatch(/Give prompt/);
+    expect((await start.startAgent(h.key, { model: "opus", prompt: "x", wait: "yes" }, signal())).text).toMatch(/wait must be/);
+    expect((await start.startAgent(h.key, { model: "opus", prompt: "x", context: "all" }, signal())).text).toMatch(/context must be/);
+    expect((await start.startAgent(h.key, { model: "opus", prompt: "x".repeat(100_001) }, signal())).text).toMatch(/too long/);
+    expect(claude.runs.length).toBe(0);
+  });
+
+  it("names the models it can start when the model isn't one of the app's", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    const r = await start.startAgent(h.key, { model: "gpt-9", prompt: "x" }, signal());
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("GPT-6.3 Astra (gpt-6.3-astra)");
+    expect(r.text).toContain("Opus 5.5 (opus)");
+  });
+
+  it("takes a model by its id or its name", async () => {
+    expect(await start.resolveModel("GPT-6.3 Astra")).toMatchObject({ value: "gpt-6.3-astra", company: "OpenAI" });
+    expect(await start.resolveModel("gpt-6.3-astra")).toMatchObject({ label: "GPT-6.3 Astra" });
+    expect(await start.resolveModel("Opus 9")).toBeNull();
+    expect(await start.resolveModel("opus")).toMatchObject({ label: "Opus 5.5", company: "Anthropic" });
+  });
+
+  it("refuses a key no chat has", async () => {
+    expect((await start.startAgent("nobody-at-all", { model: "opus", prompt: "x" }, signal())).text).toMatch(/no active chat/);
+  });
+});
+
+describe("start_agent: Settings", () => {
+  it("refuses when Settings turned it off, and lists no models", async () => {
+    settings.enabled = false;
+    const h = start.registerAgentHost(() => host("auto"));
+    const r = await start.startAgent(h.key, { model: "opus", prompt: "x" }, signal());
+    expect(r.text).toMatch(/turned off in Pigeon \(Settings > Chats > Let agents start other models\)/);
+    expect(await start.startableModels()).toEqual([]);
+  });
+
+  it("refuses one company's models when that switch is off, and still starts the other's", async () => {
+    settings.openai = false;
+    const h = start.registerAgentHost(() => host("auto"));
+    const r = await start.startAgent(h.key, { model: "gpt-6.3-astra", prompt: "x", wait: false }, signal());
+    expect(r.text).toMatch(/OpenAI models are turned off for agents/);
+    expect((await start.startableModels()).map((m) => m.company)).toEqual(["Anthropic", "Anthropic"]);
+    expect((await start.startAgent(h.key, { model: "opus", prompt: "x", wait: false }, signal())).isError).toBe(false);
+  });
+
+  it("says why when the engine can't start here (not signed in), and starts nothing", async () => {
+    ready = async (c) => (c === "OpenAI" ? "ChatGPT isn't signed in on this PC" : null);
+    const h = start.registerAgentHost(() => host("auto"));
+    const r = await start.startAgent(h.key, { model: "gpt-6.3-astra", prompt: "x" }, signal());
+    expect(r.text).toBe("Couldn't start GPT-6.3 Astra: ChatGPT isn't signed in on this PC. Nothing was started. Tell the user, or pick another model.");
+    expect(openai.runs.length).toBe(0);
+  });
+});
+
+describe("start_agent: asking first", () => {
+  it("in Ask first, the first start of a model asks with the model's card; Deny starts nothing", async () => {
+    answer = "deny";
+    const h = start.registerAgentHost(() => host("default"));
+    const r = await start.startAgent(h.key, { model: "gpt-6.3-astra", prompt: "Make a stone texture" }, signal());
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/said no to starting GPT-6.3 Astra/);
+    expect(asked[0]).toMatchObject({ title: "Allow Claude to start a GPT-6.3 Astra agent?", mark: "OpenAI", body: "Make a stone texture" });
+    expect(asked[0].context).toBe("GPT-6.3 Astra (OpenAI)  ·  Uses your ChatGPT plan  ·  in stone-keep");
+    expect(openai.runs.length).toBe(0);
+  });
+
+  it("Allow once asks again next time; Always allow in this chat doesn't, for that model", async () => {
+    const h = start.registerAgentHost(() => host("default"));
+    await start.startAgent(h.key, { model: "opus", prompt: "a", wait: false }, signal());
+    await start.startAgent(h.key, { model: "opus", prompt: "b", wait: false }, signal());
+    expect(asked.length).toBe(2);
+    expect(asked[0].title).toBe("Allow Claude to start an Opus 5.5 agent?");
+    answer = "allow-always";
+    await start.startAgent(h.key, { model: "opus", prompt: "c", wait: false }, signal());
+    await start.startAgent(h.key, { model: "opus", prompt: "d", wait: false }, signal());
+    expect(asked.length).toBe(3);
+    // Another model still asks (once there's room: four are running).
+    claude.runs[0].finish({ status: "finished", answer: null });
+    await until(() => h.running() === 3);
+    await start.startAgent(h.key, { model: "sonnet", prompt: "e", wait: false }, signal());
+    expect(asked.length).toBe(4);
+  });
+
+  it("Accept edits and Auto don't ask to start", async () => {
+    for (const mode of ["acceptEdits", "auto"] as const) {
+      const h = start.registerAgentHost(() => host(mode, `11111111-2222-4333-8444-00000000000${mode.length}`));
+      expect((await start.startAgent(h.key, { model: "opus", prompt: "x", wait: false }, signal())).isError).toBe(false);
+    }
+    expect(asked.length).toBe(0);
+    expect(claude.runs.map((r) => r.args.mode)).toEqual(["acceptEdits", "auto"]);
+  });
+
+  it("the agent's own steps ask on the chat's card", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    await start.startAgent(h.key, { model: "opus", prompt: "x", wait: false }, signal());
+    const d = await claude.runs[0].args.confirm({ toolName: "Bash", title: "Allow Opus 5.5's agent to run a command?", context: "", body: "rm x", consequence: null, destructive: false, allowAlways: true }, signal());
+    expect(d).toBe("allow");
+    expect(asked.at(-1)?.title).toBe("Allow Opus 5.5's agent to run a command?");
+  });
+});
+
+describe("start_agent: limits", () => {
+  it("runs at most 4 agents at once in a chat", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    for (let i = 0; i < 4; i++) expect((await start.startAgent(h.key, { model: i % 2 ? "opus" : "gpt-6-luna", prompt: `task ${i}`, wait: false }, signal())).isError).toBe(false);
+    const r = await start.startAgent(h.key, { model: "opus", prompt: "fifth", wait: false }, signal());
+    expect(r.text).toMatch(/already has 4 agents running/);
+    // One finishes: there's room again.
+    claude.runs[0].finish({ status: "finished", answer: "done" });
+    await until(() => h.running() === 3);
+    expect((await start.startAgent(h.key, { model: "opus", prompt: "fifth", wait: false }, signal())).isError).toBe(false);
+  });
+
+  it("an agent may start one more level, and that one can't start any", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    await start.startAgent(h.key, { model: "opus", prompt: "level 1", wait: false }, signal());
+    const url1 = claude.runs[0].args.agentsUrl!;
+    expect(url1).toMatch(/\/mcp\/s\//);
+    const key1 = url1.split("/").pop()!;
+    expect((await start.startAgent(key1, { model: "gpt-6-luna", prompt: "level 2", wait: false }, signal())).isError).toBe(false);
+    // The second level gets no tool address at all.
+    expect(openai.runs[0].args.agentsUrl).toBeNull();
+    // Its agents show in the chat's panel too.
+    expect(h.list().map((a) => a.prompt)).toEqual(["level 1", "level 2"]);
+  });
+
+  it("an agent's own start says who asks", async () => {
+    const h = start.registerAgentHost(() => host("default"));
+    answer = "allow-always";
+    await start.startAgent(h.key, { model: "gpt-6.3-astra", prompt: "level 1", wait: false }, signal());
+    const key1 = openai.runs[0].args.agentsUrl!.split("/").pop()!;
+    await start.startAgent(key1, { model: "opus", prompt: "level 2", wait: false }, signal());
+    expect(asked.map((a) => a.title)).toEqual(["Allow Claude to start a GPT-6.3 Astra agent?", "Allow Astra to start an Opus 5.5 agent?"]);
+  });
+});
+
+describe("start_agent: waiting, the background, Stop", () => {
+  it("waits for the answer, with the files it changed and how long it took", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    const p = start.startAgent(h.key, { model: "gpt-6.3-astra", prompt: "Make a texture", name: "Stone texture" }, signal());
+    await until(() => openai.runs.length === 1);
+    expect(h.list()[0]).toMatchObject({ description: "Stone texture", status: "running", company: "OpenAI", modelLabel: "GPT-6.3 Astra", wait: true });
+    const run = openai.runs[0];
+    run.args.events.step({ id: "s1", kind: "command", verb: "Ran", verbNow: "Running", what: "python tile.py", pending: true, error: false, seconds: null });
+    run.args.events.file("C:\\work\\stone-keep\\textures\\stone.png");
+    run.args.events.stepDone("s1", false);
+    const id = h.list()[0].id;
+    expect(start.agentDetail(id)).toMatchObject({ brief: "Make a texture", total: 1 });
+    run.finish({ status: "finished", answer: "Saved textures/stone.png." });
+    const r = await p;
+    expect(r.isError).toBe(false);
+    const read = readResult(r.text)!;
+    expect(read).toMatchObject({ label: "GPT-6.3 Astra", outcome: "finished", id, files: ["textures/stone.png"], answer: "Saved textures/stone.png." });
+    expect(doneLine(read)).toBe("Astra made textures/stone.png");
+  });
+
+  it("in the background: an id at once, the answer from agent_result", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    const r = await start.startAgent(h.key, { model: "opus", prompt: "Review it", wait: false }, signal());
+    const bg = readResult(r.text)!;
+    expect(bg.outcome).toBe("background");
+    expect((await start.agentResult(h.key, { id: bg.id }, signal())).text).toMatch(/still working/);
+    const waiting = start.agentResult(h.key, { id: bg.id, wait: true }, signal());
+    claude.runs[0].finish({ status: "finished", answer: "Two bugs." });
+    expect(readResult((await waiting).text)).toMatchObject({ outcome: "finished", answer: "Two bugs." });
+    expect((await start.agentResult(h.key, { id: "sa-nothing" }, signal())).text).toMatch(/no agent sa-nothing/);
+  });
+
+  it("Stop from the panel ends the agent; the caller is told the user stopped it", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    const p = start.startAgent(h.key, { model: "gpt-6.3-astra", prompt: "slow" }, signal());
+    await until(() => openai.runs.length === 1);
+    expect(start.stopAgentById(h.list()[0].id)).toBe(true);
+    const r = await p;
+    expect(r.isError).toBe(true);
+    expect(readResult(r.text)?.outcome).toBe("stopped");
+    expect(r.text).toMatch(/was stopped by the user/);
+    expect(h.list()[0].status).toBe("stopped");
+  });
+
+  it("stopping the caller's reply (its request goes) stops the agent it waits for; stopAll stops the rest", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    const ctl = new AbortController();
+    const p = start.startAgent(h.key, { model: "opus", prompt: "slow" }, ctl.signal);
+    await start.startAgent(h.key, { model: "gpt-6-luna", prompt: "background", wait: false }, signal());
+    await until(() => claude.runs.length === 1);
+    ctl.abort();
+    expect((await p).text).toMatch(/stopped by the user/);
+    expect(claude.runs[0].stopped).toBe(true);
+    h.stopAll();
+    expect(openai.runs[0].stopped).toBe(true);
+  });
+
+  it("a usage limit says so and tells the caller not to switch on its own", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    const p = start.startAgent(h.key, { model: "gpt-6.3-astra", prompt: "x" }, signal());
+    await until(() => openai.runs.length === 1);
+    openai.runs[0].finish({ status: "failed", answer: null, error: { kind: "limit", message: "You've hit your usage limit." } });
+    const r = await p;
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/Astra's usage limit is reached \(your ChatGPT plan\)/);
+    expect(r.text).toMatch(/don't switch on your own/);
+  });
+
+  it("the chat ending stops its agents", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    await start.startAgent(h.key, { model: "opus", prompt: "x", wait: false }, signal());
+    h.release();
+    expect(claude.runs[0].stopped).toBe(true);
+  });
+});
+
+describe("the tool server", () => {
+  it("lists the tools with the app's models, and answers a call as JSON or as an event stream", async () => {
+    const server = await startAgentServer("test");
+    start.configureAgents({ urlFor: (k) => server.urlFor(k) });
+    try {
+      const h = start.registerAgentHost(() => host("auto"));
+      const post = (body: unknown, accept = "application/json") => fetch(h.url!, { method: "POST", headers: { "content-type": "application/json", accept }, body: JSON.stringify(body) });
+      const list = await (await post({ jsonrpc: "2.0", id: 1, method: "tools/list" })).json();
+      expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(["start_agent", "agent_result"]);
+      expect(list.result.tools[0].description).toContain("GPT-6.3 Astra (gpt-6.3-astra, OpenAI)");
+      const call = { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "start_agent", arguments: { model: "opus", prompt: "x" } } };
+      const res = await post(call, "application/json, text/event-stream");
+      expect(res.headers.get("content-type")).toMatch(/event-stream/);
+      await until(() => claude.runs.length === 1);
+      claude.runs[0].finish({ status: "finished", answer: "ok" });
+      const text = await res.text();
+      const data = JSON.parse(text.split("\n").find((l) => l.startsWith("data: "))!.slice(6));
+      expect(readResult(data.result.content[0].text)?.answer).toBe("ok");
+      // Another program, without the secret: nothing.
+      expect((await fetch(h.url!.replace(/\/mcp\/[^/]+\//, "/mcp/wrong/"), { method: "POST", body: "{}" })).status).toBe(404);
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe("the result text", () => {
+  it("reads back what it wrote, for each ending", () => {
+    const f = formatResult({ label: "GPT-6.3 Astra", outcome: "stopped", ms: 31_000, id: "sa-1", files: [], answer: null });
+    expect(readResult(f)).toMatchObject({ outcome: "stopped", took: "31s", files: [] });
+    expect(doneLine(readResult(f)!)).toBe("Stopped the Astra agent");
+    const failed = formatResult({ label: "Opus 5.5", outcome: "failed", ms: 5000, id: "sa-2", files: ["a.ts", "b.ts"], answer: null, reason: "Claude Code stopped." });
+    expect(readResult(failed)).toMatchObject({ outcome: "failed", reason: "Claude Code stopped.", files: ["a.ts", "b.ts"] });
+    expect(readResult("The user said no to starting Opus 5.5.")).toBeNull();
+    expect(took(72_000)).toBe("1m 12s");
+    expect(clock(42_000)).toBe("0:42");
+    expect(shortName("GPT-6.3 Astra")).toBe("Astra");
+    expect(shortName("Opus 5.5")).toBe("Opus 5.5");
+  });
+});

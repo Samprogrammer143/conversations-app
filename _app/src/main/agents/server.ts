@@ -1,0 +1,176 @@
+// The start_agent tool for models: a small MCP server (streamable HTTP) on this PC only
+// (127.0.0.1), for Claude Code and Codex alike, as the browser's tools are. Each chat (and each
+// agent that may start more) connects at /mcp/<secret>/<key>: the secret keeps other programs on
+// this PC out, the key says which chat is asking. A start that waits for its agent can take many
+// minutes, so a client that takes an event stream gets one, kept alive while it waits.
+
+import http from "node:http";
+import { randomBytes } from "node:crypto";
+import { START_TOOL, RESULT_TOOL } from "../../shared/agent-call";
+import { agentResult, startAgent, startableModels, MAX_RUNNING, type ToolAnswer } from "./start";
+
+export interface AgentToolServer {
+  urlFor(key: string): string;
+  close(): void;
+}
+
+const KEEP_ALIVE_MS = 15_000;
+
+/** The tools, with the models that can be started now in the description (the app's own lists). */
+export async function agentTools() {
+  const models = await startableModels().catch(() => []);
+  const list = models.length ? models.map((m) => `${m.label} (${m.value}, ${m.company})`).join(", ") : "none at the moment (Settings or sign-ins don't allow any)";
+  return [
+    {
+      name: START_TOOL,
+      description:
+        `Start an agent on another model, Claude's or OpenAI's, to do a task in this chat's folder, and get its answer back. ` +
+        `The agent runs headless with this chat's permission mode: it can read, run commands and change files as this chat could, and its steps ask the user when this chat's would. ` +
+        `The user sees it in Pigeon's Agents panel and can stop it. Each agent uses its own company's plan. ` +
+        `Use it when the user asks for another model, or when a second, independent model helps (a review, a second opinion, work in parallel). ` +
+        `Models you can start now: ${list}. At most ${MAX_RUNNING} agents run at once in a chat. ` +
+        `wait: true (the default) waits and returns the agent's last message, the files it changed and how long it took; false returns an id at once (get the answer later with ${RESULT_TOOL}).`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          model: { type: "string", description: "The model to start: its id or name from the list above (for example \"" + (models[0]?.value ?? "opus") + "\")." },
+          prompt: { type: "string", description: "The task in plain words, as the user would write it. The agent sees only this (unless context is \"chat\"), so say everything it needs." },
+          wait: { type: "boolean", description: "true (default): wait for the agent and get its answer. false: run it in the background.", default: true },
+          context: { type: "string", enum: ["prompt", "chat"], description: "\"prompt\" (default): the agent gets just the prompt. \"chat\": it also gets this whole chat, as a model switch would.", default: "prompt" },
+          name: { type: "string", description: "Optional: a short name for the Agents panel (2 to 4 words, e.g. \"Stone texture\")." },
+        },
+        required: ["model", "prompt"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    {
+      name: RESULT_TOOL,
+      description: `The answer of an agent ${START_TOOL} started in the background (wait: false), or how it is getting on. wait: true waits until it finishes.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: `The agent id ${START_TOOL} returned.` },
+          wait: { type: "boolean", description: "Wait until the agent finishes (default false).", default: false },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+  ];
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+async function callTool(key: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
+  if (name === START_TOOL) return startAgent(key, args, signal);
+  if (name === RESULT_TOOL) return agentResult(key, args, signal);
+  return { text: `No tool called ${name}`, isError: true };
+}
+
+export async function startAgentServer(version: string): Promise<AgentToolServer> {
+  const secret = randomBytes(24).toString("base64url");
+  const server = http.createServer((req, res) => {
+    const address = server.address();
+    const match = /^\/mcp\/([\w-]+)\/([\w-]{8,80})$/.exec(req.url ?? "");
+    const plain = (status: number) => {
+      if (res.destroyed) return;
+      res.writeHead(status);
+      res.end();
+    };
+    if (!address || typeof address !== "object" || req.headers.host !== "127.0.0.1:" + address.port || req.headers.origin || !match || match[1] !== secret) return plain(404);
+    if (req.method !== "POST") return plain(405);
+    const key = match[2];
+    const stream = /text\/event-stream/.test(String(req.headers.accept ?? ""));
+    const gone = new AbortController();
+    res.once("close", () => {
+      if (!res.writableFinished) gone.abort();
+    });
+    let keepAlive: NodeJS.Timeout | null = null;
+    const respond = (body: unknown) => {
+      if (keepAlive) clearInterval(keepAlive);
+      if (res.destroyed) return;
+      if (res.headersSent) {
+        res.end(`event: message\ndata: ${JSON.stringify(body)}\n\n`);
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    let raw = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => {
+      raw += chunk;
+      if (raw.length > 1_000_000) req.destroy();
+    });
+    req.on("error", () => gone.abort());
+    req.on("end", () => {
+      const handle = async () => {
+        const error = (id: unknown, code: number, message: string) => respond({ jsonrpc: "2.0", id, error: { code, message } });
+        let message: unknown;
+        try {
+          message = JSON.parse(raw);
+        } catch {
+          return error(null, -32700, "Parse error");
+        }
+        if (!isRecord(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") return error(null, -32600, "Invalid request");
+        const { id, method } = message;
+        if (id === undefined) return plain(202);
+        if (id !== null && typeof id !== "number" && typeof id !== "string") return error(null, -32600, "Invalid request ID");
+        const params = isRecord(message.params) ? message.params : {};
+        const ok = (result: unknown) => respond({ jsonrpc: "2.0", id, result });
+        switch (method) {
+          case "initialize":
+            return ok({
+              protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "conversations-agents", version },
+              instructions: `Pigeon's tools for handing work to another model: ${START_TOOL} starts an agent on any model the app offers (Claude's through Claude Code, OpenAI's through Codex) in this chat's folder; ${RESULT_TOOL} gets the answer of one running in the background.`,
+            });
+          case "ping":
+            return ok({});
+          case "tools/list":
+            return ok({ tools: await agentTools() });
+          case "tools/call": {
+            if (typeof params.name !== "string" || (params.arguments !== undefined && !isRecord(params.arguments))) return error(id, -32602, "Invalid tool parameters");
+            // A long wait: the answer comes on an event stream, with a comment now and then so
+            // nothing between gives up on the connection.
+            if (stream && !res.headersSent) {
+              res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+              res.write(": started\n\n");
+              keepAlive = setInterval(() => {
+                if (!res.destroyed) res.write(": waiting\n\n");
+              }, KEEP_ALIVE_MS);
+            }
+            const r = await callTool(key, params.name, params.arguments ?? {}, gone.signal);
+            return ok({ content: [{ type: "text", text: r.text }], isError: r.isError });
+          }
+          default:
+            return error(id, -32601, "Method not found");
+        }
+      };
+      void handle().catch(() => {
+        if (keepAlive) clearInterval(keepAlive);
+        if (!res.headersSent) plain(500);
+        else res.end();
+      });
+    });
+  });
+  // A wait can be long: no timeout on the request or the socket.
+  server.requestTimeout = 0;
+  server.timeout = 0;
+  server.keepAliveTimeout = 60_000;
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const port = (server.address() as { port: number }).port;
+  return {
+    urlFor: (key) => "http://127.0.0.1:" + port + "/mcp/" + secret + "/" + key,
+    close: () => server.close(),
+  };
+}

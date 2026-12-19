@@ -3,6 +3,10 @@
 // changes all apply to the same live session.
 
 import { BROWSER_SERVER, browserForModels, registerChat } from "../browser/owners";
+import { registerAgentHost, knownLabel, isStartedAgent, agentDetail, type AgentApproval } from "../agents/start";
+import { AGENTS_SERVER, START_TOOL_NAME } from "../../shared/agent-call";
+import { projectsDir } from "../paths";
+import { encodeCwd } from "../resume-folder";
 import { hubServers } from "../mcp-hub";
 import { chatKeys } from "../chat-keys";
 import type { BrowserApproval } from "../browser/pane";
@@ -95,6 +99,7 @@ const short = (p: string) => p.replace(/\\/g, "/").split("/").slice(-2).join("/"
 /** What a tool is doing, in a few words: "Reading lib/seasons.ts". */
 export function describeActivity(name: string, input: Record<string, unknown>): string {
   const s = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
+  if (name === START_TOOL_NAME) return s("model") ? `Waiting for ${knownLabel(s("model"))}` : "Starting an agent";
   if (name.startsWith("mcp__")) return `Using ${serverName(name)}`;
   switch (name) {
     case "Read":
@@ -132,6 +137,7 @@ export const IN_APP_NOTE = [
   "In this app, typing /mcp in the chat opens a panel for this session's MCP servers: Sign in (it opens the server's sign-in page in the user's browser; for a claude.ai connector, its page on claude.ai), Reconnect, Turn on or off, and each server's tools. What the user does there applies to this session straight away.",
   "So when an MCP server needs a sign-in or has failed to connect, tell the user to type /mcp in this chat and use Sign in or Reconnect there; afterwards, search for its tools again. Never send them to a terminal or 'Open in CLI' for it: a terminal starts a separate copy of this chat, so a server connected there stays unavailable here.",
   "If you are told this session is non-interactive and that a sign-in needs /mcp in an interactive session, that means the terminal. Here, the /mcp panel does it.",
+  "To hand work to another model (Claude or OpenAI), use the start_agent tool.",
 ].join("\n");
 
 /**
@@ -251,7 +257,7 @@ export class ChatSession extends EventEmitter {
 
   /** Agents still at work, which end with this session even when Claude itself is idle. */
   get agentsRunning() {
-    return this.agentRuns.running > 0;
+    return this.agentRuns.running > 0 || (this.agentLink?.running() ?? 0) > 0;
   }
 
   /**
@@ -261,6 +267,35 @@ export class ChatSession extends EventEmitter {
   private planLimit: { resetsAt: number | null } | null = null;
   /** This chat's key with the built-in browser (its tab, its tool server address). */
   private browserLink: ReturnType<typeof registerChat> | null = null;
+  /** Agents this chat started on other models (start_agent). */
+  private agentLink: ReturnType<typeof registerAgentHost> | null = null;
+  /** A card for an agent was shown while no turn ran: answering it leaves the chat idle. */
+  private idleAsk = false;
+
+  /** Every agent the chat has: Claude Code's own, and the ones it started on other models. */
+  private allAgents() {
+    return [...this.agentRuns.list(), ...(this.agentLink?.list() ?? [])];
+  }
+
+  /** The chat's place with the start_agent tool (made once, for the chat's life). */
+  private agentHost() {
+    if (this.agentLink) return this.agentLink;
+    this.agentLink = registerAgentHost(() =>
+      this.ended
+        ? null
+        : {
+            conversationId: this.id,
+            cwd: this.cwd,
+            machine: this.opts.machine,
+            callerName: "Claude",
+            mode: this.status.permissionMode === "bypassPermissions" ? "auto" : (this.status.permissionMode as PermissionMode),
+            confirm: (request, signal) => this.confirmAgent(request, signal),
+            transcript: () => (this.id ? path.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`) : null),
+          },
+    );
+    this.agentLink.onChange(() => this.set({ agents: this.allAgents() }));
+    return this.agentLink;
+  }
 
   private set(patch: Partial<ChatStatus>) {
     const was = this.busy;
@@ -318,6 +353,7 @@ export class ChatSession extends EventEmitter {
       } : null);
     }
     const browserTools = this.browserLink.url;
+    const agentTools = this.agentHost().url;
     this.q = query({
       prompt: this.input,
       options: {
@@ -341,6 +377,8 @@ export class ChatSession extends EventEmitter {
         mcpServers: {
           ...Object.fromEntries(Object.entries(hubServers(this.cwd)).map(([name, url]) => [name, { type: "http" as const, url }])),
           ...(browserTools ? { [BROWSER_SERVER]: { type: "http" as const, url: browserTools } } : {}),
+          // Pigeon's start_agent tool: another model, Claude's or OpenAI's, as an agent.
+          ...(agentTools ? { [AGENTS_SERVER]: { type: "http" as const, url: agentTools } } : {}),
         },
         ...(browserForModels().chromeForClaude ? { extraArgs: { chrome: null } } : {}),
         env,
@@ -483,6 +521,7 @@ export class ChatSession extends EventEmitter {
   /** Gives one message to Claude Code to start a turn with. */
   private handOver(item: ReturnedMessage) {
     this.browserLink?.resume();
+    this.idleAsk = false;
     this.used = true;
     const uuid = randomUUID();
     const msg = this.userMessage(item, uuid);
@@ -533,7 +572,8 @@ export class ChatSession extends EventEmitter {
     for (const p of this.pending.values()) p.resolve({ behavior: "deny", message: "The session ended." });
     this.pending.clear();
     this.agentRuns.stopAll();
-    const agents = this.agentRuns.list();
+    this.agentLink?.release();
+    const agents = this.allAgents();
     if (err) {
       log("chat", `session ${this.id} ended with an error: ${err.message}`);
       this.set({ agents, state: "error", activity: null, permission: null, streamingText: "", queued: [], error: { ...errorFor(err.message), title: isAuthError(err.message) ? "Claude Code's sign-in has expired" : "Claude Code stopped" } });
@@ -548,7 +588,7 @@ export class ChatSession extends EventEmitter {
     switch (m.type) {
       case "system":
         if (this.agentRuns.handle(m as unknown as { subtype?: string })) {
-          this.set({ agents: this.agentRuns.list() });
+          this.set({ agents: this.allAgents() });
           return;
         }
         if (m.subtype === "init") {
@@ -564,7 +604,7 @@ export class ChatSession extends EventEmitter {
           // Agents still running come along; the ones that ended stay with the old conversation.
           else if (before && before !== m.session_id) {
             this.pastIds.push(before);
-            if (this.agentRuns.dropEnded()) this.set({ agents: this.agentRuns.list() });
+            if (this.agentRuns.dropEnded()) this.set({ agents: this.allAgents() });
             this.emit("rekeyed", before, m.session_id);
           }
         } else if (m.subtype === "commands_changed") {
@@ -639,7 +679,7 @@ export class ChatSession extends EventEmitter {
         this.mergeable = 0;
         this.clearStream();
         // An agent Claude was waiting for has ended with the turn, whatever was last heard of it.
-        if (this.agentRuns.turnEnded()) this.set({ agents: this.agentRuns.list() });
+        if (this.agentRuns.turnEnded()) this.set({ agents: this.allAgents() });
         const stopped = this.stopped && m.subtype === "error_during_execution" && Date.now() - this.stoppedAt < STOP_RESULT_MS;
         this.stopped = false;
         // A turn can end "successfully" on an API error (is_error): the plan's limit, say.
@@ -683,6 +723,8 @@ export class ChatSession extends EventEmitter {
     // The app's browser service reviews the real call after it receives the exact arguments.
     if (this.browserLink?.url && toolName.startsWith(`mcp__${BROWSER_SERVER}__`))
       return Promise.resolve({ behavior: "allow", updatedInput: input });
+    // So does start_agent: it asks for itself, with the card for starting another model.
+    if (this.agentLink?.url && toolName.startsWith(`mcp__${AGENTS_SERVER}__`)) return Promise.resolve({ behavior: "allow", updatedInput: input });
     const requestId = o.toolUseID || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     // Claude asks you something: a question card, answered with your choices (not Allow/Deny).
     const questions = toolName === "AskUserQuestion" ? readQuestions(input) : null;
@@ -806,10 +848,36 @@ export class ChatSession extends EventEmitter {
     });
   }
 
+  /** A card for an agent this chat started (or one of its steps), shown like any other request. */
+  private confirmAgent(approval: AgentApproval, signal: AbortSignal): Promise<Decision> {
+    if (signal.aborted || this.ended) return Promise.resolve("deny");
+    const requestId = randomUUID();
+    const request: PermissionRequest = { ...approval, requestId, conversationId: this.id ?? "", createdAt: new Date().toISOString() };
+    // A background agent can ask while Claude is idle: answering it leaves the chat idle.
+    if (!this.busy) this.idleAsk = true;
+    return new Promise((resolve) => {
+      const cancel = () => this.respond(requestId, "deny", true);
+      this.pending.set(requestId, {
+        request,
+        input: {},
+        suggestions: [],
+        resolve: (result) => {
+          signal.removeEventListener("abort", cancel);
+          resolve(signal.aborted || result.behavior !== "allow" ? "deny" : result.decisionClassification === "user_permanent" ? "allow-always" : "allow");
+        },
+      });
+      this.permissionQueue.push(requestId);
+      signal.addEventListener("abort", cancel, { once: true });
+      this.showNextPermission();
+    });
+  }
+
   private showNextPermission() {
     const next = this.permissionQueue.find((id) => this.pending.has(id));
     const p = next ? this.pending.get(next)! : null;
-    this.set({ permission: p?.request ?? null, state: p ? "waiting-approval" : this.status.state === "waiting-approval" ? "running-tool" : this.status.state });
+    const after = this.idleAsk ? "idle" : "running-tool";
+    if (!p) this.idleAsk = false;
+    this.set({ permission: p?.request ?? null, state: p ? "waiting-approval" : this.status.state === "waiting-approval" ? after : this.status.state });
     if (p) this.emit("permission", p.request);
   }
 
@@ -878,6 +946,8 @@ export class ChatSession extends EventEmitter {
 
   async interrupt() {
     this.browserLink?.cancel();
+    // Stop on the reply stops the agents it started too.
+    this.agentLink?.stopAll();
     // Stop also calls off the messages Claude hasn't read: they go back to your message box,
     // never quietly away. (Ones it has read are in the conversation already.) A command's
     // record is not a request: the command has run, so it stays queued and is written once
@@ -921,8 +991,14 @@ export class ChatSession extends EventEmitter {
     return this.agentRuns.result(agentId);
   }
 
+  /** What one of the agents this chat started on another model was asked, has done and said. */
+  agentDetail(agentId: string) {
+    return isStartedAgent(agentId) ? agentDetail(agentId) : null;
+  }
+
   /** Stops one agent; Claude and the others carry on. */
   async stopAgent(agentId: string): Promise<boolean> {
+    if (this.agentLink?.stop(agentId)) return true;
     try {
       await this.q?.stopTask(agentId);
       return !!this.q;
@@ -931,7 +1007,7 @@ export class ChatSession extends EventEmitter {
       log("chat", `stopping an agent failed: ${msg}`);
       // Claude Code no longer has it: it isn't running, whatever the app last heard.
       if (/no (such )?task|not found|unknown task/i.test(msg) && this.agentRuns.forceStop(agentId)) {
-        this.set({ agents: this.agentRuns.list() });
+        this.set({ agents: this.allAgents() });
         return true;
       }
       return false;

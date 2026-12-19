@@ -25,6 +25,7 @@ import { PC } from "../words";
 import { CodexChatSession } from "../codex/session";
 import { codexModels, isCodexModel, knownCodexModels } from "../codex/models";
 import { encodeCwd as encodeFolder } from "../resume-folder";
+import { agentDetail as startedAgentDetail, isStartedAgent, stopAgentById } from "../agents/start";
 
 export interface ChatManagerLike extends EventEmitter {
   isRunning(id: string): boolean;
@@ -71,6 +72,8 @@ export interface SessionLike extends EventEmitter {
   agentResult?(agentId: string): AgentResult | null;
   readonly pastIds?: string[];
   stopAgent?(agentId: string): Promise<boolean>;
+  /** An agent the session follows itself (one started on another model, or Codex's own). */
+  agentDetail?(agentId: string): AgentDetail | null;
   start(first: string, attachments?: Attachment[], context?: string): void;
   startShell?(record: [string, string]): void;
   startIdle?(): void;
@@ -746,7 +749,11 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
 
   /** What one of a chat's agents was asked, has done and found. */
   async agentDetail(id: string, agentId: string): Promise<AgentDetail | null> {
+    // One started on another model (start_agent): the app followed it itself.
+    if (isStartedAgent(agentId)) return startedAgentDetail(agentId);
     const s = this.sessions.get(id) ?? this.closed.get(id);
+    const own = s?.agentDetail?.(agentId);
+    if (own) return own;
     // Where the index says the chat is, or (a chat too new for the index) where Claude Code keeps its
     // folder's; under this conversation, or one the session was before /clear moved it on.
     // A running agent's log moves on with the conversation: its parts, oldest first.
@@ -769,6 +776,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
   }
 
   async stopAgent(id: string, agentId: string): Promise<boolean> {
+    if (stopAgentById(agentId)) return true;
     return (await this.sessions.get(id)?.stopAgent?.(agentId)) ?? false;
   }
 

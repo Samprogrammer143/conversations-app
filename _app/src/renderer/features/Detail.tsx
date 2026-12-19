@@ -17,6 +17,8 @@ import { copyMark, OwnCopyBar, useOwnCopy } from "./OwnCopy";
 import { BrowserChip, BrowserPane } from "./Browser";
 import { signInWorkspace } from "./Workspaces";
 import { slots } from "../lib/slots";
+import { LiveAgentCard, ModelMark, companyFor } from "./AgentCall";
+import { clock } from "../../shared/agent-call";
 import { allMenu, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, parseModel, shortMenu, type Company } from "../lib/models";
 
 const MODES: { value: string; label: string; icon: string; hint: string }[] = [
@@ -160,10 +162,12 @@ function PermissionCard({ p }: { p: PermissionRequest }) {
     focusCard(ref.current, p.destructive);
   }, [p.requestId, p.destructive]);
   const respond = (d: "allow" | "allow-always" | "deny") => void api.chat.respond(p.requestId, d);
+  // Starting another model (Figma F4): Deny, Always allow in this chat, Allow once.
+  const startsAgent = p.toolName === "StartAgent";
   return (
     <div
       ref={ref}
-      className={`permission${p.destructive ? " destructive" : ""}`}
+      className={`permission${p.destructive ? " destructive" : ""}${startsAgent ? " start-agent" : ""}`}
       role="alertdialog"
       aria-label={p.title}
       onKeyDown={(e) => {
@@ -176,7 +180,7 @@ function PermissionCard({ p }: { p: PermissionRequest }) {
     >
       <div className="head">
         <span className="lead">
-          <Icon name={p.destructive ? "triangle-alert" : "shield-check"} />
+          {p.mark && !p.destructive ? <ModelMark company={p.mark} size={16} /> : <Icon name={p.destructive ? "triangle-alert" : "shield-check"} />}
         </span>
         <div>
           <div className="title">{p.title}</div>
@@ -187,9 +191,14 @@ function PermissionCard({ p }: { p: PermissionRequest }) {
       {p.consequence && <div className="reason">{p.consequence}</div>}
       <div className="actions">
         <span className="hint">{p.destructive ? `Enter to deny${SEP}${keyLabel("Ctrl+Enter")} to allow` : `Enter to allow${SEP}Esc to deny`}</span>
+        {startsAgent && (
+          <button type="button" data-deny className="btn btn-secondary" onClick={() => respond("deny")}>
+            Deny
+          </button>
+        )}
         {p.allowAlways && !p.destructive && (
-          <Button kind="plain" onClick={() => respond("allow-always")}>
-            Always allow
+          <Button kind={startsAgent ? "secondary" : "plain"} onClick={() => respond("allow-always")}>
+            {startsAgent ? "Always allow in this chat" : "Always allow"}
           </Button>
         )}
         {p.destructive ? (
@@ -203,9 +212,11 @@ function PermissionCard({ p }: { p: PermissionRequest }) {
           </>
         ) : (
           <>
-            <button ref={deny} type="button" data-deny className="btn btn-secondary" onClick={() => respond("deny")}>
-              Deny
-            </button>
+            {!startsAgent && (
+              <button ref={deny} type="button" data-deny className="btn btn-secondary" onClick={() => respond("deny")}>
+                Deny
+              </button>
+            )}
             <button ref={allow} type="button" data-allow className="btn btn-primary" onClick={() => respond("allow")}>
               Allow once
             </button>
@@ -383,6 +394,19 @@ function Activity({ s }: { s: ChatStatus }) {
       </button>
     );
   if (!["thinking", "running-tool", "writing", "starting"].includes(s.state)) return null;
+  // Waiting for an agent on another model (Figma F1): its mark, how long, and Esc stops it.
+  const waitingFor = s.activity?.startsWith("Waiting for ") ? (s.agents ?? []).filter((a) => a.type === "start_agent" && a.status === "running" && a.wait !== false) : [];
+  if (waitingFor.length) {
+    const first = waitingFor[0];
+    return (
+      <div className="activity" role="status">
+        <ModelMark company={first.company ?? companyFor(first.model)} size={14} />
+        <span className="label">{waitingFor.length > 1 ? `Waiting for ${waitingFor.length} agents` : `Waiting for ${first.modelLabel ?? first.model ?? "an agent"}`}</span>
+        <span>{clock(Date.now() - Math.min(...waitingFor.map((a) => a.startedAt)))}</span>
+        <span>{waitingFor.length > 1 ? "Esc to stop both" : "Esc to stop"}</span>
+      </div>
+    );
+  }
   return (
     <div className="activity" role="status">
       <Icon name={s.state === "running-tool" ? "terminal" : "x-sparkle-fill"} size={14} className={s.state === "running-tool" ? "" : "pulse"} />
@@ -1330,6 +1354,8 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
   if (tooBigHere) parts.push("Too big to sync from this PC");
   const rest = parts.slice(1).join(SEP);
   const agents = agentList;
+  // Agents started on another model that the reply waits for: a live card each, in the order they started.
+  const liveAgents = running ? agents.filter((a) => a.type === "start_agent" && a.status === "running" && a.wait !== false).sort((a, b) => a.startedAt - b.startedAt) : NO_AGENTS;
   const agentsOpen = agentPanel?.id === row.id && agents.length > 0;
   const seeEnded = () => markAgentsSeen(agents.filter((a) => a.status !== "running").map(agentKey));
 
@@ -1382,8 +1408,17 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
         sent={sent ?? []}
         running={running}
         settled={statusLoaded && !running && !status?.queued.length}
-        tail={status?.permission ? status.permission.questions ? <QuestionCard p={status.permission} /> : <PermissionCard p={status.permission} /> : null}
-        tailKey={status?.permission?.requestId ?? null}
+        tail={
+          liveAgents.length || status?.permission ? (
+            <>
+              {liveAgents.map((a) => (
+                <LiveAgentCard key={a.id} conversationId={row.id} a={a} />
+              ))}
+              {status?.permission ? status.permission.questions ? <QuestionCard p={status.permission} /> : <PermissionCard p={status.permission} /> : null}
+            </>
+          ) : null
+        }
+        tailKey={[...liveAgents.map((a) => a.id), status?.permission?.requestId ?? ""].join(",") || null}
         marks={copyMark(copy) ? [copyMark(copy)!] : []}
       />
       <div className="composer-wrap" ref={footer}>
@@ -1464,6 +1499,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
       {agentsOpen && (
         <AgentPanel
           conversationId={row.id}
+          chat={companyFor(status?.model ?? row.model)}
           agents={agents}
           selected={agentPanel.agent}
           onSelect={(agent) => setAgentPanel({ id: row.id, agent })}

@@ -1,0 +1,158 @@
+// An agent on one of Claude's models: a headless Claude Code session through the Agent SDK
+// (found on this PC, never built into the app), with one prompt, in the chat's folder and mode.
+// Nothing of it is saved as a conversation (persistSession: false); what it does is reported
+// step by step for the Agents panel, and its last message is the answer.
+
+import fs from "node:fs";
+import type { CanUseTool, PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query } from "../chat/sdk";
+import { chatKeys } from "../chat-keys";
+import { classifyTool } from "../chat/destructive";
+import { isAuthError, isLimitError } from "../chat/session";
+import { describeCall, toolKind } from "../index/parse";
+import { verbsFor } from "../chat/agents";
+import { AGENTS_SERVER, shortName } from "../../shared/agent-call";
+import { log } from "../log";
+import { AGENT_NOTE, type Engine, type EngineOutcome } from "./start";
+
+const WRITES = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+
+export function claudeEngine(deps: { claudePath: () => string | null }): Engine {
+  return (a) => {
+    const abort = new AbortController();
+    let stopped = false;
+    let q: ReturnType<typeof query> | null = null;
+    const who = shortName(a.model.label);
+    const fileOf = new Map<string, string>();
+
+    const canUseTool: CanUseTool = async (toolName, input, o): Promise<PermissionResult> => {
+      // Pigeon's own tool asks for itself.
+      if (toolName.startsWith(`mcp__${AGENTS_SERVER}__`)) return { behavior: "allow", updatedInput: input };
+      if (toolName === "AskUserQuestion") return { behavior: "deny", message: "Nobody can answer questions here: you are an agent working for another model. Decide yourself, or say what you need in your answer." };
+      const verdict = classifyTool(toolName, input, a.cwd, { exists: (p) => fs.existsSync(p) });
+      const destructive = verdict.destructive || !!o.defaultToNo;
+      const call = describeCall(toolName, input);
+      const command = typeof input.command === "string" ? input.command : null;
+      const what = toolName === "Bash" || toolName === "PowerShell" ? "run a command" : WRITES.has(toolName) ? `change ${call.label || "a file"}` : toolName === "Read" ? `read ${call.label || "a file"}` : toolName.startsWith("mcp__") ? `use ${call.server ?? toolName}` : `use ${toolName}`;
+      const decision = await a.confirm(
+        {
+          toolName,
+          title: destructive ? `Allow ${who}'s agent to do something that can't be undone?` : `Allow ${who}'s agent to ${what}?`,
+          context: [`${a.model.label} agent`, `in ${a.cwd.split(/[\\/]/).pop() ?? a.cwd}`, a.machine].join("  ·  "),
+          body: command ?? call.detail ?? (toolName.startsWith("mcp__") ? JSON.stringify(input, null, 2).slice(0, 1200) : null),
+          consequence: verdict.consequence ?? null,
+          destructive,
+          allowAlways: !destructive && !!o.suggestions?.length,
+          mark: "Anthropic",
+        },
+        o.signal,
+      );
+      if (decision === "deny") return { behavior: "deny", message: "The user denied this in the Pigeon app." };
+      return { behavior: "allow", updatedInput: input, updatedPermissions: decision === "allow-always" ? o.suggestions : undefined };
+    };
+
+    const done = (async (): Promise<EngineOutcome> => {
+      const claudePath = deps.claudePath();
+      if (!claudePath) return { status: "failed", answer: null, error: { kind: "missing", message: "Claude Code isn't installed on this PC" } };
+      const env: Record<string, string | undefined> = { ...process.env, ...chatKeys(), CLAUDE_SYNC_DISABLE: "1" };
+      delete env.ELECTRON_RUN_AS_NODE;
+      let answer: string | null = null;
+      let planLimit = false;
+      let authFailed = false;
+      try {
+        q = query({
+          prompt: a.prompt,
+          options: {
+            cwd: a.cwd,
+            pathToClaudeCodeExecutable: claudePath,
+            model: a.model.value,
+            permissionMode: a.mode,
+            persistSession: false,
+            // The whole chat: Claude Code reads the chat's transcript and carries on from it, without writing to it.
+            ...(a.context === "chat" && a.conversationId ? { resume: a.conversationId, forkSession: true } : {}),
+            settingSources: ["user", "project", "local"],
+            systemPrompt: { type: "preset", preset: "claude_code", append: AGENT_NOTE },
+            mcpServers: a.agentsUrl ? { [AGENTS_SERVER]: { type: "http" as const, url: a.agentsUrl } } : {},
+            abortController: abort,
+            canUseTool,
+            env,
+            stderr: (data: string) => log("agent", data.trim().slice(0, 400)),
+          },
+        });
+        if (stopped) q.close();
+        for await (const m of q as AsyncIterable<SDKMessage>) {
+          const t = (m as { type: string }).type;
+          if (t === "assistant") {
+            const am = m as Extract<SDKMessage, { type: "assistant" }>;
+            if (am.error === "rate_limit") planLimit = true;
+            if (am.error === "authentication_failed") authFailed = true;
+            for (const b of (am.message?.content ?? []) as { type: string; id?: string; name?: string; text?: string; input?: Record<string, unknown> }[]) {
+              if (b.type === "text" && b.text?.trim()) answer = b.text;
+              if (b.type !== "tool_use" || !b.name) continue;
+              const input = b.input ?? {};
+              const kind = toolKind(b.name);
+              const call = describeCall(b.name, input);
+              const [verb, verbNow] = verbsFor(b.name, kind, call.server);
+              const what = kind === "mcp" ? (call.detail ?? "") : b.name === call.label ? "" : call.label;
+              const id = b.id ?? `s${Math.random()}`;
+              if (WRITES.has(b.name) && typeof (input.file_path ?? input.notebook_path) === "string") fileOf.set(id, String(input.file_path ?? input.notebook_path));
+              a.events.step({ id, kind, verb, verbNow, what, pending: true, error: false, seconds: null });
+            }
+          } else if (t === "user") {
+            const content = (m as { message?: { content?: unknown } }).message?.content;
+            for (const b of (Array.isArray(content) ? content : []) as { type: string; tool_use_id?: string; is_error?: boolean }[]) {
+              if (b.type !== "tool_result" || !b.tool_use_id) continue;
+              a.events.stepDone(b.tool_use_id, b.is_error === true);
+              const f = fileOf.get(b.tool_use_id);
+              if (f && b.is_error !== true) a.events.file(f);
+            }
+          } else if (t === "rate_limit_event") {
+            const info = (m as { rate_limit_info?: { status?: string; overageStatus?: string } }).rate_limit_info;
+            if (info?.status === "rejected" && info.overageStatus !== "allowed" && info.overageStatus !== "allowed_warning") planLimit = true;
+          } else if (t === "result") {
+            const r = m as { subtype?: string; is_error?: boolean; result?: unknown; errors?: unknown };
+            const text = typeof r.result === "string" ? r.result : "";
+            if (stopped) return { status: "stopped", answer };
+            if (r.subtype === "success" && !r.is_error) return { status: "finished", answer: text || answer };
+            const errors = [text, ...(Array.isArray(r.errors) ? r.errors.map(String) : [])].filter(Boolean).join(" ");
+            if (planLimit || isLimitError(errors)) return { status: "failed", answer, error: { kind: "limit", message: errors || "Claude's usage limit is reached." } };
+            if (authFailed || isAuthError(errors)) return { status: "failed", answer, error: { kind: "missing", message: "Claude Code isn't signed in on this PC" } };
+            return { status: "failed", answer, error: { kind: "other", message: errors || `Claude Code stopped (${r.subtype ?? "unknown"})` } };
+          }
+        }
+        return stopped ? { status: "stopped", answer } : { status: "failed", answer, error: { kind: "other", message: "Claude Code stopped before finishing." } };
+      } catch (e) {
+        if (stopped) return { status: "stopped", answer };
+        const msg = (e as Error).message;
+        if (/isn't installed/.test(msg)) return { status: "failed", answer, error: { kind: "missing", message: msg } };
+        if (isAuthError(msg)) return { status: "failed", answer, error: { kind: "missing", message: "Claude Code isn't signed in on this PC" } };
+        return { status: "failed", answer, error: { kind: isLimitError(msg) ? "limit" : "other", message: msg } };
+      } finally {
+        try {
+          q?.close();
+        } catch {}
+      }
+    })();
+
+    return {
+      done,
+      stop: () => {
+        if (stopped) return;
+        stopped = true;
+        const cur = q;
+        void (async () => {
+          try {
+            await cur?.interrupt();
+          } catch {}
+          // It ends its turn on its own; if it doesn't soon, it is closed.
+          setTimeout(() => {
+            try {
+              cur?.close();
+            } catch {}
+            abort.abort();
+          }, 3000).unref?.();
+        })();
+      },
+    };
+  };
+}

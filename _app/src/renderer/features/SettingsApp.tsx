@@ -5,7 +5,7 @@ import { Icon } from "../components/Icon";
 import { ConfirmSheet, type Confirm } from "../components/ConfirmSheet";
 import { Button, Segmented, Toggle } from "../components/controls";
 import { api } from "../lib/api";
-import { bytes, plural } from "../lib/format";
+import { SEP, bytes, plural } from "../lib/format";
 import { ctrlLabel, isMac, keyLabel } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { ISSUES_URL, reportProblemUrl } from "../../shared/links";
@@ -1925,6 +1925,19 @@ export function SettingsApp() {
                 <Toggle label="Share connected tools with every model" checked={settings.shareTools} onChange={(v) => set({ shareTools: v })} />
               </Row>
               <ClaudeOnly />
+            </Group>
+            <Group title="Agents">
+              <Row label="Let agents start other models" detail="Claude can start a Codex agent and Codex a Claude one, each on its own plan.">
+                <Toggle label="Let agents start other models" checked={settings.agentsStartModels} onChange={(v) => set({ agentsStartModels: v })} />
+              </Row>
+            </Group>
+            <Group title="Models agents may start">
+              <Row label="Claude models" detail={`Anthropic${SEP}your Claude plan`}>
+                <Toggle label="Agents may start Claude models" checked={settings.agentsStartClaude} disabled={!settings.agentsStartModels} onChange={(v) => set({ agentsStartClaude: v })} />
+              </Row>
+              <Row label="OpenAI models" detail={`OpenAI${SEP}your ChatGPT plan`}>
+                <Toggle label="Agents may start OpenAI models" checked={settings.agentsStartOpenAI} disabled={!settings.agentsStartModels} onChange={(v) => set({ agentsStartOpenAI: v })} />
+              </Row>
             </Group>
             </>
           )}

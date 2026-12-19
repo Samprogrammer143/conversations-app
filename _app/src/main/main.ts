@@ -49,6 +49,11 @@ import { cleanStages, writeRunningMark } from "../shell/stages";
 import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
 import { codexHub } from "./codex/server";
+import { codexInstall } from "./codex/locate";
+import { configureAgents } from "./agents/start";
+import { startAgentServer } from "./agents/server";
+import { claudeEngine } from "./agents/claude-agent";
+import { codexEngine } from "./agents/codex-agent";
 import { codexHomeFor } from "./codex/locate";
 import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, closeWorkspaceCodexes, workspaceSignInWaiting, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
 import { forgetCodexModels } from "./codex/models";
@@ -139,6 +144,9 @@ markOpen(currentWorkspace().id);
     } catch {}
   }
   codexHub.env = { ...process.env, ...(home ? { CODEX_HOME: home } : {}) };
+  // Tests only (never a packaged app): a scripted stand-in for Codex ("<node>|<script>").
+  const fake = app.isPackaged ? undefined : process.env.CONVERSATIONS_TEST_CODEX?.split("|");
+  if (fake?.length === 2) codexHub.command = { exe: fake[0], args: [fake[1]] };
 }
 setInterval(() => markingOpen && markOpen(currentWorkspace().id), MARK_EVERY_MS).unref();
 /** This copy no longer has its workspace open (Quit, or a switch to another). */
@@ -833,6 +841,24 @@ function registerBrowser() {
     if (chatId) await chat.stop(chatId);
   });
   browserHooks.released = (key) => browserPane?.releaseKey(key);
+  // Another model as an agent (start_agent): the app's own model lists, Settings > Chats, and the
+  // two engines the chats already use.
+  configureAgents({
+    models: () => chat.models(),
+    settings: () => {
+      const s = settings.get();
+      return { enabled: s.agentsStartModels, claude: s.agentsStartClaude, openai: s.agentsStartOpenAI };
+    },
+    engines: { Anthropic: claudeEngine({ claudePath: () => claudeInstall().path }), OpenAI: codexEngine() },
+    ready: async (company) => {
+      if (company === "Anthropic") return claudeInstall().path ? null : `Claude Code isn't installed on this ${PC}`;
+      return codexHub.command || codexInstall().path ? null : `Codex isn't installed on this ${PC}`;
+    },
+  });
+  void startAgentServer(APP_VERSION).then(
+    (server) => configureAgents({ urlFor: (key) => server.urlFor(key) }),
+    (e) => log("agents", `the start_agent tool couldn't start: ${(e as Error).message}`),
+  );
   // The models' tools: a server on this PC only; each chat connects with its own key.
   void startToolServer(() => browser(), ownerOf, APP_VERSION).then(
     (server) => {

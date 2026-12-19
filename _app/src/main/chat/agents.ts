@@ -194,7 +194,7 @@ export class AgentTracker {
 }
 
 /** How a step reads in the panel: done, and while it runs. */
-function verbsFor(name: string, kind: ToolKind, server?: string): [string, string] {
+export function verbsFor(name: string, kind: ToolKind, server?: string): [string, string] {
   if (name === "WebFetch") return ["Read", "Reading"];
   if (name === "WebSearch") return ["Search", "Searching"];
   switch (kind) {

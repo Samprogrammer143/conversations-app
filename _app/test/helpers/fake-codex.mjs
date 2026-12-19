@@ -4,6 +4,12 @@
 //   "edit <path>"        asks to change a file, then reports the change
 //   "slow"               works until interrupted
 //   "die"                exits mid-turn, with a command approval waiting
+//   "start-agent <model> <wait|bg> <task>"  calls Pigeon's start_agent tool (the thread's
+//                        conversations_agents server), as a model would, and says what came back
+//   "write <path> <text>" writes a file in the thread's folder, reported as a file change
+//   "spawn [slow]"       Codex's own sub-agent (multi_agent v1): a spawnAgent call, the child
+//                        thread starting, a command on it; "slow" keeps it working until interrupted
+//   "spawn2"             the same in multi_agent_v2's words (subAgentActivity)
 //   anything else        replies "echo: <text>"
 // FAKE_CODEX_SIGNED_OUT=1: no account. FAKE_CODEX_START_MS: thread/start takes this long.
 import fs from "node:fs";
@@ -14,6 +20,10 @@ const send = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 const note = (method, params) => send({ method, params });
 let nextServerId = 0;
 let threads = 0;
+// Each thread's settings (its MCP servers, its folder), as thread/start gave them.
+const settings = new Map();
+// Tool calls under way, by turn: a Stop aborts them.
+const calls = new Map();
 let turns = 0;
 const waiting = new Map();
 const active = new Map();
@@ -29,10 +39,91 @@ const ask = (method, params) =>
   });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Calls an MCP server's tool over streamable HTTP, as Codex does (JSON or an event stream). */
+async function callTool(url, name, args, signal) {
+  const res = await fetch(url, { method: "POST", signal, headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+  const body = await res.text();
+  const json = res.headers.get("content-type")?.includes("event-stream") ? body.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).pop() : body;
+  return JSON.parse(json).result;
+}
+
 async function runTurn(threadId, turnId, text) {
   await sleep(20);
   note("turn/started", { threadId, turn: { id: turnId } });
   const item = (i) => note("item/completed", { threadId, turnId, item: i });
+  if (text.startsWith("start-agent ")) {
+    const [, model, how, ...task] = text.split(" ");
+    const url = settings.get(threadId)?.config?.mcp_servers?.conversations_agents?.url;
+    const args = { model, prompt: task.join(" "), wait: how !== "bg" };
+    const id = `mcp-${turnId}`;
+    note("item/started", { threadId, turnId, item: { type: "mcpToolCall", id, server: "conversations_agents", tool: "start_agent", arguments: args, status: "inProgress" } });
+    const ctl = new AbortController();
+    calls.set(turnId, ctl);
+    let result = null;
+    let error = null;
+    try {
+      if (!url) throw new Error("no conversations_agents server");
+      result = await callTool(url, "start_agent", args, ctl.signal);
+    } catch (e) {
+      error = { message: String(e.message ?? e) };
+    }
+    calls.delete(turnId);
+    item({ type: "mcpToolCall", id, server: "conversations_agents", tool: "start_agent", arguments: args, status: error ? "failed" : "completed", result, error });
+    if (ctl.signal.aborted) {
+      live.delete(turnId);
+      note("turn/completed", { threadId, turn: { id: turnId, status: "interrupted" } });
+      return;
+    }
+    const said = result?.content?.[0]?.text ?? error?.message ?? "";
+    item({ type: "agentMessage", id: `msg-${turnId}`, text: `Agent said: ${said.split("\n")[0]}` });
+    live.delete(turnId);
+    note("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
+    return;
+  }
+  if (text.startsWith("write ")) {
+    const [, file, ...words] = text.split(" ");
+    const cwd = settings.get(threadId)?.cwd ?? process.cwd();
+    const full = file.match(/^[A-Za-z]:|^\//) ? file : `${cwd}/${file}`;
+    const changes = [{ path: full, kind: { type: "add", move_path: null }, diff: words.join(" ") }];
+    note("item/started", { threadId, turnId, item: { type: "fileChange", id: `patch-${turnId}`, status: "inProgress", changes } });
+    fs.mkdirSync(full.replace(/[\\/][^\\/]*$/, ""), { recursive: true });
+    fs.writeFileSync(full, words.join(" "));
+    item({ type: "fileChange", id: `patch-${turnId}`, status: "completed", changes });
+    item({ type: "agentMessage", id: `msg-${turnId}`, text: `Wrote ${file}.` });
+    live.delete(turnId);
+    note("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
+    return;
+  }
+  if (text === "spawn" || text === "spawn slow" || text === "spawn2") {
+    const child = `child-${threadId}-${turnId}`;
+    const childTurn = `turn-${child}`;
+    const v2 = text === "spawn2";
+    if (v2) note("item/completed", { threadId, turnId, item: { type: "subAgentActivity", id: `act-${turnId}`, kind: "started", agentThreadId: child, agentPath: "/root/tile-checker", model: "gpt-6-luna" } });
+    else {
+      const call = { type: "collabAgentToolCall", id: `collab-${turnId}`, tool: "spawnAgent", senderThreadId: threadId, receiverThreadIds: [], prompt: "Check the tiles line up", model: "gpt-6-luna", status: "inProgress", agentsStates: {} };
+      note("item/started", { threadId, turnId, item: call });
+      note("item/completed", { threadId, turnId, item: { ...call, receiverThreadIds: [child], status: "completed", agentsStates: { [child]: { status: "running", message: null } } } });
+    }
+    note("thread/started", { thread: { id: child, parentThreadId: threadId, agentNickname: v2 ? null : "Tile checker", model: "gpt-6-luna", source: { subAgent: { thread_spawn: { parent_thread_id: threadId, depth: 1, agent_nickname: "Tile checker" } } } } });
+    note("turn/started", { threadId: child, turn: { id: childTurn } });
+    note("item/started", { threadId: child, turnId: childTurn, item: { type: "commandExecution", id: `cmd-${child}`, command: "python tools/tile.py --check" } });
+    note("item/completed", { threadId: child, turnId: childTurn, item: { type: "commandExecution", id: `cmd-${child}`, command: "python tools/tile.py --check", status: "completed", exitCode: 0 } });
+    if (text === "spawn slow") {
+      live.add(childTurn);
+      await new Promise((r) => active.set(childTurn, r));
+      live.delete(childTurn);
+      note("turn/completed", { threadId: child, turn: { id: childTurn, status: "interrupted" } });
+    } else {
+      note("item/completed", { threadId: child, turnId: childTurn, item: { type: "agentMessage", id: `msg-${child}`, text: "The tiles line up." } });
+      note("turn/completed", { threadId: child, turn: { id: childTurn, status: "completed" } });
+      if (v2) note("item/completed", { threadId, turnId, item: { type: "subAgentActivity", id: `act2-${turnId}`, kind: "completed", agentThreadId: child, agentPath: "/root/tile-checker" } });
+      else note("item/completed", { threadId, turnId, item: { type: "collabAgentToolCall", id: `wait-${turnId}`, tool: "wait", senderThreadId: threadId, receiverThreadIds: [child], status: "completed", agentsStates: { [child]: { status: "completed", message: "The tiles line up." } } } });
+    }
+    item({ type: "agentMessage", id: `msg-${turnId}`, text: "The sub-agent is done." });
+    live.delete(turnId);
+    note("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
+    return;
+  }
   if (text.startsWith("approve ")) {
     const command = text.slice(8);
     const itemId = `exec-${turnId}`;
@@ -78,9 +169,12 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       return reply({ codexHome: "fake" });
     case "account/read":
       return reply({ account: process.env.FAKE_CODEX_SIGNED_OUT ? null : { type: "chatgpt", email: "t@example.com", planType: "plus" } });
-    case "thread/start":
+    case "thread/start": {
       await sleep(Number(process.env.FAKE_CODEX_START_MS ?? 0));
-      return reply({ thread: { id: `thread-${++threads}` } });
+      const id = `thread-${++threads}`;
+      settings.set(id, p);
+      return reply({ thread: { id } });
+    }
     case "thread/resume":
       return reply({ thread: { id: p.threadId } });
     case "thread/inject_items":
@@ -110,11 +204,12 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     case "turn/interrupt":
       reply({});
       if (p.turnId === "finish") return;
+      if (calls.has(p.turnId)) return calls.get(p.turnId).abort();
       if (active.has(p.turnId)) active.get(p.turnId)();
       else stopAsked.add(p.turnId);
       return;
     case "model/list":
-      return reply({ data: [{ model: "gpt-6-luna", displayName: "GPT-6-Luna", description: "Fast" }] });
+      return reply({ data: [{ model: "gpt-6-luna", displayName: "GPT-6-Luna", description: "Fast" }, ...(process.env.FAKE_CODEX_MORE_MODELS ? [{ model: "gpt-6.3-astra", displayName: "GPT-6.3-Astra", description: "Smart" }] : [])] });
     default:
       if (m.id != null) send({ id: m.id, error: { code: -32601, message: `no ${m.method}` } });
   }

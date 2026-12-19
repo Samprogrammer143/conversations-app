@@ -8,6 +8,7 @@
 // conversation was continued on two PCs before they synced, both branches have
 // user prompts after the fork; then both are shown, as Part 1 and Part 2.
 
+import { START_TOOL_NAME } from "../../shared/agent-call";
 import { NOTE_HEAD } from "../../shared/links";
 import type { DiffBlock, DiffLine, ImageRef, ToolCall, ToolKind, TranscriptItem } from "../../shared/types";
 import { summariseCalls } from "../../shared/summary";
@@ -686,6 +687,7 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
             if (!hit) continue;
             const text = textFromToolResult(r.content);
             hit.call.resultPreview = text ? clip(text.trim(), 600) : null;
+            if (hit.call.agent) hit.call.agent.result = text ? clip(text.trim(), 40_000) : null;
             hit.call.isError = r.is_error === true;
             resultIds.add(hit.call.id);
             hit.call.denied = hit.call.isError && /denied|rejected|declined|doesn't want to proceed|said no/i.test(text);
@@ -805,6 +807,8 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
               diff: null,
               question: null,
             };
+            // Pigeon's start_agent: drawn as the agent's card, from what it was asked and what came back.
+            if (name === START_TOOL_NAME) call.agent = { model: String(input.model ?? ""), prompt: clip(String(input.prompt ?? ""), 20_000), name: typeof input.name === "string" ? clip(input.name, 80) : null, wait: input.wait !== false, result: null };
             if (call.kind === "question") {
               const qs = Array.isArray(input.questions) ? (input.questions as { question?: string }[]) : [];
               call.question = { question: String(qs[0]?.question ?? "A question"), answer: null };

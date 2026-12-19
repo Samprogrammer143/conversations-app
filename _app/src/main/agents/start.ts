@@ -1,0 +1,563 @@
+// Agents a chat starts on another model (Pigeon's start_agent tool). Each chat session registers
+// as a host and gets a key for the tool server (server.ts); a call with that key starts an agent
+// that runs headless in the chat's folder, on Claude Code (Claude's models) or Codex (OpenAI's),
+// in the chat's permission mode. Its steps go to the chat's Agents panel.
+//
+// Rules kept here, whichever engine runs the agent:
+// - Settings > Chats can turn it off, or each company's models off.
+// - In Ask first, the first start of a model in a chat asks (Deny / Always allow in this chat /
+//   Allow once). The agent's own steps then ask as the chat's would, on the chat's card.
+// - At most MAX_RUNNING agents run at once in a chat (agents they start included), and nesting
+//   stops at MAX_DEPTH: an agent started this way may start one more level, no more.
+// - Stopping the chat's reply, or the chat ending, stops every agent it started.
+
+import { randomBytes } from "node:crypto";
+import type { AgentDetail, AgentRun, AgentStep, ModelChoice, PermissionRequest } from "../../shared/types";
+import type { Decision, PermissionMode } from "../validate";
+import { formatResult, shortName, withArticle, took, RESULT_TOOL } from "../../shared/agent-call";
+import { PC } from "../words";
+
+/** What an agent is told about where it runs (after its engine's own instructions). */
+export const AGENT_NOTE = [
+  "You are an agent started by another model (the caller) in the Pigeon app, to do one task in this folder.",
+  "Only the caller reads what you write: work on your own without asking questions, and end with a short answer for the caller (what you did or found, and the files you changed).",
+].join("\n");
+
+export const MAX_RUNNING = 4;
+export const MAX_DEPTH = 2;
+const MAX_PROMPT = 100_000;
+const MAX_STEPS = 500;
+const KEEP_ENDED = 20;
+
+export type Company = "Anthropic" | "OpenAI";
+export interface AgentModel {
+  value: string;
+  label: string;
+  company: Company;
+}
+
+/** A card for the chat to show: what the agent wants to do. */
+export type AgentApproval = Omit<PermissionRequest, "requestId" | "conversationId" | "createdAt">;
+
+/** What a chat session offers the agents it starts. */
+export interface AgentHost {
+  conversationId: string | null;
+  cwd: string;
+  machine: string;
+  /** Who asks to start one: "Claude", "GPT-6 Sol". */
+  callerName: string;
+  /** The chat's permission mode now. */
+  mode: PermissionMode;
+  /** Shows a card in the chat; resolves with the answer (a cancelled card is a Deny). */
+  confirm(request: AgentApproval, signal: AbortSignal): Promise<Decision>;
+  /** The chat's transcript (for context: "chat"). */
+  transcript(): string | null;
+}
+
+/** What an engine reports while an agent runs. */
+export interface EngineEvents {
+  step(step: AgentStep): void;
+  stepDone(id: string, error: boolean): void;
+  /** What it is doing now, in a few words. */
+  line(text: string): void;
+  /** A file it wrote or changed (as the engine names it). */
+  file(path: string): void;
+}
+
+export interface EngineOutcome {
+  status: "finished" | "failed" | "stopped";
+  answer: string | null;
+  /** Failed: why, said to the caller. "limit" and "missing" get their own words. */
+  error?: { kind: "limit" | "missing" | "other"; message: string };
+}
+
+export interface EngineArgs {
+  model: AgentModel;
+  prompt: string;
+  cwd: string;
+  machine: string;
+  mode: PermissionMode;
+  context: "prompt" | "chat";
+  conversationId: string | null;
+  transcript: string | null;
+  /** The tool server's address for the agent itself (null: it may not start more). */
+  agentsUrl: string | null;
+  /** Shows a card in the chat for one of the agent's own steps. */
+  confirm(request: AgentApproval, signal: AbortSignal): Promise<Decision>;
+  events: EngineEvents;
+}
+
+export interface EngineRun {
+  done: Promise<EngineOutcome>;
+  stop(): void;
+}
+
+export type Engine = (args: EngineArgs) => EngineRun;
+
+export interface AgentsConfig {
+  models: () => Promise<ModelChoice[]>;
+  settings: () => { enabled: boolean; claude: boolean; openai: boolean };
+  engines: Partial<Record<Company, Engine>>;
+  /** Null when that company's engine can start here; otherwise why not (not installed, not signed in). */
+  ready: (company: Company) => Promise<string | null>;
+  urlFor: ((key: string) => string) | null;
+}
+
+const config: AgentsConfig = {
+  models: async () => [],
+  settings: () => ({ enabled: true, claude: true, openai: true }),
+  engines: {},
+  ready: async () => null,
+  urlFor: null,
+};
+
+export function configureAgents(patch: Partial<AgentsConfig>) {
+  Object.assign(config, patch);
+}
+
+/** A tool call's answer: text for the model, and whether it is an error. */
+export interface ToolAnswer {
+  text: string;
+  isError: boolean;
+}
+
+const refuse = (text: string): ToolAnswer => ({ text, isError: true });
+
+interface Run {
+  id: string;
+  model: AgentModel;
+  prompt: string;
+  name: string;
+  wait: boolean;
+  depth: number;
+  status: AgentRun["status"];
+  line: string | null;
+  startedAt: number;
+  endedAt: number | null;
+  steps: AgentStep[];
+  total: number;
+  files: string[];
+  answer: string | null;
+  failure: EngineOutcome["error"] | null;
+  stoppedByUser: boolean;
+  engine: EngineRun | null;
+  done: Promise<void>;
+  /** The agent's own key with the tool server (agents it starts). */
+  child: Link | null;
+}
+
+interface Root {
+  id: string;
+  runs: Map<string, Run>;
+  listeners: Set<() => void>;
+}
+
+interface Link {
+  key: string;
+  depth: number;
+  root: Root;
+  host: () => AgentHost | null;
+  /** The run this link belongs to (an agent's own key), if any. */
+  run: Run | null;
+}
+
+const links = new Map<string, Link>();
+/** Every run, by id (ids are unique), for the panel's detail and Stop. */
+const runsById = new Map<string, { run: Run; root: Root }>();
+/** "Always allow in this chat": models each chat may start without asking. */
+const allowed = new Map<string, Set<string>>();
+
+const newKey = () => randomBytes(16).toString("hex");
+const newId = () => `sa-${randomBytes(6).toString("hex")}`;
+
+function notify(root: Root) {
+  for (const l of [...root.listeners]) {
+    try {
+      l();
+    } catch {}
+  }
+}
+
+function makeLink(host: () => AgentHost | null, depth: number, root: Root, run: Run | null): Link {
+  const link: Link = { key: newKey(), depth, root, host, run };
+  links.set(link.key, link);
+  return link;
+}
+
+export interface HostLink {
+  key: string;
+  /** The tool server's address for this chat (null until the server runs). */
+  url: string | null;
+  list(): AgentRun[];
+  running(): number;
+  onChange(fn: () => void): () => void;
+  /** Stops every agent the chat started (Stop on its reply). */
+  stopAll(): void;
+  /** One of them; false when it isn't this chat's or isn't running. */
+  stop(id: string): boolean;
+  /** The chat has ended: its agents stop, and the key goes. */
+  release(): void;
+}
+
+/** A chat session's place with the tool: its key, its agents. */
+export function registerAgentHost(host: () => AgentHost | null): HostLink {
+  const root: Root = { id: newKey(), runs: new Map(), listeners: new Set() };
+  const link = makeLink(host, 0, root, null);
+  return {
+    key: link.key,
+    get url() {
+      return config.urlFor ? config.urlFor(link.key) : null;
+    },
+    list: () => [...root.runs.values()].map(toAgentRun),
+    running: () => [...root.runs.values()].filter((r) => r.status === "running").length,
+    onChange: (fn) => {
+      root.listeners.add(fn);
+      return () => root.listeners.delete(fn);
+    },
+    stopAll: () => {
+      for (const r of root.runs.values()) stopRun(r);
+    },
+    stop: (id) => {
+      const r = root.runs.get(id);
+      if (!r || r.status !== "running") return false;
+      stopRun(r);
+      return true;
+    },
+    release: () => {
+      for (const r of root.runs.values()) stopRun(r);
+      links.delete(link.key);
+      root.listeners.clear();
+    },
+  };
+}
+
+function toAgentRun(r: Run): AgentRun {
+  return { id: r.id, description: r.name, type: "start_agent", status: r.status, line: r.line, steps: r.total, startedAt: r.startedAt, endedAt: r.endedAt, model: r.model.value, modelLabel: r.model.label, company: r.model.company, prompt: r.prompt.slice(0, 4000), wait: r.wait };
+}
+
+function stopRun(r: Run, byUser = true) {
+  if (r.status !== "running") return;
+  if (byUser) r.stoppedByUser = true;
+  r.engine?.stop();
+}
+
+/** What one agent was asked, has done and said (the Agents panel). */
+export function agentDetail(id: string): AgentDetail | null {
+  const hit = runsById.get(id);
+  if (!hit) return null;
+  const r = hit.run;
+  return { brief: r.prompt, steps: r.steps.map((s) => ({ ...s })), total: r.total, report: r.status === "running" ? null : r.answer ?? (r.failure ? r.failure.message : null) };
+}
+
+/** Stop from the panel or the card. */
+export function stopAgentById(id: string): boolean {
+  const hit = runsById.get(id);
+  if (!hit || hit.run.status !== "running") return false;
+  stopRun(hit.run);
+  return true;
+}
+
+export const isStartedAgent = (id: string) => runsById.has(id);
+
+/** "GPT-6.3 Astra" for "gpt-6.3-astra", from the app's model lists. */
+export async function labelFor(model: string): Promise<string> {
+  return (await resolveModel(model))?.label ?? model;
+}
+
+/** The models last read from the app's lists (for labels needed at once). */
+let lastModels: ModelChoice[] = [];
+
+/** A model's name from the lists last read, or the id itself: "GPT-6.3 Astra" for "gpt-6.3-astra". */
+export function knownLabel(model: string): string {
+  const want = model.toLowerCase();
+  const hit = lastModels.find((m) => m.value.toLowerCase() === want) ?? lastModels.find((m) => norm(m.label) === norm(model));
+  if (hit) return hit.label;
+  const gpt = /^gpt-([\d.]+)-(\w+)$/i.exec(model);
+  return gpt ? `GPT-${gpt[1]} ${gpt[2][0].toUpperCase()}${gpt[2].slice(1)}` : model;
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, "");
+
+/** Finds a model in the app's lists by its id or its name ("gpt-6.3-astra", "GPT-6.3 Astra", "opus"). */
+export async function resolveModel(input: string): Promise<AgentModel | null> {
+  const list = await config.models();
+  lastModels = list;
+  const want = norm(input);
+  const hit = list.find((m) => m.value.toLowerCase() === input.toLowerCase()) ?? list.find((m) => norm(m.label) === want || norm(m.value) === want);
+  if (!hit) return null;
+  return { value: hit.value, label: hit.label, company: hit.company === "OpenAI" ? "OpenAI" : "Anthropic" };
+}
+
+/** The models an agent may be started on now (both companies' lists, as Settings allows). */
+export async function startableModels(): Promise<AgentModel[]> {
+  const s = config.settings();
+  if (!s.enabled) return [];
+  const list = await config.models();
+  lastModels = list;
+  // The menu's current choices only (pinned older versions are left out of the list, though still accepted by id).
+  return list
+    .filter((m) => m.current !== false)
+    .map((m) => ({ value: m.value, label: m.label, company: (m.company === "OpenAI" ? "OpenAI" : "Anthropic") as Company }))
+    .filter((m) => (m.company === "OpenAI" ? s.openai : s.claude));
+}
+
+const plan = (c: Company) => (c === "OpenAI" ? "your ChatGPT plan" : "your Claude plan");
+const companyWord = (c: Company) => (c === "OpenAI" ? "OpenAI" : "Claude");
+
+export interface StartArgs {
+  model?: unknown;
+  prompt?: unknown;
+  wait?: unknown;
+  context?: unknown;
+  name?: unknown;
+}
+
+/** A short name for the panel: the one given, or the task's first words. */
+function nameFor(given: unknown, prompt: string): string {
+  if (typeof given === "string" && given.trim()) return given.trim().split("\n")[0].slice(0, 60);
+  const first = prompt.trim().split("\n")[0].replace(/\s+/g, " ");
+  return first.length > 60 ? `${first.slice(0, 59)}…` : first;
+}
+
+/** start_agent. */
+export async function startAgent(key: string, args: StartArgs, signal: AbortSignal): Promise<ToolAnswer> {
+  const link = links.get(key);
+  const host = link?.host() ?? null;
+  if (!link || !host) return refuse("There is no active chat for this request.");
+  const s = config.settings();
+  if (!s.enabled) return refuse("Starting agents on other models is turned off in Pigeon (Settings > Chats > Let agents start other models). Tell the user, or do the task yourself.");
+  if (typeof args.model !== "string" || !args.model.trim() || args.model.length > 100) return refuse("Give model: the id or name of the model to start (for example one from this tool's description).");
+  if (typeof args.prompt !== "string" || !args.prompt.trim()) return refuse("Give prompt: the task, in plain words, as the user would write it.");
+  if (args.prompt.length > MAX_PROMPT) return refuse(`The prompt is too long: keep it under ${MAX_PROMPT.toLocaleString("en-GB")} characters.`);
+  if (args.wait !== undefined && typeof args.wait !== "boolean") return refuse("wait must be true (wait for the answer) or false (run in the background).");
+  if (args.context !== undefined && args.context !== "prompt" && args.context !== "chat") return refuse('context must be "prompt" (just the prompt, the default) or "chat" (the whole chat).');
+  if (args.name !== undefined && typeof args.name !== "string") return refuse("name must be a short text.");
+  if (link.depth >= MAX_DEPTH) return refuse("An agent started by another agent can't start agents of its own (Pigeon stops nesting at two levels). Do the task yourself.");
+  const model = await resolveModel(args.model.trim());
+  if (!model) {
+    const list = await startableModels();
+    return refuse(`There's no model called "${args.model}" here. ${list.length ? `You can start: ${list.map((m) => `${m.label} (${m.value})`).join(", ")}.` : "No model can be started now."}`);
+  }
+  if (model.company === "OpenAI" ? !s.openai : !s.claude) return refuse(`${companyWord(model.company)} models are turned off for agents in Pigeon (Settings > Chats > Models agents may start). Tell the user, or pick a model from the other company.`);
+  const full = () => [...link.root.runs.values()].filter((r) => r.status === "running").length >= MAX_RUNNING;
+  if (full()) return refuse(`This chat already has ${MAX_RUNNING} agents running, the most it can. Wait for one to finish (${RESULT_TOOL}) or ask the user to stop one.`);
+  const notReady = await config.ready(model.company);
+  if (notReady) return refuse(`Couldn't start ${model.label}: ${notReady}. Nothing was started. Tell the user, or pick another model.`);
+  const wait = args.wait !== false;
+  const context = args.context === "chat" ? "chat" : "prompt";
+  const prompt = args.prompt;
+  // Ask first: the first start of this model in this chat asks.
+  const chatKey = host.conversationId ?? `root:${link.root.id}`;
+  const ok = allowedIn(chatKey).has(model.value);
+  if (host.mode === "default" && !ok) {
+    const who = shortName(model.label);
+    const sees = context === "chat" ? `${who} gets this chat and the prompt` : `${who} sees just this prompt, not the chat`;
+    const decision = await host.confirm(
+      {
+        toolName: "StartAgent",
+        title: `Allow ${host.callerName} to start ${withArticle(model.label)} agent?`,
+        context: [`${model.label} (${model.company})`, `Uses ${plan(model.company)}`, `in ${baseName(host.cwd)}`].join("  ·  "),
+        body: prompt.length > 4000 ? `${prompt.slice(0, 3999)}…` : prompt,
+        consequence: `${wait ? `${host.callerName} waits for the result.` : "It runs in the background."} ${sees}, and its own commands still ask you first.`,
+        destructive: false,
+        allowAlways: true,
+        mark: model.company,
+      },
+      signal,
+    ).catch(() => "deny" as Decision);
+    if (decision === "deny" || signal.aborted) return refuse(`The user said no to starting ${model.label}. Don't try again for this task unless they ask; carry on without it.`);
+    if (decision === "allow-always") allowedIn(chatKey).add(model.value);
+  }
+  // Looked again after the question: others may have started meanwhile.
+  if (full()) return refuse(`This chat already has ${MAX_RUNNING} agents running, the most it can. Wait for one to finish (${RESULT_TOOL}) or ask the user to stop one.`);
+  const engine = config.engines[model.company];
+  if (!engine) return refuse(`Couldn't start ${model.label}: ${model.company === "OpenAI" ? "Codex" : "Claude Code"} isn't available in Pigeon on this ${PC}.`);
+  const run = launch(link, host, engine, model, prompt, nameFor(args.name, prompt), wait, context);
+  if (!wait) return { text: formatResult({ label: model.label, outcome: "background", ms: 0, id: run.id, files: [], answer: null }), isError: false };
+  // The caller's reply stopped (or its request went away): the agent stops with it.
+  const onAbort = () => stopRun(run);
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    await run.done;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+  return answerFor(run);
+}
+
+/** agent_result. */
+export async function agentResult(key: string, args: { id?: unknown; wait?: unknown }, signal: AbortSignal): Promise<ToolAnswer> {
+  const link = links.get(key);
+  if (!link || !link.host()) return refuse("There is no active chat for this request.");
+  if (typeof args.id !== "string") return refuse("Give id: the agent id start_agent returned.");
+  const run = link.root.runs.get(args.id);
+  if (!run) return refuse(`There's no agent ${args.id} in this chat (it may have been from an earlier session of the chat).`);
+  if (run.status === "running" && args.wait === true) {
+    await Promise.race([run.done, new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }))]);
+  }
+  if (run.status === "running") return { text: `${run.model.label} is still working (agent ${run.id}, ${took(Date.now() - run.startedAt)} so far${run.line ? `; now: ${run.line}` : ""}).`, isError: false };
+  return answerFor(run);
+}
+
+function answerFor(run: Run): ToolAnswer {
+  const ms = (run.endedAt ?? Date.now()) - run.startedAt;
+  const outcome = run.status === "finished" ? "finished" : run.status === "stopped" ? "stopped" : "failed";
+  const reason = outcome === "failed" ? failureWords(run) : null;
+  return { text: formatResult({ label: run.model.label, outcome, ms, id: run.id, files: run.files, answer: run.answer, reason }), isError: outcome !== "finished" };
+}
+
+function failureWords(run: Run): string {
+  const f = run.failure;
+  if (!f) return "It stopped without saying why.";
+  if (f.kind === "limit") return `${shortName(run.model.label)}'s usage limit is reached (${plan(run.model.company)}): ${f.message} Tell the user; you may suggest the matching model from the other company, but don't switch on your own.`;
+  if (f.kind === "missing") return `Couldn't start ${run.model.label}: ${f.message}. Tell the user, or pick another model.`;
+  return f.message;
+}
+
+function allowedIn(chat: string): Set<string> {
+  let s = allowed.get(chat);
+  if (!s) allowed.set(chat, (s = new Set()));
+  return s;
+}
+
+const baseName = (p: string) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+
+/** Makes a path the engine gave readable: relative to the chat's folder when inside it. */
+function relative(file: string, cwd: string): string {
+  const f = file.replace(/\\/g, "/");
+  const c = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  return f.toLowerCase().startsWith(`${c.toLowerCase()}/`) ? f.slice(c.length + 1) : f;
+}
+
+function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, prompt: string, name: string, wait: boolean, context: "prompt" | "chat"): Run {
+  const root = link.root;
+  let finish!: () => void;
+  const run: Run = {
+    id: newId(),
+    model,
+    prompt,
+    name,
+    wait,
+    depth: link.depth + 1,
+    status: "running",
+    line: null,
+    startedAt: Date.now(),
+    endedAt: null,
+    steps: [],
+    total: 0,
+    files: [],
+    answer: null,
+    failure: null,
+    stoppedByUser: false,
+    engine: null,
+    done: new Promise<void>((r) => (finish = r)),
+    child: null,
+  };
+  if (link.run) parents.set(run, link.run);
+  root.runs.set(run.id, run);
+  runsById.set(run.id, { run, root });
+  // Ended ones beyond KEEP_ENDED are forgotten, oldest first.
+  const ended = [...root.runs.values()].filter((r) => r.status !== "running");
+  for (const r of ended.slice(0, Math.max(0, ended.length - KEEP_ENDED))) {
+    root.runs.delete(r.id);
+    runsById.delete(r.id);
+  }
+  // The agent's own commands ask on the chat's card, in the mode the chat had when it started.
+  const mode = host.mode;
+  const chatHost = link.host;
+  const confirm = (request: AgentApproval, signal: AbortSignal): Promise<Decision> => {
+    const h = chatHost();
+    return h ? h.confirm(request, signal) : Promise.resolve("deny" as Decision);
+  };
+  if (run.depth < MAX_DEPTH) {
+    run.child = makeLink(
+      () => {
+        const h = chatHost();
+        return h && run.status === "running" ? { ...h, callerName: shortName(model.label), mode } : null;
+      },
+      run.depth,
+      root,
+      run,
+    );
+  }
+  let changed = false;
+  let timer: NodeJS.Timeout | null = null;
+  // Steps can come fast: the panel hears at most every 100 ms.
+  const touch = () => {
+    changed = true;
+    timer ??= setTimeout(() => {
+      timer = null;
+      if (changed) notify(root);
+      changed = false;
+    }, 100);
+  };
+  const open = new Map<string, number>();
+  const events: EngineEvents = {
+    step: (s) => {
+      if (run.status !== "running") return;
+      run.steps.push({ ...s, what: s.what.slice(0, 240) });
+      run.total++;
+      open.set(s.id, Date.now());
+      if (run.steps.length > MAX_STEPS) run.steps.shift();
+      run.line = `${s.verbNow}${s.what ? ` ${s.what}` : ""}`.slice(0, 200);
+      touch();
+    },
+    stepDone: (id, error) => {
+      const s = run.steps.find((x) => x.id === id);
+      if (!s) return;
+      s.pending = false;
+      s.error = error;
+      const at = open.get(id);
+      if (at) s.seconds = Math.round((Date.now() - at) / 1000);
+      open.delete(id);
+      touch();
+    },
+    line: (text) => {
+      run.line = text.slice(0, 200);
+      touch();
+    },
+    file: (f) => {
+      const rel = relative(f, host.cwd);
+      if (!run.files.includes(rel)) run.files.push(rel);
+    },
+  };
+  notify(root);
+  try {
+    run.engine = engine({ model, prompt, cwd: host.cwd, machine: host.machine, mode, context, conversationId: host.conversationId, transcript: context === "chat" ? host.transcript() : null, agentsUrl: run.child && config.urlFor ? config.urlFor(run.child.key) : null, confirm, events });
+  } catch (e) {
+    run.engine = { done: Promise.resolve({ status: "failed", answer: null, error: { kind: "missing", message: (e as Error).message } }), stop: () => {} };
+  }
+  void run.engine.done
+    .catch((e: Error): EngineOutcome => ({ status: "failed", answer: null, error: { kind: "other", message: e.message } }))
+    .then((o) => {
+      run.status = run.stoppedByUser ? "stopped" : o.status;
+      run.answer = o.answer?.trim() || null;
+      run.failure = o.status === "failed" ? (o.error ?? null) : null;
+      run.endedAt = Date.now();
+      run.line = run.status === "failed" ? (o.error?.message.split("\n")[0].slice(0, 200) ?? null) : null;
+      for (const s of run.steps) s.pending = false;
+      // Agents it started end with it.
+      if (run.child) {
+        for (const r of root.runs.values()) if (r !== run && r.status === "running" && isUnder(r, run)) stopRun(r);
+        links.delete(run.child.key);
+      }
+      if (timer) clearTimeout(timer);
+      timer = null;
+      notify(root);
+      finish();
+    });
+  return run;
+}
+
+/** Did `parent` start `r` (directly)? Its child link is the one r was launched from. */
+const parents = new WeakMap<Run, Run>();
+function isUnder(r: Run, parent: Run): boolean {
+  return parents.get(r) === parent;
+}
+
+/** Tests only: forget every chat and agent. */
+export function resetAgentsForTests() {
+  links.clear();
+  runsById.clear();
+  allowed.clear();
+}

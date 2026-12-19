@@ -10,6 +10,8 @@ import { agentBarText, agentCounts, agentTime, endedWord, orderAgents } from "..
 import { api } from "../lib/api";
 import { SEP, plural } from "../lib/format";
 import { useStore } from "../lib/store";
+import { ModelMark, StepRow, companyFor, type Company } from "./AgentCall";
+import { clock } from "../../shared/agent-call";
 
 /** The steps shown until you ask for the earlier ones. */
 const RECENT_STEPS = 15;
@@ -20,7 +22,7 @@ function useTicking(on: boolean) {
   const [, tick] = useState(0);
   useEffect(() => {
     if (!on) return;
-    const t = setInterval(() => tick((n) => n + 1), 15_000);
+    const t = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(t);
   }, [on]);
 }
@@ -54,21 +56,13 @@ export function AgentBar({ agents, onOpen, onDismiss }: { agents: AgentRun[]; on
   );
 }
 
-function Step({ s, live }: { s: AgentStep; live: boolean }) {
-  const working = live && s.pending;
-  return (
-    <div className={`agent-step${s.error ? " error" : ""}`}>
-      {working ? <Spinner size={14} /> : <ToolIcon kind={s.kind} />}
-      <span className="verb">{working ? s.verbNow : s.verb}</span>
-      <span className="what ellipsis" title={s.what}>
-        {s.what}
-      </span>
-      <span className="took">{working ? "now" : s.seconds !== null ? `${s.seconds} s` : ""}</span>
-    </div>
-  );
-}
+/** Whose model an agent runs on: its own, or (Claude Code's own agents, Codex's) the chat's. */
+const markOf = (a: AgentRun, chat: Company): Company => (a.company ?? (a.model ? companyFor(a.model) : chat)) as Company;
 
-function AgentView({ conversationId, a, onClose }: { conversationId: string; a: AgentRun; onClose?: () => void }) {
+/** How long an agent has been at it: a timer while it runs (Figma F2), minutes once it ended. */
+const timeOf = (a: AgentRun) => (a.status === "running" && a.company ? clock(Date.now() - a.startedAt) : agentTime((a.endedAt ?? Date.now()) - a.startedAt));
+
+function AgentView({ conversationId, a, onClose, chat }: { conversationId: string; a: AgentRun; onClose?: () => void; chat: Company }) {
   const toast = useStore((s) => s.toast);
   const running = a.status === "running";
   const [data, setData] = useState<AgentDetail | null>(null);
@@ -135,13 +129,14 @@ function AgentView({ conversationId, a, onClose }: { conversationId: string; a: 
   const total = data ? data.total : a.steps;
   const earlier = (data?.total ?? 0) - shown.length;
   const showSteps = running || stepsOpen;
-  const stats = [running ? null : endedWord(a).split(":")[0], total ? plural(total, "step") : null, agentTime((a.endedAt ?? Date.now()) - a.startedAt)].filter(Boolean).join(SEP);
+  const stats = [a.modelLabel ?? null, running ? null : endedWord(a).split(":")[0], total ? plural(total, "step") : null, timeOf(a)].filter(Boolean).join(SEP);
+  const caller = chat === "OpenAI" ? "Codex" : "Claude";
   const line = running ? a.line : a.status === "failed" ? a.line : null;
 
   return (
     <>
       <div className="agent-head">
-        {onClose && <Glyph status={a.status} size={16} />}
+        {a.company ? <ModelMark company={a.company} size={16} /> : onClose && <Glyph status={a.status} size={16} />}
         <div className="agent-names">
           <div className="name">{a.description}</div>
           <div className="stats">{stats}</div>
@@ -183,7 +178,7 @@ function AgentView({ conversationId, a, onClose }: { conversationId: string; a: 
           {data?.brief && (
             <button type="button" className="chip" aria-expanded={briefOpen} onClick={() => setBriefOpen(!briefOpen)}>
               <Icon name="file-text" size={14} />
-              The brief Claude gave it
+              {`The brief ${caller} gave it`}
               <Icon name={briefOpen ? "chevron-up" : "chevron-down"} size={12} />
             </button>
           )}
@@ -201,7 +196,7 @@ function AgentView({ conversationId, a, onClose }: { conversationId: string; a: 
                 <div className="agent-earlier">{plural(earlier, "earlier step")}</div>
               ))}
             {shown.map((s) => (
-              <Step key={s.id} s={s} live={running} />
+              <StepRow key={s.id} s={s} live={running} />
             ))}
             {running && !steps.length && <div className="agent-earlier">Starting…</div>}
           </div>
@@ -226,7 +221,7 @@ function AgentView({ conversationId, a, onClose }: { conversationId: string; a: 
   );
 }
 
-export function AgentPanel({ conversationId, agents, selected, onSelect, onClose }: { conversationId: string; agents: AgentRun[]; selected: string | null; onSelect: (id: string) => void; onClose: () => void }) {
+export function AgentPanel({ conversationId, agents, selected, onSelect, onClose, chat = "Anthropic" }: { conversationId: string; agents: AgentRun[]; selected: string | null; onSelect: (id: string) => void; onClose: () => void; chat?: Company }) {
   const list = orderAgents(agents);
   const current = list.find((a) => a.id === selected) ?? list[0] ?? null;
   const root = useRef<HTMLElement>(null);
@@ -258,19 +253,21 @@ export function AgentPanel({ conversationId, agents, selected, onSelect, onClose
           <div className="agent-rows scroll">
             {list.map((a) => (
               <button key={a.id} type="button" className={`agent-row${a.id === current?.id ? " selected" : ""}`} aria-current={a.id === current?.id} onClick={() => onSelect(a.id)}>
-                <Glyph status={a.status} size={16} />
+                {/* The model's mark first; the status glyph sits by the time (Figma: Agent Row with model). */}
+                <ModelMark company={markOf(a, chat)} size={16} />
                 <span className="text">
                   <span className="name ellipsis">{a.description}</span>
-                  <span className="sub ellipsis">{a.status === "running" ? (a.line ?? "Starting") : endedWord(a)}</span>
+                  <span className="sub ellipsis">{[a.modelLabel, a.status === "running" ? (a.line ?? "Starting") : endedWord(a)].filter(Boolean).join(SEP)}</span>
                 </span>
-                <span className="when">{agentTime((a.endedAt ?? Date.now()) - a.startedAt)}</span>
+                <Glyph status={a.status} size={16} />
+                <span className="when">{timeOf(a)}</span>
               </button>
             ))}
           </div>
           <div className="agent-divider" />
         </>
       )}
-      {current && <AgentView key={current.id} conversationId={conversationId} a={current} onClose={list.length > 1 ? undefined : onClose} />}
+      {current && <AgentView key={current.id} conversationId={conversationId} a={current} chat={chat} onClose={list.length > 1 ? undefined : onClose} />}
     </aside>
   );
 }

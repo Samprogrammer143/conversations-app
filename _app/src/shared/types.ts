@@ -149,6 +149,8 @@ export interface ToolCall {
   server?: string;
   diff?: DiffBlock | null;
   question?: { question: string; answer: string | null } | null;
+  /** A start_agent call (Pigeon's tool for starting another model): what it asked for and what came back. */
+  agent?: { model: string; prompt: string; name: string | null; wait: boolean; result: string | null } | null;
 }
 
 export interface DiffLine {
@@ -357,6 +359,11 @@ export interface Settings {
   shareInstructions: boolean;
   /** Codex also gets your Claude Code MCP servers (Settings > Chats). */
   shareTools: boolean;
+  /** Chat agents may start agents on other models (Settings > Chats > Agents). */
+  agentsStartModels: boolean;
+  /** ...on Claude's models, and on OpenAI's (one switch per company). */
+  agentsStartClaude: boolean;
+  agentsStartOpenAI: boolean;
   folders: Record<string, string>;
   welcomed: boolean;
   /** When the licence and the Claude plan's terms were accepted on the welcome screen (null: not yet). */
@@ -389,6 +396,8 @@ export interface PermissionRequest {
   createdAt: string;
   /** Claude asks you something (AskUserQuestion): answered with the question card, not Allow/Deny. */
   questions?: ClaudeQuestion[];
+  /** Starting an agent on another model: the card shows that company's mark. */
+  mark?: "Anthropic" | "OpenAI";
 }
 
 /** One of Claude's questions: pick an option (or several), or write your own answer. */
@@ -415,6 +424,13 @@ export interface AgentRun {
   steps: number;
   startedAt: number;
   endedAt: number | null;
+  /** Started on a model of its own (start_agent, or Codex's own sub-agents): which one. */
+  model?: string | null;
+  modelLabel?: string | null;
+  company?: "Anthropic" | "OpenAI" | null;
+  /** start_agent: what it was asked, and whether the caller waits for it. */
+  prompt?: string | null;
+  wait?: boolean;
 }
 
 export interface AgentStep {

@@ -1,0 +1,6 @@
+{
+  "name": "fake-claude-agent-sdk",
+  "private": true,
+  "type": "module",
+  "description": "A scripted stand-in for Claude's Agent SDK in end-to-end tests (CONVERSATIONS_SDK_DIR points here)."
+}

@@ -1,0 +1,188 @@
+// A stand-in for Claude's Agent SDK in end-to-end tests: the app loads it from
+// CONVERSATIONS_SDK_DIR instead of the real one, so nothing reaches Claude. It is scripted by
+// the message text, and writes the chat's transcript where Claude Code would
+// ($CLAUDE_CONFIG_DIR/projects/<folder>/<id>.jsonl), so the window shows the chat as usual.
+//   "start <model> <wait|bg> <task>"  calls Pigeon's start_agent tool (the session's
+//                                     conversations_agents server) and says what came back
+//   "write <path> <text>"             asks to write the file (canUseTool), then writes it
+//   "slow"                            works until interrupted
+//   anything else                     replies "echo: <text>"
+// A query with a plain string prompt is an agent (start_agent's Claude agents): no transcript.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+class Channel {
+  items = [];
+  wake = null;
+  done = false;
+  push(m) {
+    this.items.push(m);
+    this.wake?.();
+  }
+  end() {
+    this.done = true;
+    this.wake?.();
+  }
+  async *[Symbol.asyncIterator]() {
+    for (;;) {
+      while (this.items.length) yield this.items.shift();
+      if (this.done) return;
+      await new Promise((r) => (this.wake = r));
+      this.wake = null;
+    }
+  }
+}
+
+/** Calls an MCP server's tool over streamable HTTP (JSON or an event stream), as Claude Code does. */
+async function callTool(url, name, args, signal) {
+  const res = await fetch(url, { method: "POST", signal, headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+  const body = await res.text();
+  const json = res.headers.get("content-type")?.includes("event-stream") ? body.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).pop() : body;
+  return JSON.parse(json).result;
+}
+
+const textOf = (content) => (typeof content === "string" ? content : (content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("\n"));
+
+export function query({ prompt, options = {} }) {
+  const out = new Channel();
+  const agent = typeof prompt === "string";
+  const cwd = options.cwd ?? os.homedir();
+  const sessionId = options.resume && !options.forkSession ? options.resume : randomUUID();
+  const model = options.model ?? "opus";
+  const file = path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude"), "projects", path.resolve(cwd).replace(/[^A-Za-z0-9]/g, "-"), `${sessionId}.jsonl`);
+  let last = null;
+  let started = false;
+  let turn = null; // { abort: AbortController, release: () => void }
+  const write = (type, message) => {
+    if (agent || options.persistSession === false) return;
+    const uuid = randomUUID();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify({ type, uuid, parentUuid: last, sessionId, cwd, timestamp: new Date().toISOString(), entrypoint: "sdk-ts", message }) + "\n");
+    last = uuid;
+  };
+  const assistant = (content) => {
+    const message = { role: "assistant", model: model === "opus" ? "claude-opus-5-5" : model, content };
+    write("assistant", message);
+    out.push({ type: "assistant", message, session_id: sessionId });
+  };
+  const toolResult = (id, text, isError) => {
+    const message = { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: text, is_error: isError }] };
+    write("user", message);
+    out.push({ type: "user", message, session_id: sessionId });
+  };
+  const ask = async (toolName, input, id, signal) => (options.canUseTool ? options.canUseTool(toolName, input, { signal, toolUseID: id, suggestions: [] }) : { behavior: "allow", updatedInput: input });
+
+  async function handle(text) {
+    const abort = new AbortController();
+    let release;
+    const stopped = new Promise((r) => (release = r));
+    turn = { abort, release };
+    if (!started && !agent) {
+      started = true;
+      out.push({ type: "system", subtype: "init", session_id: sessionId, model, permissionMode: options.permissionMode ?? "default", capabilities: [] });
+    }
+    write("user", { role: "user", content: text });
+    let answer = "";
+    try {
+      await sleep(30);
+      if (text.startsWith("start ")) {
+        const [, m, how, ...task] = text.split(" ");
+        const input = { model: m, prompt: task.join(" "), wait: how !== "bg", name: task.join(" ").split(" ").slice(0, 3).join(" ") };
+        const id = `toolu_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
+        const name = "mcp__conversations_agents__start_agent";
+        assistant([{ type: "tool_use", id, name, input }]);
+        const ok = await ask(name, input, id, abort.signal);
+        if (ok.behavior !== "allow") {
+          toolResult(id, "The user denied this.", true);
+          answer = "I wasn't allowed to start it.";
+        } else {
+          const url = options.mcpServers?.conversations_agents?.url;
+          const result = await Promise.race([callTool(url, "start_agent", input, abort.signal), stopped.then(() => null)]);
+          if (!result) {
+            toolResult(id, "[Request interrupted by user for tool use]", true);
+            throw new Error("interrupted");
+          }
+          const said = result.content?.[0]?.text ?? "";
+          toolResult(id, said, !!result.isError);
+          answer = `Agent said: ${said.split("\n")[0]}`;
+        }
+      } else if (text.startsWith("write ")) {
+        const [, f, ...words] = text.split(" ");
+        const full = path.isAbsolute(f) ? f : path.join(cwd, f);
+        const input = { file_path: full, content: words.join(" ") };
+        const id = `toolu_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
+        assistant([{ type: "tool_use", id, name: "Write", input }]);
+        const ok = await ask("Write", input, id, abort.signal);
+        if (ok.behavior === "allow") {
+          fs.mkdirSync(path.dirname(full), { recursive: true });
+          fs.writeFileSync(full, input.content);
+          toolResult(id, `File created successfully at: ${full}`, false);
+          answer = `Wrote ${f}.`;
+        } else {
+          toolResult(id, "The user denied this.", true);
+          answer = `I wasn't allowed to write ${f}.`;
+        }
+      } else if (text === "slow") {
+        await stopped;
+        throw new Error("interrupted");
+      } else answer = `echo: ${text}`;
+      assistant([{ type: "text", text: answer }]);
+      out.push({ type: "result", subtype: "success", is_error: false, result: answer, num_turns: 1, session_id: sessionId });
+    } catch {
+      out.push({ type: "result", subtype: "error_during_execution", is_error: true, num_turns: 1, session_id: sessionId, errors: [] });
+    } finally {
+      turn = null;
+    }
+  }
+
+  void (async () => {
+    if (agent) {
+      await handle(prompt);
+      out.end();
+      return;
+    }
+    for await (const m of prompt) {
+      if (m?.shouldQuery === false) {
+        out.push({ type: "result", subtype: "success", num_turns: 0, session_id: sessionId });
+        continue;
+      }
+      await handle(textOf(m?.message?.content));
+    }
+    out.end();
+  })().catch(() => out.end());
+
+  const api = {
+    [Symbol.asyncIterator]: () => out[Symbol.asyncIterator](),
+    async interrupt() {
+      turn?.abort.abort();
+      turn?.release();
+      return { cancelled: [] };
+    },
+    close() {
+      turn?.abort.abort();
+      turn?.release();
+      out.end();
+    },
+    async supportedModels() {
+      return [
+        { value: "opus", displayName: "Opus 5.5", description: "Most capable", supportsEffort: false },
+        { value: "sonnet", displayName: "Sonnet 5.5", description: "Everyday", supportsEffort: false },
+      ];
+    },
+    async supportedCommands() {
+      return [];
+    },
+    async mcpServerStatus() {
+      return [];
+    },
+    async getContextUsage() {
+      return { percentage: 3 };
+    },
+  };
+  // Anything else the app asks of a session: nothing to report.
+  return new Proxy(api, { get: (t, k) => (k in t ? t[k] : async () => ({})) });
+}

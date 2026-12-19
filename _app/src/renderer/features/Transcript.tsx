@@ -10,6 +10,7 @@ import { Markdown } from "../components/Markdown";
 import { api } from "../lib/api";
 import { sentLabel, useStore } from "../lib/store";
 import { SEP, dayLabel, modelLabel, time24 } from "../lib/format";
+import { AgentPill } from "./AgentCall";
 
 const PAGE = 150;
 /** How long a sent message's bubble may wait, once Claude is done, for its message to show up. */
@@ -74,13 +75,9 @@ function CallRow({ c }: { c: ToolCall }) {
  * approval or running are left out: the approval card and the activity line
  * stand for them, and the chip only ever says what has happened.
  */
-const Tools = memo(function Tools({ item, live }: { item: Extract<TranscriptItem, { kind: "tools" }>; live: boolean }) {
+/** One capsule of tool calls, with the diffs of the edits among them. */
+function ToolGroup({ calls, summary, icons, diffs }: { calls: ToolCall[]; summary: string; icons: ToolKind[]; diffs: DiffBlock[] }) {
   const [open, setOpen] = useState(false);
-  const calls = live ? item.calls.filter((c) => !c.pending) : item.calls;
-  if (!calls.length) return null;
-  const filtered = calls.length !== item.calls.length;
-  const summary = filtered ? summariseCalls(calls) : item.summary;
-  const icons: ToolKind[] = filtered ? [...new Set(calls.map((c) => c.kind))].slice(0, 2) : item.icons;
   return (
     <>
       <div className={`tools${open ? " open" : ""}`}>
@@ -95,11 +92,39 @@ const Tools = memo(function Tools({ item, live }: { item: Extract<TranscriptItem
         </button>
         {open && calls.map((c) => <CallRow key={c.id} c={c} />)}
       </div>
-      {item.diffs.map((d, i) => (
+      {diffs.map((d, i) => (
         <Diff key={i} d={d} />
       ))}
     </>
   );
+}
+
+const Tools = memo(function Tools({ item, live, conversationId }: { item: Extract<TranscriptItem, { kind: "tools" }>; live: boolean; conversationId: string | null }) {
+  const shown = live ? item.calls.filter((c) => !c.pending) : item.calls;
+  if (!shown.length) return null;
+  // Agents started on another model get a pill of their own, in their place among the steps
+  // (their live card stands for them while they run).
+  if (shown.some((c) => c.agent)) {
+    const parts: (ToolCall | ToolCall[])[] = [];
+    for (const c of shown) {
+      if (c.agent) parts.push(c);
+      else if (Array.isArray(parts[parts.length - 1])) (parts[parts.length - 1] as ToolCall[]).push(c);
+      else parts.push([c]);
+    }
+    return (
+      <>
+        {parts.map((part) =>
+          Array.isArray(part) ? (
+            <ToolGroup key={part[0].id} calls={part} summary={summariseCalls(part)} icons={[...new Set(part.map((c) => c.kind))].slice(0, 2)} diffs={part.map((c) => c.diff).filter((d): d is DiffBlock => !!d)} />
+          ) : (
+            <AgentPill key={part.id} c={part} conversationId={conversationId} />
+          ),
+        )}
+      </>
+    );
+  }
+  const filtered = shown.length !== item.calls.length;
+  return <ToolGroup calls={shown} summary={filtered ? summariseCalls(shown) : item.summary} icons={filtered ? [...new Set(shown.map((c) => c.kind))].slice(0, 2) : item.icons} diffs={item.diffs} />;
 });
 
 function UserImages({ images }: { images: { key: string; mediaType: string }[] }) {
@@ -148,7 +173,7 @@ function toBlocks(items: TranscriptItem[]): Block[] {
  * finished reply; on earlier ones it appears on hover, in the gap below, so
  * nothing moves. A turn that is still running has no footer yet.
  */
-function ClaudeTurn({ items, last, running }: { items: TranscriptItem[]; last: boolean; running: boolean }) {
+function ClaudeTurn({ items, last, running, conversationId }: { items: TranscriptItem[]; last: boolean; running: boolean; conversationId: string | null }) {
   const meta = items.find((i) => i.kind === "meta") as Extract<TranscriptItem, { kind: "meta" }> | undefined;
   const text = items.filter((i) => i.kind === "text").map((i) => (i as { markdown: string }).markdown).join("\n\n");
   const showMeta = !!meta && !!text && !(last && running);
@@ -156,7 +181,7 @@ function ClaudeTurn({ items, last, running }: { items: TranscriptItem[]; last: b
     <div className={`claude${last && !running ? " last" : ""}`}>
       {items.map((it) => {
         if (it.kind === "text") return <Markdown key={it.seq} text={it.markdown} />;
-        if (it.kind === "tools") return <Tools key={it.seq} item={it} live={running && last} />;
+        if (it.kind === "tools") return <Tools key={it.seq} item={it} live={running && last} conversationId={conversationId} />;
         return null;
       })}
       {showMeta && (
@@ -516,7 +541,7 @@ export function Transcript({
                 </div>
               </Fragment>
             );
-          if (b.kind === "claude") return <ClaudeTurn key={`c${b.items[0].seq}`} items={b.items} last={i === lastClaude} running={running} />;
+          if (b.kind === "claude") return <ClaudeTurn key={`c${b.items[0].seq}`} items={b.items} last={i === lastClaude} running={running} conversationId={id} />;
           return <Other key={`o${b.item.seq}`} item={b.item} />;
         })}
         {marksLeft}
