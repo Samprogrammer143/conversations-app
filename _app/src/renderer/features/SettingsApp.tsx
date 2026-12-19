@@ -42,6 +42,55 @@ function Group({ title, children }: { title?: string; children: ReactNode }) {
   );
 }
 
+/** Updates: automatic (the default) or only when you check; and a check now. */
+function Updates() {
+  const [state, setState] = useState<{ on: boolean; available: boolean } | null>(null);
+  const [ready, setReady] = useState<string | null>(null);
+  const [check, setCheck] = useState<{ kind: "idle" | "checking" | "latest" | "error"; text?: string }>({ kind: "idle" });
+  useEffect(() => {
+    // Read again whenever the window comes back: another workspace's window may have changed it.
+    const read = () => {
+      void api.app.autoUpdates().then(setState);
+      void api.app.updateReady().then((v) => v && setReady(v));
+    };
+    read();
+    window.addEventListener("focus", read);
+    const off = api.on("update-ready", (v) => setReady(v));
+    return () => {
+      window.removeEventListener("focus", read);
+      off();
+    };
+  }, []);
+  const checkNow = async () => {
+    setCheck({ kind: "checking" });
+    const r = await api.app.checkForUpdates().catch(() => null);
+    if (r?.ready) setReady(r.ready);
+    setCheck(r?.ready ? { kind: "idle" } : r && !r.error ? { kind: "latest" } : { kind: "error", text: r?.error ?? "Couldn't check for updates." });
+  };
+  if (state && !state.available) return null;
+  const detail = ready ? `Version ${ready} is ready.` : check.kind === "checking" ? "Checking…" : check.kind === "latest" ? "You have the latest version." : check.kind === "error" ? check.text : undefined;
+  return (
+    <>
+      <Row label="Update automatically" detail={state?.on === false ? "Pigeon stays on this version until you check for updates." : "New versions download in the background and load when Pigeon restarts."}>
+        {state && <Toggle label="Update automatically" checked={state.on} onChange={(v) => void api.app.setAutoUpdates(v).then(setState)} />}
+      </Row>
+      <div className="s-live" aria-live="polite" style={{ display: "contents" }}>
+        <Row label="Check for updates" detail={detail}>
+          {ready ? (
+            <button type="button" className="btn btn-primary btn-small" onClick={() => void api.app.restart()}>
+              Restart
+            </button>
+          ) : (
+            <button type="button" className="btn btn-secondary btn-small" disabled={check.kind === "checking"} onClick={() => void checkNow()}>
+              Check now
+            </button>
+          )}
+        </Row>
+      </div>
+    </>
+  );
+}
+
 function Row({ label, detail, children }: { label: string; detail?: string; children?: ReactNode }) {
   return (
     <div className="s-row">
@@ -1724,6 +1773,7 @@ export function SettingsApp() {
                 <Row label="Version">
                   <Value chevron={null}>Pigeon {info.version}</Value>
                 </Row>
+                <Updates />
               </Group>
               <Accounts info={info} settings={settings} set={set} part="installed" />
               {/* A Mac always has Terminal, which Open in CLI uses there: nothing to report. */}

@@ -47,6 +47,11 @@ export interface ConversationsApi {
     pickFolder(): Promise<string | null>;
     /** A newer app version waiting for the next start, if any. */
     updateReady(): Promise<string | null>;
+    /** Whether this PC updates the app by itself. */
+    autoUpdates(): Promise<{ on: boolean; available: boolean }>;
+    setAutoUpdates(on: boolean): Promise<{ on: boolean; available: boolean }>;
+    /** Brings the app's code up to date now, whatever the setting: the version ready to load, if any, or why it couldn't check. */
+    checkForUpdates(): Promise<{ ready: string | null; current: string; error?: string }>;
     /** Restarts into the newer version. Chats running in the app end and can be carried on afterwards. */
     restart(): Promise<void>;
     showSettings(section?: string): Promise<void>;
@@ -306,6 +311,9 @@ export const CHANNELS = [
   "app:pickFiles",
   "app:pickFolder",
   "app:updateReady",
+  "app:autoUpdates",
+  "app:setAutoUpdates",
+  "app:checkForUpdates",
   "app:restart",
   "app:showSettings",
   "app:showMain",

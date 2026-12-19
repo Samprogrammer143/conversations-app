@@ -1222,7 +1222,56 @@ const newer = (a: string, b: string) => {
 // time) by the engine's `app` command, every ten minutes; not while developing or testing,
 // unless the test names its own copy.
 let appRefreshAt = 0;
+// Automatic updates off on this PC: a file in the app's repository's .git, which the sync
+// engine reads too (its hooks refresh the app's code in the background otherwise).
+const manualUpdatesFile = () => path.join(appRepoDir(), ".git", "conversations-manual-updates");
+const autoUpdates = () => !fs.existsSync(manualUpdatesFile());
+// The setting means something only where this app updates from its own copy of the repository
+// (not while developing or testing, nor on a PC still on the old layout).
+const updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs.existsSync(path.join(appRepoDir(), ".git"));
+const updatesState = () => ({ on: autoUpdates(), available: updatesHere() });
+type UpdateCheck = { ready: string | null; current: string; error?: string };
+let checking: Promise<UpdateCheck> | null = null;
+/** Brings the app's code up to date now, whatever the setting, and says what happened. */
+function checkNow(): Promise<UpdateCheck> {
+  if (checking) return checking;
+  checking = new Promise<UpdateCheck>((resolve) => {
+    if (!updatesHere()) return resolve({ ready: updateReady, current: APP_VERSION, error: "Updates aren't checked from this copy of Pigeon." });
+    let out = "";
+    let settled = false;
+    const child = spawn(process.execPath, [engineScriptPath(), "app", "--json", "--now"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    const finish = async (error?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      await checkForUpdate();
+      resolve({ ready: updateReady, current: APP_VERSION, ...(error && !updateReady ? { error } : {}) });
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      void finish("The check took too long. Try again in a moment.");
+    }, 120_000);
+    child.stdout?.on("data", (d) => (out += d));
+    child.on("error", () => void finish("Couldn't check for updates."));
+    child.on("exit", () => {
+      let r: { refresh?: { ok?: boolean; offline?: boolean; skipped?: string } | null } | null = null;
+      try {
+        r = JSON.parse(out.trim().split("\n").pop() || "null");
+      } catch {}
+      const f = r?.refresh;
+      if (!f) return void finish("Couldn't check for updates.");
+      if (f.offline) return void finish("Couldn't reach GitHub. Try again when you're online.");
+      if (f.skipped === "changed" || f.skipped === "not-main") return void finish(`This ${PC}'s copy of Pigeon has changes of its own, so it isn't updated.`);
+      if (f.ok === false) return void finish("Couldn't check for updates.");
+      void finish();
+    });
+  }).finally(() => {
+    checking = null;
+  });
+  return checking;
+}
 function refreshAppRepo() {
+  if (!autoUpdates()) return;
   // (A workspace sets CONVERSATIONS_ENGINE for everything it starts: what counts is how the app was started.)
   if (engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) return;
   if (Date.now() - appRefreshAt < 10 * 60_000) return;
@@ -1558,6 +1607,22 @@ function registerIpc() {
     return "Only folders can be opened";
   });
   handle("app:updateReady", () => updateReady);
+  handle("app:autoUpdates", () => updatesState());
+  handle("app:setAutoUpdates", (on: unknown) => {
+    if (typeof on !== "boolean" || !updatesHere()) return updatesState();
+    try {
+      if (on) fs.rmSync(manualUpdatesFile(), { force: true });
+      else fs.writeFileSync(manualUpdatesFile(), new Date().toISOString());
+    } catch (e) {
+      log("app", `could not change automatic updates: ${(e as Error).message}`);
+    }
+    if (on) {
+      appRefreshAt = 0;
+      void checkForUpdate();
+    }
+    return updatesState();
+  });
+  handle("app:checkForUpdates", () => checkNow());
   handle("app:restart", () => restartForUpdate());
   // Workspaces: one Claude account each; switching restarts the app into the other one.
   // Each workspace's Claude account as Claude Code reports it (cached for a minute).

@@ -18897,7 +18897,51 @@ var newer = (a, b) => {
   return false;
 };
 var appRefreshAt = 0;
+var manualUpdatesFile = () => path46.join(appRepoDir(), ".git", "conversations-manual-updates");
+var autoUpdates = () => !fs48.existsSync(manualUpdatesFile());
+var updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs48.existsSync(path46.join(appRepoDir(), ".git"));
+var updatesState = () => ({ on: autoUpdates(), available: updatesHere() });
+var checking = null;
+function checkNow() {
+  if (checking) return checking;
+  checking = new Promise((resolve) => {
+    if (!updatesHere()) return resolve({ ready: updateReady, current: APP_VERSION, error: "Updates aren't checked from this copy of Pigeon." });
+    let out = "";
+    let settled = false;
+    const child = spawn13(process.execPath, [engineScriptPath(), "app", "--json", "--now"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    const finish2 = async (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      await checkForUpdate();
+      resolve({ ready: updateReady, current: APP_VERSION, ...error && !updateReady ? { error } : {} });
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      void finish2("The check took too long. Try again in a moment.");
+    }, 12e4);
+    child.stdout?.on("data", (d) => out += d);
+    child.on("error", () => void finish2("Couldn't check for updates."));
+    child.on("exit", () => {
+      let r = null;
+      try {
+        r = JSON.parse(out.trim().split("\n").pop() || "null");
+      } catch {
+      }
+      const f = r?.refresh;
+      if (!f) return void finish2("Couldn't check for updates.");
+      if (f.offline) return void finish2("Couldn't reach GitHub. Try again when you're online.");
+      if (f.skipped === "changed" || f.skipped === "not-main") return void finish2(`This ${PC}'s copy of Pigeon has changes of its own, so it isn't updated.`);
+      if (f.ok === false) return void finish2("Couldn't check for updates.");
+      void finish2();
+    });
+  }).finally(() => {
+    checking = null;
+  });
+  return checking;
+}
 function refreshAppRepo() {
+  if (!autoUpdates()) return;
   if (engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) return;
   if (Date.now() - appRefreshAt < 10 * 6e4) return;
   appRefreshAt = Date.now();
@@ -19173,6 +19217,22 @@ function registerIpc() {
     return "Only folders can be opened";
   });
   handle("app:updateReady", () => updateReady);
+  handle("app:autoUpdates", () => updatesState());
+  handle("app:setAutoUpdates", (on) => {
+    if (typeof on !== "boolean" || !updatesHere()) return updatesState();
+    try {
+      if (on) fs48.rmSync(manualUpdatesFile(), { force: true });
+      else fs48.writeFileSync(manualUpdatesFile(), (/* @__PURE__ */ new Date()).toISOString());
+    } catch (e) {
+      log("app", `could not change automatic updates: ${e.message}`);
+    }
+    if (on) {
+      appRefreshAt = 0;
+      void checkForUpdate();
+    }
+    return updatesState();
+  });
+  handle("app:checkForUpdates", () => checkNow());
   handle("app:restart", () => restartForUpdate());
   handle("workspace:list", async () => {
     const r = workspacesForWindow();

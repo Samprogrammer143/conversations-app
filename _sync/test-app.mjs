@@ -103,6 +103,18 @@ try {
   check("updates: a newer version arrives (fast-forward)", u1?.refresh?.updated && gitq(["rev-parse", "HEAD"], A.app) === newer, JSON.stringify(u1));
   const u2 = json(node(A, path.join(A.app, "_sync", "sync.mjs"), ["app", "--json"]));
   check("updates: not again within ten minutes", u2?.refresh?.skipped === "recent", JSON.stringify(u2));
+  // Automatic updates turned off on this PC: the background refresh skips, a check now still updates.
+  const manual = path.join(A.app, ".git", "conversations-manual-updates");
+  fs.writeFileSync(manual, "off");
+  fs.utimesSync(path.join(A.app, ".git", "conversations-refreshed"), new Date(0), new Date(0));
+  const um = json(node(A, path.join(A.app, "_sync", "sync.mjs"), ["app", "--json"]));
+  check("updates: off on this PC, the app's copy is left where it is", um?.refresh?.skipped === "manual", JSON.stringify(um));
+  fs.appendFileSync(path.join(work, "_sync", "README-update.txt"), "while off\n");
+  gitq([...ident, "commit", "-q", "-am", "while off"], work);
+  gitq(["push", "-q", "origin", "main"], work);
+  const unow = json(node(A, path.join(A.app, "_sync", "sync.mjs"), ["app", "--now", "--json"]));
+  check("updates: off, but a check now still updates", unow?.refresh?.updated && gitq(["rev-parse", "HEAD"], A.app) === gitq(["rev-parse", "HEAD"], work), JSON.stringify(unow));
+  fs.rmSync(manual);
   fs.appendFileSync(path.join(A.app, "_sync", "README-update.txt"), "edited here\n");
   fs.appendFileSync(path.join(work, "_sync", "README-update.txt"), "newer still\n");
   gitq([...ident, "commit", "-q", "-am", "newer still"], work);

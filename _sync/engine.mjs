@@ -122,6 +122,9 @@ export function appUpdateBranch(cwd = APP_DIR) {
   return appGit(["config", "--get", FOLLOWS_RELEASE], cwd).out === "true" ? null : "origin/main";
 }
 
+/** In the app's repository's .git: this PC updates the app only when asked (Settings > About). */
+export const MANUAL_UPDATES = "conversations-manual-updates";
+
 /**
  * Brings this PC's copy of the app's repository up to date: fast-forward only, at
  * most every ten minutes (force: now), and only a clean clone on main. A folder
@@ -129,6 +132,8 @@ export function appUpdateBranch(cwd = APP_DIR) {
  */
 export function refreshApp({ force = false, background = false } = {}) {
   if (!fs.existsSync(path.join(APP_DIR, ".git"))) return { ok: true, skipped: "no-clone" };
+  // Automatic updates turned off on this PC (Settings > About): only a check asked for now updates.
+  if (!force && fs.existsSync(path.join(APP_DIR, ".git", MANUAL_UPDATES))) return { ok: true, skipped: "manual" };
   const stamp = path.join(APP_DIR, ".git", "conversations-refreshed");
   // A copy never refreshed before has only just been made (by the set-up, or ensureAppClone).
   // Its stamp is written only once it has reached the branch it follows, so a first refresh
