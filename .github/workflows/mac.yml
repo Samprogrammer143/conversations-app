@@ -326,7 +326,7 @@ jobs:
 
       - name: Publish to the mac-app release (never "latest")
         run: |
-          notes="The Mac app, installed by the Terminal command on conversations.tidewaystudios.com. Built from ${GITHUB_SHA::7}; its code then keeps itself up to date from the tested release branch."
+          notes="The Mac app, installed by the Terminal command on pigeon.tidewaystudios.com. Built from ${GITHUB_SHA::7}; its code then keeps itself up to date from the tested release branch."
           gh release view mac-app >/dev/null 2>&1 || gh release create mac-app --target "$GITHUB_SHA" --title "Conversations for Mac" --notes "$notes" --latest=false
           gh release upload mac-app up/Conversations-mac-arm64.zip up/Conversations-mac-x64.zip --clobber
           gh release edit mac-app --notes "$notes" --latest=false

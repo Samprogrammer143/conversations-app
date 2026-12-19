@@ -265,7 +265,7 @@ else {
 Step 6 "Finished"
 if ($Check) { Write-Host "      Check finished. Nothing was changed." -ForegroundColor White }
 else {
-  Write-Host "      All set. Open Conversations from the Start menu." -ForegroundColor White
+  Write-Host "      All set. Open Pigeon from the Start menu." -ForegroundColor White
   Write-Host ""
   Read-Host "Press Enter to close" | Out-Null
 }

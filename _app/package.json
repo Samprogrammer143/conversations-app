@@ -1,7 +1,7 @@
 {
   "name": "conversations",
   "productName": "Conversations",
-  "version": "0.5.74",
+  "version": "0.5.75",
   "private": true,
   "description": "Every Claude Code conversation from all your PCs, in one place and kept in sync.",
   "author": "Samprogrammer143",
@@ -102,7 +102,7 @@
       "allowElevation": false,
       "createDesktopShortcut": false,
       "createStartMenuShortcut": true,
-      "shortcutName": "Conversations",
+      "shortcutName": "Pigeon",
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false
     },
