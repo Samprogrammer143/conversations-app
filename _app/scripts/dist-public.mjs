@@ -1,10 +1,10 @@
 // The installer to publish, and the download that goes with it.
-//   node scripts/dist-public.mjs          Windows: Conversations-Setup.zip
+//   node scripts/dist-public.mjs          Windows: Pigeon-Setup.zip
 //   node scripts/dist-public.mjs --mac    macOS (on a Mac): Conversations-mac-arm64.zip and -x64.zip
 // The same app as `npm run dist`, without Claude's Agent SDK inside: its licence doesn't let
 // anyone pass it on, so the set-up installs it from npm on each PC instead (the engine's
 // ensureRuntime). The Windows download is a zip of the installer, the set-up files and the
-// licence: unzip it and double-click "Set up Conversations.cmd". The Mac downloads are the
+// licence: unzip it and double-click "Set up Pigeon.cmd". The Mac downloads are the
 // app alone, zipped: setup/install.sh fetches the one for the Mac it runs on.
 import fs from "node:fs";
 import path from "node:path";
@@ -52,14 +52,16 @@ if (sdk) throw new Error("Claude's Agent SDK is inside the public installer");
 const stage = path.join(out, "download");
 fs.mkdirSync(stage, { recursive: true });
 fs.copyFileSync(path.join(out, exe), path.join(stage, exe));
-for (const f of ["Set up Conversations.cmd", "setup.ps1"]) fs.copyFileSync(path.join(repo, "setup", f), path.join(stage, f));
+for (const f of ["Set up Pigeon.cmd", "setup.ps1"]) fs.copyFileSync(path.join(repo, "setup", f), path.join(stage, f));
 fs.copyFileSync(path.join(repo, "LICENSE"), path.join(stage, "LICENSE.txt"));
 // One name for every version, so the website's link to the latest release's download
-// (github.com/<owner>/<repo>/releases/latest/download/Conversations-Setup.zip) never changes.
-const zip = path.join(out, "Conversations-Setup.zip");
+// (github.com/<owner>/<repo>/releases/latest/download/Pigeon-Setup.zip) never changes.
+const zip = path.join(out, "Pigeon-Setup.zip");
 const ps = (s) => `'${s.replace(/'/g, "''")}'`; // a PowerShell string: ' doubled
 const z = spawnSync("powershell", ["-NoProfile", "-Command", `Compress-Archive -Path (Join-Path ${ps(stage)} '*') -DestinationPath ${ps(zip)} -Force`], { stdio: "inherit" });
 if (z.status !== 0) process.exit(z.status ?? 1);
+// The same zip under its old name too: links to Conversations-Setup.zip keep working (upload both).
+fs.copyFileSync(zip, path.join(out, "Conversations-Setup.zip"));
 console.log(`\n${zip} (${(fs.statSync(zip).size / 1048576).toFixed(1)} MB)`);
 
 // The Mac app, for Apple silicon and for Intel. Unsigned (no paid Apple account): the

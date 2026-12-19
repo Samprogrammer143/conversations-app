@@ -3928,7 +3928,7 @@ async function loadSdk(installDir, resourcesDir = null) {
 }
 var sdkLoadedFrom = () => loadedFrom;
 var query = ((...args) => {
-  if (!mod) throw new Error(`Claude's Agent SDK isn't installed on this ${PC} yet. The app installs it from npm by itself while this ${PC} is online: try again in a few minutes, or run ${process.platform === "darwin" ? "the set-up command" : "Set up Conversations"} again`);
+  if (!mod) throw new Error(`Claude's Agent SDK isn't installed on this ${PC} yet. The app installs it from npm by itself while this ${PC} is online: try again in a few minutes, or run ${process.platform === "darwin" ? "the set-up command" : "Set up Pigeon"} again`);
   return mod.query(...args);
 });
 

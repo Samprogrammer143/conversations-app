@@ -44,9 +44,9 @@ On Windows:
 
 1. Make an empty, private repository on GitHub for the conversations (or use the one
    your other PCs already sync with). The set-up refuses one GitHub says is public.
-2. Download `Conversations-Setup.zip` from the latest release
+2. Download `Pigeon-Setup.zip` from the latest release
    (https://github.com/Samprogrammer143/conversations-app/releases/latest), unzip it, and
-   double-click `Set up Conversations.cmd`. (Or build the same zip yourself:
+   double-click `Set up Pigeon.cmd`. (Or build the same zip yourself:
    `npm run dist:public` in `_app/` puts it in `_app/release-public/`.) The installer can
    be older than the newest version: the app updates itself to the latest within ten
    minutes of opening, so releases here are only made when the installer itself changes.

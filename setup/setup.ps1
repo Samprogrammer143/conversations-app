@@ -2,7 +2,7 @@
 # public), this PC's conversations repository (yours, private), and the app.
 # Safe to run again: every step skips what is already done.
 #
-# Double-click "Set up Conversations.cmd" next to this file, with the app's installer
+# Double-click "Set up Pigeon.cmd" next to this file, with the app's installer
 # ("Conversations Setup x.y.z.exe") in the same folder. To only see what it would do:
 #   powershell -ExecutionPolicy Bypass -File setup.ps1 -Check
 
