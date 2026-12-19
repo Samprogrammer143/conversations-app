@@ -60,6 +60,8 @@ class CodexHub extends EventEmitter {
   private server: AppServer | null = null;
   private starting: Promise<AppServer> | null = null;
   private threads = new Map<string, ThreadHandlers>();
+  /** Sub-agents' threads (Codex's own multi-agent work), by the chat thread that started them. */
+  private children = new Map<string, string>();
   /** The environment Codex runs with (its folder for this workspace). Set when the app starts. */
   env: NodeJS.ProcessEnv = process.env;
   /** Tests run a scripted stand-in instead of Codex. */
@@ -95,7 +97,7 @@ class CodexHub extends EventEmitter {
     const s = new AppServer(exe, env, os.homedir(), this.command?.args);
     s.on("notification", (method: string, params: Record<string, unknown>) => this.onNote(method, params ?? {}));
     s.on("request", (id: number | string, method: string, params: Record<string, unknown>) => {
-      const t = typeof params?.threadId === "string" ? this.threads.get(params.threadId) : undefined;
+      const t = typeof params?.threadId === "string" ? this.handlersFor(params.threadId) : undefined;
       if (t) t.onRequest(id, method, params);
       // Nobody to ask (the chat has closed): no.
       else s.respondError(id, "Nobody is there to answer this request");
@@ -120,7 +122,25 @@ class CodexHub extends EventEmitter {
     if (method === "account/rateLimits/updated") this.emit("rateLimits", params.rateLimits);
     if (method === "account/updated" || method === "account/login/completed") this.emit("account", params);
     const id = typeof params.threadId === "string" ? params.threadId : typeof (params.thread as { id?: unknown })?.id === "string" ? (params.thread as { id: string }).id : null;
-    if (id) this.threads.get(id)?.onNote(method, params);
+    if (!id) return;
+    // A sub-agent's thread starting: it belongs to the chat whose thread started it.
+    const parent = method === "thread/started" ? (params.thread as { parentThreadId?: unknown; source?: { subAgent?: { thread_spawn?: { parent_thread_id?: unknown } } } } | undefined) : undefined;
+    const parentId = parent ? (typeof parent.parentThreadId === "string" ? parent.parentThreadId : parent.source?.subAgent?.thread_spawn?.parent_thread_id) : undefined;
+    if (typeof parentId === "string" && !this.threads.has(id) && this.handlersFor(parentId)) this.adopt(id, parentId);
+    this.handlersFor(id)?.onNote(method, params);
+  }
+
+  /** The handlers for a thread: its chat's, or (a sub-agent's thread) the chat that started it. */
+  private handlersFor(id: string): ThreadHandlers | undefined {
+    const own = this.threads.get(id);
+    if (own) return own;
+    const parent = this.children.get(id);
+    return parent ? this.handlersFor(parent) : undefined;
+  }
+
+  /** A sub-agent's thread: what it says goes to the chat that started it. */
+  adopt(child: string, parent: string) {
+    if (child !== parent && !this.threads.has(child)) this.children.set(child, parent);
   }
 
   /** The server running now, if any. */
@@ -140,6 +160,7 @@ class CodexHub extends EventEmitter {
 
   detach(threadId: string) {
     this.threads.delete(threadId);
+    for (const [child, parent] of [...this.children]) if (parent === threadId || child === threadId) this.children.delete(child);
     if (this.keysStale && this.threads.size === 0) {
       this.keysStale = false;
       this.stop();

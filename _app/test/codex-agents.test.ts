@@ -1,4 +1,6 @@
 // Codex and agents, against the scripted stand-in for `codex app-server` (helpers/fake-codex.mjs):
+// - Codex's own sub-agents (multi_agent v1 and v2) show in the chat's agents, with their steps,
+//   and Stop interrupts the sub-agent's turn on its thread;
 // - an OpenAI agent started by start_agent runs on its own thread, with its files and answer;
 // - a Codex chat calls start_agent through the tool server, as a model would.
 import fs from "node:fs";
@@ -51,6 +53,42 @@ beforeEach(() => {
 });
 afterEach(() => codexHub.stop());
 afterAll(() => codexHub.stop());
+
+describe("Codex's own sub-agents", () => {
+  it("multi_agent v1: a spawned agent shows with OpenAI's mark, its task, its steps and how it ended", async () => {
+    const s = session();
+    s.start("spawn");
+    await until(() => (s.status.agents ?? []).some((a) => a.status === "finished"));
+    const a = s.status.agents![0];
+    expect(a).toMatchObject({ company: "OpenAI", model: "gpt-6-luna", modelLabel: "GPT-6 Luna", status: "finished", type: "codex_subagent" });
+    expect(a.description).toBe("Check the tiles line up");
+    const d = s.agentDetail(a.id)!;
+    expect(d.brief).toBe("Check the tiles line up");
+    expect(d.steps.map((x) => `${x.verb} ${x.what}`)).toEqual(["Ran python tools/tile.py --check"]);
+    expect(d.report).toBe("The tiles line up.");
+    s.close();
+  });
+
+  it("multi_agent v2: subAgentActivity starts and ends the agent, named by its path", async () => {
+    const s = session();
+    s.start("spawn2");
+    await until(() => (s.status.agents ?? []).some((a) => a.status === "finished"));
+    expect(s.status.agents![0]).toMatchObject({ description: "tile-checker", company: "OpenAI", status: "finished" });
+    s.close();
+  });
+
+  it("Stop interrupts the sub-agent's turn on its own thread", async () => {
+    const s = session();
+    s.start("spawn slow");
+    await until(() => (s.status.agents ?? []).some((a) => a.status === "running" && s.agentDetail(a.id)!.steps.length === 1));
+    const id = s.status.agents![0].id;
+    expect(s.agentsRunning).toBe(true);
+    expect(await s.stopAgent(id)).toBe(true);
+    await until(() => s.status.agents![0].status === "stopped");
+    expect(requests().some((r) => r.method === "turn/interrupt" && r.params.threadId === id)).toBe(true);
+    s.close();
+  });
+});
 
 describe("an OpenAI agent started by start_agent", () => {
   it("runs on a thread of its own (not saved), writes its file, and answers", async () => {

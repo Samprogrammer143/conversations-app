@@ -16,6 +16,7 @@ import { BROWSER_SERVER, registerChat } from "../browser/owners";
 import { registerAgentHost, knownLabel, isStartedAgent, agentDetail, type AgentApproval } from "../agents/start";
 import { AGENT_TOOL_TIMEOUT_SEC } from "../agents/codex-agent";
 import { AGENTS_SERVER, START_TOOL } from "../../shared/agent-call";
+import { CodexSubAgents } from "./subagents";
 import type { BrowserApproval } from "../browser/pane";
 import fs from "node:fs";
 import os from "node:os";
@@ -198,6 +199,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   /** The files each file change in progress touches (from item/started), to judge its approval by. */
   private changes = new Map<string, string[]>();
   private streamText = "";
+  /** Codex's own sub-agents (its multi-agent work), for the agents bar and panel. */
+  private subagents: CodexSubAgents;
   /** Agents this chat started on other models (start_agent). */
   private agentLink: ReturnType<typeof registerAgentHost>;
 
@@ -211,6 +214,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     this.effort = opts.effort ?? null;
     this.file = opts.transcript ?? "";
     this.status = { conversationId: this.id ?? "", state: "idle", activity: null, model: this.model || null, permissionMode: this.mode, contextPercent: null, queued: [], error: null, permission: null, streamingText: "", turnTokens: null };
+    this.subagents = new CodexSubAgents(this.cwd);
     this.agentLink = registerAgentHost(() =>
       this.ended
         ? null
@@ -227,24 +231,34 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     this.agentLink.onChange(() => this.set({ agents: this.allAgents() }));
   }
 
-  /** The agents the chat started on other models. */
+  /** Every agent the chat has: Codex's own, and the ones it started on other models. */
   private allAgents() {
-    return this.agentLink.list();
+    return [...this.subagents.list(), ...this.agentLink.list()];
   }
 
   /** Agents still at work: the session stays open for them. */
   get agentsRunning() {
-    return this.agentLink.running() > 0;
+    return this.subagents.running > 0 || this.agentLink.running() > 0;
   }
 
   /** What one of the chat's agents was asked, has done and said. */
   agentDetail(agentId: string) {
-    return isStartedAgent(agentId) ? agentDetail(agentId) : null;
+    return isStartedAgent(agentId) ? agentDetail(agentId) : this.subagents.detail(agentId);
   }
 
-  /** Stops one agent the chat started on another model. */
+  /** Stops one agent: one started on another model, or one of Codex's own (its thread's turn is interrupted). */
   async stopAgent(agentId: string): Promise<boolean> {
-    return this.agentLink.stop(agentId);
+    if (this.agentLink.stop(agentId)) return true;
+    if (!this.subagents.has(agentId)) return false;
+    const turnId = this.subagents.turnOf(agentId);
+    if (!turnId || !this.threadServer?.alive) return false;
+    try {
+      await this.threadServer.request("turn/interrupt", { threadId: agentId, turnId });
+      return true;
+    } catch (e) {
+      log("codex", `couldn't stop a sub-agent: ${(e as Error).message}`);
+      return false;
+    }
   }
 
   get alive() {
@@ -493,6 +507,19 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   private onNote(method: string, params: Record<string, unknown>) {
     this.lastActivity = Date.now();
     const item = (params.item ?? null) as Record<string, unknown> | null;
+    // A sub-agent's own thread (Codex's multi-agent work): its steps, for the panel.
+    const thread = params.thread as { id?: unknown } | undefined;
+    const from = typeof params.threadId === "string" ? params.threadId : typeof thread?.id === "string" ? thread.id : null;
+    if (from && this.threadId && from !== this.threadId) {
+      const changed = method === "thread/started" ? this.subagents.threadStarted(params.thread as Record<string, unknown>, this.threadId) : this.subagents.childNote(from, method, params);
+      if (changed) this.set({ agents: this.allAgents() });
+      return;
+    }
+    if ((method === "item/started" || method === "item/completed") && item && (item.type === "collabAgentToolCall" || item.type === "subAgentActivity")) {
+      if (this.subagents.parentItem(item)) this.set({ agents: this.allAgents() });
+      // Sub-agents' threads speak to this chat (their notifications and approvals).
+      if (this.threadId) for (const id of this.subagents.ids()) codexHub.adopt(id, this.threadId);
+    }
     switch (method) {
       case "item/agentMessage/delta":
         this.streamText += String(params.delta ?? "");
@@ -899,6 +926,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     if (this.ended) return;
     this.browserLink?.release();
     this.agentLink.release();
+    if (this.subagents.stopAll()) this.status = { ...this.status, agents: this.allAgents() };
     this.ended = true;
     if (this.starting) this.starting.cancelled = true;
     this.answerPending("deny");
