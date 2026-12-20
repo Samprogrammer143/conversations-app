@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { findImagePaths, findWrittenImagePaths, imageKey, isInside, MAX_IMAGES_PER_ITEM, resolveImagePath } from "../src/shared/inline-images";
-import { allowedImagePath, chatImageRoots, keptImage, readFileImage, sniffImage } from "../src/main/inline-images";
+import { allowedImagePath, chatImageRoots, decodable, imageSize, keptImage, linksStayInside, readFileImage, sniffImage } from "../src/main/inline-images";
 import { ByteCache, THUMB_CACHE_BYTES } from "../src/renderer/lib/image-cache";
 import { parseTranscript } from "../src/main/index/parse";
 import { EntryWriter, imageShrink, keptImage as keptForTranscript, MAX_KEPT_IMAGE, stepsFor } from "../src/main/codex/history";
@@ -186,6 +186,81 @@ describe("reading an image file for the chat", () => {
     fs.mkdirSync(gen, { recursive: true });
     fs.writeFileSync(path.join(gen, "ig.png"), PNG);
     expect(await readFileImage(path.join(gen, "ig.png"), roots)).not.toBeNull();
+  });
+});
+
+describe("links and sizes", () => {
+  let dir: string;
+  let chat: string;
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "pigeon-links-"));
+    chat = path.join(dir, "chat");
+    fs.mkdirSync(path.join(chat, "art"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "outside"));
+    fs.writeFileSync(path.join(chat, "art", "a.png"), PNG);
+    fs.writeFileSync(path.join(dir, "outside", "a.png"), PNG);
+    fs.symlinkSync(path.join(chat, "art"), path.join(chat, "inner"), "junction");
+    fs.symlinkSync(path.join(dir, "outside"), path.join(chat, "away"), "junction");
+  });
+  afterAll(() => {
+    // The junctions first (they point at folders here only), then the scratch folder.
+    for (const j of ["inner", "away"]) fs.rmSync(path.join(chat, j), { force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("follows a link that stays inside the chat's places, and refuses one that leaves them", async () => {
+    expect(await readFileImage(path.join(chat, "inner", "a.png"), [chat])).not.toBeNull();
+    expect(await readFileImage(path.join(chat, "away", "a.png"), [chat])).toBeNull();
+    expect(linksStayInside(path.join(chat, "away", "a.png"), [chat])).toBe(false);
+  });
+
+  it("a link to a network share is refused without the share being touched", async () => {
+    const lstat = fs.lstatSync;
+    const spyL = vi.spyOn(fs, "lstatSync").mockImplementation(((p: fs.PathLike, o?: unknown) => (String(p).endsWith(`${path.sep}evil`) ? ({ isSymbolicLink: () => true } as fs.Stats) : lstat(p, o as never))) as typeof fs.lstatSync);
+    const spyR = vi.spyOn(fs, "readlinkSync").mockImplementation((() => "\\\\host\\share") as unknown as typeof fs.readlinkSync);
+    const real = vi.spyOn(fs.realpathSync, "native");
+    const open = vi.spyOn(fs.promises, "open");
+    try {
+      fs.mkdirSync(path.join(chat, "evil"), { recursive: true });
+      expect(await readFileImage(path.join(chat, "evil", "a.png"), [chat])).toBeNull();
+      expect(real.mock.calls.every((c) => !String(c[0]).includes("evil") && !String(c[0]).includes("host"))).toBe(true);
+      expect(spyL.mock.calls.every((c) => !String(c[0]).includes("host"))).toBe(true);
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      spyL.mockRestore();
+      spyR.mockRestore();
+      real.mockRestore();
+      open.mockRestore();
+    }
+  });
+
+  it("reads a picture's size from its header, and won't decode one too big", async () => {
+    const png = (w: number, h: number) => {
+      const b = Buffer.from(PNG);
+      b.writeUInt32BE(w, 16);
+      b.writeUInt32BE(h, 20);
+      return b;
+    };
+    expect(imageSize(PNG)).toEqual({ width: 1, height: 1 });
+    expect(imageSize(Buffer.from("GIF89a\x40\x01\xf0\x00", "latin1"))).toEqual({ width: 320, height: 240 });
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0xe0, 0x02, 0x80, 0x03, 0, 0, 0, 0, 0, 0]);
+    expect(imageSize(jpeg)).toEqual({ width: 640, height: 480 });
+    const webp = Buffer.alloc(30);
+    webp.write("RIFF", 0, "latin1");
+    webp.write("WEBPVP8X", 8, "latin1");
+    webp.writeUIntLE(1999, 24, 3);
+    webp.writeUIntLE(999, 27, 3);
+    expect(imageSize(webp)).toEqual({ width: 2000, height: 1000 });
+    expect(decodable(PNG)).toBe(true);
+    expect(decodable(png(20_000, 10))).toBe(false);
+    expect(decodable(png(10_000, 10_000))).toBe(false);
+    expect(decodable(Buffer.from([0xff, 0xd8, 0xff]))).toBe(false);
+    // Too big a picture: its name shows, nothing is decoded.
+    fs.writeFileSync(path.join(chat, "art", "huge.png"), png(20_000, 20_000));
+    let decoded = false;
+    const r = await readFileImage(path.join(chat, "art", "huge.png"), [chat], async () => ((decoded = true), null));
+    expect(r?.src).toBe("");
+    expect(decoded).toBe(false);
   });
 });
 

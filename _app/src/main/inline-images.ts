@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { IMAGE_EXT, isInside, MAX_IMAGE_BYTES, normalisePath } from "../shared/inline-images";
+import { IMAGE_EXT, isInside, isSafeLocalPath, MAX_IMAGE_BYTES, normalisePath } from "../shared/inline-images";
 
 export interface ShownImage {
   /** A data: URL; empty when no thumbnail could be made (the window shows the file's name). */
@@ -55,6 +55,94 @@ export function chatImageRoots(c: { projectFolder?: string | null; ownCopy?: str
 }
 
 /**
+ * Does every link (symbolic link or junction) on the way from a root down to `p` lead to a plain
+ * local place inside the roots? Each step is looked at with lstat and readlink only, so a link
+ * to \\host\share is refused without the share ever being opened. A link that stays inside is
+ * followed and the rest of the way is walked from where it leads (16 links at most).
+ */
+export function linksStayInside(p: string, roots: string[]): boolean {
+  let at = normalisePath(p);
+  for (let hops = 0; at && hops <= 16; hops++) {
+    const root = roots.map((r) => normalisePath(r)).filter((r): r is string => !!r && isInside(at!, r)).sort((a, b) => b.length - a.length)[0];
+    if (!root) return false;
+    const rest = path.relative(root, at).split(/[\\/]/).filter(Boolean);
+    let cur = root;
+    let followed: string | null = null;
+    for (let i = 0; i < rest.length; i++) {
+      cur = path.join(cur, rest[i]);
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(cur);
+      } catch {
+        return false;
+      }
+      if (!st.isSymbolicLink()) continue;
+      let target: string;
+      try {
+        target = fs.readlinkSync(cur);
+      } catch {
+        return false;
+      }
+      // (Windows writes a junction's target as \\?\C:\..., which is still a local path.)
+      target = target.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
+      if (!isSafeLocalPath(target)) return false;
+      const whole = path.isAbsolute(target) ? target : path.join(path.dirname(cur), target);
+      if (!normalisePath(whole) || !roots.some((r) => isInside(whole, r))) return false;
+      followed = path.join(whole, ...rest.slice(i + 1));
+      break;
+    }
+    if (!followed) return true;
+    at = normalisePath(followed);
+  }
+  return false;
+}
+
+/** A picture's size from its header, without decoding it; null when the header can't be read. */
+export function imageSize(buf: Buffer): { width: number; height: number } | null {
+  try {
+    const type = sniffImage(buf);
+    if (type === "image/png" && buf.length >= 24) return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    if (type === "image/gif" && buf.length >= 10) return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+    if (type === "image/webp" && buf.length >= 30) {
+      const chunk = buf.toString("latin1", 12, 16);
+      if (chunk === "VP8 ") return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+      if (chunk === "VP8L") {
+        const b = buf.readUInt32LE(21);
+        return { width: (b & 0x3fff) + 1, height: ((b >> 14) & 0x3fff) + 1 };
+      }
+      if (chunk === "VP8X") return { width: buf.readUIntLE(24, 3) + 1, height: buf.readUIntLE(27, 3) + 1 };
+      return null;
+    }
+    if (type === "image/jpeg") {
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) return null;
+        const marker = buf[i + 1];
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+          i += 2;
+          continue;
+        }
+        const len = buf.readUInt16BE(i + 2);
+        // Start of frame (not DHT, JPG or DAC).
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+        i += 2 + len;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+/** The biggest picture the app decodes: 12,000 px a side, 80 megapixels. */
+export const MAX_SIDE = 12_000;
+export const MAX_PIXELS = 80_000_000;
+
+/** Is it safe to decode (its header says a size within the limits)? */
+export function decodable(buf: Buffer): boolean {
+  const s = imageSize(buf);
+  return !!s && s.width > 0 && s.height > 0 && s.width <= MAX_SIDE && s.height <= MAX_SIDE && s.width * s.height <= MAX_PIXELS;
+}
+
+/**
  * The file `p` names, when the chat may show it, as its real path; null otherwise. In order:
  * a plain local, whole path to an image by name (no disk yet); inside a root as written; then,
  * links followed, inside a root's real folder.
@@ -65,6 +153,9 @@ export function allowedImagePath(p: unknown, roots: (string | null | undefined)[
   // A root as written and as it really is (Windows' short names: C:\Users\SAMCAN~1).
   const rootForms = safeRoots.map((r) => ({ given: r, real: real(r) }));
   if (!rootForms.some((r) => isInside(p, r.given) || (r.real && isInside(p, r.real)))) return null;
+  // Links inside a root are followed only to where they may lead (realpath would follow one to
+  // a network share before anything could check it).
+  if (!linksStayInside(p, rootForms.flatMap((r) => [r.given, r.real]).filter((r): r is string => !!r))) return null;
   const file = real(p);
   if (!file || !normalisePath(file)) return null;
   return rootForms.some((r) => r.real && isInside(file, r.real)) ? file : null;
@@ -99,6 +190,8 @@ export async function readFileImage(p: unknown, roots: (string | null | undefine
     const type = sniffImage(buf);
     if (!type) return null;
     const digest = digestOf(buf);
+    // Too big to decode safely (its header says so), or no readable size: its name only.
+    if (!decodable(buf)) return { src: "", digest };
     if (!thumbnail) return { src: `data:${type};base64,${buf.toString("base64")}`, digest };
     const small = await thumbnail(buf, type, file).catch(() => null);
     return { src: small && small.buf.length <= MAX_THUMB_BYTES ? `data:${small.mediaType};base64,${small.buf.toString("base64")}` : "", digest };
@@ -116,6 +209,7 @@ export async function keptImage(dataUrl: string | null, thumbnail?: Thumbnail | 
   if (!m) return null;
   const buf = Buffer.from(dataUrl.slice(m[0].length), "base64");
   const digest = digestOf(buf);
+  if (!decodable(buf)) return { src: "", digest };
   if (!thumbnail) return { src: dataUrl, digest };
   const small = await thumbnail(buf, m[1], null).catch(() => null);
   return { src: small && small.buf.length <= MAX_THUMB_BYTES ? `data:${small.mediaType};base64,${small.buf.toString("base64")}` : "", digest };

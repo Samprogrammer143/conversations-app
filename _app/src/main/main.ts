@@ -49,7 +49,7 @@ import { cleanStages, writeRunningMark } from "../shell/stages";
 import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
 import { codexHub } from "./codex/server";
-import { chatImageRoots, keptImage, MAX_THUMB_BYTES, readFileImage, type Thumbnail } from "./inline-images";
+import { chatImageRoots, decodable, keptImage, MAX_THUMB_BYTES, readFileImage, type Thumbnail } from "./inline-images";
 import { imageShrink, MAX_KEPT_IMAGE } from "./codex/history";
 import { codexInstall } from "./codex/locate";
 import { configureAgents } from "./agents/start";
@@ -1643,21 +1643,21 @@ function smaller(img: Electron.NativeImage, width: number, maxBytes: number, png
 /**
  * A picture's thumbnail for the chat (2 MB at most; the whole picture is read when it's opened).
  * PNG and JPEG are made smaller here; a GIF or WebP small enough goes as it is (a GIF keeps
- * moving), a bigger one becomes the system's thumbnail of the file, or none.
+ * moving), a bigger one shows its name instead (nothing reads the file again by its path).
+ * Nothing is decoded whose header says it is over 12,000 px a side or 80 megapixels.
  */
-const thumbnail: Thumbnail = async (buf, type, file) => {
+const thumbnail: Thumbnail = async (buf, type) => {
+  if (!decodable(buf)) return null;
   if (type === "image/png" || type === "image/jpeg") {
     const img = nativeImage.createFromBuffer(buf);
     if (!img.isEmpty() && img.getSize().width <= THUMB_WIDTH && buf.length <= MAX_THUMB_BYTES) return { buf, mediaType: type };
     return smaller(img, THUMB_WIDTH, MAX_THUMB_BYTES, type === "image/png");
   }
-  if (buf.length <= MAX_THUMB_BYTES) return { buf, mediaType: type };
-  if (!file || (process.platform !== "win32" && process.platform !== "darwin")) return null;
-  return smaller(await nativeImage.createThumbnailFromPath(file, { width: THUMB_WIDTH, height: THUMB_WIDTH }), THUMB_WIDTH, MAX_THUMB_BYTES, false);
+  return buf.length <= MAX_THUMB_BYTES ? { buf, mediaType: type } : null;
 };
 // Images Codex's tools return (browser screenshots) are kept in the transcript, which syncs:
 // as a copy at most 1024 px wide and about 300 KB.
-imageShrink.fn = (data) => smaller(nativeImage.createFromBuffer(data), 1024, Math.floor((MAX_KEPT_IMAGE * 3) / 4), false);
+imageShrink.fn = (data) => (decodable(data) ? smaller(nativeImage.createFromBuffer(data), 1024, Math.floor((MAX_KEPT_IMAGE * 3) / 4), false) : null);
 
 function registerIpc() {
   handle("app:info", appInfo);
