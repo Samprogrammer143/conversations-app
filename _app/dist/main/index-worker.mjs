@@ -183,11 +183,159 @@ var START_TOOL = "start_agent";
 var RESULT_TOOL = "agent_result";
 var START_TOOL_NAME = `mcp__${AGENTS_SERVER}__${START_TOOL}`;
 var RESULT_TOOL_NAME = `mcp__${AGENTS_SERVER}__${RESULT_TOOL}`;
+var FILES = "Files it changed: ";
+var ANSWER = "Its answer:";
+var HEAD = /^(.+?) (?:(finished) in|(was stopped)(?: by the user)? after|(couldn't finish) after) (.+?) \(agent ([\w-]+)\)\.$/;
+var BACKGROUND = /^(.+?) is working in the background \(agent ([\w-]+)\)\.$/;
+function readResult(text) {
+  if (!text) return null;
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const bg = BACKGROUND.exec(lines[0]);
+  if (bg) return { label: bg[1], outcome: "background", took: null, id: bg[2], files: [], answer: null, reason: null };
+  const m = HEAD.exec(lines[0]);
+  if (!m) return null;
+  const outcome = m[2] ? "finished" : m[3] ? "stopped" : "failed";
+  const at = lines.indexOf(ANSWER);
+  const head = at < 0 ? lines.slice(1) : lines.slice(1, at);
+  const files = head.find((l) => l.startsWith(FILES))?.slice(FILES.length).split(", ").filter(Boolean) ?? [];
+  const reason = outcome === "failed" ? head.find((l) => l.trim() && !l.startsWith(FILES)) ?? null : null;
+  const answer = at < 0 ? null : lines.slice(at + 1).join("\n").trim();
+  return { label: m[1], outcome, took: m[5], id: m[6], files, answer: answer && answer !== "(It wrote no answer.)" ? answer : null, reason };
+}
+
+// src/shared/inline-images.ts
+var IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
+var MAX_IMAGES_PER_ITEM = 8;
+var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+var MAX_SCAN_CHARS = 64 * 1024;
+var MAX_SCAN_LINE = 2e3;
+function mediaTypeOf(p) {
+  const m = IMAGE_EXT.exec(p);
+  if (!m) return null;
+  const ext = m[1].toLowerCase();
+  return ext === "png" ? "image/png" : ext === "gif" ? "image/gif" : ext === "webp" ? "image/webp" : "image/jpeg";
+}
+var EXT = "(?:png|jpe?g|gif|webp)";
+var END = "(?!\\.?[A-Za-z0-9]|:\\w)";
+var PLAIN_CHAR = "[^\\s<>:\"|?*`'()\\[\\]{}]";
+var WINDOWS = new RegExp(`(?<![A-Za-z0-9])[A-Za-z]:[\\\\/]${PLAIN_CHAR}*?\\.${EXT}${END}`, "gi");
+var WINDOWS_LINE = new RegExp(`(?<=(?:^|\\b(?:to|at|as|into)\\s+|[:=]\\s*))[A-Za-z]:[\\\\/][^<>:"|?*\\r\\n\`']*?\\.${EXT}(?=[.,;!)]?[ \\t]*$)`, "gim");
+var PLAIN = new RegExp(`(?<![\\w.:/\\\\~@%-])${PLAIN_CHAR}*[\\w-]\\.${EXT}${END}`, "gi");
+var QUOTED = new RegExp(`[\`"']([^\`"'\\r\\n<>|?*]+?\\.${EXT})[\`"']`, "gi");
+var MD_IMAGE = /!\[[^\]\r\n]*\]\(\s*(?:<([^>\r\n]+)>|([^)\s]+))(?:\s+["'][^"'\r\n]*["'])?\s*\)/g;
+var isRemote = (s) => /^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !/^file:/i.test(s);
+function fromFileUrl(s) {
+  if (!/^file:/i.test(s)) return s;
+  const host = /^file:\/\/([^/]*)/i.exec(s)?.[1] ?? "";
+  if (host && host.toLowerCase() !== "localhost") return "";
+  let p = s.replace(/^file:(\/\/[^/]*)?/i, "");
+  try {
+    p = decodeURIComponent(p);
+  } catch {
+  }
+  return /^\/[A-Za-z]:[\\/]/.test(p) ? p.slice(1) : p;
+}
+function scanText(text) {
+  if (!text) return "";
+  return text.slice(0, MAX_SCAN_CHARS).split("\n").map((l) => l.length > MAX_SCAN_LINE ? l.slice(0, MAX_SCAN_LINE) : l).join("\n");
+}
+function findImagePaths(input) {
+  const text = scanText(input);
+  if (!text || !/\.(png|jpe?g|gif|webp)/i.test(text)) return [];
+  const found = [];
+  const taken = [];
+  const overlaps = (a, b) => taken.some(([s, e]) => a < e && b > s);
+  const add = (at, end, raw) => {
+    if (overlaps(at, end)) return;
+    taken.push([at, end]);
+    const p = fromFileUrl(raw.trim());
+    if (!p || isRemote(p) || !IMAGE_EXT.test(p) || !isSafeLocalPath(p) || p.startsWith("\\")) return;
+    found.push({ at, path: p });
+  };
+  for (const m of text.matchAll(MD_IMAGE)) add(m.index, m.index + m[0].length, (m[1] ?? m[2] ?? "").trim());
+  for (const m of text.matchAll(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`)\]]+/gi)) {
+    if (/^file:/i.test(m[0])) add(m.index, m.index + m[0].length, m[0]);
+    else if (!overlaps(m.index, m.index + m[0].length)) taken.push([m.index, m.index + m[0].length]);
+  }
+  for (const m of text.matchAll(QUOTED)) {
+    if (/\s/.test(m[1])) add(m.index, m.index + m[0].length, m[1]);
+  }
+  for (const re of [WINDOWS_LINE, WINDOWS, PLAIN]) for (const m of text.matchAll(re)) add(m.index, m.index + m[0].length, m[0]);
+  found.sort((a, b) => a.at - b.at);
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const f of found) {
+    const k = f.path.replace(/\\/g, "/").toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(f.path);
+  }
+  return out;
+}
+var MADE_LINE = /\b(?:sav(?:e|ed|ing)|wr(?:ote|itten|ite|iting)|creat(?:e|ed|ing)|generat(?:e|ed|ing)|export(?:ed|ing)?|render(?:ed|ing)?|output|made|copied|moved|downloaded)\b/i;
+function findWrittenImagePaths(command, output) {
+  const made = scanText(output).split("\n").filter((l) => MADE_LINE.test(l)).join("\n");
+  const out = [];
+  for (const p of [...findImagePaths(command), ...findImagePaths(made)]) if (!out.some((q) => q.replace(/\\/g, "/").toLowerCase() === p.replace(/\\/g, "/").toLowerCase())) out.push(p);
+  return out;
+}
+var isWindowsPath = (p) => /^[A-Za-z]:[\\/]/.test(p);
+var DEVICE = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$|clock\$)$/i;
+function isSafeLocalPath(p) {
+  if (!p || p.includes("\0")) return false;
+  if (/^[\\/]{2}/.test(p)) return false;
+  if (p.indexOf(":", isWindowsPath(p) ? 2 : 0) >= 0) return false;
+  for (const part of p.split(/[\\/]/)) {
+    const name = part.split(".")[0].trim();
+    if (DEVICE.test(name)) return false;
+  }
+  return true;
+}
+function normalise(p, windows) {
+  const sep = windows ? "\\" : "/";
+  const s = windows ? p.replace(/\//g, "\\") : p;
+  let head = "";
+  let rest = s;
+  if (windows && /^[A-Za-z]:\\/.test(s)) {
+    head = `${s[0].toUpperCase()}:\\`;
+    rest = s.slice(3);
+  } else if (!windows && s.startsWith("/")) {
+    head = "/";
+    rest = s.slice(1);
+  }
+  const parts = [];
+  for (const part of rest.split(sep)) {
+    if (!part || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  return head + parts.join(sep);
+}
+function normalisePath(p) {
+  if (!isSafeLocalPath(p)) return null;
+  if (isWindowsPath(p)) return normalise(p, true);
+  if (p.startsWith("/") && !p.startsWith("\\")) return normalise(p, false);
+  return null;
+}
+function resolveImagePath(raw, cwd) {
+  const p = raw.trim();
+  if (!p || !IMAGE_EXT.test(p) || !isSafeLocalPath(p)) return null;
+  if (isWindowsPath(p)) return normalise(p, true);
+  if (p.startsWith("/")) return normalise(p, false);
+  if (p.startsWith("\\") || p.startsWith("~")) return null;
+  if (!cwd || !normalisePath(cwd)) return null;
+  const windows = isWindowsPath(cwd);
+  return normalise(`${cwd}${windows ? "\\" : "/"}${p}`, windows);
+}
+function imageKey(absPath) {
+  return isWindowsPath(absPath) ? absPath.replace(/\//g, "\\").toLowerCase() : absPath;
+}
 
 // src/shared/links.ts
 var NOTE_HEAD = "<referenced-chats>\nThe user's message links to other conversations of theirs.";
 
 // src/shared/summary.ts
+var GENERATE_IMAGE = "GenerateImage";
 var plural = (n, one, many) => n === 1 ? one : many.replace("#", String(n));
 var cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 var shortLabel = (c, max = 32) => c.label.length <= max ? c.label : null;
@@ -327,8 +475,11 @@ function summariseDone(calls) {
       case "question":
         parts.push("asked you a question");
         break;
-      default:
-        parts.push(plural(n, `used ${list[0].name}`, "used # tools"));
+      default: {
+        const made = list.filter((c) => c.name === GENERATE_IMAGE).length;
+        if (made) parts.push(plural(made, "made an image", "made # images"));
+        if (n > made) parts.push(plural(n - made, `used ${list.find((c) => c.name !== GENERATE_IMAGE).name}`, "used # tools"));
+      }
     }
   }
   if (parts.length <= 3) return parts.join(", ");
@@ -526,6 +677,8 @@ function describeCall(name, input) {
       return { label: str("description") || "an agent", detail: str("description") || str("prompt").slice(0, 200) || null };
     case "Skill":
       return { label: str("skill"), detail: str("skill") || null };
+    case GENERATE_IMAGE:
+      return { label: "an image", detail: str("prompt") || null };
     default:
       return { label: name, detail: null };
   }
@@ -794,7 +947,45 @@ function parseTranscript(buf, ctx) {
     }
     group = null;
   };
+  let turnImages = /* @__PURE__ */ new Set();
+  const pushImage = (into, img, key) => {
+    if (into.length >= MAX_IMAGES_PER_ITEM || turnImages.has(key)) return;
+    turnImages.add(key);
+    into.push(img);
+  };
+  const pushPath = (into, raw, cwd) => {
+    const p = resolveImagePath(raw, cwd);
+    const mediaType = p && mediaTypeOf(p);
+    if (p && mediaType) pushImage(into, { path: p, mediaType }, imageKey(p));
+  };
+  const callImages = (hit, r, bi, e, text) => {
+    const imgs = hit.call.images ?? [];
+    const cwd = e.cwd ?? info.cwd;
+    const file = typeof hit.input.file_path === "string" ? hit.input.file_path : typeof hit.input.path === "string" ? hit.input.path : "";
+    const own = file ? resolveImagePath(file, cwd) : null;
+    (Array.isArray(r.content) ? r.content : []).forEach((b, si) => {
+      if (b?.type !== "image" || b.source?.type !== "base64") return;
+      const key = `${encodeURIComponent(ctx.sourcePath)}|${e.offset}|${bi}|${si}`;
+      pushImage(imgs, { key, mediaType: String(b.source.media_type ?? "image/png"), ...own ? { path: own } : {} }, own ? imageKey(own) : `block:${key}`);
+    });
+    if (!hit.call.isError) {
+      const kind = hit.call.kind;
+      if (kind === "write" || kind === "edit" || kind === "read") {
+        if (own) pushPath(imgs, own, cwd);
+      } else if (hit.call.agent || hit.name === RESULT_TOOL_NAME) {
+        const read = readResult(text);
+        for (const f of read?.files ?? []) if (IMAGE_EXT.test(f)) pushPath(imgs, f, cwd);
+        for (const p of findImagePaths(read?.answer ?? "")) pushPath(imgs, p, cwd);
+      } else if (kind === "command" || kind === "mcp" || kind === "other") {
+        const made = e.toolUseResult ?? {};
+        if (made.type === "image" && typeof made.filePath === "string") pushPath(imgs, made.filePath, cwd);
+        for (const p of findWrittenImagePaths(typeof hit.input.command === "string" ? hit.input.command : "", text)) pushPath(imgs, p, cwd);
+      }
+    }
+    if (imgs.length) hit.call.images = imgs;
+  };
   const closeTurn = () => {
+    turnImages = /* @__PURE__ */ new Set();
     flushGroup();
     if (turnOpen) items.push({ kind: "meta", seq: seq++, ts: turnTs, model: turnModel, pc: turnPc, durationMs: turnDuration });
     turnOpen = false;
@@ -824,7 +1015,8 @@ function parseTranscript(buf, ctx) {
         const blocks = blocksOf(c);
         const results = blocks.filter((b) => b.type === "tool_result");
         if (results.length) {
-          for (const r of results) {
+          for (const [bi, r] of blocks.entries()) {
+            if (r.type !== "tool_result") continue;
             const hit = callsById.get(String(r.tool_use_id ?? ""));
             if (!hit) continue;
             const text2 = textFromToolResult(r.content);
@@ -836,6 +1028,7 @@ function parseTranscript(buf, ctx) {
             hit.call.interrupted = hit.call.isError && !hit.call.denied && /interrupted/i.test(text2);
             const d = diffForCall(hit.name, hit.input, e.toolUseResult);
             if (d && !hit.call.isError) hit.call.diff = d;
+            callImages(hit, r, bi, e, text2);
             if (hit.call.kind === "question") {
               const tur = e.toolUseResult ?? {};
               const answer = tur.answers ? Object.values(tur.answers).join("; ") : text2 || null;
@@ -920,7 +1113,9 @@ function parseTranscript(buf, ctx) {
             const t = String(b.text ?? "").trim();
             if (!t || t === "(no content)") continue;
             flushGroup();
-            items.push({ kind: "text", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, markdown: t });
+            const images = [];
+            for (const p of findImagePaths(t)) pushPath(images, p, e.cwd ?? info.cwd);
+            items.push({ kind: "text", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, markdown: t, ...images.length ? { images } : {} });
             fts.push({ seq: seq - 1, role: "reply", body: t });
             lastReply = t;
           } else if (b.type === "tool_use") {

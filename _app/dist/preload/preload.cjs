@@ -41,7 +41,8 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       items: (id, beforeSeq, limit) => invoke("list:items", id, beforeSeq, limit),
       markSeen: (id) => invoke("list:markSeen", id),
       search: (text, opts) => invoke("list:search", text, opts),
-      image: (key) => invoke("list:image", key)
+      image: (key) => invoke("list:image", key),
+      inlineImage: (id, ref, full) => invoke("list:inlineImage", id, ref, full)
     },
     edit: {
       apply: (id, field, value, more) => invoke("edit:apply", id, field, value, more)
