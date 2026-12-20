@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { appendEntries, EntryWriter, historyFor, lastUuid, patchFromDiff, readEntries, stepsFor, toResponseItems, toTurns, unwrapShell, type Entry } from "../src/main/codex/history";
+import { appendEntries, claudeHandover, CLAUDE_HANDOVER_MAX, EntryWriter, lastReplyIsCodex, readForHandover, historyFor, lastUuid, patchFromDiff, readEntries, stepsFor, toResponseItems, toTurns, unwrapShell, type Entry } from "../src/main/codex/history";
 import { codexPolicy, decisionFor, denyFor, labelFor, limitError, sharedInstructions } from "../src/main/codex/session";
 import { modelLabel, toChoices } from "../src/main/codex/models";
 import { parseToolCalls } from "./helpers/parse-calls";
@@ -218,5 +218,91 @@ describe("Codex's settings, answers and names", () => {
     } finally {
       if (prev) process.env.CLAUDE_CONFIG_DIR = prev;
     }
+  });
+});
+
+describe("handing a long Codex run to Claude", () => {
+  const codex = { threadId: "th", model: "gpt-6-luna" };
+  // A Codex run that read many long pages: more than Claude could read whole.
+  const longRun = (pages: number): Entry[] => {
+    const out: Entry[] = [user("u1", null, "Find every gulet in Bodrum", { sessionId: "s", cwd: "/w", version: "2" })];
+    let parent = "u1";
+    for (let i = 0; i < pages; i++) {
+      out.push(assistant(`a${i}`, parent, [{ type: "tool_use", id: `t${i}`, name: "get_page_text", input: { tabId: 2 } }], { codex, sessionId: "s", cwd: "/w" }));
+      out.push(user(`r${i}`, `a${i}`, [{ type: "tool_result", tool_use_id: `t${i}`, content: `page ${i} ` + "x".repeat(19_000) }], { codex, sessionId: "s", cwd: "/w" }));
+      parent = `r${i}`;
+    }
+    out.push(assistant("end", parent, [{ type: "text", text: "Found 40 boats." }], { codex, sessionId: "s", cwd: "/w" }));
+    return out;
+  };
+
+  it("leaves a chat alone when Claude can read it whole, or when Codex had no part in it", () => {
+    expect(claudeHandover(longRun(3))).toEqual([]);
+    const claudeOnly = longRun(60).map((e) => ({ ...e, codex: undefined }));
+    expect(claudeHandover(claudeOnly)).toEqual([]);
+  });
+
+  it("writes a summary first, as Claude Code's compaction does, with long outputs cut short", () => {
+    const entries = longRun(60);
+    const add = claudeHandover(entries);
+    expect(add).toHaveLength(2);
+    const [boundary, summary] = add;
+    expect(boundary).toMatchObject({ type: "system", subtype: "compact_boundary", parentUuid: null, logicalParentUuid: "end", sessionId: "s", cwd: "/w" });
+    expect(summary).toMatchObject({ type: "user", parentUuid: boundary.uuid, isCompactSummary: true, isVisibleInTranscriptOnly: true });
+    const text = summary.message?.content as string;
+    expect(text.startsWith("This session is being continued from a previous conversation")).toBe(true);
+    expect(text).toContain("Find every gulet in Bodrum");
+    expect(text).toContain("Found 40 boats.");
+    expect(text).toContain("more characters]");
+    expect(text.length).toBeLessThan(CLAUDE_HANDOVER_MAX);
+  });
+
+  it("hands over only when the latest reply was Codex's, read from the file's end", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "handover-"));
+    try {
+      // A long Claude chat before, then Codex's turn, then your message (written unmarked).
+      const before = Array.from({ length: 3000 }, (_, i) => user(`old${i}`, null, "y".repeat(500)));
+      const limit = path.join(dir, "limit.jsonl");
+      appendEntries(limit, [...before, ...longRun(2), user("next", "end", "Carry on.")]);
+      expect(lastReplyIsCodex(limit)).toBe(true);
+      // Claude has answered since the switch: its own compaction looks after it from here.
+      const kept = path.join(dir, "kept.jsonl");
+      appendEntries(kept, [...longRun(2), assistant("c1", "end", [{ type: "text", text: "Claude here." }])]);
+      expect(lastReplyIsCodex(kept)).toBe(false);
+      const plain = path.join(dir, "plain.jsonl");
+      appendEntries(plain, before);
+      expect(lastReplyIsCodex(plain)).toBe(false);
+      expect(lastReplyIsCodex(path.join(dir, "missing.jsonl"))).toBe(false);
+      // A last page bigger than the first look still finds Codex's reply before it.
+      const huge = path.join(dir, "huge.jsonl");
+      appendEntries(huge, [...longRun(2), user("page", "end", [{ type: "tool_result", tool_use_id: "t9", content: "z".repeat(1_500_000) }], { codex })]);
+      expect(lastReplyIsCodex(huge)).toBe(true);
+      // What it reads for the handover comes from the end, whole lines only.
+      const read = readForHandover(limit);
+      expect(read.at(-1)?.uuid).toBe("next");
+      expect(read.every((e) => typeof e.type === "string")).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("finds the main chat's last summary, not an agent's, and leaves agents' entries out", () => {
+    const entries = longRun(60);
+    const agentBoundary = { type: "system", subtype: "compact_boundary", uuid: "ab", parentUuid: null, isSidechain: true } as Entry;
+    const add = claudeHandover([...entries.slice(0, 10), agentBoundary, ...entries.slice(10), user("side", "end", "an agent's prompt", { isSidechain: true })]);
+    expect(add).toHaveLength(2);
+    const text = add[1].message?.content as string;
+    expect(text).toContain("Find every gulet in Bodrum");
+    expect(text).not.toContain("an agent's prompt");
+    expect(add[0].logicalParentUuid).toBe("end");
+  });
+
+  it("counts only what Claude reads: after its last summary, and an image by its size in context", () => {
+    const entries = longRun(60);
+    const compacted = [...entries, { type: "system", subtype: "compact_boundary", uuid: "b", parentUuid: null } as Entry, user("s1", "b", "Summary of it all", { isCompactSummary: true, sessionId: "s", cwd: "/w" })];
+    expect(claudeHandover(compacted)).toEqual([]);
+    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(2_000_000) } };
+    const big = [user("u1", null, [image, { type: "text", text: "this one" }], { sessionId: "s", cwd: "/w" }), assistant("a1", "u1", [{ type: "text", text: "ok" }], { codex, sessionId: "s", cwd: "/w" })];
+    expect(claudeHandover(big)).toEqual([]);
   });
 });

@@ -113,8 +113,8 @@ export function toTurns(entries: Entry[]): Turn[] {
   return turns;
 }
 
-/** Turns as Responses API items for `thread/inject_items`, the newest HISTORY_MAX characters of them. */
-export function toResponseItems(turns: Turn[], max = HISTORY_MAX): unknown[] {
+/** The newest turns that fit in `max` characters, and how many earlier ones were left out. */
+function newestTurns(turns: Turn[], max: number): { kept: Turn[]; from: number } {
   let total = 0;
   let from = turns.length;
   while (from > 0 && total + turns[from - 1].text.length <= max) total += turns[--from].text.length;
@@ -126,6 +126,12 @@ export function toResponseItems(turns: Turn[], max = HISTORY_MAX): unknown[] {
     kept = [{ role: last.role, text: `[… its start left out to fit]
 ${last.text.slice(-max)}` }];
   }
+  return { kept, from };
+}
+
+/** Turns as Responses API items for `thread/inject_items`, the newest HISTORY_MAX characters of them. */
+export function toResponseItems(turns: Turn[], max = HISTORY_MAX): unknown[] {
+  const { kept, from } = newestTurns(turns, max);
   const items = kept.map((t) => ({ type: "message", role: t.role, content: [{ type: t.role === "user" ? "input_text" : "output_text", text: t.text }] }));
   if (from > 0) items.unshift({ type: "message", role: "user", content: [{ type: "input_text", text: `[Pigeon app: the first ${from} turns of this chat are left out to fit; what follows is the rest of it.]` }] });
   return items;
@@ -145,6 +151,127 @@ export function historyFor(entries: Entry[], seenUuid: string | null, threadId: 
   }
   // This thread's own turns it has; anyone else's (Claude, or Codex on another PC) it hasn't.
   return toResponseItems(toTurns(entries.slice(from).filter((e) => !threadId || e.codex?.threadId !== threadId)));
+}
+
+// ------------------------------------------------------------ transcript → Claude, after Codex
+
+/**
+ * Claude reads the transcript itself, from its last summary on, every tool output in full;
+ * Codex keeps its own context short, so a long run there (hundreds of browser pages) can be
+ * more than Claude's whole context. Above this many characters of the part Claude would read
+ * (about 150,000 tokens), the app writes the summary first, as Claude Code's own compaction
+ * does: the chat since the last one, long outputs shortened.
+ */
+export const CLAUDE_HANDOVER_MAX = 600_000;
+/** An image in Claude's context: about 1,500 tokens, whatever its file size. */
+const IMAGE_CHARS = 6_000;
+
+/** The summary's own size: about 90,000 tokens, room to spare on a 200,000-token model. */
+const CLAUDE_SUMMARY_MAX = 280_000;
+/** The most of a file's end read for a handover: past it, the part Claude reads is far too long anyway. */
+const HANDOVER_READ_MAX = 16 * 1024 * 1024;
+
+/** The entries in a file's last `max` bytes, the first line skipped when the read cuts it. */
+function tailEntries(file: string, max: number): Entry[] {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(file, "r");
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, max);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString("utf8").split("\n");
+    if (len < size) lines.shift();
+    const out: Entry[] = [];
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        out.push(JSON.parse(line));
+      } catch {
+        // A line half-written by another program: skipped.
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+}
+
+/**
+ * Whether the chat's latest reply was Codex's, so Claude is taking it over now (your message
+ * is written unmarked whoever answers; a reply is marked). Read from the end of the file only:
+ * a Claude-only chat, some hundreds of megabytes, costs a small read at each resume.
+ */
+export function lastReplyIsCodex(file: string): boolean {
+  // A huge last page or image can fill the first megabyte: then further back, once.
+  for (const max of [1024 * 1024, HANDOVER_READ_MAX]) {
+    const entries = tailEntries(file, max);
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (!e.isSidechain && e.type === "assistant") return !!e.codex;
+    }
+  }
+  return false;
+}
+
+/** The part of a transcript Claude would read (after its last summary), from the file's end, HANDOVER_READ_MAX at most. */
+export function readForHandover(file: string): Entry[] {
+  return tailEntries(file, HANDOVER_READ_MAX);
+}
+
+/** About how much of Claude's context an entry takes, in characters. */
+function contextChars(e: Entry): number {
+  const c = e.message?.content;
+  if (typeof c === "string") return c.length;
+  let n = 0;
+  for (const b of (Array.isArray(c) ? c : []) as Record<string, unknown>[]) {
+    if (b.type === "image") n += IMAGE_CHARS;
+    else if (b.type === "text") n += String(b.text ?? "").length;
+    else if (b.type === "thinking") n += String(b.thinking ?? "").length;
+    else if (b.type === "tool_use") n += JSON.stringify(b.input ?? {}).length;
+    else if (b.type === "tool_result") {
+      const r = b.content;
+      if (typeof r === "string") n += r.length;
+      else for (const x of (Array.isArray(r) ? r : []) as Record<string, unknown>[]) n += x.type === "image" ? IMAGE_CHARS : String(x.text ?? "").length;
+    }
+  }
+  return n;
+}
+
+/**
+ * What to append before Claude takes a chat over from Codex: nothing when the part it would
+ * read is small enough or has no Codex turns, else a compaction (Claude Code's boundary and
+ * summary entries) holding that part as plain turns, the newest CLAUDE_SUMMARY_MAX characters of it,
+ * each tool output cut to a few lines. The full record stays above it in the file.
+ */
+export function claudeHandover(entries: Entry[]): Entry[] {
+  let from = 0;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (!e.isSidechain && e.type === "system" && e.subtype === "compact_boundary") {
+      from = i + 1;
+      break;
+    }
+  }
+  const tail = entries.slice(from).filter((e) => !e.isSidechain);
+  if (!tail.some((e) => e.codex)) return [];
+  const size = tail.reduce((n, e) => n + contextChars(e), 0);
+  if (size <= CLAUDE_HANDOVER_MAX) return [];
+  const parent = lastUuid(entries);
+  const last = [...tail].reverse().find((e) => e.sessionId && e.cwd);
+  if (!parent || !last) return [];
+  const { kept, from: left } = newestTurns(toTurns(tail), CLAUDE_SUMMARY_MAX);
+  const text = [
+    "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.",
+    `[Pigeon app: this chat ran on another model through Codex, and its record was too long to hand over whole. Below is the chat since its last summary, with long tool outputs cut short${left ? `; its first ${left} turns are left out to fit` : ""}. The full record stays in the chat's file.]`,
+    ...kept.map((t) => `${t.role === "user" ? "User" : "Assistant"}:\n${t.text}`),
+  ].join("\n\n");
+  const base = { isSidechain: false, timestamp: new Date().toISOString(), userType: "external", entrypoint: "conversations", cwd: last.cwd, sessionId: last.sessionId };
+  const boundary: Entry = { ...base, parentUuid: null, logicalParentUuid: parent, type: "system", subtype: "compact_boundary", content: "Conversation compacted", level: "info", compactMetadata: { trigger: "auto", preTokens: Math.round(size / 4) }, uuid: randomUUID() };
+  const summary: Entry = { ...base, parentUuid: boundary.uuid as string, type: "user", message: { role: "user", content: text }, isVisibleInTranscriptOnly: true, isCompactSummary: true, uuid: randomUUID() };
+  return [boundary, summary];
 }
 
 // ------------------------------------------------------------ Codex → transcript

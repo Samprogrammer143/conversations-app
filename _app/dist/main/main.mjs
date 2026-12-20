@@ -2498,7 +2498,7 @@ ${cut(JSON.stringify(b.input ?? {}), RESULT_MAX)}`);
   }
   return turns;
 }
-function toResponseItems(turns, max = HISTORY_MAX) {
+function newestTurns(turns, max) {
   let total = 0;
   let from = turns.length;
   while (from > 0 && total + turns[from - 1].text.length <= max) total += turns[--from].text.length;
@@ -2509,6 +2509,10 @@ function toResponseItems(turns, max = HISTORY_MAX) {
     kept = [{ role: last2.role, text: `[\u2026 its start left out to fit]
 ${last2.text.slice(-max)}` }];
   }
+  return { kept, from };
+}
+function toResponseItems(turns, max = HISTORY_MAX) {
+  const { kept, from } = newestTurns(turns, max);
   const items = kept.map((t) => ({ type: "message", role: t.role, content: [{ type: t.role === "user" ? "input_text" : "output_text", text: t.text }] }));
   if (from > 0) items.unshift({ type: "message", role: "user", content: [{ type: "input_text", text: `[Pigeon app: the first ${from} turns of this chat are left out to fit; what follows is the rest of it.]` }] });
   return items;
@@ -2521,6 +2525,93 @@ function historyFor(entries, seenUuid, threadId = null) {
     from = i + 1;
   }
   return toResponseItems(toTurns(entries.slice(from).filter((e) => !threadId || e.codex?.threadId !== threadId)));
+}
+var CLAUDE_HANDOVER_MAX = 6e5;
+var IMAGE_CHARS = 6e3;
+var CLAUDE_SUMMARY_MAX = 28e4;
+var HANDOVER_READ_MAX = 16 * 1024 * 1024;
+function tailEntries(file4, max) {
+  let fd = null;
+  try {
+    fd = fs15.openSync(file4, "r");
+    const size = fs15.fstatSync(fd).size;
+    const len = Math.min(size, max);
+    const buf = Buffer.alloc(len);
+    fs15.readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString("utf8").split("\n");
+    if (len < size) lines.shift();
+    const out = [];
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        out.push(JSON.parse(line));
+      } catch {
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    if (fd !== null) fs15.closeSync(fd);
+  }
+}
+function lastReplyIsCodex(file4) {
+  for (const max of [1024 * 1024, HANDOVER_READ_MAX]) {
+    const entries = tailEntries(file4, max);
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (!e.isSidechain && e.type === "assistant") return !!e.codex;
+    }
+  }
+  return false;
+}
+function readForHandover(file4) {
+  return tailEntries(file4, HANDOVER_READ_MAX);
+}
+function contextChars(e) {
+  const c = e.message?.content;
+  if (typeof c === "string") return c.length;
+  let n = 0;
+  for (const b of Array.isArray(c) ? c : []) {
+    if (b.type === "image") n += IMAGE_CHARS;
+    else if (b.type === "text") n += String(b.text ?? "").length;
+    else if (b.type === "thinking") n += String(b.thinking ?? "").length;
+    else if (b.type === "tool_use") n += JSON.stringify(b.input ?? {}).length;
+    else if (b.type === "tool_result") {
+      const r = b.content;
+      if (typeof r === "string") n += r.length;
+      else for (const x of Array.isArray(r) ? r : []) n += x.type === "image" ? IMAGE_CHARS : String(x.text ?? "").length;
+    }
+  }
+  return n;
+}
+function claudeHandover(entries) {
+  let from = 0;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (!e.isSidechain && e.type === "system" && e.subtype === "compact_boundary") {
+      from = i + 1;
+      break;
+    }
+  }
+  const tail = entries.slice(from).filter((e) => !e.isSidechain);
+  if (!tail.some((e) => e.codex)) return [];
+  const size = tail.reduce((n, e) => n + contextChars(e), 0);
+  if (size <= CLAUDE_HANDOVER_MAX) return [];
+  const parent = lastUuid(entries);
+  const last2 = [...tail].reverse().find((e) => e.sessionId && e.cwd);
+  if (!parent || !last2) return [];
+  const { kept, from: left } = newestTurns(toTurns(tail), CLAUDE_SUMMARY_MAX);
+  const text = [
+    "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.",
+    `[Pigeon app: this chat ran on another model through Codex, and its record was too long to hand over whole. Below is the chat since its last summary, with long tool outputs cut short${left ? `; its first ${left} turns are left out to fit` : ""}. The full record stays in the chat's file.]`,
+    ...kept.map((t) => `${t.role === "user" ? "User" : "Assistant"}:
+${t.text}`)
+  ].join("\n\n");
+  const base = { isSidechain: false, timestamp: (/* @__PURE__ */ new Date()).toISOString(), userType: "external", entrypoint: "conversations", cwd: last2.cwd, sessionId: last2.sessionId };
+  const boundary = { ...base, parentUuid: null, logicalParentUuid: parent, type: "system", subtype: "compact_boundary", content: "Conversation compacted", level: "info", compactMetadata: { trigger: "auto", preTokens: Math.round(size / 4) }, uuid: randomUUID2() };
+  const summary2 = { ...base, parentUuid: boundary.uuid, type: "user", message: { role: "user", content: text }, isVisibleInTranscriptOnly: true, isCompactSummary: true, uuid: randomUUID2() };
+  return [boundary, summary2];
 }
 var EntryWriter = class {
   constructor(ctx2, parent) {
@@ -9843,6 +9934,7 @@ var ChatManager = class extends EventEmitter9 {
       if (start.cancelled) return { ok: false, err: STOPPED_BEFORE_START };
       if (await this.openInTerminal(id)) return { ok: false, err: OPEN_IN_TERMINAL };
       if (start.cancelled) return { ok: false, err: STOPPED_BEFORE_START };
+      if (engineFor(args.model) !== "codex" && !args.idle && !args.shell) this.fitForClaude(id, cwd);
       const s = this.create({ resume: id, cwd, claudePath, machine: this.deps.machine(), model: args.model ?? null, permissionMode: args.permissionMode ?? "default", effort: args.effort ?? null });
       this.attach(s);
       this.sessions.set(id, s);
@@ -9860,6 +9952,33 @@ var ChatManager = class extends EventEmitter9 {
         this.emit("changed");
         this.emit("closed", id);
       }
+    }
+  }
+  /**
+   * Before Claude Code resumes a chat that went on with Codex: when what it would read is more
+   * than fits, the app writes the summary it would otherwise thrash over (codex/history.ts).
+   */
+  fitForClaude(id, cwd) {
+    const resumed = path35.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
+    const file4 = fs34.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
+    if (!file4 || !lastReplyIsCodex(file4)) return;
+    try {
+      const add = claudeHandover(readForHandover(file4));
+      if (!add.length) return;
+      const fd = fs34.openSync(file4, "r");
+      const end = Buffer.alloc(1);
+      try {
+        const size = fs34.fstatSync(fd).size;
+        if (size) fs34.readSync(fd, end, 0, 1, size - 1);
+      } finally {
+        fs34.closeSync(fd);
+      }
+      if (end[0] && end[0] !== 10) fs34.appendFileSync(file4, "\n");
+      appendEntries(file4, add);
+      this.ownWrites.set(id, Date.now());
+      log("chat", `${id}: Codex's part was too long for Claude to read whole: summarised before Claude takes over`);
+    } catch (e) {
+      log("chat", `could not summarise ${id} for Claude: ${e.message}`);
     }
   }
   async startNew(args, claudePath) {

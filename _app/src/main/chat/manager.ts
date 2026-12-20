@@ -23,6 +23,7 @@ import { encodeCwd } from "../resume-folder";
 import { agentLogFile, mergeAgentLogs, readAgentLog, type AgentResult } from "./agents";
 import { PC } from "../words";
 import { CodexChatSession } from "../codex/session";
+import { appendEntries, claudeHandover, lastReplyIsCodex, readForHandover } from "../codex/history";
 import { codexModels, isCodexModel, knownCodexModels } from "../codex/models";
 import { encodeCwd as encodeFolder } from "../resume-folder";
 import { agentDetail as startedAgentDetail, isStartedAgent, stopAgentById } from "../agents/start";
@@ -572,6 +573,8 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       if (await this.openInTerminal(id)) return { ok: false, err: OPEN_IN_TERMINAL };
       // Nothing is awaited from here on, so a Stop or release can no longer slip in.
       if (start.cancelled) return { ok: false, err: STOPPED_BEFORE_START };
+      // Not for a start only to look at its servers: nothing is said to Claude then.
+      if (engineFor(args.model) !== "codex" && !args.idle && !args.shell) this.fitForClaude(id, cwd);
       const s = this.create({ resume: id, cwd, claudePath, machine: this.deps.machine(), model: args.model ?? null, permissionMode: args.permissionMode ?? "default", effort: args.effort ?? null });
       this.attach(s);
       this.sessions.set(id, s);
@@ -592,6 +595,36 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
         this.emit("changed");
         this.emit("closed", id);
       }
+    }
+  }
+
+  /**
+   * Before Claude Code resumes a chat that went on with Codex: when what it would read is more
+   * than fits, the app writes the summary it would otherwise thrash over (codex/history.ts).
+   */
+  private fitForClaude(id: string, cwd: string) {
+    // The file Claude Code resumes in the folder settled on just now (sync may have moved it).
+    const resumed = path.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
+    const file = fs.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
+    if (!file || !lastReplyIsCodex(file)) return;
+    try {
+      const add = claudeHandover(readForHandover(file));
+      if (!add.length) return;
+      // A line left half-written by another program: the summary starts on a line of its own.
+      const fd = fs.openSync(file, "r");
+      const end = Buffer.alloc(1);
+      try {
+        const size = fs.fstatSync(fd).size;
+        if (size) fs.readSync(fd, end, 0, 1, size - 1);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (end[0] && end[0] !== 0x0a) fs.appendFileSync(file, "\n");
+      appendEntries(file, add);
+      this.ownWrites.set(id, Date.now());
+      log("chat", `${id}: Codex's part was too long for Claude to read whole: summarised before Claude takes over`);
+    } catch (e) {
+      log("chat", `could not summarise ${id} for Claude: ${(e as Error).message}`);
     }
   }
 
