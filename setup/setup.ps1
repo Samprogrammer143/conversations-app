@@ -1,9 +1,9 @@
-# Sets up Conversations on a PC: the tools it needs, the app's own repository (code,
+# Sets up Pigeon on a PC: the tools it needs, the app's own repository (code,
 # public), this PC's conversations repository (yours, private), and the app.
 # Safe to run again: every step skips what is already done.
 #
 # Double-click "Set up Pigeon.cmd" next to this file, with the app's installer
-# ("Conversations Setup x.y.z.exe") in the same folder. To only see what it would do:
+# ("Pigeon Setup x.y.z.exe") in the same folder. To only see what it would do:
 #   powershell -ExecutionPolicy Bypass -File setup.ps1 -Check
 
 param([switch]$Check)
@@ -43,11 +43,11 @@ function Winget-Install($id, $name) {
 }
 
 Write-Host ""
-Write-Host "Conversations setup" -ForegroundColor White
+Write-Host "Pigeon setup" -ForegroundColor White
 if ($Check) { Write-Host "(check only: nothing is changed)" -ForegroundColor DarkGray }
 
 # ---------------------------------------------------------------- 1. tools
-Step 1 "Git, Node and Claude Code"
+Step 1 "Git, Node and the agents"
 Refresh-Path
 foreach ($t in @(@{ cmd = "git"; id = "Git.Git"; name = "Git" }, @{ cmd = "node"; id = "OpenJS.NodeJS.LTS"; name = "Node.js" })) {
   if (Has $t.cmd) { Done "$($t.name) is installed" }
@@ -67,6 +67,11 @@ else {
   if (-not (Has "claude")) { Stop-Setup "Claude Code was installed but can't be found yet. Close this window and run the setup again." }
   Done "Claude Code installed"
 }
+# Codex is optional: with it, chats can use OpenAI's models too.
+# (Found where the app finds it too: npm's folder may not be on PATH.)
+$hasCodex = (Has "codex") -or (Test-Path (Join-Path $env:APPDATA "npm\codex.cmd")) -or (Test-Path (Join-Path $env:LOCALAPPDATA "Volta\bin\codex.cmd"))
+if ($hasCodex) { Done "Codex is installed" }
+else { Say "      Codex isn't installed (optional, for OpenAI's models: npm install -g @openai/codex)" }
 
 # ---------------------------------------------------------------- 2. the app's repository
 Step 2 "The app's code (public, read-only)"
@@ -149,7 +154,7 @@ else {
       }
     }
   }
-  while (-not $workspace) { $workspace = (Read-Host "      What should Conversations call it? (e.g. Work)").Trim() }
+  while (-not $workspace) { $workspace = (Read-Host "      What should Pigeon call it? (e.g. Work)").Trim() }
 
   # Claude Code may have been used on this PC before (another account, other work).
   $n = @(Get-ChildItem (Join-Path $claudeDir "projects") -Recurse -Filter *.jsonl -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\subagents\\' }).Count
@@ -159,7 +164,7 @@ else {
     Say "      This PC already has $n Claude Code chats (in $claudeDir)."
     Say "        1  Bring them into ${workspace}: they upload to its repository."
     Say "        2  Keep them out: $workspace gets a fresh Claude folder and its own sign-in. The"
-    Say "           old chats stay in Claude Code as they are, and Conversations doesn't show them."
+    Say "           old chats stay in Claude Code as they are, and Pigeon doesn't show them."
     $pick = ""
     while ($pick -notin @("1", "2")) { $pick = (Read-Host "      1 or 2").Trim() }
     $keepOut = $pick -eq "2"
@@ -223,16 +228,17 @@ else {
 }
 
 # ---------------------------------------------------------------- 4. the app
-Step 4 "The Conversations app"
+Step 4 "The Pigeon app"
 $exe = Join-Path $env:LOCALAPPDATA "Programs\Conversations\Conversations.exe"
-$setup = Get-ChildItem $Here -Filter "Conversations Setup *.exe" | Sort-Object { [version]($_.BaseName -replace '^Conversations Setup ', '') } | Select-Object -Last 1
+# The installer's name: "Pigeon Setup x.y.z.exe" (before 0.5.80, "Conversations Setup x.y.z.exe").
+$setup = Get-ChildItem $Here -Filter "* Setup *.exe" | Where-Object { $_.BaseName -match '^(Pigeon|Conversations) Setup \d+\.\d+\.\d+$' } | Sort-Object { [version]($_.BaseName -replace '^\w+ Setup ', '') } | Select-Object -Last 1
 # The version the installed copy came from (its installer's): an older one is upgraded,
 # since installs before 0.5 can't take their updates from the app's own repository.
 $have = $null
 if (Test-Path $exe) { try { $have = [version]((Get-Item $exe).VersionInfo.ProductVersion) } catch { $have = [version]"0.0.0" } }
-$want = if ($setup) { [version](($setup.BaseName -replace '^Conversations Setup ', '') + ".0") } else { $null }
+$want = if ($setup) { [version](($setup.BaseName -replace '^\w+ Setup ', '') + ".0") } else { $null }
 if ($have -and (-not $want -or $have -ge $want)) { Done "Already installed (it updates itself)" }
-elseif (-not $setup) { Stop-Setup "The app's installer isn't next to this file. Copy `"Conversations Setup x.y.z.exe`" here and run this again." }
+elseif (-not $setup) { Stop-Setup "The app's installer isn't next to this file. Copy `"Pigeon Setup x.y.z.exe`" here and run this again." }
 elseif ($Check) { if ($have) { Todo "The installed app ($have) would be upgraded to $($setup.Name)" } else { Todo "$($setup.Name) would be installed" } }
 else {
   if ($have) {
@@ -244,6 +250,9 @@ else {
   Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait
   Done "Installed"
 }
+# The Start menu shortcut is "Pigeon" now: an older install's "Conversations" one goes.
+$oldLink = Join-Path ([Environment]::GetFolderPath("Programs")) "Conversations.lnk"
+if (-not $Check -and (Test-Path (Join-Path ([Environment]::GetFolderPath("Programs")) "Pigeon.lnk")) -and (Test-Path $oldLink)) { Remove-Item $oldLink -Force -ErrorAction SilentlyContinue }
 
 # ---------------------------------------------------------------- 5. Claude sign-in
 Step 5 "Claude account"

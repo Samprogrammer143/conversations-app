@@ -2634,6 +2634,24 @@ app.on("before-quit", () => {
 const forwarderStage = process.env.CONVERSATIONS_FORWARDER_STAGE || null;
 delete process.env.CONVERSATIONS_FORWARDER_STAGE;
 
+/**
+ * The Start menu shortcut was "Conversations" before the app was Pigeon; installers since
+ * 0.5.75 add "Pigeon" beside it, so Windows' search found both. The old one goes once the
+ * new one is there, and only when it opens this app.
+ */
+function removeOldShortcut() {
+  try {
+    const dir = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    const old = path.join(dir, "Conversations.lnk");
+    if (!fs.existsSync(old) || !fs.existsSync(path.join(dir, "Pigeon.lnk"))) return;
+    if (path.resolve(shell.readShortcutLink(old).target).toLowerCase() !== path.resolve(process.execPath).toLowerCase()) return;
+    fs.rmSync(old, { force: true });
+    log("app", "removed the old Conversations shortcut from the Start menu");
+  } catch (e) {
+    log("app", `could not remove the old Start menu shortcut: ${(e as Error).message}`);
+  }
+}
+
 void app.whenReady().then(async () => {
   // Claude's Agent SDK lives on this PC, not in the app's code (see chat/sdk.ts).
   const sdk = await loadSdk(app.getAppPath(), app.isPackaged ? process.resourcesPath : null);
@@ -2649,6 +2667,7 @@ void app.whenReady().then(async () => {
   const loginChoice = sharedStartAtLogin();
   if (loginChoice !== null && loginChoice !== s.startAtLogin) settings.set({ startAtLogin: loginChoice });
   shareWithCodex(settings.get());
+  if (process.platform === "win32" && app.isPackaged) removeOldShortcut();
   // Copies merged or discarded while their folder was in use: removed now.
   void tidyCopies();
   // Automations run while the app is open (or in the tray) on their PC.

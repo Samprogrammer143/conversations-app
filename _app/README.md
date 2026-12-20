@@ -88,7 +88,7 @@ npx vitest run                      # parser and index tests (includes a smoke t
 node scripts/shot.mjs <dir> [--dark] [--width 960]      # screenshots in the sandbox
 node test/e2e/screens.e2e.mjs <dir>                     # every screen, for comparing with Figma
 node test/e2e/chat.e2e.mjs <scratch dir> <shots dir>    # a real chat on the smallest model
-npm run dist                        # release/Conversations Setup <version>.exe (per user, no admin)
+npm run dist                        # release/Pigeon Setup <version>.exe (per user, no admin)
 ```
 
 The sandbox (`%LOCALAPPDATA%\Conversations-dev`) points the app at a local mirror of the sync

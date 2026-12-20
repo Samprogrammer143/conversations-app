@@ -21674,6 +21674,18 @@ app5.on("before-quit", () => {
 });
 var forwarderStage = process.env.CONVERSATIONS_FORWARDER_STAGE || null;
 delete process.env.CONVERSATIONS_FORWARDER_STAGE;
+function removeOldShortcut() {
+  try {
+    const dir = path48.join(app5.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    const old = path48.join(dir, "Conversations.lnk");
+    if (!fs50.existsSync(old) || !fs50.existsSync(path48.join(dir, "Pigeon.lnk"))) return;
+    if (path48.resolve(shell2.readShortcutLink(old).target).toLowerCase() !== path48.resolve(process.execPath).toLowerCase()) return;
+    fs50.rmSync(old, { force: true });
+    log("app", "removed the old Conversations shortcut from the Start menu");
+  } catch (e) {
+    log("app", `could not remove the old Start menu shortcut: ${e.message}`);
+  }
+}
 void app5.whenReady().then(async () => {
   const sdk = await loadSdk(app5.getAppPath(), app5.isPackaged ? process.resourcesPath : null);
   if (sdk.ok) log("app", `Agent SDK from ${sdk.from}`);
@@ -21686,6 +21698,7 @@ void app5.whenReady().then(async () => {
   const loginChoice = sharedStartAtLogin();
   if (loginChoice !== null && loginChoice !== s.startAtLogin) settings.set({ startAtLogin: loginChoice });
   shareWithCodex(settings.get());
+  if (process.platform === "win32" && app5.isPackaged) removeOldShortcut();
   void tidyCopies();
   automations.runner.start();
   settings.on("change", applySettings);

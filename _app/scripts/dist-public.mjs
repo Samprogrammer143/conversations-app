@@ -42,7 +42,7 @@ const config = {
 fs.rmSync(out, { recursive: true, force: true });
 await builder.build({ projectDir: root, targets: builder.Platform.WINDOWS.createTarget("nsis", builder.Arch.x64), config, publish: "never" });
 
-const exe = `${pkg.build.productName} Setup ${pkg.version}.exe`;
+const exe = `Pigeon Setup ${pkg.version}.exe`;
 if (!fs.existsSync(path.join(out, exe))) throw new Error(`no ${exe} in ${out}`);
 // The point of this build: nothing of the SDK inside.
 const resources = path.join(out, "win-unpacked", "resources");
