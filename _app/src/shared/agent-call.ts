@@ -61,7 +61,7 @@ export function formatResult(r: { label: string; outcome: AgentOutcome; ms: numb
       : r.outcome === "finished"
         ? `${r.label} finished in ${took(r.ms)} (agent ${r.id}).`
         : r.outcome === "stopped"
-          ? `${r.label} was stopped by the user after ${took(r.ms)} (agent ${r.id}).`
+          ? `${r.label} was stopped${r.reason ? "" : " by the user"} after ${took(r.ms)} (agent ${r.id}).`
           : `${r.label} couldn't finish after ${took(r.ms)} (agent ${r.id}).`;
   const lines = [head];
   if (r.reason) lines.push(r.reason);
@@ -72,7 +72,7 @@ export function formatResult(r: { label: string; outcome: AgentOutcome; ms: numb
   return lines.join("\n");
 }
 
-const HEAD = /^(.+?) (?:(finished) in|(was stopped) by the user after|(couldn't finish) after) (.+?) \(agent ([\w-]+)\)\.$/;
+const HEAD = /^(.+?) (?:(finished) in|(was stopped)(?: by the user)? after|(couldn't finish) after) (.+?) \(agent ([\w-]+)\)\.$/;
 const BACKGROUND = /^(.+?) is working in the background \(agent ([\w-]+)\)\.$/;
 
 /** Reads a result back; null when it is a refusal (the tool never started anything) or isn't one. */

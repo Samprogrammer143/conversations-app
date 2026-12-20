@@ -176,8 +176,10 @@ export class CodexSubAgents {
     switch (method) {
       case "turn/started": {
         const t = params.turn as { id?: string } | undefined;
+        // A turn id newly known is news too: Stop can be offered from now on.
+        const fresh = !!t?.id && s.turnId !== t.id;
         if (t?.id) s.turnId = t.id;
-        return this.setStatus(s, "running");
+        return this.setStatus(s, "running") || fresh;
       }
       case "item/started": {
         if (!item) return false;

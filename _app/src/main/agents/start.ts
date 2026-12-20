@@ -97,6 +97,8 @@ export interface EngineRun {
   setMode?(mode: PermissionMode): void;
 }
 
+const MODE_NAMES: Record<string, string> = { plan: "Plan", default: "Ask first", acceptEdits: "Accept edits", auto: "Auto" };
+
 /** How much a mode lets through: Plan the least, Auto the most. */
 const LOOSENESS: Record<string, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4 };
 
@@ -153,6 +155,8 @@ interface Run {
   answer: string | null;
   failure: EngineOutcome["error"] | null;
   stoppedByUser: boolean;
+  /** Why it was stopped, when it wasn't the user's Stop (told to the caller). */
+  stopReason: string | null;
   /** The mode it works in: the chat's when it started, made stricter if the chat's became so. */
   mode: PermissionMode;
   engine: EngineRun | null;
@@ -252,7 +256,10 @@ export function registerAgentHost(host: () => AgentHost | null): HostLink {
         if (next === r.mode) continue;
         r.mode = next;
         if (r.engine?.setMode) r.engine.setMode(next);
-        else stopRun(r);
+        else {
+          r.stopReason = `Pigeon stopped it because the chat's permission mode became stricter (${MODE_NAMES[next] ?? next}) and ${r.model.company === "OpenAI" ? "Codex" : "its engine"} can't change mode mid-task. Start it again if it's still needed; it will work in the new mode.`;
+          stopRun(r);
+        }
       }
     },
     release: () => {
@@ -440,7 +447,7 @@ export async function agentResult(key: string, args: { id?: unknown; wait?: unkn
 function answerFor(run: Run): ToolAnswer {
   const ms = (run.endedAt ?? Date.now()) - run.startedAt;
   const outcome = run.status === "finished" ? "finished" : run.status === "stopped" ? "stopped" : "failed";
-  const reason = outcome === "failed" ? failureWords(run) : null;
+  const reason = outcome === "failed" ? failureWords(run) : outcome === "stopped" ? run.stopReason : null;
   return { text: formatResult({ label: run.model.label, outcome, ms, id: run.id, files: run.files, answer: run.answer, reason }), isError: outcome !== "finished" };
 }
 
@@ -487,6 +494,7 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
     answer: null,
     failure: null,
     stoppedByUser: false,
+    stopReason: null,
     mode: host.mode,
     engine: null,
     done: new Promise<void>((r) => (finish = r)),

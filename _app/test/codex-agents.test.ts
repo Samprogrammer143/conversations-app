@@ -100,6 +100,18 @@ describe("Codex's own sub-agents", () => {
   });
 });
 
+describe("a sub-agent's turn", () => {
+  it("a turn id learnt for a sub-agent already running counts as a change (Stop shows)", async () => {
+    const { CodexSubAgents } = await import("../src/main/codex/subagents");
+    const subs = new CodexSubAgents(work);
+    expect(subs.parentItem({ type: "subAgentActivity", id: "a1", kind: "started", agentThreadId: "child-1", agentPath: "/root/x" })).toBe(true);
+    expect(subs.list()[0]).toMatchObject({ status: "running", canStop: false });
+    expect(subs.childNote("child-1", "turn/started", { threadId: "child-1", turn: { id: "t1" } })).toBe(true);
+    expect(subs.list()[0].canStop).toBe(true);
+    expect(subs.childNote("child-1", "turn/started", { threadId: "child-1", turn: { id: "t1" } })).toBe(false);
+  });
+});
+
 describe("an OpenAI agent started by start_agent", () => {
   it("runs on a thread of its own (not saved), writes its file, and answers", async () => {
     start.configureAgents({ models: async () => [{ value: "gpt-6.3-astra", label: "GPT-6.3 Astra", hint: "", current: true, company: "OpenAI" }], settings: () => ({ enabled: true, claude: true, openai: true }), engines: { OpenAI: codexEngine() }, ready: async () => null, urlFor: null });

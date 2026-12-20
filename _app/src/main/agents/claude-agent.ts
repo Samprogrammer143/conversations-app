@@ -49,7 +49,8 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
       );
       if (decision === "deny") return { behavior: "deny", message: "The user denied this in the Pigeon app." };
       // "Always allow" lasts for this agent only: never written into the project's or your settings.
-      const forSession = decision === "allow-always" ? (o.suggestions ?? []).map((u) => ({ ...u, destination: "session" as const })) : undefined;
+      // A suggestion to change the mode is left out: the agent never gets looser than its mode.
+      const forSession = decision === "allow-always" ? (o.suggestions ?? []).filter((u) => u.type !== "setMode").map((u) => ({ ...u, destination: "session" as const })) : undefined;
       return { behavior: "allow", updatedInput: input, updatedPermissions: forSession };
     };
 

@@ -200,6 +200,13 @@ describe("start_agent: the chat's mode changing", () => {
     h.modeChanged("default");
     expect(claude.runs[0].modes).toEqual(["default"]);
     expect(openai.runs[0].stopped).toBe(true);
+    // The caller is told why, not that the user pressed Stop.
+    const luna = h.list().find((a) => a.company === "OpenAI")!;
+    await until(() => h.list().find((a) => a.id === luna.id)!.status === "stopped");
+    const told = (await start.agentResult(h.key, { id: luna.id }, signal())).text;
+    expect(told).toMatch(/^GPT-6 Luna was stopped after \d+s/);
+    expect(told).toMatch(/permission mode became stricter \(Ask first\)/);
+    expect(readResult(told)?.outcome).toBe("stopped");
     // Loosening it again doesn't loosen the agent.
     mode = "auto";
     h.modeChanged("auto");
