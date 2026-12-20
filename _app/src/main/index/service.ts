@@ -292,10 +292,13 @@ export class IndexService extends EventEmitter {
   }
 
   async image(key: string): Promise<string | null> {
-    const [enc, offStr, blockStr] = key.split("|");
+    const [enc, offStr, blockStr, subStr] = key.split("|");
     const file = decodeURIComponent(enc ?? "");
     const offset = Number(offStr);
     const block = Number(blockStr);
+    // A fourth part: an image a tool returned, inside that block (a tool_result).
+    const sub = subStr === undefined ? null : Number(subStr);
+    if (sub !== null && !Number.isInteger(sub)) return null;
     const allowed = [projectsDir(), repoDir()].some((root) => path.resolve(file).toLowerCase().startsWith(path.resolve(root).toLowerCase() + path.sep));
     if (!allowed || !Number.isFinite(offset) || !Number.isFinite(block)) return null;
     try {
@@ -325,7 +328,8 @@ export class IndexService extends EventEmitter {
       }
       const entry = JSON.parse(line);
       // A message's image, or one in a message Claude read while it worked (Claude Code keeps those in an attachment).
-      const b = entry?.message?.content?.[block] ?? entry?.attachment?.prompt?.[block];
+      const outer = entry?.message?.content?.[block] ?? entry?.attachment?.prompt?.[block];
+      const b = sub === null ? outer : outer?.type === "tool_result" && Array.isArray(outer.content) ? outer.content[sub] : null;
       if (b?.type !== "image" || b.source?.type !== "base64") return null;
       return `data:${b.source.media_type || "image/png"};base64,${b.source.data}`;
     } catch {

@@ -138,6 +138,7 @@ export const IN_APP_NOTE = [
   "So when an MCP server needs a sign-in or has failed to connect, tell the user to type /mcp in this chat and use Sign in or Reconnect there; afterwards, search for its tools again. Never send them to a terminal or 'Open in CLI' for it: a terminal starts a separate copy of this chat, so a server connected there stays unavailable here.",
   "If you are told this session is non-interactive and that a sign-in needs /mcp in an interactive session, that means the terminal. Here, the /mcp panel does it.",
   "To hand work to another model (Claude or OpenAI), use the start_agent tool.",
+  "Images you create or save as files in this chat are shown to the user in the chat: say where you saved them.",
 ].join("\n");
 
 /**

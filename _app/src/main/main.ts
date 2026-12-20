@@ -49,6 +49,7 @@ import { cleanStages, writeRunningMark } from "../shell/stages";
 import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
 import { codexHub } from "./codex/server";
+import { keptImage, readFileImage, type Shrink } from "./inline-images";
 import { codexInstall } from "./codex/locate";
 import { configureAgents } from "./agents/start";
 import { startAgentServer } from "./agents/server";
@@ -1622,6 +1623,17 @@ function validAttachments(raw: unknown): Attachment[] | null {
 }
 const isProjectId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 400;
 
+/** A thumbnail's width: twice the chat's 480 px, for sharp pictures on high-DPI screens. */
+const THUMB_WIDTH = 960;
+/** A big PNG or JPEG made smaller for its thumbnail (the full picture is read when it's opened). */
+const thumbnail: Shrink = (buf, type) => {
+  if ((type !== "image/png" && type !== "image/jpeg") || buf.length < 400_000) return null;
+  const img = nativeImage.createFromBuffer(buf);
+  if (img.isEmpty() || img.getSize().width <= THUMB_WIDTH) return null;
+  const small = img.resize({ width: THUMB_WIDTH, quality: "good" });
+  return type === "image/png" ? { buf: small.toPNG(), mediaType: "image/png" } : { buf: small.toJPEG(85), mediaType: "image/jpeg" };
+};
+
 function registerIpc() {
   handle("app:info", appInfo);
   handle("app:openExternal", (url: unknown) => (typeof url === "string" && /^https?:\/\//.test(url) ? shell.openExternal(url) : undefined));
@@ -1991,6 +2003,20 @@ function registerIpc() {
     return search(index.db, q, ctx(), { includeTools: !!opts?.includeTools });
   });
   handle("list:image", (key: unknown) => (typeof key === "string" && key.length <= 4000 ? index.image(key) : null));
+  // An image under a step or a reply: one kept in the transcript, or a file in this chat's
+  // folder, the temp folder or Codex's generated images (only those: see inline-images.ts).
+  // A thumbnail unless `full`.
+  handle("list:inlineImage", async (id: unknown, ref: unknown, full: unknown) => {
+    if (!index.ready || !isUuid(id) || !ref || typeof ref !== "object") return null;
+    const { key, path: file } = ref as { key?: unknown; path?: unknown };
+    if (typeof key === "string") return key.length <= 4000 ? keptImage(await index.image(key)) : null;
+    if (typeof file !== "string") return null;
+    const row = index.db.prepare("SELECT project_id AS projectId, cwd FROM conversations WHERE id = ?").get(id) as { projectId?: string; cwd?: string | null } | undefined;
+    if (!row) return null;
+    const codexHome = codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
+    const roots = [row.projectId ? folders()[row.projectId] : null, row.cwd, os.tmpdir(), path.join(codexHome, "generated_images")];
+    return readFileImage(file, roots, full === true ? null : thumbnail);
+  });
 
   handle("edit:apply", (id: unknown, field: unknown, value: unknown, more?: unknown) => {
     if (!isUuid(id)) return { ok: false, err: BAD_ID };

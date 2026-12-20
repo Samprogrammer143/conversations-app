@@ -31,6 +31,8 @@ export function stepOf(item: Record<string, unknown>, cwd: string): AgentStep | 
       return { id, kind: "mcp", verb: String(item.server ?? "Tool"), verbNow: String(item.server ?? "Tool"), what: String(item.tool ?? "").replace(/_/g, " "), pending: true, error: false, seconds: null };
     case "webSearch":
       return { id, kind: "web", verb: "Search", verbNow: "Searching", what: String(item.query ?? ""), pending: true, error: false, seconds: null };
+    case "imageGeneration":
+      return { id, kind: "other", verb: "Made", verbNow: "Making", what: "an image", pending: true, error: false, seconds: null };
     default:
       return null;
   }

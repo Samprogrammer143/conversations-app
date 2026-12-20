@@ -11,6 +11,7 @@ import { api } from "../lib/api";
 import { sentLabel, useStore } from "../lib/store";
 import { SEP, dayLabel, modelLabel, time24 } from "../lib/format";
 import { AgentPill } from "./AgentCall";
+import { ImageStrip, ImageViewer, useTurnImages, type ShownImage } from "./InlineImages";
 
 const PAGE = 150;
 /** How long a sent message's bubble may wait, once Claude is done, for its message to show up. */
@@ -76,7 +77,7 @@ function CallRow({ c }: { c: ToolCall }) {
  * stand for them, and the chip only ever says what has happened.
  */
 /** One capsule of tool calls, with the diffs of the edits among them. */
-function ToolGroup({ calls, summary, icons, diffs }: { calls: ToolCall[]; summary: string; icons: ToolKind[]; diffs: DiffBlock[] }) {
+function ToolGroup({ calls, summary, icons, diffs, images, conversationId }: { calls: ToolCall[]; summary: string; icons: ToolKind[]; diffs: DiffBlock[]; images?: ShownImage[]; conversationId: string | null }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -95,11 +96,15 @@ function ToolGroup({ calls, summary, icons, diffs }: { calls: ToolCall[]; summar
       {diffs.map((d, i) => (
         <Diff key={i} d={d} />
       ))}
+      <ImageStrip images={images} conversationId={conversationId} />
     </>
   );
 }
 
-const Tools = memo(function Tools({ item, live, conversationId }: { item: Extract<TranscriptItem, { kind: "tools" }>; live: boolean; conversationId: string | null }) {
+/** The images of some steps, in their order. */
+const imagesOf = (calls: ToolCall[], images: Map<string, ShownImage[]>) => calls.flatMap((c) => images.get(`c${c.id}`) ?? []);
+
+const Tools = memo(function Tools({ item, live, conversationId, images }: { item: Extract<TranscriptItem, { kind: "tools" }>; live: boolean; conversationId: string | null; images: Map<string, ShownImage[]> }) {
   const shown = live ? item.calls.filter((c) => !c.pending) : item.calls;
   if (!shown.length) return null;
   // Agents started on another model get a pill of their own, in their place among the steps
@@ -115,20 +120,24 @@ const Tools = memo(function Tools({ item, live, conversationId }: { item: Extrac
       <>
         {parts.map((part) =>
           Array.isArray(part) ? (
-            <ToolGroup key={part[0].id} calls={part} summary={summariseCalls(part)} icons={[...new Set(part.map((c) => c.kind))].slice(0, 2)} diffs={part.map((c) => c.diff).filter((d): d is DiffBlock => !!d)} />
+            <ToolGroup key={part[0].id} calls={part} summary={summariseCalls(part)} icons={[...new Set(part.map((c) => c.kind))].slice(0, 2)} diffs={part.map((c) => c.diff).filter((d): d is DiffBlock => !!d)} images={imagesOf(part, images)} conversationId={conversationId} />
           ) : (
-            <AgentPill key={part.id} c={part} conversationId={conversationId} />
+            <Fragment key={part.id}>
+              <AgentPill c={part} conversationId={conversationId} />
+              <ImageStrip images={images.get(`c${part.id}`)} conversationId={conversationId} />
+            </Fragment>
           ),
         )}
       </>
     );
   }
   const filtered = shown.length !== item.calls.length;
-  return <ToolGroup calls={shown} summary={filtered ? summariseCalls(shown) : item.summary} icons={filtered ? [...new Set(shown.map((c) => c.kind))].slice(0, 2) : item.icons} diffs={item.diffs} />;
+  return <ToolGroup calls={shown} summary={filtered ? summariseCalls(shown) : item.summary} icons={filtered ? [...new Set(shown.map((c) => c.kind))].slice(0, 2) : item.icons} diffs={item.diffs} images={imagesOf(shown, images)} conversationId={conversationId} />;
 });
 
-function UserImages({ images }: { images: { key: string; mediaType: string }[] }) {
+function UserImages({ images, conversationId }: { images: { key: string; mediaType: string }[]; conversationId: string }) {
   const [srcs, setSrcs] = useState<(string | null)[]>([]);
+  const [open, setOpen] = useState<ShownImage | null>(null);
   useEffect(() => {
     let alive = true;
     void Promise.all(images.map((i) => api.list.image(i.key))).then((r) => alive && setSrcs(r));
@@ -139,7 +148,8 @@ function UserImages({ images }: { images: { key: string; mediaType: string }[] }
   if (!images.length) return null;
   return (
     <div className="bubble-images">
-      {srcs.map((s, i) => (s ? <img key={i} src={s} alt="Image you sent" /> : null))}
+      {srcs.map((s, i) => (s ? <img key={i} src={s} alt="Image you sent" onClick={() => setOpen({ ref: images[i], src: s, digest: String(i) })} /> : null))}
+      {open && <ImageViewer image={open} conversationId={conversationId} close={() => setOpen(null)} />}
     </div>
   );
 }
@@ -177,11 +187,18 @@ function ClaudeTurn({ items, last, running, conversationId }: { items: Transcrip
   const meta = items.find((i) => i.kind === "meta") as Extract<TranscriptItem, { kind: "meta" }> | undefined;
   const text = items.filter((i) => i.kind === "text").map((i) => (i as { markdown: string }).markdown).join("\n\n");
   const showMeta = !!meta && !!text && !(last && running);
+  const images = useTurnImages(conversationId, items, running && last);
   return (
     <div className={`claude${last && !running ? " last" : ""}`}>
       {items.map((it) => {
-        if (it.kind === "text") return <Markdown key={it.seq} text={it.markdown} />;
-        if (it.kind === "tools") return <Tools key={it.seq} item={it} live={running && last} conversationId={conversationId} />;
+        if (it.kind === "text")
+          return (
+            <Fragment key={it.seq}>
+              <Markdown text={it.markdown} />
+              <ImageStrip images={images.get(`t${it.seq}`)} conversationId={conversationId} />
+            </Fragment>
+          );
+        if (it.kind === "tools") return <Tools key={it.seq} item={it} live={running && last} conversationId={conversationId} images={images} />;
         return null;
       })}
       {showMeta && (
@@ -536,7 +553,7 @@ export function Transcript({
                 {markAt.get(i)}
                 {switches.has(i) && <AgentSwitch model={switches.get(i)!.model} ts={switches.get(i)!.ts} />}
                 <div className="you">
-                  <UserImages images={b.item.images} />
+                  <UserImages images={b.item.images} conversationId={id} />
                   {b.item.text && <div className="bubble selectable">{b.item.text}</div>}
                 </div>
               </Fragment>

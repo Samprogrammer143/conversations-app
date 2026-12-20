@@ -2534,3 +2534,92 @@
     display: none;
   }
 }
+
+/* Images in the chat: under the step or the reply they came from. One at up to 480 px wide,
+   several two to a row; each keeps its shape. A click opens the whole picture. */
+.inline-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-start;
+  max-width: min(480px, 100%);
+}
+.inline-image {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 1px solid var(--separator-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-sunken);
+  overflow: hidden;
+  cursor: zoom-in;
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+.inline-image:hover {
+  border-color: var(--separator-opaque);
+}
+.inline-image img {
+  display: block;
+  max-width: 100%;
+  max-height: 480px;
+  width: auto;
+  height: auto;
+}
+.inline-images.several .inline-image {
+  max-width: calc(50% - 4px);
+}
+.inline-images.several .inline-image img {
+  max-height: 236px;
+}
+/* A local image named in a reply's markdown: its name in the text, the picture below. */
+.prose .md-image-ref {
+  color: var(--label-secondary);
+}
+
+/* The whole picture, over the window. */
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 64px 48px 40px;
+  background: rgba(0, 0, 0, 0.72);
+  animation: fade-in var(--dur-medium) linear;
+}
+.image-viewer-bar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 32px);
+  padding: 4px 4px 4px 12px;
+  border-radius: 18px;
+  background: var(--bg-content);
+  box-shadow: var(--elevation-sheet);
+  font: 500 13px/18px var(--font-ui);
+  color: var(--label-primary);
+}
+.image-viewer-bar > .icon {
+  flex: none;
+  color: var(--icon-secondary);
+}
+.image-viewer-bar .spacer {
+  width: 8px;
+  flex: none;
+}
+.image-viewer-picture {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius-md);
+  box-shadow: var(--elevation-sheet);
+  background: var(--bg-sunken);
+  animation: pop-in var(--dur-slow) var(--ease-spring);
+}

@@ -7,13 +7,18 @@
 //   "start-agent <model> <wait|bg> <task>"  calls Pigeon's start_agent tool (the thread's
 //                        conversations_agents server), as a model would, and says what came back
 //   "write <path> <text>" writes a file in the thread's folder, reported as a file change
+//   "draw <path>"        Codex's image generation (saved in $CODEX_HOME/generated_images), then a
+//                        command that saves another picture at <path>, and "Here's the pigeon."
 //   "spawn [slow]"       Codex's own sub-agent (multi_agent v1): a spawnAgent call, the child
 //                        thread starting, a command on it; "slow" keeps it working until interrupted
 //   "spawn2"             the same in multi_agent_v2's words (subAgentActivity)
 //   anything else        replies "echo: <text>"
 // FAKE_CODEX_SIGNED_OUT=1: no account. FAKE_CODEX_START_MS: thread/start takes this long.
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import readline from "node:readline";
+import { picture } from "./png.mjs";
 
 const log = process.env.FAKE_CODEX_LOG;
 const send = (o) => process.stdout.write(JSON.stringify(o) + "\n");
@@ -76,6 +81,28 @@ async function runTurn(threadId, turnId, text) {
     }
     const said = result?.content?.[0]?.text ?? error?.message ?? "";
     item({ type: "agentMessage", id: `msg-${turnId}`, text: `Agent said: ${said.split("\n")[0]}` });
+    live.delete(turnId);
+    note("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
+    return;
+  }
+  if (text.startsWith("draw ")) {
+    const file = text.slice(5).trim();
+    const cwd = settings.get(threadId)?.cwd ?? process.cwd();
+    const saved = path.join(process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"), "generated_images", threadId, `ig_${turnId}.png`);
+    const gen = { type: "imageGeneration", id: `ig-${turnId}`, status: "generating" };
+    note("item/started", { threadId, turnId, item: gen });
+    // (Long enough for the app's live check to see the transcript before and after: as a real one takes.)
+    await sleep(2000);
+    fs.mkdirSync(path.dirname(saved), { recursive: true });
+    fs.writeFileSync(saved, picture());
+    item({ ...gen, status: "completed", revisedPrompt: "A pigeon on a rooftop at dusk", savedPath: saved, result: "" });
+    const command = `python make_image.py --out ${file}`;
+    note("item/started", { threadId, turnId, item: { type: "commandExecution", id: `cmd-${turnId}`, command } });
+    const full = path.isAbsolute(file) ? file : path.join(cwd, file);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, picture([163, 190, 140], [191, 97, 106], 400, 400));
+    item({ type: "commandExecution", id: `cmd-${turnId}`, command, status: "completed", aggregatedOutput: `Saved ${file}\n`, exitCode: 0 });
+    item({ type: "agentMessage", id: `msg-${turnId}`, text: `Here's the pigeon. A copy is at ${file}.` });
     live.delete(turnId);
     note("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
     return;

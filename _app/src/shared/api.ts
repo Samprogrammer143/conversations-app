@@ -84,6 +84,8 @@ export interface ConversationsApi {
     markSeen(id: string): Promise<void>;
     search(text: string, opts?: { includeTools?: boolean }): Promise<SearchResult>;
     image(key: string): Promise<string | null>;
+    /** An image under a step or a reply (InlineImage), as a data: URL: a thumbnail, or the whole picture with `full`. Null when it can't be shown. */
+    inlineImage(id: string, ref: { key?: string; path?: string }, full?: boolean): Promise<{ src: string; digest: string } | null>;
   };
   edit: {
     /** One edit; `more` are further edits of the same id, saved with it in one go (a new tag's name and colour). */
@@ -328,6 +330,7 @@ export const CHANNELS = [
   "list:markSeen",
   "list:search",
   "list:image",
+  "list:inlineImage",
   "edit:apply",
   "sync:status",
   "sync:now",

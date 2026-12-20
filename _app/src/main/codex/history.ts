@@ -9,6 +9,7 @@
 
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
+import { GENERATE_IMAGE } from "../../shared/summary";
 
 /** One line of Claude Code's transcript, loosely: only the parts used here. */
 export interface Entry {
@@ -207,13 +208,18 @@ export class EntryWriter {
     return { ...this.base("assistant"), message: this.message([{ type: "text", text }], "end_turn") };
   }
 
-  /** A step and its outcome: a tool_use, then the tool_result that answers it. */
-  step(name: string, input: Record<string, unknown>, result: string, isError: boolean, toolUseResult?: unknown): Entry[] {
+  /**
+   * A step and its outcome: a tool_use, then the tool_result that answers it. Images it
+   * returned (a generated image, an MCP tool's screenshot) go in the result as Claude Code
+   * keeps a tool's images, so the chat shows them and Claude reads them later.
+   */
+  step(name: string, input: Record<string, unknown>, result: string, isError: boolean, toolUseResult?: unknown, images: { mediaType: string; data: string }[] = []): Entry[] {
     const id = `toolu_codex_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
     const use = { ...this.base("assistant"), message: this.message([{ type: "tool_use", id, name, input }], "tool_use") };
+    const content = images.length ? [{ type: "text", text: cut(result, 20_000) }, ...images.map((a) => ({ type: "image", source: { type: "base64", media_type: a.mediaType, data: a.data } }))] : cut(result, 20_000);
     const res = {
       ...this.base("user"),
-      message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: cut(result, 20_000), ...(isError ? { is_error: true } : {}) }] },
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, ...(isError ? { is_error: true } : {}) }] },
       ...(toolUseResult ? { toolUseResult } : {}),
     };
     return [use, res];
@@ -242,6 +248,28 @@ export function appendEntries(file: string, entries: Entry[]) {
 }
 
 // ------------------------------------------------------------ Codex items → steps
+
+/** The most an image kept in the transcript may be, as base64: what Claude's API takes, so Claude can carry the chat on. */
+export const MAX_KEPT_IMAGE = 5 * 1024 * 1024;
+
+/** An image's type from its first bytes (base64), for images that come without one. */
+export function base64Type(data: string): string | null {
+  if (data.startsWith("iVBOR")) return "image/png";
+  if (data.startsWith("/9j/")) return "image/jpeg";
+  if (data.startsWith("R0lGOD")) return "image/gif";
+  if (data.startsWith("UklGR")) return "image/webp";
+  return null;
+}
+
+/** An image to keep in the transcript, from base64 or a data: URL; null when it isn't one or is too big. */
+export function keptImage(raw: unknown, mediaType?: unknown): { mediaType: string; data: string } | null {
+  if (typeof raw !== "string" || !raw) return null;
+  const m = /^data:(image\/[\w.+-]+);base64,/i.exec(raw);
+  const data = m ? raw.slice(m[0].length) : raw;
+  const type = (m?.[1] ?? (typeof mediaType === "string" && mediaType.startsWith("image/") ? mediaType : null) ?? base64Type(data))?.toLowerCase();
+  if (!type || !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(type) || data.length > MAX_KEPT_IMAGE) return null;
+  return { mediaType: type, data };
+}
 
 /** A unified diff → the transcript's structuredPatch hunks, which the chat draws as a diff. */
 export function patchFromDiff(diff: string): { lines: string[] }[] {
@@ -303,8 +331,35 @@ export function stepsFor(w: EntryWriter, item: Record<string, unknown>): Entry[]
       const tool = String(item.tool ?? "tool").replace(/[^A-Za-z0-9_-]/g, "_");
       const res = item.result as { content?: unknown } | null | undefined;
       const err = item.error as { message?: string } | null | undefined;
-      return w.step(`mcp__${server}__${tool}`, (item.arguments as Record<string, unknown>) ?? {}, err?.message ?? resultText(res?.content) ?? "", !!err);
+      // Images it returned (MCP's own shape: { type: "image", data, mimeType }).
+      const images = (Array.isArray(res?.content) ? res.content : [])
+        .filter((b): b is { type: string; data?: unknown; mimeType?: unknown } => !!b && typeof b === "object" && (b as { type?: unknown }).type === "image")
+        .map((b) => keptImage(b.data, b.mimeType))
+        .filter((a): a is { mediaType: string; data: string } => !!a);
+      return w.step(`mcp__${server}__${tool}`, (item.arguments as Record<string, unknown>) ?? {}, err?.message ?? resultText(res?.content) ?? "", !!err, undefined, err ? [] : images);
     }
+    case "imageGeneration": {
+      // Codex's own image generation: the file it saved (shown from disk), or the image itself
+      // when it came inline and wasn't saved.
+      const failure = item.failure as { type?: string } | null | undefined;
+      const failed = !!failure || ["failed", "error"].includes(String(item.status ?? ""));
+      const saved = typeof item.savedPath === "string" && item.savedPath ? item.savedPath : null;
+      const inline = !failed && !saved ? keptImage(item.result) : null;
+      const prompt = typeof item.revisedPrompt === "string" ? item.revisedPrompt : "";
+      const result = failed
+        ? failure?.type === "usageLimitExceeded"
+          ? "The image couldn't be made: the image generation limit was reached."
+          : "The image couldn't be made."
+        : saved
+          ? `Saved the image to ${saved}`
+          : inline
+            ? "Made the image."
+            : "Made the image (it wasn't saved on this computer).";
+      return w.step(GENERATE_IMAGE, prompt ? { prompt } : {}, result, failed, undefined, inline ? [inline] : []);
+    }
+    case "imageView":
+      // It looked at an image file: a Read of it, so the chat shows the image.
+      return typeof item.path === "string" && item.path ? w.step("Read", { file_path: item.path }, "Viewed the image.", false) : [];
     case "webSearch":
       return w.step("WebSearch", { query: String(item.query ?? "") }, "Searched the web.", false);
     default:

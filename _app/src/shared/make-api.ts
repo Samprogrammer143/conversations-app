@@ -49,6 +49,7 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       markSeen: (id) => invoke("list:markSeen", id),
       search: (text, opts) => invoke("list:search", text, opts),
       image: (key) => invoke("list:image", key),
+      inlineImage: (id, ref, full) => invoke("list:inlineImage", id, ref, full),
     },
     edit: {
       apply: (id, field, value, more) => invoke("edit:apply", id, field, value, more),

@@ -114,6 +114,18 @@ export interface ImageRef {
   mediaType: string;
 }
 
+/**
+ * An image shown in the chat under a step or a reply: one kept in the transcript (a tool's
+ * image, by `key`, as ImageRef) or a file on disk the turn made or named (by `path`).
+ */
+export interface InlineImage {
+  /** For list:image: an image kept in the transcript. */
+  key?: string;
+  /** The file, whole (the main process decides whether it may be read). */
+  path?: string;
+  mediaType: string;
+}
+
 export type ToolKind =
   | "read"
   | "search"
@@ -151,6 +163,8 @@ export interface ToolCall {
   question?: { question: string; answer: string | null } | null;
   /** A start_agent call (Pigeon's tool for starting another model): what it asked for and what came back. */
   agent?: { model: string; prompt: string; name: string | null; wait: boolean; result: string | null } | null;
+  /** Images it made or named (a .png it wrote, a screenshot it returned), shown under it. */
+  images?: InlineImage[];
 }
 
 export interface DiffLine {
@@ -172,7 +186,8 @@ export interface DiffBlock {
 export type TranscriptItem =
   | { kind: "day"; seq: number; date: string }
   | { kind: "user"; seq: number; uuid: string; ts: string | null; text: string; images: ImageRef[]; pc: string | null; queued?: boolean }
-  | { kind: "text"; seq: number; uuid: string; ts: string | null; markdown: string }
+  /** `images`: image files the reply names (a path, a markdown image) that no step before it showed. */
+  | { kind: "text"; seq: number; uuid: string; ts: string | null; markdown: string; images?: InlineImage[] }
   /** A slash command or skill you ran (/context, /mcp reconnect x, /simplify), and what Claude Code printed for it. */
   | { kind: "command"; seq: number; uuid: string; ts: string | null; name: string; args: string; output: string | null; pc: string | null }
   /** A "!" command you ran (in the app or a terminal) and what it printed. */

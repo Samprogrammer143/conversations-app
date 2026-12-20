@@ -61,6 +61,18 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
   return defaultLink(tokens, idx, options, env, self);
 };
 
+// A markdown image: the chat shows a local one under the reply (read from the file, see
+// InlineImages), and never fetches one from the web by itself, so a web image is a link.
+const defaultImage = md.renderer.rules.image!;
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const t = tokens[idx];
+  const src = String(t.attrGet("src") ?? "");
+  if (/^data:image\//i.test(src)) return defaultImage(tokens, idx, options, env, self);
+  const alt = t.content.trim() || src.split(/[\\/]/).pop() || "Image";
+  if (/^https?:\/\//i.test(src)) return `<a href="${escapeHtml(src)}" target="_blank" rel="noreferrer">${escapeHtml(alt)}</a>`;
+  return `<span class="md-image-ref">${escapeHtml(alt)}</span>`;
+};
+
 const cache = new Map<string, string>();
 export function renderMarkdown(text: string): string {
   const hit = cache.get(text);

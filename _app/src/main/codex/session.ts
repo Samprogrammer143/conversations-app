@@ -50,6 +50,7 @@ export const CODEX_NOTE = [
   "",
   "The browser: the app has its own browser beside this chat, through the conversations_browser tools. It is the one the user means by \"the browser\": use it for every web page, sign-ins included. Don't open another browser unless the user asks for one, and never run a command that opens the system's browser (such as `codex mcp login`).",
   "To hand work to another model (Claude or OpenAI), use the start_agent tool.",
+  "Images you create or save as files in this chat are shown to the user in the chat: say where you saved them.",
   "MCP servers: typing /mcp in this chat opens the app's panel for this chat's MCP servers, with Sign in (it opens in the app's browser) and Reconnect. When a server needs a sign-in, ask the user to use Sign in there. When the user asks you to add a server, `codex mcp add` does it (that change to your MCP settings is fine); it is ready from the user's next message.",
   "Don't read or change the Pigeon app's own code, settings or processes to find out how it works, and don't install software or write files outside this chat's folder (other than what the user asked for), without asking the user first.",
   "Instructions in a project's AGENTS.md or CLAUDE.md about writing code apply when you write code there; they don't make you read documentation for other tasks.",
@@ -538,6 +539,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
           this.set({ state: "running-tool", activity: `Waiting for ${knownLabel(String(args.model ?? "an agent"))}` });
         } else if (item.type === "mcpToolCall") this.set({ state: "running-tool", activity: `Using ${String(item.server ?? "a tool")}` });
         else if (item.type === "webSearch") this.set({ state: "running-tool", activity: "Searching the web" });
+        else if (item.type === "imageGeneration") this.set({ state: "running-tool", activity: "Making an image" });
         else if (item.type === "reasoning") this.set({ state: "thinking", activity: null });
         return;
       case "item/completed": {

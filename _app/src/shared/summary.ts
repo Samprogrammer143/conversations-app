@@ -5,6 +5,9 @@
 
 import type { ToolCall, ToolKind } from "./types";
 
+/** The step a Codex image generation is written as. */
+export const GENERATE_IMAGE = "GenerateImage";
+
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many.replace("#", String(n)));
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const shortLabel = (c: ToolCall, max = 32) => (c.label.length <= max ? c.label : null);
@@ -151,8 +154,12 @@ function summariseDone(calls: ToolCall[]): string {
       case "question":
         parts.push("asked you a question");
         break;
-      default:
-        parts.push(plural(n, `used ${list[0].name}`, "used # tools"));
+      default: {
+        // Codex's image generation (written as GenerateImage): "made an image".
+        const made = list.filter((c) => c.name === GENERATE_IMAGE).length;
+        if (made) parts.push(plural(made, "made an image", "made # images"));
+        if (n > made) parts.push(plural(n - made, `used ${list.find((c) => c.name !== GENERATE_IMAGE)!.name}`, "used # tools"));
+      }
     }
   }
   // Up to three phrases read in the order things happened; beyond that, lead with

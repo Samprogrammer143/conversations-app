@@ -8,10 +8,11 @@
 // conversation was continued on two PCs before they synced, both branches have
 // user prompts after the fork; then both are shown, as Part 1 and Part 2.
 
-import { START_TOOL_NAME } from "../../shared/agent-call";
+import { readResult, RESULT_TOOL_NAME, START_TOOL_NAME } from "../../shared/agent-call";
+import { findImagePaths, imageKey, IMAGE_EXT, MAX_IMAGES_PER_ITEM, mediaTypeOf, resolveImagePath } from "../../shared/inline-images";
 import { NOTE_HEAD } from "../../shared/links";
-import type { DiffBlock, DiffLine, ImageRef, ToolCall, ToolKind, TranscriptItem } from "../../shared/types";
-import { summariseCalls } from "../../shared/summary";
+import type { DiffBlock, DiffLine, ImageRef, InlineImage, ToolCall, ToolKind, TranscriptItem } from "../../shared/types";
+import { GENERATE_IMAGE, summariseCalls } from "../../shared/summary";
 
 export { summariseCalls };
 
@@ -333,6 +334,8 @@ export function describeCall(name: string, input: Record<string, unknown>): { la
       return { label: str("description") || "an agent", detail: str("description") || str("prompt").slice(0, 200) || null };
     case "Skill":
       return { label: str("skill"), detail: str("skill") || null };
+    case GENERATE_IMAGE:
+      return { label: "an image", detail: str("prompt") || null };
     default:
       return { label: name, detail: null };
   }
@@ -650,7 +653,45 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
     }
     group = null;
   };
+  /** Images already shown in this turn (by file, or by where a tool's image is kept): each once. */
+  let turnImages = new Set<string>();
+  const pushImage = (into: InlineImage[], img: InlineImage, key: string) => {
+    if (into.length >= MAX_IMAGES_PER_ITEM || turnImages.has(key)) return;
+    turnImages.add(key);
+    into.push(img);
+  };
+  const pushPath = (into: InlineImage[], raw: string, cwd: string | null | undefined) => {
+    const p = resolveImagePath(raw, cwd);
+    const mediaType = p && mediaTypeOf(p);
+    if (p && mediaType) pushImage(into, { path: p, mediaType }, imageKey(p));
+  };
+  /** A step's images: what its tool returned, the image file it wrote or read, image paths its command or result names. */
+  const callImages = (hit: { call: ToolCall; input: Record<string, unknown>; name: string }, r: { type: string; content?: unknown }, bi: number, e: Entry, text: string) => {
+    const imgs: InlineImage[] = hit.call.images ?? [];
+    const cwd = e.cwd ?? info.cwd;
+    const file = typeof hit.input.file_path === "string" ? hit.input.file_path : typeof hit.input.path === "string" ? hit.input.path : "";
+    const own = file ? resolveImagePath(file, cwd) : null;
+    (Array.isArray(r.content) ? r.content : []).forEach((b: { type?: string; source?: { type?: string; media_type?: string } } | null, si: number) => {
+      if (b?.type !== "image" || b.source?.type !== "base64") return;
+      const key = `${encodeURIComponent(ctx.sourcePath)}|${e.offset}|${bi}|${si}`;
+      pushImage(imgs, { key, mediaType: String(b.source.media_type ?? "image/png"), ...(own ? { path: own } : {}) }, own ? imageKey(own) : `block:${key}`);
+    });
+    if (!hit.call.isError) {
+      const kind = hit.call.kind;
+      if (kind === "write" || kind === "edit" || kind === "read") {
+        if (own) pushPath(imgs, own, cwd);
+      } else if (hit.call.agent || hit.name === RESULT_TOOL_NAME) {
+        const read = readResult(text);
+        for (const f of read?.files ?? []) if (IMAGE_EXT.test(f)) pushPath(imgs, f, cwd);
+        for (const p of findImagePaths(read?.answer ?? "")) pushPath(imgs, p, cwd);
+      } else if (kind === "command" || kind === "mcp" || kind === "other") {
+        for (const p of findImagePaths(`${typeof hit.input.command === "string" ? hit.input.command : ""}\n${text}`)) pushPath(imgs, p, cwd);
+      }
+    }
+    if (imgs.length) hit.call.images = imgs;
+  };
   const closeTurn = () => {
+    turnImages = new Set();
     flushGroup();
     if (turnOpen) items.push({ kind: "meta", seq: seq++, ts: turnTs, model: turnModel, pc: turnPc, durationMs: turnDuration });
     turnOpen = false;
@@ -682,7 +723,8 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
         const blocks = blocksOf(c);
         const results = blocks.filter((b) => b.type === "tool_result");
         if (results.length) {
-          for (const r of results) {
+          for (const [bi, r] of blocks.entries()) {
+            if (r.type !== "tool_result") continue;
             const hit = callsById.get(String(r.tool_use_id ?? ""));
             if (!hit) continue;
             const text = textFromToolResult(r.content);
@@ -694,6 +736,7 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
             hit.call.interrupted = hit.call.isError && !hit.call.denied && /interrupted/i.test(text);
             const d = diffForCall(hit.name, hit.input, e.toolUseResult);
             if (d && !hit.call.isError) hit.call.diff = d;
+            callImages(hit, r, bi, e, text);
             if (hit.call.kind === "question") {
               const tur = (e.toolUseResult ?? {}) as { answers?: Record<string, string> };
               const answer = tur.answers ? Object.values(tur.answers).join("; ") : text || null;
@@ -787,7 +830,9 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
             const t = String(b.text ?? "").trim();
             if (!t || t === "(no content)") continue;
             flushGroup();
-            items.push({ kind: "text", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, markdown: t });
+            const images: InlineImage[] = [];
+            for (const p of findImagePaths(t)) pushPath(images, p, e.cwd ?? info.cwd);
+            items.push({ kind: "text", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, markdown: t, ...(images.length ? { images } : {}) });
             fts.push({ seq: seq - 1, role: "reply", body: t });
             lastReply = t;
           } else if (b.type === "tool_use") {

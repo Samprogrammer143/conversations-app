@@ -5,6 +5,7 @@
 //   "start <model> <wait|bg> <task>"  calls Pigeon's start_agent tool (the session's
 //                                     conversations_agents server) and says what came back
 //   "write <path> <text>"             asks to write the file (canUseTool), then writes it
+//   "draw <path>"                     writes a PNG there with Write (canUseTool), and says where
 //   "slow"                            works until interrupted
 //   anything else                     replies "echo: <text>"
 // A query with a plain string prompt is an agent (start_agent's Claude agents): no transcript.
@@ -12,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { picture } from "../png.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -109,6 +111,24 @@ export function query({ prompt, options = {} }) {
           const said = result.content?.[0]?.text ?? "";
           toolResult(id, said, !!result.isError);
           answer = `Agent said: ${said.split("\n")[0]}`;
+        }
+      } else if (text.startsWith("draw ")) {
+        const f = text.slice(5).trim();
+        const full = path.isAbsolute(f) ? f : path.join(cwd, f);
+        const input = { file_path: full, content: "(PNG image data)" };
+        const id = `toolu_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
+        assistant([{ type: "tool_use", id, name: "Write", input }]);
+        const ok = await ask("Write", input, id, abort.signal);
+        // (Long enough for the app's live check to see the transcript before and after: as a real one takes.)
+        await sleep(2000);
+        if (ok.behavior === "allow") {
+          fs.mkdirSync(path.dirname(full), { recursive: true });
+          fs.writeFileSync(full, picture([180, 142, 173], [136, 192, 208], 520, 360));
+          toolResult(id, `File created successfully at: ${full}`, false);
+          answer = `Here it is, saved as ${f}.`;
+        } else {
+          toolResult(id, "The user denied this.", true);
+          answer = `I wasn't allowed to draw ${f}.`;
         }
       } else if (text.startsWith("write ")) {
         const [, f, ...words] = text.split(" ");

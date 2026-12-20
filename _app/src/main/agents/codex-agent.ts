@@ -75,6 +75,8 @@ export function codexEngine(): Engine {
         const failed = itemFailed(item);
         a.events.stepDone(s.id, failed);
         if (item.type === "fileChange" && !failed) for (const f of filesOf(item)) a.events.file(f);
+        // An image it generated counts as a file it made (the chat shows it under the agent's card).
+        if (item.type === "imageGeneration" && !failed && typeof item.savedPath === "string" && item.savedPath) a.events.file(item.savedPath);
         changes.delete(String(item.id ?? ""));
       } else if (method === "turn/completed") {
         const turn = (params.turn ?? {}) as { status?: string; error?: { message?: string } | null };
