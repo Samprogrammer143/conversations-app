@@ -375,6 +375,27 @@ describe("the tool server", () => {
   });
 });
 
+describe("the tool's schema", () => {
+  it("model is required, one of the app's ids (with their names in the description); no enum when there are none", async () => {
+    const { agentTools } = await import("../src/main/agents/server");
+    const [tool] = await agentTools();
+    expect(tool.inputSchema.required).toContain("model");
+    const model = tool.inputSchema.properties.model as { enum?: string[]; description: string };
+    expect(model.enum).toEqual(["opus", "sonnet", "gpt-6.3-astra", "gpt-6-luna"]);
+    expect(model.description).toContain("gpt-6-luna (GPT-6 Luna, OpenAI)");
+    expect(model.description).toContain("opus (Opus 5.5, Anthropic)");
+    settings.openai = false;
+    expect(((await agentTools())[0].inputSchema.properties.model as { enum?: string[] }).enum).toEqual(["opus", "sonnet"]);
+    settings.enabled = false;
+    expect("enum" in ((await agentTools())[0]!.inputSchema.properties.model as object)).toBe(false);
+    // Names are still accepted by the server.
+    settings.enabled = true;
+    settings.openai = true;
+    const h = start.registerAgentHost(() => host("auto"));
+    expect((await start.startAgent(h.key, { model: "GPT-6 Luna", prompt: "x", wait: false }, signal())).isError).toBe(false);
+  });
+});
+
 describe("the result text", () => {
   it("reads back what it wrote, for each ending", () => {
     const f = formatResult({ label: "GPT-6.3 Astra", outcome: "stopped", ms: 31_000, id: "sa-1", files: [], answer: null });

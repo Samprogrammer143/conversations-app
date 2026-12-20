@@ -33,7 +33,13 @@ export async function agentTools() {
       inputSchema: {
         type: "object",
         properties: {
-          model: { type: "string", description: "The model to start: its id or name from the list above (for example \"" + (models[0]?.value ?? "opus") + "\")." },
+          // Required, and one of the app's model ids now (its lists, as Settings allows), so a model
+          // can't leave it out or guess; names are still accepted by the server.
+          model: {
+            type: "string",
+            description: models.length ? `The model to start, by its id: ${models.map((m) => `${m.value} (${m.label}, ${m.company})`).join(", ")}.` : "The model to start, by its id or name.",
+            ...(models.length ? { enum: models.map((m) => m.value) } : {}),
+          },
           prompt: { type: "string", description: "The task in plain words, as the user would write it. The agent sees only this (unless context is \"chat\"), so say everything it needs." },
           wait: { type: "boolean", description: "true (default): wait for the agent and get its answer. false: run it in the background.", default: true },
           context: { type: "string", enum: ["prompt", "chat"], description: "\"prompt\" (default): the agent gets just the prompt. \"chat\": it also gets this whole chat, as a model switch would.", default: "prompt" },
