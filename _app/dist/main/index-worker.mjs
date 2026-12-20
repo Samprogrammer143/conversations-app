@@ -177,6 +177,13 @@ function tx(db2, fn) {
 import fs2 from "node:fs";
 import path2 from "node:path";
 
+// src/shared/agent-call.ts
+var AGENTS_SERVER = "conversations_agents";
+var START_TOOL = "start_agent";
+var RESULT_TOOL = "agent_result";
+var START_TOOL_NAME = `mcp__${AGENTS_SERVER}__${START_TOOL}`;
+var RESULT_TOOL_NAME = `mcp__${AGENTS_SERVER}__${RESULT_TOOL}`;
+
 // src/shared/links.ts
 var NOTE_HEAD = "<referenced-chats>\nThe user's message links to other conversations of theirs.";
 
@@ -822,6 +829,7 @@ function parseTranscript(buf, ctx) {
             if (!hit) continue;
             const text2 = textFromToolResult(r.content);
             hit.call.resultPreview = text2 ? clip(text2.trim(), 600) : null;
+            if (hit.call.agent) hit.call.agent.result = text2 ? clip(text2.trim(), 4e4) : null;
             hit.call.isError = r.is_error === true;
             resultIds.add(hit.call.id);
             hit.call.denied = hit.call.isError && /denied|rejected|declined|doesn't want to proceed|said no/i.test(text2);
@@ -932,6 +940,7 @@ function parseTranscript(buf, ctx) {
               diff: null,
               question: null
             };
+            if (name === START_TOOL_NAME) call.agent = { model: String(input.model ?? ""), prompt: clip(String(input.prompt ?? ""), 2e4), name: typeof input.name === "string" ? clip(input.name, 80) : null, wait: input.wait !== false, result: null };
             if (call.kind === "question") {
               const qs = Array.isArray(input.questions) ? input.questions : [];
               call.question = { question: String(qs[0]?.question ?? "A question"), answer: null };
