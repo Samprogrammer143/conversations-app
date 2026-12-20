@@ -20,12 +20,12 @@ const MODELS = [
 ];
 
 /** A stand-in engine: each run is held until the test finishes it. */
-function standIn() {
-  const runs: { args: EngineArgs; finish: (o: EngineOutcome) => void; stopped: boolean }[] = [];
+function standIn({ canSetMode = true } = {}) {
+  const runs: { args: EngineArgs; finish: (o: EngineOutcome) => void; stopped: boolean; modes: string[] }[] = [];
   const engine: Engine = (args) => {
     let finish!: (o: EngineOutcome) => void;
     const done = new Promise<EngineOutcome>((r) => (finish = r));
-    const run = { args, finish, stopped: false };
+    const run = { args, finish, stopped: false, modes: [] as string[] };
     runs.push(run);
     return {
       done,
@@ -33,6 +33,7 @@ function standIn() {
         run.stopped = true;
         finish({ status: "stopped", answer: null });
       },
+      ...(canSetMode ? { setMode: (m: string) => void run.modes.push(m) } : {}),
     };
   };
   return { engine, runs };
@@ -185,6 +186,47 @@ describe("start_agent: asking first", () => {
   });
 });
 
+describe("start_agent: the chat's mode changing", () => {
+  it("a stricter chat mode reaches running agents and the agents they start; an engine that can't change is stopped", async () => {
+    openai = standIn({ canSetMode: false });
+    start.configureAgents({ engines: { Anthropic: claude.engine, OpenAI: openai.engine } });
+    let mode: AgentHost["mode"] = "auto";
+    const h = start.registerAgentHost(() => ({ ...host("auto"), mode }));
+    await start.startAgent(h.key, { model: "opus", prompt: "level 1", wait: false }, signal());
+    await start.startAgent(h.key, { model: "gpt-6-luna", prompt: "other", wait: false }, signal());
+    expect(asked.length).toBe(0);
+    // The user tightens the chat to Ask first.
+    mode = "default";
+    h.modeChanged("default");
+    expect(claude.runs[0].modes).toEqual(["default"]);
+    expect(openai.runs[0].stopped).toBe(true);
+    // Loosening it again doesn't loosen the agent.
+    mode = "auto";
+    h.modeChanged("auto");
+    expect(claude.runs[0].modes).toEqual(["default"]);
+    // What the agent starts now works in the stricter mode, and asks first.
+    const key1 = claude.runs[0].args.agentsUrl!.split("/").pop()!;
+    await start.startAgent(key1, { model: "sonnet", prompt: "level 2", wait: false }, signal());
+    expect(asked.map((a) => a.title)).toEqual(["Allow Opus 5.5 to start a Sonnet 5.5 agent?"]);
+    expect(claude.runs[1].args.mode).toBe("default");
+    expect(start.stricter("auto", "plan")).toBe("plan");
+    expect(start.stricter("acceptEdits", "default")).toBe("default");
+  });
+
+  it("the chat ending forgets its agents and its Always allow answers", async () => {
+    answer = "allow-always";
+    const h = start.registerAgentHost(() => host("default", "11111111-2222-4333-8444-999999999999"));
+    await start.startAgent(h.key, { model: "opus", prompt: "x", wait: false }, signal());
+    const id = h.list()[0].id;
+    h.release();
+    await until(() => !start.isStartedAgent(id));
+    expect(start.hasKey(h.key)).toBe(false);
+    const again = start.registerAgentHost(() => host("default", "11111111-2222-4333-8444-999999999999"));
+    await start.startAgent(again.key, { model: "opus", prompt: "y", wait: false }, signal());
+    expect(asked.length).toBe(2);
+  });
+});
+
 describe("start_agent: limits", () => {
   it("runs at most 4 agents at once in a chat", async () => {
     const h = start.registerAgentHost(() => host("auto"));
@@ -314,6 +356,10 @@ describe("the tool server", () => {
       const text = await res.text();
       const data = JSON.parse(text.split("\n").find((l) => l.startsWith("data: "))!.slice(6));
       expect(readResult(data.result.content[0].text)?.answer).toBe("ok");
+      // An address no chat has: no tools.
+      const strangerUrl = h.url!.slice(0, h.url!.lastIndexOf("/") + 1) + "nobody-at-all-0000";
+      const stranger = await (await fetch(strangerUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/list" }) })).json();
+      expect(stranger.error?.code).toBe(-32001);
       // Another program, without the secret: nothing.
       expect((await fetch(h.url!.replace(/\/mcp\/[^/]+\//, "/mcp/wrong/"), { method: "POST", body: "{}" })).status).toBe(404);
     } finally {

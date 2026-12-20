@@ -48,7 +48,9 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
         o.signal,
       );
       if (decision === "deny") return { behavior: "deny", message: "The user denied this in the Pigeon app." };
-      return { behavior: "allow", updatedInput: input, updatedPermissions: decision === "allow-always" ? o.suggestions : undefined };
+      // "Always allow" lasts for this agent only: never written into the project's or your settings.
+      const forSession = decision === "allow-always" ? (o.suggestions ?? []).map((u) => ({ ...u, destination: "session" as const })) : undefined;
+      return { behavior: "allow", updatedInput: input, updatedPermissions: forSession };
     };
 
     const done = (async (): Promise<EngineOutcome> => {
@@ -136,6 +138,10 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
 
     return {
       done,
+      // The chat's mode became stricter: so does the agent's, at once.
+      setMode: (mode) => {
+        void q?.setPermissionMode(mode).catch((e: Error) => log("agent", `couldn't change an agent's mode: ${e.message}`));
+      },
       stop: () => {
         if (stopped) return;
         stopped = true;

@@ -1056,6 +1056,8 @@ export class ChatSession extends EventEmitter {
     try {
       await this.q?.setPermissionMode(mode);
       this.set({ permissionMode: mode });
+      // Agents it started on other models never stay looser than the chat.
+      this.agentLink?.modeChanged(mode);
     } catch (e) {
       log("chat", `setPermissionMode failed: ${(e as Error).message}`);
     }

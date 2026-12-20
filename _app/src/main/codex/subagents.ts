@@ -65,7 +65,13 @@ export class CodexSubAgents {
   }
 
   list(): AgentRun[] {
-    return [...this.subs.values()].map((s) => ({ ...s.run }));
+    // Stop needs the sub-agent's turn: until one is known, it isn't offered.
+    return [...this.subs.values()].map((s) => ({ ...s.run, canStop: s.run.status === "running" && !!s.turnId }));
+  }
+
+  /** The sub-agents working now, with the turn to interrupt. */
+  runningTurns(): { id: string; turnId: string }[] {
+    return [...this.subs.values()].filter((s) => s.run.status === "running" && s.turnId).map((s) => ({ id: s.run.id, turnId: s.turnId! }));
   }
 
   get running() {

@@ -431,6 +431,8 @@ export interface AgentRun {
   /** start_agent: what it was asked, and whether the caller waits for it. */
   prompt?: string | null;
   wait?: boolean;
+  /** false: it can't be stopped from the app yet (a Codex sub-agent whose turn isn't known). */
+  canStop?: boolean;
 }
 
 export interface AgentStep {

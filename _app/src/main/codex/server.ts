@@ -160,7 +160,18 @@ class CodexHub extends EventEmitter {
 
   detach(threadId: string) {
     this.threads.delete(threadId);
-    for (const [child, parent] of [...this.children]) if (parent === threadId || child === threadId) this.children.delete(child);
+    // Its sub-agents' threads go too, and theirs (any depth).
+    const gone = new Set([threadId]);
+    this.children.delete(threadId);
+    for (let more = true; more; ) {
+      more = false;
+      for (const [child, parent] of [...this.children])
+        if (gone.has(parent)) {
+          gone.add(child);
+          this.children.delete(child);
+          more = true;
+        }
+    }
     if (this.keysStale && this.threads.size === 0) {
       this.keysStale = false;
       this.stop();

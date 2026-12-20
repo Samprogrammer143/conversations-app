@@ -826,6 +826,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   async setPermissionMode(mode: PermissionMode) {
     this.mode = mode;
+    // Agents it started on other models never stay looser than the chat.
+    this.agentLink.modeChanged(mode);
     // Plan stops browser actions under way at once; a turn under way may then read the browser
     // (it refuses actions in plan mode itself).
     if (mode === "plan") {
@@ -926,6 +928,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     if (this.ended) return;
     this.browserLink?.release();
     this.agentLink.release();
+    // Codex's own sub-agents stop with the chat: each one's turn is interrupted on its thread.
+    if (this.threadServer?.alive) for (const t of this.subagents.runningTurns()) void this.threadServer.request("turn/interrupt", { threadId: t.id, turnId: t.turnId }).catch(() => {});
     if (this.subagents.stopAll()) this.status = { ...this.status, agents: this.allAgents() };
     this.ended = true;
     if (this.starting) this.starting.cancelled = true;

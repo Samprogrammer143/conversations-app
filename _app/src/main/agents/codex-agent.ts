@@ -42,6 +42,11 @@ export function codexEngine(): Engine {
     };
 
     const onNote = (method: string, params: Record<string, unknown>) => {
+      // Only the agent's own thread: its own sub-agents' threads (Codex's multi-agent work) reach
+      // these handlers too, and their turns and messages aren't the agent's.
+      const thread = params.thread as { id?: unknown } | undefined;
+      const from = typeof params.threadId === "string" ? params.threadId : typeof thread?.id === "string" ? thread.id : null;
+      if (threadId && from && from !== threadId) return;
       const item = (params.item ?? null) as Record<string, unknown> | null;
       if (method === "turn/started") {
         const t = params.turn as { id?: string } | undefined;

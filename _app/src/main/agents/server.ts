@@ -7,7 +7,7 @@
 import http from "node:http";
 import { randomBytes } from "node:crypto";
 import { START_TOOL, RESULT_TOOL } from "../../shared/agent-call";
-import { agentResult, startAgent, startableModels, MAX_RUNNING, type ToolAnswer } from "./start";
+import { agentResult, hasKey, startAgent, startableModels, MAX_RUNNING, type ToolAnswer } from "./start";
 
 export interface AgentToolServer {
   urlFor(key: string): string;
@@ -105,6 +105,7 @@ export async function startAgentServer(version: string): Promise<AgentToolServer
       if (raw.length > 1_000_000) req.destroy();
     });
     req.on("error", () => gone.abort());
+    let rpcId: unknown = null;
     req.on("end", () => {
       const handle = async () => {
         const error = (id: unknown, code: number, message: string) => respond({ jsonrpc: "2.0", id, error: { code, message } });
@@ -116,6 +117,7 @@ export async function startAgentServer(version: string): Promise<AgentToolServer
         }
         if (!isRecord(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") return error(null, -32600, "Invalid request");
         const { id, method } = message;
+        rpcId = id ?? null;
         if (id === undefined) return plain(202);
         if (id !== null && typeof id !== "number" && typeof id !== "string") return error(null, -32600, "Invalid request ID");
         const params = isRecord(message.params) ? message.params : {};
@@ -131,6 +133,8 @@ export async function startAgentServer(version: string): Promise<AgentToolServer
           case "ping":
             return ok({});
           case "tools/list":
+            // Only for a chat (or agent) that has a key now.
+            if (!hasKey(key)) return error(id, -32001, "There is no active chat for this address.");
             return ok({ tools: await agentTools() });
           case "tools/call": {
             if (typeof params.name !== "string" || (params.arguments !== undefined && !isRecord(params.arguments))) return error(id, -32602, "Invalid tool parameters");
@@ -150,10 +154,12 @@ export async function startAgentServer(version: string): Promise<AgentToolServer
             return error(id, -32601, "Method not found");
         }
       };
-      void handle().catch(() => {
+      void handle().catch((e: Error) => {
         if (keepAlive) clearInterval(keepAlive);
-        if (!res.headersSent) plain(500);
-        else res.end();
+        if (!res.headersSent) return plain(500);
+        // The stream is open: the caller still gets an answer, as a JSON-RPC error.
+        const body = { jsonrpc: "2.0", id: rpcId, error: { code: -32603, message: `Pigeon couldn't run the tool: ${e?.message ?? "unknown error"}` } };
+        if (!res.destroyed) res.end(`event: message\ndata: ${JSON.stringify(body)}\n\n`);
       });
     });
   });

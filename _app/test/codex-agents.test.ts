@@ -88,6 +88,16 @@ describe("Codex's own sub-agents", () => {
     expect(requests().some((r) => r.method === "turn/interrupt" && r.params.threadId === id)).toBe(true);
     s.close();
   });
+
+  it("Stop is offered once the sub-agent's turn is known, and closing the chat interrupts it", async () => {
+    const s = session();
+    s.start("spawn slow");
+    await until(() => (s.status.agents ?? []).some((a) => a.status === "running" && a.canStop === true));
+    const id = s.status.agents![0].id;
+    s.close();
+    await until(() => requests().some((r) => r.method === "turn/interrupt" && r.params.threadId === id));
+    expect(s.status.agents![0].status).toBe("stopped");
+  });
 });
 
 describe("an OpenAI agent started by start_agent", () => {
@@ -102,6 +112,17 @@ describe("an OpenAI agent started by start_agent", () => {
     expect(startReq.params).toMatchObject({ ephemeral: true, model: "gpt-6.3-astra", cwd: work });
     expect(startReq.params.developerInstructions).toContain("You are an agent started by another model");
     expect(start.agentDetail(read.id!)!.steps[0]).toMatchObject({ verb: "Edit", what: "textures/stone.png" });
+  });
+
+  it("its own sub-agent finishing first neither ends it nor becomes its answer", async () => {
+    start.configureAgents({ models: async () => [{ value: "gpt-6-luna", label: "GPT-6 Luna", hint: "", current: true, company: "OpenAI" }], settings: () => ({ enabled: true, claude: true, openai: true }), engines: { OpenAI: codexEngine() }, ready: async () => null, urlFor: null });
+    const h = start.registerAgentHost(() => ({ conversationId: null, cwd: work, machine: "Home PC", callerName: "Claude", mode: "auto", confirm: async () => "allow", transcript: () => null }));
+    const r = await start.startAgent(h.key, { model: "gpt-6-luna", prompt: "spawn" }, new AbortController().signal);
+    const read = readResult(r.text)!;
+    expect(read.outcome).toBe("finished");
+    expect(read.answer).toBe("The sub-agent is done.");
+    // The sub-agent's command is its own, not one of the agent's steps.
+    expect(start.agentDetail(read.id!)!.steps).toEqual([]);
   });
 
   it("its approvals ask on the chat's card, and a No is respected", async () => {

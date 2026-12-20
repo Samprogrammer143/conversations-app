@@ -52,6 +52,8 @@ export class AppServer extends EventEmitter {
       if (s) log("codex", s.slice(0, 400));
     });
     this.child.on("error", (e) => this.end(e.message));
+    // A write that lands as Codex goes (EPIPE) is the process ending, not a crash of the app.
+    this.child.stdin.on("error", (e) => this.end(e.message));
     this.child.on("exit", (code) => this.end(`Codex ended (code ${code})`));
     // Nothing is sent before the handshake: Codex refuses requests until then.
     this.ready = this.request<{ codexHome?: string; userAgent?: string }>("initialize", { clientInfo: { name: "conversations", title: "Pigeon", version: "1" }, capabilities: null }).then((r) => {

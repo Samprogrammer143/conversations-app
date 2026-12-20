@@ -141,7 +141,7 @@ function AgentView({ conversationId, a, onClose, chat }: { conversationId: strin
           <div className="name">{a.description}</div>
           <div className="stats">{stats}</div>
         </div>
-        {running && (
+        {running && a.canStop !== false && (
           <Button icon="circle-stop" disabled={stopping} onClick={() => void stop()}>
             {stopping ? "Stopping…" : "Stop"}
           </Button>

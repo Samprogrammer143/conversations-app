@@ -15,7 +15,7 @@ import { useStore } from "../lib/store";
 
 export type Company = "Anthropic" | "OpenAI";
 
-/** Whose model: OpenAI's ids look like "gpt-…"; anything else is Claude's. */
+/** Whose model, when nothing better is known (a run or the app's lists say it otherwise): OpenAI's ids look like "gpt-…". */
 export const companyFor = (model: string | null | undefined): Company => (/^(gpt|o\d|codex)/i.test(model ?? "") ? "OpenAI" : "Anthropic");
 
 /** The model's own mark: Claude's in its orange, OpenAI's in the label colour. */
@@ -40,7 +40,7 @@ export function StepRow({ s, live }: { s: AgentStep; live: boolean }) {
 
 /** The app's model lists, read once (for a model's name where only its id was kept). */
 let modelList: Promise<ModelChoice[]> | null = null;
-function useModelName(model: string): string {
+function useModel(model: string): { label: string; company: Company } {
   const [list, setList] = useState<ModelChoice[]>([]);
   useEffect(() => {
     modelList ??= api.chat.models().catch(() => []);
@@ -48,7 +48,9 @@ function useModelName(model: string): string {
     void modelList.then((l) => alive && setList(l));
     return () => void (alive = false);
   }, []);
-  return list.find((m) => m.value.toLowerCase() === model.toLowerCase())?.label ?? modelLabel(model) ?? model;
+  const hit = list.find((m) => m.value.toLowerCase() === model.toLowerCase());
+  // The company the app's lists give the model; its name only when the lists don't have it.
+  return { label: hit?.label ?? modelLabel(model) ?? model, company: (hit?.company as Company | undefined) ?? companyFor(model) };
 }
 
 /** Reads an agent's detail now and then while it is on screen. */
@@ -131,8 +133,9 @@ export function AgentPill({ c, conversationId }: { c: ToolCall; conversationId: 
   // One that never got going (not signed in, not installed) reads as a start that failed.
   const never = read?.outcome === "failed" && /^Couldn't start /.test(read.reason ?? "");
   const r = never ? null : read;
-  const company = companyFor(call.model);
-  const named = useModelName(call.model);
+  const known = useModel(call.model);
+  const company = known.company;
+  const named = known.label;
   const label = r?.label ?? named;
   // Never started (turned off, not signed in, said no, ...): the reason, after a warning sign.
   const why = never ? (read?.reason ?? "") : (call.result ?? "").split("\n")[0];

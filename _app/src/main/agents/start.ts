@@ -90,6 +90,19 @@ export interface EngineArgs {
 export interface EngineRun {
   done: Promise<EngineOutcome>;
   stop(): void;
+  /**
+   * The chat's mode became stricter: the agent goes on in it. An engine that can't change mode
+   * mid-run leaves this out, and the agent is stopped instead.
+   */
+  setMode?(mode: PermissionMode): void;
+}
+
+/** How much a mode lets through: Plan the least, Auto the most. */
+const LOOSENESS: Record<string, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4 };
+
+/** The stricter of two modes. */
+export function stricter(a: PermissionMode, b: PermissionMode): PermissionMode {
+  return (LOOSENESS[a] ?? 1) <= (LOOSENESS[b] ?? 1) ? a : b;
 }
 
 export type Engine = (args: EngineArgs) => EngineRun;
@@ -140,6 +153,8 @@ interface Run {
   answer: string | null;
   failure: EngineOutcome["error"] | null;
   stoppedByUser: boolean;
+  /** The mode it works in: the chat's when it started, made stricter if the chat's became so. */
+  mode: PermissionMode;
   engine: EngineRun | null;
   done: Promise<void>;
   /** The agent's own key with the tool server (agents it starts). */
@@ -148,6 +163,8 @@ interface Run {
 
 interface Root {
   id: string;
+  /** The keys its "Always allow in this chat" answers are kept under. */
+  chats: Set<string>;
   runs: Map<string, Run>;
   listeners: Set<() => void>;
 }
@@ -195,13 +212,18 @@ export interface HostLink {
   stopAll(): void;
   /** One of them; false when it isn't this chat's or isn't running. */
   stop(id: string): boolean;
+  /** The chat's mode changed: running agents that were looser go on in the stricter mode (or stop). */
+  modeChanged(mode: PermissionMode): void;
   /** The chat has ended: its agents stop, and the key goes. */
   release(): void;
 }
 
+/** Is this key one a chat (or an agent) has now? */
+export const hasKey = (key: string) => links.has(key);
+
 /** A chat session's place with the tool: its key, its agents. */
 export function registerAgentHost(host: () => AgentHost | null): HostLink {
-  const root: Root = { id: newKey(), runs: new Map(), listeners: new Set() };
+  const root: Root = { id: newKey(), chats: new Set(), runs: new Map(), listeners: new Set() };
   const link = makeLink(host, 0, root, null);
   return {
     key: link.key,
@@ -223,10 +245,25 @@ export function registerAgentHost(host: () => AgentHost | null): HostLink {
       stopRun(r);
       return true;
     },
+    modeChanged: (mode) => {
+      for (const r of root.runs.values()) {
+        if (r.status !== "running") continue;
+        const next = stricter(r.mode, mode);
+        if (next === r.mode) continue;
+        r.mode = next;
+        if (r.engine?.setMode) r.engine.setMode(next);
+        else stopRun(r);
+      }
+    },
     release: () => {
-      for (const r of root.runs.values()) stopRun(r);
-      links.delete(link.key);
+      for (const r of root.runs.values()) {
+        stopRun(r);
+        // Forgotten once ended: nothing can ask about them after the chat has gone.
+        void r.done.then(() => runsById.delete(r.id));
+      }
+      for (const l of [...links.values()]) if (l.root === root) links.delete(l.key);
       root.listeners.clear();
+      for (const k of root.chats) allowed.delete(k);
     },
   };
 }
@@ -348,6 +385,7 @@ export async function startAgent(key: string, args: StartArgs, signal: AbortSign
   const prompt = args.prompt;
   // Ask first: the first start of this model in this chat asks.
   const chatKey = host.conversationId ?? `root:${link.root.id}`;
+  link.root.chats.add(chatKey);
   const ok = allowedIn(chatKey).has(model.value);
   if (host.mode === "default" && !ok) {
     const who = shortName(model.label);
@@ -449,6 +487,7 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
     answer: null,
     failure: null,
     stoppedByUser: false,
+    mode: host.mode,
     engine: null,
     done: new Promise<void>((r) => (finish = r)),
     child: null,
@@ -462,8 +501,9 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
     root.runs.delete(r.id);
     runsById.delete(r.id);
   }
-  // The agent's own commands ask on the chat's card, in the mode the chat had when it started.
-  const mode = host.mode;
+  // The agent's own commands ask on the chat's card, in the mode the chat had when it started
+  // (or a stricter one, if the chat's became so meanwhile).
+  const mode = run.mode;
   const chatHost = link.host;
   const confirm = (request: AgentApproval, signal: AbortSignal): Promise<Decision> => {
     const h = chatHost();
@@ -473,7 +513,7 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
     run.child = makeLink(
       () => {
         const h = chatHost();
-        return h && run.status === "running" ? { ...h, callerName: shortName(model.label), mode } : null;
+        return h && run.status === "running" ? { ...h, callerName: shortName(model.label), mode: stricter(run.mode, h.mode) } : null;
       },
       run.depth,
       root,
