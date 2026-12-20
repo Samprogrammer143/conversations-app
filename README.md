@@ -1,4 +1,4 @@
-# Conversations
+# Pigeon
 
 An open-source desktop app for Claude Code and Codex, on Windows and Mac, with a phone
 app. **You sign in with your own Anthropic and OpenAI accounts**: it runs on your Claude
