@@ -156,7 +156,11 @@ function closeMark() {
   markingOpen = false;
   unmarkOpen(currentWorkspace().id);
 }
-if (process.platform === "win32") app.setAppUserModelId("com.samcan.conversations");
+// Windows shows a running app with the icon of the Start menu shortcut that has its id. Runs
+// from the source (development, tests, screenshots) use an id of their own: Electron leaves an
+// "Electron" shortcut behind for the id it runs with, which would otherwise give the installed
+// app Electron's icon on the taskbar.
+if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? "com.samcan.conversations" : "com.samcan.conversations.dev");
 
 let mainWin: BrowserWindow | null = null;
 let settingsWin: BrowserWindow | null = null;
@@ -2642,6 +2646,13 @@ delete process.env.CONVERSATIONS_FORWARDER_STAGE;
 function removeOldShortcut() {
   try {
     const dir = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    // Runs from this app's source before 0.5.82 left an "Electron" shortcut with the app's id
+    // (see setAppUserModelId above): the taskbar showed the installed app with Electron's icon.
+    const stray = path.join(dir, "Electron.lnk");
+    if (fs.existsSync(stray) && /[\\/]conversations-app[\\/]_app[\\/]node_modules[\\/]electron[\\/]dist[\\/]electron\.exe$/i.test(shell.readShortcutLink(stray).target)) {
+      fs.rmSync(stray, { force: true });
+      log("app", "removed the Electron shortcut left by a run from the source");
+    }
     const old = path.join(dir, "Conversations.lnk");
     if (!fs.existsSync(old) || !fs.existsSync(path.join(dir, "Pigeon.lnk"))) return;
     if (path.resolve(shell.readShortcutLink(old).target).toLowerCase() !== path.resolve(process.execPath).toLowerCase()) return;

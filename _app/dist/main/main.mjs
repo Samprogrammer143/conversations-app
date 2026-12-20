@@ -19676,7 +19676,7 @@ function closeMark() {
   markingOpen = false;
   unmarkOpen(currentWorkspace().id);
 }
-if (process.platform === "win32") app5.setAppUserModelId("com.samcan.conversations");
+if (process.platform === "win32") app5.setAppUserModelId(app5.isPackaged ? "com.samcan.conversations" : "com.samcan.conversations.dev");
 var mainWin = null;
 var settingsWin = null;
 var flyout = null;
@@ -21796,6 +21796,11 @@ delete process.env.CONVERSATIONS_FORWARDER_STAGE;
 function removeOldShortcut() {
   try {
     const dir = path48.join(app5.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    const stray = path48.join(dir, "Electron.lnk");
+    if (fs50.existsSync(stray) && /[\\/]conversations-app[\\/]_app[\\/]node_modules[\\/]electron[\\/]dist[\\/]electron\.exe$/i.test(shell2.readShortcutLink(stray).target)) {
+      fs50.rmSync(stray, { force: true });
+      log("app", "removed the Electron shortcut left by a run from the source");
+    }
     const old = path48.join(dir, "Conversations.lnk");
     if (!fs50.existsSync(old) || !fs50.existsSync(path48.join(dir, "Pigeon.lnk"))) return;
     if (path48.resolve(shell2.readShortcutLink(old).target).toLowerCase() !== path48.resolve(process.execPath).toLowerCase()) return;
