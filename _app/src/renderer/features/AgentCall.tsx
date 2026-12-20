@@ -136,7 +136,7 @@ export function AgentPill({ c, conversationId }: { c: ToolCall; conversationId: 
   const known = useModel(call.model);
   const company = known.company;
   const named = known.label;
-  const label = r?.label ?? named;
+  const label = r?.label ?? (call.model ? named : "an agent");
   // Never started (turned off, not signed in, said no, ...): the reason, after a warning sign.
   const why = never ? (read?.reason ?? "") : (call.result ?? "").split("\n")[0];
   const refusal = !r ? why.replace(/^Couldn't start [^:]+: /, "").split(/\.(?:\s|$)/)[0] || null : null;
