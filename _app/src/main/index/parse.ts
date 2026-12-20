@@ -9,7 +9,7 @@
 // user prompts after the fork; then both are shown, as Part 1 and Part 2.
 
 import { readResult, RESULT_TOOL_NAME, START_TOOL_NAME } from "../../shared/agent-call";
-import { findImagePaths, imageKey, IMAGE_EXT, MAX_IMAGES_PER_ITEM, mediaTypeOf, resolveImagePath } from "../../shared/inline-images";
+import { findImagePaths, findWrittenImagePaths, imageKey, IMAGE_EXT, MAX_IMAGES_PER_ITEM, mediaTypeOf, resolveImagePath } from "../../shared/inline-images";
 import { NOTE_HEAD } from "../../shared/links";
 import type { DiffBlock, DiffLine, ImageRef, InlineImage, ToolCall, ToolKind, TranscriptItem } from "../../shared/types";
 import { GENERATE_IMAGE, summariseCalls } from "../../shared/summary";
@@ -685,7 +685,11 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
         for (const f of read?.files ?? []) if (IMAGE_EXT.test(f)) pushPath(imgs, f, cwd);
         for (const p of findImagePaths(read?.answer ?? "")) pushPath(imgs, p, cwd);
       } else if (kind === "command" || kind === "mcp" || kind === "other") {
-        for (const p of findImagePaths(`${typeof hit.input.command === "string" ? hit.input.command : ""}\n${text}`)) pushPath(imgs, p, cwd);
+        // A Codex image generation names its file; otherwise the images a command or tool
+        // plausibly wrote (named in the command, or on a "saved ..." line), not a listing's.
+        const made = (e.toolUseResult as { type?: unknown; filePath?: unknown } | undefined) ?? {};
+        if (made.type === "image" && typeof made.filePath === "string") pushPath(imgs, made.filePath, cwd);
+        for (const p of findWrittenImagePaths(typeof hit.input.command === "string" ? hit.input.command : "", text)) pushPath(imgs, p, cwd);
       }
     }
     if (imgs.length) hit.call.images = imgs;

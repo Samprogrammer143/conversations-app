@@ -49,7 +49,8 @@ import { cleanStages, writeRunningMark } from "../shell/stages";
 import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
 import { codexHub } from "./codex/server";
-import { keptImage, readFileImage, type Shrink } from "./inline-images";
+import { chatImageRoots, keptImage, MAX_THUMB_BYTES, readFileImage, type Thumbnail } from "./inline-images";
+import { imageShrink, MAX_KEPT_IMAGE } from "./codex/history";
 import { codexInstall } from "./codex/locate";
 import { configureAgents } from "./agents/start";
 import { startAgentServer } from "./agents/server";
@@ -1625,14 +1626,38 @@ const isProjectId = (v: unknown): v is string => typeof v === "string" && v.leng
 
 /** A thumbnail's width: twice the chat's 480 px, for sharp pictures on high-DPI screens. */
 const THUMB_WIDTH = 960;
-/** A big PNG or JPEG made smaller for its thumbnail (the full picture is read when it's opened). */
-const thumbnail: Shrink = (buf, type) => {
-  if ((type !== "image/png" && type !== "image/jpeg") || buf.length < 400_000) return null;
-  const img = nativeImage.createFromBuffer(buf);
-  if (img.isEmpty() || img.getSize().width <= THUMB_WIDTH) return null;
-  const small = img.resize({ width: THUMB_WIDTH, quality: "good" });
-  return type === "image/png" ? { buf: small.toPNG(), mediaType: "image/png" } : { buf: small.toJPEG(85), mediaType: "image/jpeg" };
+/** A picture made smaller, as PNG when that is small enough, else JPEG (null when it can't be read or made small enough). */
+function smaller(img: Electron.NativeImage, width: number, maxBytes: number, png: boolean): { buf: Buffer; mediaType: string } | null {
+  if (img.isEmpty()) return null;
+  const sized = img.getSize().width > width ? img.resize({ width, quality: "good" }) : img;
+  if (png) {
+    const out = sized.toPNG();
+    if (out.length <= maxBytes) return { buf: out, mediaType: "image/png" };
+  }
+  for (const [w, q] of [[width, 85], [width, 72], [Math.round(width * 0.66), 70], [Math.round(width * 0.5), 65]] as const) {
+    const out = (sized.getSize().width > w ? sized.resize({ width: w, quality: "good" }) : sized).toJPEG(q);
+    if (out.length <= maxBytes) return { buf: out, mediaType: "image/jpeg" };
+  }
+  return null;
+}
+/**
+ * A picture's thumbnail for the chat (2 MB at most; the whole picture is read when it's opened).
+ * PNG and JPEG are made smaller here; a GIF or WebP small enough goes as it is (a GIF keeps
+ * moving), a bigger one becomes the system's thumbnail of the file, or none.
+ */
+const thumbnail: Thumbnail = async (buf, type, file) => {
+  if (type === "image/png" || type === "image/jpeg") {
+    const img = nativeImage.createFromBuffer(buf);
+    if (!img.isEmpty() && img.getSize().width <= THUMB_WIDTH && buf.length <= MAX_THUMB_BYTES) return { buf, mediaType: type };
+    return smaller(img, THUMB_WIDTH, MAX_THUMB_BYTES, type === "image/png");
+  }
+  if (buf.length <= MAX_THUMB_BYTES) return { buf, mediaType: type };
+  if (!file || (process.platform !== "win32" && process.platform !== "darwin")) return null;
+  return smaller(await nativeImage.createThumbnailFromPath(file, { width: THUMB_WIDTH, height: THUMB_WIDTH }), THUMB_WIDTH, MAX_THUMB_BYTES, false);
 };
+// Images Codex's tools return (browser screenshots) are kept in the transcript, which syncs:
+// as a copy at most 1024 px wide and about 300 KB.
+imageShrink.fn = (data) => smaller(nativeImage.createFromBuffer(data), 1024, Math.floor((MAX_KEPT_IMAGE * 3) / 4), false);
 
 function registerIpc() {
   handle("app:info", appInfo);
@@ -2003,19 +2028,26 @@ function registerIpc() {
     return search(index.db, q, ctx(), { includeTools: !!opts?.includeTools });
   });
   handle("list:image", (key: unknown) => (typeof key === "string" && key.length <= 4000 ? index.image(key) : null));
-  // An image under a step or a reply: one kept in the transcript, or a file in this chat's
-  // folder, the temp folder or Codex's generated images (only those: see inline-images.ts).
-  // A thumbnail unless `full`.
+  // An image under a step or a reply: one kept in the transcript, or a file in this chat's own
+  // folders or Codex's generated images (only those: see inline-images.ts). A thumbnail unless `full`.
   handle("list:inlineImage", async (id: unknown, ref: unknown, full: unknown) => {
     if (!index.ready || !isUuid(id) || !ref || typeof ref !== "object") return null;
     const { key, path: file } = ref as { key?: unknown; path?: unknown };
-    if (typeof key === "string") return key.length <= 4000 ? keptImage(await index.image(key)) : null;
+    const thumb = full === true ? null : thumbnail;
+    if (typeof key === "string") return key.length <= 4000 ? keptImage(await index.image(key), thumb) : null;
     if (typeof file !== "string") return null;
     const row = index.db.prepare("SELECT project_id AS projectId, cwd FROM conversations WHERE id = ?").get(id) as { projectId?: string; cwd?: string | null } | undefined;
     if (!row) return null;
-    const codexHome = codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
-    const roots = [row.projectId ? folders()[row.projectId] : null, row.cwd, os.tmpdir(), path.join(codexHome, "generated_images")];
-    return readFileImage(file, roots, full === true ? null : thumbnail);
+    const known = folders();
+    const copy = readCopies()[id];
+    const roots = chatImageRoots({
+      projectFolder: row.projectId ? known[row.projectId] : null,
+      ownCopy: copy?.state === "open" ? copy.path : null,
+      cwd: row.cwd,
+      knownFolders: Object.values(known),
+      codexHome: codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"),
+    });
+    return readFileImage(file, roots, thumb);
   });
 
   handle("edit:apply", (id: unknown, field: unknown, value: unknown, more?: unknown) => {

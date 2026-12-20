@@ -130,6 +130,11 @@
   justify-content: flex-end;
   gap: 6px;
 }
+.bubble-image {
+  display: block;
+  padding: 0;
+  border-radius: var(--radius-lg);
+}
 .bubble-images img {
   max-width: 240px;
   max-height: 180px;
@@ -2564,6 +2569,22 @@
   max-height: 480px;
   width: auto;
   height: auto;
+}
+.inline-image.no-thumb {
+  cursor: pointer;
+}
+.inline-image-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 320px;
+  padding: 10px 14px;
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-secondary);
+}
+.inline-image-file .icon {
+  flex: none;
+  color: var(--icon-secondary);
 }
 .inline-images.several .inline-image {
   max-width: calc(50% - 4px);

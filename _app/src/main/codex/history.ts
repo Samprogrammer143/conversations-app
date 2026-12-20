@@ -249,8 +249,33 @@ export function appendEntries(file: string, entries: Entry[]) {
 
 // ------------------------------------------------------------ Codex items → steps
 
-/** The most an image kept in the transcript may be, as base64: what Claude's API takes, so Claude can carry the chat on. */
-export const MAX_KEPT_IMAGE = 5 * 1024 * 1024;
+/**
+ * The most an image kept in the transcript may be, as base64 (about 300 KB of file). The
+ * transcript syncs and Claude reads it back, so a bigger one (a full-screen screenshot) is kept
+ * as a smaller copy (imageShrink), or left out.
+ */
+export const MAX_KEPT_IMAGE = 400 * 1024;
+/** The most images a chat keeps in its transcript from Codex's steps; later ones are noted as text. */
+export const MAX_KEPT_PER_CHAT = 20;
+
+/** Makes a picture smaller to keep (set by the app: Electron's nativeImage); null keeps only those already small enough. */
+export const imageShrink: { fn: ((data: Buffer, mediaType: string) => { buf: Buffer; mediaType: string } | null) | null } = { fn: null };
+
+/** How many images a transcript already keeps from steps (tools' results). */
+export function keptImageCount(entries: Entry[]): number {
+  let n = 0;
+  for (const e of entries) {
+    const c = e.message?.content;
+    if (e.type !== "user" || !Array.isArray(c)) continue;
+    for (const b of c as { type?: string; content?: unknown }[]) if (b?.type === "tool_result" && Array.isArray(b.content)) n += (b.content as { type?: string }[]).filter((x) => x?.type === "image").length;
+  }
+  return n;
+}
+
+/** What may still be kept in this chat; stepsFor takes one from it for each image kept. */
+export interface ImageBudget {
+  left: number;
+}
 
 /** An image's type from its first bytes (base64), for images that come without one. */
 export function base64Type(data: string): string | null {
@@ -261,14 +286,31 @@ export function base64Type(data: string): string | null {
   return null;
 }
 
-/** An image to keep in the transcript, from base64 or a data: URL; null when it isn't one or is too big. */
+/** An image to keep in the transcript, from base64 or a data: URL: as it is when small, else a smaller copy; null when it isn't one or can't be made small enough. */
 export function keptImage(raw: unknown, mediaType?: unknown): { mediaType: string; data: string } | null {
   if (typeof raw !== "string" || !raw) return null;
   const m = /^data:(image\/[\w.+-]+);base64,/i.exec(raw);
   const data = m ? raw.slice(m[0].length) : raw;
   const type = (m?.[1] ?? (typeof mediaType === "string" && mediaType.startsWith("image/") ? mediaType : null) ?? base64Type(data))?.toLowerCase();
-  if (!type || !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(type) || data.length > MAX_KEPT_IMAGE) return null;
-  return { mediaType: type, data };
+  if (!type || !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(type)) return null;
+  if (data.length <= MAX_KEPT_IMAGE) return { mediaType: type, data };
+  // (Too big to decode first: 30 MB of base64 is not a picture a tool means to return.)
+  if (!imageShrink.fn || data.length > 30 * 1024 * 1024) return null;
+  try {
+    const small = imageShrink.fn(Buffer.from(data, "base64"), type);
+    const out = small?.buf.toString("base64");
+    return small && out && out.length <= MAX_KEPT_IMAGE ? { mediaType: small.mediaType, data: out } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Images to keep, as far as the chat's budget goes. */
+function withinBudget(images: { mediaType: string; data: string }[], budget: ImageBudget | undefined) {
+  if (!budget) return images;
+  const kept = images.slice(0, Math.max(0, budget.left));
+  budget.left -= kept.length;
+  return kept;
 }
 
 /** A unified diff → the transcript's structuredPatch hunks, which the chat draws as a diff. */
@@ -303,7 +345,7 @@ export interface CodexFileChange {
  * its diff; an MCP tool call under its server's name. Messages and reasoning are handled by
  * the session itself.
  */
-export function stepsFor(w: EntryWriter, item: Record<string, unknown>): Entry[] {
+export function stepsFor(w: EntryWriter, item: Record<string, unknown>, budget?: ImageBudget): Entry[] {
   switch (item.type) {
     case "commandExecution": {
       const status = String(item.status ?? "");
@@ -332,11 +374,11 @@ export function stepsFor(w: EntryWriter, item: Record<string, unknown>): Entry[]
       const res = item.result as { content?: unknown } | null | undefined;
       const err = item.error as { message?: string } | null | undefined;
       // Images it returned (MCP's own shape: { type: "image", data, mimeType }).
-      const images = (Array.isArray(res?.content) ? res.content : [])
-        .filter((b): b is { type: string; data?: unknown; mimeType?: unknown } => !!b && typeof b === "object" && (b as { type?: unknown }).type === "image")
-        .map((b) => keptImage(b.data, b.mimeType))
-        .filter((a): a is { mediaType: string; data: string } => !!a);
-      return w.step(`mcp__${server}__${tool}`, (item.arguments as Record<string, unknown>) ?? {}, err?.message ?? resultText(res?.content) ?? "", !!err, undefined, err ? [] : images);
+      const returned = (Array.isArray(res?.content) ? res.content : []).filter((b): b is { type: string; data?: unknown; mimeType?: unknown } => !!b && typeof b === "object" && (b as { type?: unknown }).type === "image");
+      const images = err ? [] : withinBudget(returned.map((b) => keptImage(b.data, b.mimeType)).filter((a): a is { mediaType: string; data: string } => !!a), budget);
+      const left = err ? 0 : returned.length - images.length;
+      const text = `${err?.message ?? resultText(res?.content) ?? ""}${left ? `\n[${left === 1 ? "An image" : `${left} images`} it returned ${left === 1 ? "isn't" : "aren't"} kept in the chat.]` : ""}`;
+      return w.step(`mcp__${server}__${tool}`, (item.arguments as Record<string, unknown>) ?? {}, text, !!err, undefined, images);
     }
     case "imageGeneration": {
       // Codex's own image generation: the file it saved (shown from disk), or the image itself
@@ -344,7 +386,7 @@ export function stepsFor(w: EntryWriter, item: Record<string, unknown>): Entry[]
       const failure = item.failure as { type?: string } | null | undefined;
       const failed = !!failure || ["failed", "error"].includes(String(item.status ?? ""));
       const saved = typeof item.savedPath === "string" && item.savedPath ? item.savedPath : null;
-      const inline = !failed && !saved ? keptImage(item.result) : null;
+      const inline = !failed && !saved ? (withinBudget([keptImage(item.result)].filter((a): a is { mediaType: string; data: string } => !!a), budget)[0] ?? null) : null;
       const prompt = typeof item.revisedPrompt === "string" ? item.revisedPrompt : "";
       const result = failed
         ? failure?.type === "usageLimitExceeded"
@@ -355,7 +397,8 @@ export function stepsFor(w: EntryWriter, item: Record<string, unknown>): Entry[]
           : inline
             ? "Made the image."
             : "Made the image (it wasn't saved on this computer).";
-      return w.step(GENERATE_IMAGE, prompt ? { prompt } : {}, result, failed, undefined, inline ? [inline] : []);
+      // (The saved file is also named in toolUseResult, so the chat shows it without reading the text.)
+      return w.step(GENERATE_IMAGE, prompt ? { prompt } : {}, result, failed, saved && !failed ? { type: "image", filePath: saved } : undefined, inline ? [inline] : []);
     }
     case "imageView":
       // It looked at an image file: a Read of it, so the chat shows the image.

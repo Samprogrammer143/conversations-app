@@ -148,7 +148,13 @@ function UserImages({ images, conversationId }: { images: { key: string; mediaTy
   if (!images.length) return null;
   return (
     <div className="bubble-images">
-      {srcs.map((s, i) => (s ? <img key={i} src={s} alt="Image you sent" onClick={() => setOpen({ ref: images[i], src: s, digest: String(i) })} /> : null))}
+      {srcs.map((s, i) =>
+        s ? (
+          <button type="button" key={i} className="bubble-image" aria-label={`Open image you sent${srcs.length > 1 ? ` ${i + 1}` : ""}`} onClick={() => setOpen({ ref: images[i], src: s, digest: String(i), label: "Image you sent" })}>
+            <img src={s} alt="Image you sent" />
+          </button>
+        ) : null,
+      )}
       {open && <ImageViewer image={open} conversationId={conversationId} close={() => setOpen(null)} />}
     </div>
   );
@@ -187,7 +193,7 @@ function ClaudeTurn({ items, last, running, conversationId }: { items: Transcrip
   const meta = items.find((i) => i.kind === "meta") as Extract<TranscriptItem, { kind: "meta" }> | undefined;
   const text = items.filter((i) => i.kind === "text").map((i) => (i as { markdown: string }).markdown).join("\n\n");
   const showMeta = !!meta && !!text && !(last && running);
-  const images = useTurnImages(conversationId, items, running && last);
+  const images = useTurnImages(conversationId, items, running && last, companyOf(meta?.model) === "OpenAI" ? "Codex" : "Claude");
   return (
     <div className={`claude${last && !running ? " last" : ""}`}>
       {items.map((it) => {

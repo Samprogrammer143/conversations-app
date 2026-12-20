@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { findImagePaths, imageKey, isInside, MAX_IMAGES_PER_ITEM, resolveImagePath } from "../src/shared/inline-images";
-import { allowedImagePath, keptImage, readFileImage, sniffImage } from "../src/main/inline-images";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { findImagePaths, findWrittenImagePaths, imageKey, isInside, MAX_IMAGES_PER_ITEM, resolveImagePath } from "../src/shared/inline-images";
+import { allowedImagePath, chatImageRoots, keptImage, readFileImage, sniffImage } from "../src/main/inline-images";
+import { ByteCache, THUMB_CACHE_BYTES } from "../src/renderer/lib/image-cache";
 import { parseTranscript } from "../src/main/index/parse";
-import { EntryWriter, keptImage as keptForTranscript, stepsFor } from "../src/main/codex/history";
+import { EntryWriter, imageShrink, keptImage as keptForTranscript, MAX_KEPT_IMAGE, stepsFor } from "../src/main/codex/history";
 import { GENERATE_IMAGE, summariseCalls } from "../src/shared/summary";
 import type { TranscriptItem } from "../src/shared/types";
 
@@ -20,15 +21,36 @@ describe("finding image paths in text", () => {
     expect(findImagePaths("pigeon.png and again pigeon.png")).toEqual(["pigeon.png"]);
   });
 
-  it("finds Windows paths, spaces and all, and POSIX ones", () => {
-    expect(findImagePaths("Saved to C:\\Users\\Coding Enviroment\\Pictures\\pigeon.png.")).toContain("C:\\Users\\Coding Enviroment\\Pictures\\pigeon.png");
+  it("finds Windows paths (with spaces only quoted, or where a line says where it saved), and POSIX ones", () => {
+    expect(findImagePaths("Saved to C:\\Users\\Coding Enviroment\\Pictures\\pigeon.png.")).toEqual(["C:\\Users\\Coding Enviroment\\Pictures\\pigeon.png"]);
+    expect(findImagePaths("Output: D:\\My Art\\x.webp")).toEqual(["D:\\My Art\\x.webp"]);
+    expect(findImagePaths("Look at \"C:\\My Files\\a b.png\" now")).toEqual(["C:\\My Files\\a b.png"]);
     expect(findImagePaths("Wrote /tmp/gen/out.gif and /home/sam/a.webp")).toEqual(["/tmp/gen/out.gif", "/home/sam/a.webp"]);
     expect(findImagePaths("`/home/sam/my pics/a b.png`")).toEqual(["/home/sam/my pics/a b.png"]);
-    expect(findImagePaths("\\\\server\\share\\x.png")).toEqual(["\\\\server\\share\\x.png"]);
     // One path doesn't run into the next.
     expect(findImagePaths("C:\\a\\one.png and D:\\b\\two.png")).toEqual(["C:\\a\\one.png", "D:\\b\\two.png"]);
-    // A plain name after a Windows folder in the same sentence is still found.
-    expect(findImagePaths("I looked in C:\\temp and made out.png")).toContain("out.png");
+    // No spaces unquoted elsewhere: "in C:\temp I made out.png" is the plain name only.
+    expect(findImagePaths("I looked in C:\\temp and made out.png")).toEqual(["out.png"]);
+    expect(findImagePaths("in C:\\temp I made out.png")).toEqual(["out.png"]);
+  });
+
+  it("never finds network or device paths", () => {
+    expect(findImagePaths("\\\\attacker\\s\\a.png")).toEqual([]);
+    expect(findImagePaths("see //attacker/s/a.png and \\\\?\\GLOBALROOT\\x.png and \\\\.\\pipe\\p.png")).toEqual([]);
+    expect(findImagePaths("file://attacker/s/a.png")).toEqual([]);
+    expect(findImagePaths("C:\\x\\CON.png, C:\\x\\nul.jpg, C:\\x\\a.png:stream")).toEqual([]);
+  });
+
+  it("looks through 64 KB at most, lines cut at 2,000 characters", () => {
+    expect(findImagePaths(`${"x".repeat(70 * 1024)}\nlate.png`)).toEqual([]);
+    expect(findImagePaths(`${"y".repeat(3000)} long.png\nshort.png`)).toEqual(["short.png"]);
+  });
+
+  it("a command's images: those in the command, and lines saying something was made, not a listing", () => {
+    expect(findWrittenImagePaths("ls art", "a.png\nb.png\nc.png")).toEqual([]);
+    expect(findWrittenImagePaths("dir", " Directory of C:\\x\n20/12/2026  10:00  1,234 pigeon.png")).toEqual([]);
+    expect(findWrittenImagePaths("python gen.py --out art/bird.webp", "Rendering...\nSaved art/bird.webp\nother.png listed")).toEqual(["art/bird.webp"]);
+    expect(findWrittenImagePaths("convert x", "Wrote thumbs/small.jpg")).toEqual(["thumbs/small.jpg"]);
   });
 
   it("leaves out web addresses and names that only start like an image", () => {
@@ -49,6 +71,9 @@ describe("placing a path", () => {
     expect(resolveImagePath("a.png", null)).toBeNull();
     expect(resolveImagePath("~/a.png", "/home/sam")).toBeNull();
     expect(resolveImagePath("notes.txt", "/home/sam")).toBeNull();
+    expect(resolveImagePath("\\\\server\\share\\a.png", "C:\\x")).toBeNull();
+    expect(resolveImagePath("\\a.png", "C:\\x")).toBeNull();
+    expect(resolveImagePath("a.png", "\\\\server\\share")).toBeNull();
   });
 
   it("compares Windows paths without case, and knows what is inside what", () => {
@@ -105,19 +130,81 @@ describe("reading an image file for the chat", () => {
     fs.rmSync(big);
   });
 
-  it("uses a smaller picture for the thumbnail when one is made", async () => {
-    const r = await readFileImage(path.join(chat, "pigeon.png"), [chat], () => ({ buf: Buffer.from("small"), mediaType: "image/jpeg" }));
+  it("sends a thumbnail when one is made, and none (just the name) when it can't be or is over 2 MB", async () => {
+    const r = await readFileImage(path.join(chat, "pigeon.png"), [chat], async () => ({ buf: Buffer.from("small"), mediaType: "image/jpeg" }));
     expect(r?.src).toBe(`data:image/jpeg;base64,${Buffer.from("small").toString("base64")}`);
+    expect((await readFileImage(path.join(chat, "pigeon.png"), [chat], async () => null))?.src).toBe("");
+    expect((await readFileImage(path.join(chat, "pigeon.png"), [chat], async () => ({ buf: Buffer.alloc(3 * 1024 * 1024), mediaType: "image/jpeg" })))?.src).toBe("");
   });
 
-  it("knows an image by its first bytes, and reads kept ones back", () => {
+  it("knows an image by its first bytes, and reads kept ones back", async () => {
     expect(sniffImage(PNG)).toBe("image/png");
     expect(sniffImage(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBe("image/jpeg");
     expect(sniffImage(Buffer.from("GIF89a...."))).toBe("image/gif");
     expect(sniffImage(Buffer.from("RIFF0000WEBPVP8 "))).toBe("image/webp");
     expect(sniffImage(Buffer.from("hello"))).toBeNull();
-    expect(keptImage(`data:image/png;base64,${PNG.toString("base64")}`)?.digest).toMatch(/^[0-9a-f]{20}$/);
-    expect(keptImage(null)).toBeNull();
+    expect((await keptImage(`data:image/png;base64,${PNG.toString("base64")}`))?.digest).toMatch(/^[0-9a-f]{20}$/);
+    expect(await keptImage(null)).toBeNull();
+  });
+
+  it("refuses network and device paths without touching the disk", async () => {
+    const real = vi.spyOn(fs.realpathSync, "native");
+    const open = vi.spyOn(fs.promises, "open");
+    const stat = vi.spyOn(fs, "statSync");
+    for (const p of ["\\\\attacker\\s\\a.png", "//attacker/s/a.png", "\\\\?\\GLOBALROOT\\Device\\x.png", "\\\\.\\pipe\\x.png", "C:\\x\\CON.png", "C:\\x\\nul.png", "C:\\x\\a.png:evil"]) {
+      expect(await readFileImage(p, ["C:\\x"])).toBeNull();
+    }
+    // A network root is never looked at either.
+    expect(await readFileImage(path.join(chat, "pigeon.png"), ["\\\\attacker\\s"])).toBeNull();
+    // And a file outside the roots as written isn't followed to see where it leads.
+    expect(await readFileImage(path.join(other, "secret.png"), ["C:\\nowhere-here"])).toBeNull();
+    const touched = real.mock.calls.map((c) => String(c[0]));
+    expect(touched.every((p) => !p.startsWith("\\\\") && !p.startsWith("//") && !/secret/.test(p))).toBe(true);
+    expect(open).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+    real.mockRestore();
+    open.mockRestore();
+    stat.mockRestore();
+  });
+
+  it("the chat's places: its folders, its own copy, the folder it ran in only inside a known folder, and Codex's generated images", () => {
+    const roots = chatImageRoots({ projectFolder: "C:\\work\\site", ownCopy: null, cwd: "C:\\work\\site\\packages\\web", knownFolders: ["C:\\work\\site", "C:\\work\\other"], codexHome: "C:\\Users\\Sam\\.codex" });
+    expect(roots).toEqual(["C:\\work\\site", "C:\\work\\site\\packages\\web", path.join("C:\\Users\\Sam\\.codex", "generated_images")]);
+    // A transcript saying it ran in C:\ (edited, or synced from anywhere) opens nothing more.
+    expect(chatImageRoots({ projectFolder: "C:\\work\\site", cwd: "C:\\", knownFolders: ["C:\\work\\site"], codexHome: null })).toEqual(["C:\\work\\site"]);
+    expect(chatImageRoots({ projectFolder: null, cwd: "C:\\Users\\Sam", knownFolders: [], codexHome: null })).toEqual([]);
+    expect(chatImageRoots({ projectFolder: "\\\\server\\share", cwd: null, knownFolders: [], codexHome: null })).toEqual([]);
+  });
+
+  it("the temp folder isn't one of them: only Codex's generated images", async () => {
+    const roots = chatImageRoots({ projectFolder: chat, cwd: os.tmpdir(), knownFolders: [chat], codexHome: path.join(dir, ".codex") });
+    expect(roots.some((r) => isInside(r, os.tmpdir()) && r === os.tmpdir())).toBe(false);
+    const loose = path.join(dir, "loose.png");
+    fs.writeFileSync(loose, PNG);
+    expect(await readFileImage(loose, roots)).toBeNull();
+    const gen = path.join(dir, ".codex", "generated_images", "t");
+    fs.mkdirSync(gen, { recursive: true });
+    fs.writeFileSync(path.join(gen, "ig.png"), PNG);
+    expect(await readFileImage(path.join(gen, "ig.png"), roots)).not.toBeNull();
+  });
+});
+
+describe("the window's thumbnail cache", () => {
+  it("keeps thumbnails up to its size, the least recently used going first", async () => {
+    const c = new ByteCache<string>(100, (v) => v.length);
+    c.set("a", Promise.resolve("x".repeat(40)));
+    c.set("b", Promise.resolve("x".repeat(40)));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(c.bytes).toBe(80);
+    c.get("a");
+    c.set("c", Promise.resolve("x".repeat(40)));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(c.get("b")).toBeUndefined();
+    expect(c.get("a")).toBeDefined();
+    expect(c.bytes).toBe(80);
+    expect(THUMB_CACHE_BYTES).toBe(64 * 1024 * 1024);
   });
 });
 
@@ -206,7 +293,7 @@ describe("images in a parsed transcript", () => {
   it("shows at most a handful under one step", () => {
     const u = user(null, "List", 0);
     const a1 = assistant(u.uuid, [{ type: "tool_use", id: "b", name: "Bash", input: { command: "ls" } }], 1);
-    const r1 = result(a1.uuid, "b", Array.from({ length: 20 }, (_, i) => `img${i}.png`).join("\n"), 1);
+    const r1 = result(a1.uuid, "b", Array.from({ length: 20 }, (_, i) => `Saved img${i}.png`).join("\n"), 1);
     const r = parseTranscript(jsonl([u.line, a1.line, r1.line]), ctx);
     expect((r.items.find((i) => i.kind === "tools") as Tools).calls[0].images).toHaveLength(MAX_IMAGES_PER_ITEM);
   });
@@ -244,10 +331,27 @@ describe("Codex's image items as steps", () => {
     expect((resultOf(mcp).content as { type: string }[]).map((b) => b.type)).toEqual(["text", "image"]);
   });
 
-  it("keeps only real images small enough for Claude to read later", () => {
+  it("keeps only real images, a big one as a smaller copy (or not at all)", () => {
     expect(keptForTranscript(`data:image/png;base64,${PNG.toString("base64")}`)?.mediaType).toBe("image/png");
     expect(keptForTranscript("aGVsbG8=")).toBeNull();
-    expect(keptForTranscript("iVBOR" + "A".repeat(6 * 1024 * 1024))).toBeNull();
+    const big = "iVBOR" + "A".repeat(MAX_KEPT_IMAGE + 10);
+    expect(keptForTranscript(big)).toBeNull();
+    imageShrink.fn = () => ({ buf: Buffer.from("jpeg"), mediaType: "image/jpeg" });
+    try {
+      expect(keptForTranscript(big)).toEqual({ mediaType: "image/jpeg", data: Buffer.from("jpeg").toString("base64") });
+    } finally {
+      imageShrink.fn = null;
+    }
+  });
+
+  it("keeps no more images than the chat's budget, and says so", () => {
+    const shot = { type: "image", data: PNG.toString("base64"), mimeType: "image/png" };
+    const budget = { left: 1 };
+    const mcp = stepsFor(w(), { type: "mcpToolCall", server: "browser", tool: "screenshot", arguments: {}, result: { content: [{ type: "text", text: "Shots" }, shot, shot] } }, budget);
+    const content = resultOf(mcp).content as { type: string; text?: string }[];
+    expect(content.filter((b) => b.type === "image")).toHaveLength(1);
+    expect(content[0].text).toMatch(/An image it returned isn't kept/);
+    expect(budget.left).toBe(0);
   });
 });
 

@@ -29,7 +29,7 @@ import { isDecision } from "../validate";
 import type { SessionLike } from "../chat/manager";
 import type { SessionOptions } from "../chat/session";
 import { classifyCommand } from "../chat/destructive";
-import { appendEntries, EntryWriter, historyFor, lastUuid, readEntries, stepsFor, unwrapShell, type Entry } from "./history";
+import { appendEntries, EntryWriter, historyFor, keptImageCount, lastUuid, MAX_KEPT_PER_CHAT, readEntries, stepsFor, unwrapShell, type Entry, type ImageBudget } from "./history";
 import { codexHub, linkFor, saveLink } from "./server";
 import type { AppServer } from "./rpc";
 import { codexInstall } from "./locate";
@@ -179,6 +179,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   private starting: TurnToken | null = null;
   private file: string;
   private writer: EntryWriter | null = null;
+  /** Images this chat may still keep in its transcript (MAX_KEPT_PER_CHAT in all). */
+  private imageBudget: ImageBudget = { left: MAX_KEPT_PER_CHAT };
   private ended = false;
   private created = false;
   private queue: { text: string; attachments: Attachment[]; context?: string }[] = [];
@@ -412,6 +414,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       if (history.length) await server.request("thread/inject_items", { threadId: this.threadId, items: history }, 120_000);
       if (token.cancelled) return this.cancelledStart();
       this.writer = new EntryWriter({ sessionId: this.id, cwd: this.cwd, threadId: this.threadId!, model: this.model, version: `codex ${codexInstall().version ?? ""}`.trim() }, lastUuid(before));
+      this.imageBudget = { left: Math.max(0, MAX_KEPT_PER_CHAT - keptImageCount(before)) };
       this.write([this.writer.user(text, attachments)]);
       if (!this.created) {
         this.created = true;
@@ -551,7 +554,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
           if (text) this.write([this.writer.assistantText(text)]);
           this.streamText = "";
           this.set({ streamingText: "" });
-        } else this.write(stepsFor(this.writer, item));
+        } else this.write(stepsFor(this.writer, item, this.imageBudget));
         return;
       }
       case "thread/tokenUsage/updated": {
