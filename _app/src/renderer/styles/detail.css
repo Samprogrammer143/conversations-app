@@ -2671,3 +2671,12 @@
   color: var(--label-secondary);
   font-size: 0.95em;
 }
+
+/* Persistent mode: the chip when on, and the goal bar (Figma "Persistent & handoff" P1/P2). */
+.composer-controls .chip.on {
+  color: var(--accent-glyph);
+  background: var(--bg-accent-tint);
+}
+.composer-controls .chip.on .icon {
+  color: var(--accent-glyph);
+}

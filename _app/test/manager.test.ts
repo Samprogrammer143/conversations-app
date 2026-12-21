@@ -544,3 +544,23 @@ describe("a handoff when you switch company", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 });
+
+describe("Persistent mode reaches the session", () => {
+  it("a new chat's first message, and a message to a live chat, carry the goal's budget", async () => {
+    const budgets: (number | null)[] = [];
+    const { m, created, release } = setup({
+      createSession: (o) => {
+        const s = new FakeSession(o) as FakeSession & { persistNext(b: number | null): void };
+        s.persistNext = (b) => budgets.push(b);
+        created.push(s);
+        return s;
+      },
+    });
+    release();
+    // (The stand-in session counts as Claude's: no model, so no switch of engine.)
+    await m.send({ id: null, text: "goal one", cwd: "C:/p", persistent: { budget: 0 } });
+    expect(budgets).toEqual([0]);
+    await m.send({ id: NEW_ID, text: "plain", cwd: "C:/p" });
+    expect(budgets).toEqual([0, null]);
+  });
+});

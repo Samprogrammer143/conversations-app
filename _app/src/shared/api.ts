@@ -106,7 +106,7 @@ export interface ConversationsApi {
     newChat(projectId: string | null): Promise<{ ok: boolean; message: string }>;
   };
   chat: {
-    send(id: string | null, text: string, opts: { projectId?: string | null; folder?: string | null; /** A new chat works in its own copy (a git worktree on a new branch). */ asBranch?: boolean; model?: string | null; permissionMode?: string; effort?: Effort | null; attachments?: Attachment[]; /** The text is a "!" shell command. */ shell?: boolean; /** A new chat's composer key, to stop its command by. */ draftKey?: string; /** Switching company with Ask each time: hand over a brief. */ handoff?: boolean }): Promise<{ ok: boolean; conversationId?: string; err?: string; /** A "!" command ran: never offer it to run again. */ ran?: boolean }>;
+    send(id: string | null, text: string, opts: { projectId?: string | null; folder?: string | null; /** A new chat works in its own copy (a git worktree on a new branch). */ asBranch?: boolean; model?: string | null; permissionMode?: string; effort?: Effort | null; attachments?: Attachment[]; /** The text is a "!" shell command. */ shell?: boolean; /** A new chat's composer key, to stop its command by. */ draftKey?: string; /** Switching company with Ask each time: hand over a brief. */ handoff?: boolean; /** Persistent mode: the message becomes a goal (Codex). */ persistent?: boolean }): Promise<{ ok: boolean; conversationId?: string; err?: string; /** A "!" command ran: never offer it to run again. */ ran?: boolean; /** It set a goal (Persistent mode). */ goal?: boolean }>;
     /** Stops a "!" command running in a new chat (by its composer key). */
     stopShell(key: string): Promise<void>;
     /** /mcp: the chat's MCP servers (from its running session when there is one). */
@@ -118,6 +118,8 @@ export interface ConversationsApi {
     stop(id: string): Promise<void>;
     /** Calls off carrying on by itself at a usage limit's reset. */
     cancelResume(id: string): Promise<void>;
+    /** Pause, resume or clear the chat's goal (Persistent mode). */
+    goal(id: string, action: "pause" | "resume" | "clear"): Promise<void>;
     /** The chats that carry on by themselves at a reset now. */
     resumes(): Promise<{ conversationId: string; at: string; label: string | null }[]>;
     respond(requestId: string, decision: "allow" | "allow-always" | "deny"): Promise<void>;
@@ -363,6 +365,7 @@ export const CHANNELS = [
   "chat:send",
   "chat:stop",
   "chat:cancelResume",
+  "chat:goal",
   "chat:resumes",
   "chat:stopShell",
   "chat:mcp",

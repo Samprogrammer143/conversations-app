@@ -25,6 +25,8 @@ const send = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 const note = (method, params) => send({ method, params });
 let nextServerId = 0;
 let threads = 0;
+// Goals by thread (Persistent mode).
+const goals = new Map();
 // Each thread's settings (its MCP servers, its folder), as thread/start gave them.
 const settings = new Map();
 // Tool calls under way, by turn: a Stop aborts them.
@@ -214,6 +216,39 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       void runTurn(p.threadId, turnId, p.input?.[0]?.text ?? "");
       return;
     }
+    case "thread/goal/set": {
+      // A goal (Persistent mode): Codex works two turns towards it by itself, then calls it complete.
+      // Paused or resumed: just the new status.
+      const goal = { threadId: p.threadId, objective: p.objective ?? goals.get(p.threadId)?.objective ?? "", status: p.status ?? "active", tokenBudget: p.tokenBudget ?? null, tokensUsed: 0, timeUsedSeconds: 0 };
+      goals.set(p.threadId, goal);
+      // FAKE_CODEX_GOAL_EARLY=1: the goal's first turn starts before the answer to goal/set.
+      const early = process.env.FAKE_CODEX_GOAL_EARLY === "1";
+      if (!early) {
+        reply({ goal });
+        note("thread/goal/updated", { threadId: p.threadId, turnId: null, goal });
+      } else setTimeout(() => reply({ goal }), 60);
+      // FAKE_CODEX_GOAL_IDLE=1: the goal is accepted, and rests (no turn yet).
+      if (p.objective && goal.status === "active" && process.env.FAKE_CODEX_GOAL_IDLE !== "1")
+        void (async () => {
+          for (let step = 1; step <= 2; step++) {
+            if (goals.get(p.threadId)?.status !== "active") return;
+            const turnId = `turn-${++turns}`;
+            live.add(turnId);
+            await runTurn(p.threadId, turnId, `goal step ${step}`);
+            goal.tokensUsed += 1000;
+            note("thread/goal/updated", { threadId: p.threadId, turnId, goal: { ...goal } });
+            await sleep(30);
+          }
+          goal.status = "complete";
+          note("thread/goal/updated", { threadId: p.threadId, turnId: null, goal: { ...goal } });
+        })();
+      return;
+    }
+    case "thread/goal/clear":
+      goals.delete(p.threadId);
+      reply({});
+      note("thread/goal/cleared", { threadId: p.threadId });
+      return;
     case "turn/steer":
       // A message added to the turn that is running (only that turn).
       if (!live.has(p.expectedTurnId)) return send({ id: m.id, error: { code: -32600, message: "no active turn" } });

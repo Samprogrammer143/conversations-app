@@ -402,3 +402,86 @@ describe("usage limits", async () => {
     expect(isLimitError("the limit reached 40 rows")).toBe(false);
   });
 });
+
+describe("Persistent mode (a Codex goal)", () => {
+  it("the message becomes the goal; Codex's own turns are followed and written; the bar's numbers follow", async () => {
+    const s = session();
+    const goals: unknown[] = [];
+    s.on("status", (st: { goal?: unknown }) => st.goal !== undefined && goals.push(st.goal));
+    s.persistNext(5_000_000);
+    s.send("Get every test passing");
+    await until(s, () => (s.status as { goal?: { status: string } }).goal?.status === "complete" && !s.busy, 8000);
+    const file = (s as unknown as { file: string }).file;
+    expect(texts(file)).toEqual(["user:Get every test passing", "assistant:echo: goal step 1", "assistant:echo: goal step 2"]);
+    expect(sent("thread/goal/set")[0].params).toMatchObject({ objective: "Get every test passing", status: "active", tokenBudget: 5_000_000 });
+    expect(sent("turn/start")).toHaveLength(0);
+    expect(goals.some((g) => (g as { working: boolean }).working)).toBe(true);
+    expect((s.status as { goal?: { tokensUsed: number } }).goal?.tokensUsed).toBe(2000);
+    expect(s.goalActive).toBe(false);
+    s.close();
+  });
+
+  it("a plain message after it is a plain turn; Pause and Clear reach Codex", async () => {
+    const s = session();
+    s.persistNext(1000);
+    s.send("Goal one");
+    await until(s, () => (s.status as { goal?: { status: string } }).goal?.status === "complete" && !s.busy, 8000);
+    s.send("just a question");
+    await until(s, idle(s));
+    expect(sent("turn/start")).toHaveLength(1);
+    await s.goalAction("pause");
+    expect(sent("thread/goal/set").at(-1).params).toMatchObject({ status: "paused" });
+    await s.goalAction("clear");
+    await until(s, () => (s.status as { goal?: unknown }).goal === null);
+    s.close();
+  });
+});
+
+describe("Persistent mode: the risky paths", () => {
+  const goalOf = (s: InstanceType<typeof CodexChatSession>) => (s.status as { goal?: { status: string; working: boolean } | null }).goal;
+
+  it("a turn Codex starts before it answers the goal is still followed and written", async () => {
+    useFake({ FAKE_CODEX_GOAL_EARLY: "1" });
+    const s = session();
+    s.persistNext(1000);
+    s.send("Early goal");
+    await until(s, () => goalOf(s)?.status === "complete" && !s.busy, 8000);
+    expect(texts((s as unknown as { file: string }).file)).toEqual(["user:Early goal", "assistant:echo: goal step 1", "assistant:echo: goal step 2"]);
+    s.close();
+  });
+
+  it("a goal accepted with no turn yet rests: idle, not stuck thinking; a plain message pauses it first", async () => {
+    useFake({ FAKE_CODEX_GOAL_IDLE: "1" });
+    const s = session();
+    s.persistNext(0);
+    s.send("Resting goal");
+    await until(s, () => goalOf(s)?.status === "active" && s.status.state === "idle");
+    expect(s.busy).toBe(false);
+    expect(s.goalActive).toBe(true);
+    // No limit: no budget sent.
+    expect(sent("thread/goal/set")[0].params.tokenBudget).toBeNull();
+    s.send("a quick question");
+    await until(s, () => texts((s as unknown as { file: string }).file).includes("assistant:echo: a quick question") && idle(s)());
+    const sets = sent("thread/goal/set").map((r) => r.params.status);
+    expect(sets).toEqual(["active", "paused"]);
+    expect(sent("turn/start")).toHaveLength(1);
+    s.close();
+  });
+
+  it("a message with images goes as a plain turn; Codex's server ending clears the goal", async () => {
+    useFake({ FAKE_CODEX_GOAL_IDLE: "1" });
+    const s = session();
+    s.persistNext(1000);
+    s.send("look at this", [{ name: "a.png", mediaType: "image/png", data: "iVBORw0KGgo=" }]);
+    await until(s, idle(s));
+    expect(sent("thread/goal/set")).toHaveLength(0);
+    expect(sent("turn/start")).toHaveLength(1);
+    s.persistNext(1000);
+    s.send("now a goal");
+    await until(s, () => goalOf(s)?.status === "active");
+    codexHub.stop();
+    await until(s, () => goalOf(s) === null);
+    expect(s.goalActive).toBe(false);
+    s.close();
+  });
+});

@@ -70,6 +70,7 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       send: (id, text, opts) => invoke("chat:send", id, text, opts),
       stop: (id) => invoke("chat:stop", id),
       cancelResume: (id) => invoke("chat:cancelResume", id),
+      goal: (id, action) => invoke("chat:goal", id, action),
       resumes: () => invoke("chat:resumes"),
       stopShell: (key) => invoke("chat:stopShell", key),
       mcp: (id, projectId, folder, opts) => invoke("chat:mcp", id, projectId, folder, opts ?? {}),

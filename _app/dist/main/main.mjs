@@ -1825,6 +1825,7 @@ var DEFAULT_SETTINGS = {
   switchOnLimit: true,
   carryOnAtReset: true,
   switchHandover: "whole",
+  goalTokenBudget: 5e6,
   shareInstructions: true,
   shareTools: true,
   agentsStartModels: true,
@@ -1857,6 +1858,7 @@ var CHECKS = {
   switchOnLimit: isBool,
   carryOnAtReset: isBool,
   switchHandover: (v) => v === "whole" || v === "handoff" || v === "ask",
+  goalTokenBudget: (v) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 1e9,
   shareInstructions: isBool,
   shareTools: isBool,
   agentsStartModels: isBool,
@@ -6515,6 +6517,7 @@ var CodexChatSession = class extends EventEmitter8 {
   imageBudget = { left: MAX_KEPT_PER_CHAT };
   ended = false;
   created = false;
+  /** Messages waiting for the next turn; `persist`: Persistent mode for that message (its token budget, 0 for none). */
   queue = [];
   /** Messages handed to the running turn (turn/steer) that Codex hasn't taken in yet, in order. */
   steered = [];
@@ -6538,6 +6541,17 @@ var CodexChatSession = class extends EventEmitter8 {
   subagents;
   /** Agents this chat started on other models (start_agent). */
   agentLink;
+  /** Persistent mode for the next message sent: its token budget, 0 for no limit (null: a plain message). */
+  persistBudget = null;
+  /** A goal being set (its start's token): a turn Codex starts meanwhile is the goal's, and is followed. */
+  goalStart = null;
+  /** A plain message pausing the goal (its start's token): a goal step that starts meanwhile is stopped. */
+  goalPausing = null;
+  /** Ends once a goal step stopped that way has ended. */
+  goalStepStopped = Promise.resolve();
+  goalStepEnded = null;
+  /** The chat's goal (Persistent mode), as Codex last reported it. */
+  goal = null;
   /** Every agent the chat has: Codex's own, and the ones it started on other models. */
   allAgents() {
     return [...this.subagents.list(), ...this.agentLink.list()];
@@ -6567,6 +6581,36 @@ var CodexChatSession = class extends EventEmitter8 {
   get alive() {
     return !this.ended;
   }
+  /** A goal is active: the session stays open while it rests between checks. */
+  get goalActive() {
+    return !this.ended && this.goal?.status === "active";
+  }
+  persistNext(budget) {
+    this.persistBudget = budget;
+  }
+  /** Pause (the turn under way may finish its step), resume or clear the goal. */
+  async goalAction(action) {
+    const s = this.threadServer;
+    if (!this.threadId || !s?.alive) return;
+    if (action === "clear") await s.request("thread/goal/clear", { threadId: this.threadId }, 3e4);
+    else await s.request("thread/goal/set", { threadId: this.threadId, status: action === "pause" ? "paused" : "active" }, 3e4);
+  }
+  setGoal(raw) {
+    if (!raw) {
+      this.goal = null;
+    } else {
+      this.goal = {
+        objective: String(raw.objective ?? this.goal?.objective ?? ""),
+        status: String(raw.status ?? "active"),
+        working: !!this.turnId,
+        tokensUsed: Number(raw.tokensUsed ?? 0),
+        tokenBudget: typeof raw.tokenBudget === "number" ? raw.tokenBudget : null,
+        timeUsedSeconds: Number(raw.timeUsedSeconds ?? 0)
+      };
+    }
+    this.set({ goal: this.goal });
+    if (this.goal && this.goal.status !== "active" && !this.turnId && !this.starting && this.status.state === "thinking") this.set({ state: "idle", activity: null });
+  }
   get busy() {
     return !!this.starting || !!this.turnId || ["starting", "thinking", "running-tool", "writing", "waiting-approval"].includes(this.status.state);
   }
@@ -6580,8 +6624,14 @@ var CodexChatSession = class extends EventEmitter8 {
   }
   send(text, attachments = [], context) {
     if (this.ended) return;
+    let persist = this.persistBudget;
+    this.persistBudget = null;
+    if (persist !== null && attachments.length) {
+      log("codex", "a message with images goes as a plain message, not a goal");
+      persist = null;
+    }
     if (this.busy) {
-      const canJoin = this.turnId && !this.starting && !this.stopping && this.steerRefused !== this.turnId && this.threadId && this.threadServer?.alive;
+      const canJoin = persist === null && this.turnId && !this.starting && !this.stopping && this.steerRefused !== this.turnId && this.threadId && this.threadServer?.alive;
       if (canJoin) {
         const msg = { clientId: randomUUID7(), turnId: this.turnId, text, attachments, context };
         this.steered.push(msg);
@@ -6589,11 +6639,11 @@ var CodexChatSession = class extends EventEmitter8 {
         this.steering = this.steering.then(() => this.steer(msg));
         return;
       }
-      this.queue.push({ text, attachments, context });
+      this.queue.push({ text, attachments, context, persist });
       this.showQueued();
       return;
     }
-    void this.runTurn(text, attachments, context);
+    void this.runTurn(text, attachments, context, persist);
   }
   /** What's waiting at the bottom of the chat: messages Codex hasn't taken into its turn yet, then the queue. */
   showQueued() {
@@ -6669,7 +6719,7 @@ ${m.context}` : m.text) === first);
     return rest;
   }
   /** One message: Codex brought up to date, your message written to the transcript, the turn started. */
-  async runTurn(text, attachments, context) {
+  async runTurn(text, attachments, context, persist = null) {
     const token2 = { cancelled: false };
     this.starting = token2;
     this.used = true;
@@ -6708,6 +6758,33 @@ ${m.context}` : m.text) === first);
       await codexHub.reloadServersIfChanged(server, this.threadId);
       if (token2.cancelled) return this.cancelledStart();
       this.browserLink?.resume();
+      if (persist !== null) {
+        const objective = (context ? `${text}
+
+${context}` : text).slice(0, 4e3);
+        this.goalStart = token2;
+        let g;
+        try {
+          g = await server.request("thread/goal/set", { threadId: this.threadId, objective, status: "active", tokenBudget: persist > 0 ? persist : null });
+        } finally {
+          if (this.goalStart === token2) this.goalStart = null;
+        }
+        saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer.last });
+        if (this.starting === token2) this.starting = null;
+        this.setGoal(g.goal ?? { objective, status: "active", tokenBudget: persist > 0 ? persist : null });
+        if (token2.cancelled) {
+          void this.goalAction("pause").catch(() => {
+          });
+          if (this.turnId) void this.interruptTurn();
+        } else if (!this.turnId) this.set({ state: "idle", activity: null });
+        return;
+      }
+      if (this.goal?.status === "active") {
+        this.goalPausing = token2;
+        await this.goalAction("pause").catch((e) => log("codex", `couldn't pause the goal: ${e.message}`));
+        await this.goalStepStopped;
+      }
+      if (this.goalPausing === token2) this.goalPausing = null;
       const r = await server.request("turn/start", { threadId: this.threadId, input, model: this.model || void 0, effort: this.effort ?? void 0, ...this.policy() });
       const turnId = r.turn?.id ?? null;
       saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer.last });
@@ -6726,7 +6803,7 @@ ${m.context}` : m.text) === first);
     const next = this.queue.shift();
     if (next) {
       this.set({ queued: this.queue.map((q) => q.text) });
-      void this.runTurn(next.text, next.attachments, next.context);
+      void this.runTurn(next.text, next.attachments, next.context, next.persist ?? null);
     }
   }
   async checkSignedIn(server) {
@@ -6757,6 +6834,17 @@ ${m.context}` : m.text) === first);
       try {
         const r = await server.request("thread/resume", { threadId: link.threadId, excludeTurns: true, ...settings2 });
         this.threadId = r.thread?.id ?? link.threadId;
+        try {
+          const g = await server.request("thread/goal/get", { threadId: this.threadId }, 15e3);
+          if (g.goal && g.goal.status !== "complete") {
+            if (g.goal.status === "active") {
+              await server.request("thread/goal/set", { threadId: this.threadId, status: "paused" }, 15e3);
+              g.goal = { ...g.goal, status: "paused" };
+            }
+            this.setGoal(g.goal);
+          }
+        } catch {
+        }
       } catch (e) {
         log("codex", `couldn't resume thread ${link.threadId}: ${e.message}; starting a new one`);
       }
@@ -6768,7 +6856,7 @@ ${m.context}` : m.text) === first);
       if (this.id && this.created) saveLink(this.id, null);
     }
     this.threadServer = server;
-    codexHub.attach(this.threadId, { onNote: (m, p2) => this.onNote(m, p2), onRequest: (id, m, p2) => this.onRequest(server, id, m, p2), busy: () => this.busy && !this.ended });
+    codexHub.attach(this.threadId, { onNote: (m, p2) => this.onNote(m, p2), onRequest: (id, m, p2) => this.onRequest(server, id, m, p2), busy: () => (this.busy || this.goalActive) && !this.ended });
   }
   write(entries) {
     if (!entries.length) return;
@@ -6832,9 +6920,48 @@ ${m.context}` : m.text) === first);
         if (u?.last?.inputTokens && win) this.set({ contextPercent: Math.min(100, Math.round(u.last.inputTokens / win * 100)) });
         return;
       }
-      case "turn/completed":
-        this.endTurn(params.turn ?? {});
+      case "turn/started": {
+        const t = params.turn ?? {};
+        if (t.id && this.goalPausing && this.starting === this.goalPausing && !this.doneTurns.has(t.id)) {
+          const stepId = t.id;
+          this.goalStepStopped = new Promise((done) => {
+            this.goalStepEnded = done;
+            setTimeout(() => {
+              if (this.goalStepEnded === done) this.goalStepEnded = null;
+              done();
+            }, 1e4);
+          });
+          void this.threadServer?.request("turn/interrupt", { threadId: this.threadId, turnId: stepId }).catch(() => this.goalStepEnded?.());
+          return;
+        }
+        const forGoal = !!this.goalStart && this.starting === this.goalStart;
+        if (t.id && !this.turnId && !this.doneTurns.has(t.id) && (!this.starting || forGoal)) {
+          this.turnId = t.id;
+          this.streamText = "";
+          this.browserLink?.resume();
+          this.set({ state: "thinking", activity: null, error: null, streamingText: "", turnTokens: null });
+          if (this.goal) this.set({ goal: this.goal = { ...this.goal, working: true } });
+          if (forGoal && this.goalStart?.cancelled) void this.interruptTurn();
+        }
         return;
+      }
+      case "thread/goal/updated":
+        this.setGoal(params.goal ?? null);
+        return;
+      case "thread/goal/cleared":
+        this.setGoal(null);
+        return;
+      case "turn/completed": {
+        const ended = params.turn ?? {};
+        if (this.goalStepEnded && ended.id && ended.id !== this.turnId) {
+          this.goalStepEnded();
+          this.goalStepEnded = null;
+          return;
+        }
+        this.endTurn(params.turn ?? {});
+        if (this.goal) this.set({ goal: this.goal = { ...this.goal, working: false } });
+        return;
+      }
       case "error": {
         const err = params.error ?? {};
         if (!params.willRetry) log("codex", `turn error: ${err.message ?? "unknown"}`);
@@ -6842,6 +6969,7 @@ ${m.context}` : m.text) === first);
       }
       case "app/exited":
         this.browserLink?.cancel();
+        if (this.goal) this.set({ goal: this.goal = null });
         this.dropPending();
         if (this.threadId) codexHub.detach(this.threadId);
         this.threadId = null;
@@ -6879,7 +7007,7 @@ ${m.context}` : m.text) === first);
     const next = this.queue.shift();
     if (next) {
       this.set({ queued: this.queue.map((q) => q.text) });
-      void this.runTurn(next.text, next.attachments, next.context);
+      void this.runTurn(next.text, next.attachments, next.context, next.persist ?? null);
     }
   }
   returnQueue() {
@@ -7037,6 +7165,7 @@ ${m.context}` : m.text) === first);
   async interrupt() {
     this.browserLink?.cancel();
     this.agentLink.stopAll();
+    if (this.goal?.status === "active") void this.goalAction("pause").catch((e) => log("codex", `couldn't pause the goal: ${e.message}`));
     if (this.starting) {
       this.starting.cancelled = true;
       this.set({ state: "idle", activity: null, permission: null, streamingText: "" });
@@ -11110,7 +11239,7 @@ var ChatManager = class extends EventEmitter11 {
     this.reaper = setInterval(() => {
       for (const [id, s] of this.sessions) {
         const quiet = Date.now() - s.lastActivity;
-        if (!s.busy && (!s.agentsRunning || quiet > AGENT_SILENCE_MS) && quiet > (s.used === false ? UNUSED_CLOSE_MS : IDLE_CLOSE_MS)) {
+        if (!s.busy && !s.goalActive && (!s.agentsRunning || quiet > AGENT_SILENCE_MS) && quiet > (s.used === false ? UNUSED_CLOSE_MS : IDLE_CLOSE_MS)) {
           if (s.agentsRunning) log("chat", `closing ${id}: its agents have been silent for ${Math.round(quiet / 6e4)} min`);
           s.close();
           this.sessions.delete(id);
@@ -11405,6 +11534,7 @@ var ChatManager = class extends EventEmitter11 {
       if (await this.openInTerminal(id)) return { ok: false, err: OPEN_IN_TERMINAL };
       const s = this.sessions.get(id);
       if (s?.alive) {
+        s.persistNext?.(args.persistent ? args.persistent.budget : null);
         s.send(args.text, args.attachments ?? [], args.context);
         this.emit("owned", id, s.cwd);
         return { ok: true, conversationId: id };
@@ -11508,7 +11638,10 @@ var ChatManager = class extends EventEmitter11 {
       this.starting.delete(id);
       if (args.shell && s.startShell) s.startShell(args.shell);
       else if (args.idle) s.startIdle?.();
-      else s.start(args.text, args.attachments ?? [], args.context);
+      else {
+        s.persistNext?.(args.persistent ? args.persistent.budget : null);
+        s.start(args.text, args.attachments ?? [], args.context);
+      }
       started = true;
       if (!args.idle) this.emit("owned", id, cwd);
       return { ok: true, conversationId: id };
@@ -11555,7 +11688,10 @@ var ChatManager = class extends EventEmitter11 {
     this.drafts.set(draftId, { session: s, cwd: args.cwd });
     this.attach(s);
     if (args.shell && s.startShell) s.startShell(args.shell);
-    else s.start(args.text, args.attachments ?? [], args.context);
+    else {
+      s.persistNext?.(args.persistent ? args.persistent.budget : null);
+      s.start(args.text, args.attachments ?? [], args.context);
+    }
     const id = await new Promise((resolve) => {
       const timer = setTimeout(() => resolve(null), 6e4);
       s.once("created", (newId3) => {
@@ -11731,6 +11867,10 @@ var ChatManager = class extends EventEmitter11 {
     }
     return commandsFor(this.deps.claudePath(), cwd);
   }
+  /** Pause, resume or clear a chat's goal (Persistent mode). */
+  async goalAction(id, action) {
+    await this.sessions.get(id)?.goalAction?.(action);
+  }
   async setPermissionMode(id, mode) {
     await this.sessions.get(id)?.setPermissionMode(mode);
   }
@@ -11899,6 +12039,7 @@ function cleanPrefs(v) {
   if (isPermissionMode(o.mode)) out.mode = o.mode;
   if (o.alert === true) out.alert = true;
   if (o.ownCopy === true) out.ownCopy = true;
+  if (o.persistent === true) out.persistent = true;
   return Object.keys(out).length ? out : null;
 }
 function put(map, key, value) {
@@ -20880,6 +21021,7 @@ var REMOTE_CHANNELS = /* @__PURE__ */ new Set([
   "agy:usage",
   "agy:account",
   "chat:cancelResume",
+  "chat:goal",
   "chat:resumes",
   // Its own copy: the bar, the review, merge and discard.
   "copy:can",
@@ -23059,7 +23201,9 @@ function registerIpc() {
     try {
       const how = settings.get().switchHandover;
       const handoff = how === "handoff" || how === "ask" && opts?.handoff === true;
-      sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context, handoff });
+      const persistent = opts?.persistent === true && chat.isCodex(id, model) ? { budget: settings.get().goalTokenBudget } : null;
+      sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context, handoff, persistent });
+      if (sent.ok && persistent && !attachments.length) sent = { ...sent, goal: true };
     } finally {
       if (id) copySending.delete(id);
     }
@@ -23077,6 +23221,7 @@ function registerIpc() {
   registerBrowser();
   handle("chat:stop", (id) => isUuid(id) ? chat.stop(id) : void 0);
   handle("chat:cancelResume", (id) => isUuid(id) ? limits.cancelResume(id) : void 0);
+  handle("chat:goal", (id, action) => isUuid(id) && (action === "pause" || action === "resume" || action === "clear") ? chat.goalAction(id, action) : void 0);
   handle("chat:resumes", () => limits.waits());
   handle("chat:stopShell", (key) => isComposerKey(key) ? chat.stopDraftShell(key) : void 0);
   handle("chat:answer", (requestId, answers) => {

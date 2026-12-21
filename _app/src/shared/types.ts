@@ -375,6 +375,8 @@ export interface Settings {
   carryOnAtReset: boolean;
   /** Switching to another company's model: it reads the whole chat, starts from a handoff brief the model you leave writes, or you choose each time. */
   switchHandover: "whole" | "handoff" | "ask";
+  /** Persistent mode: the most tokens one goal may use before it stops (0: no limit). */
+  goalTokenBudget: number;
   /** Codex also follows your CLAUDE.md instructions (Settings > Chats). */
   shareInstructions: boolean;
   /** Codex also gets your Claude Code MCP servers (Settings > Chats). */
@@ -495,6 +497,8 @@ export interface ChatStatus {
   turnTokens: number | null;
   /** The agents this session has started, running or ended. */
   agents?: AgentRun[];
+  /** Persistent mode (Codex goals): what the chat is working towards, and how far it has got. */
+  goal?: ChatGoal | null;
 }
 
 /** A workspace: one Claude account, with its own conversations and sync repository. */
@@ -558,6 +562,8 @@ export interface ComposerPrefs {
   alert?: boolean;
   /** A new chat works in its own copy (a git worktree on a new branch). */
   ownCopy?: boolean;
+  /** Persistent mode (Codex models): the next message becomes a goal. */
+  persistent?: boolean;
 }
 
 /** What the composer keeps per chat (conversation id, or "new:<folder or project>"). */
@@ -598,6 +604,18 @@ export interface CodexAccount {
   plan: string | null;
   /** Codex couldn't be asked (it didn't start). */
   error?: string;
+}
+
+/** A Codex goal (Persistent mode): it keeps working towards the objective across turns, resting between checks. */
+export interface ChatGoal {
+  objective: string;
+  /** "active" (working, or resting between checks), "paused", "blocked", "usageLimited", "budgetLimited", "complete". */
+  status: string;
+  /** A turn is running for it now (otherwise, while active, it is resting). */
+  working: boolean;
+  tokensUsed: number;
+  tokenBudget: number | null;
+  timeUsedSeconds: number;
 }
 
 /** Antigravity on this PC and the Google account it is signed in with (Settings > Accounts). */

@@ -13,6 +13,7 @@ import { ctrlLabel, keyLabel, mod } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { Transcript } from "./Transcript";
 import { ResumeBanner, useResume } from "./Resume";
+import { GoalBar } from "./Goal";
 import { McpPanel } from "./McpPanel";
 import { copyMark, OwnCopyBar, useOwnCopy } from "./OwnCopy";
 import { BrowserChip, BrowserPane } from "./Browser";
@@ -674,6 +675,8 @@ function Composer({
     };
   }, [id, projectId, folder]);
   const ownCopy = !id && !!prefs?.ownCopy && !!copyOk?.ok;
+  // Persistent mode: on for this chat's next messages until turned off (Codex models only).
+  const persistent = !!prefs?.persistent;
   const placeName = folder ? folder.split(/[\\/]/).filter(Boolean).pop() : (projectId ?? "").replace(/^folder:/, "").split("/").pop() || "the project";
   /** The chat (composer key) the /mcp panel was opened for: it never shows for another one. */
   const [mcpFor, setMcpFor] = useState<string | null>(null);
@@ -890,9 +893,12 @@ function Composer({
     // A new chat's composer waits for Claude Code; a command shows as running instead.
     setSending(!id && !shell);
     if (shell) setShellRunning(sentKey, true);
+    // Persistent mode: this message sets a goal (not a command, and not with images: Codex can't see them in a goal).
+    const goalNow = persistent && chosenCompany === "OpenAI" && !shell && !images.length;
+    if (persistent && chosenCompany === "OpenAI" && images.length) toast({ text: "Images can't go into a goal, so this went as a normal message. Persistent stays on for your next one.", icon: "alert" });
     let r: Awaited<ReturnType<typeof api.chat.send>>;
     try {
-      r = await api.chat.send(id, shell ? command : value, { projectId, folder, asBranch: ownCopy && !shell ? true : undefined, permissionMode: mode ?? defaultMode, model, effort, shell, handoff: takeHandoff(), draftKey: id ? undefined : sentKey, attachments: images.map(({ name, mediaType, data }) => ({ name, mediaType, data })) });
+      r = await api.chat.send(id, shell ? command : value, { projectId, folder, asBranch: ownCopy && !shell ? true : undefined, permissionMode: mode ?? defaultMode, model, effort, shell, handoff: takeHandoff(), persistent: goalNow ? true : undefined, draftKey: id ? undefined : sentKey, attachments: images.map(({ name, mediaType, data }) => ({ name, mediaType, data })) });
     } catch (e) {
       r = { ok: false, err: (e as Error).message };
     }
@@ -900,6 +906,8 @@ function Composer({
     if (shell) setShellRunning(sentKey, false);
     if (r.ok) useStore.getState().markAgentsSeen(endedAgents);
     if (r.ok) handoffNext.current = undefined;
+    // Persistent mode is for one message: it set the goal; the chip turns off (the goal bar carries on).
+    if (r.ok && r.goal) setPrefs(key, { persistent: undefined });
     if (!r.ok) {
       if (id) useStore.getState().clearSent(id, [shown]);
       if (r.ran) {
@@ -931,6 +939,7 @@ function Composer({
   const modeInfo = MODES.find((m) => m.value === modeValue) ?? MODES[0];
   const models = useModels(menu?.kind === "model");
   const chosen = model ?? status?.model ?? lastModel;
+  const chosenCompany: Company | null = chosen ? companyOfValue(chosen, models) : null;
   // The menu's own name for it ("Fable 5.1"); for a full id from a transcript, its short form.
   const shownModel = (chosen && models.find((m) => m.value === chosen)?.label) ?? modelLabel(chosen) ?? "Default model";
   // Up and Down go round the short menu's models (lib/models), in the message box (while typing too) and anywhere
@@ -1079,6 +1088,19 @@ function Composer({
               <span className="chip-label always">{shownModel}</span>
               <Icon name="chevron-down" size={12} />
             </button>
+            {chosenCompany === "OpenAI" && !shellMode && (
+              <button
+                type="button"
+                className={`chip${persistent ? " on" : ""}`}
+                aria-pressed={persistent}
+                aria-label="Persistent"
+                title={persistent ? "Persistent: your next message becomes a goal Codex keeps working towards (then this turns off). Click to turn off now." : "Persistent: Codex keeps working towards your next message as a goal, resting between checks"}
+                onClick={() => setPrefs(key, { persistent: persistent ? undefined : true })}
+              >
+                <Icon name="infinity" size={14} />
+                <span className="chip-label">Persistent</span>
+              </button>
+            )}
             <button type="button" className="chip" aria-label={`Permission mode: ${modeInfo.label}`} title={`Permission mode: ${modeInfo.label}`} aria-haspopup="menu" aria-expanded={menu?.kind === "mode"} onClick={(e) => setMenu({ kind: "mode", at: (e.currentTarget as HTMLElement).getBoundingClientRect() })}>
               <Icon name={modeInfo.icon} size={14} />
               <span className="chip-label">{modeInfo.label}</span>
@@ -1479,6 +1501,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
           </div>
         )}
         <ResumeBanner id={row.id} wait={resumeWait} />
+        <GoalBar id={row.id} goal={status?.goal ?? null} />
         {status?.error && status.state === "error" && !resumeWait && (
           <div className="notice error">
             <span className="lead">

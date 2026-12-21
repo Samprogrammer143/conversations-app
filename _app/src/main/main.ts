@@ -61,7 +61,7 @@ import { claudeEngine } from "./agents/claude-agent";
 import { codexEngine } from "./agents/codex-agent";
 import { codexHomeFor } from "./codex/locate";
 import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, closeWorkspaceCodexes, workspaceSignInWaiting, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
-import { forgetCodexModels } from "./codex/models";
+import { forgetCodexModels, isCodexModel } from "./codex/models";
 import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
 import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy, discardCopy, mergeCopy, openCopy, readCopies, removeCopy, saveCopy, tidyCopies, type OwnCopy } from "./chat/own-copy";
@@ -2147,7 +2147,7 @@ function registerIpc() {
     return newChatInCli(folder ?? app.getPath("home"));
   });
 
-  handle("chat:send", async (rawId: unknown, text: unknown, opts?: { projectId?: unknown; folder?: unknown; asBranch?: unknown; model?: unknown; permissionMode?: unknown; effort?: unknown; attachments?: unknown; shell?: unknown; draftKey?: unknown; handoff?: unknown }) => {
+  handle("chat:send", async (rawId: unknown, text: unknown, opts?: { projectId?: unknown; folder?: unknown; asBranch?: unknown; model?: unknown; permissionMode?: unknown; effort?: unknown; attachments?: unknown; shell?: unknown; draftKey?: unknown; handoff?: unknown; persistent?: unknown }) => {
     if (rawId !== null && !isUuid(rawId)) return { ok: false, err: BAD_ID };
     const id = rawId as string | null;
     if (id && copyBusy.has(id)) return { ok: false, err: COPY_BUSY };
@@ -2229,7 +2229,12 @@ function registerIpc() {
       // Switching to another company's model: a handoff brief, as Settings > Chats says (or as you chose this time).
       const how = settings.get().switchHandover;
       const handoff = how === "handoff" || (how === "ask" && opts?.handoff === true);
-      sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context, handoff });
+      // Persistent mode (Codex models): the message becomes a goal, within Settings' token budget.
+      // (0: no limit.) Codex models only: the chat's own engine decides, as the message box's chip does.
+      const persistent = opts?.persistent === true && chat.isCodex(id, model) ? { budget: settings.get().goalTokenBudget } : null;
+      sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context, handoff, persistent });
+      // Whether this message set a goal (the message box's chip turns off only then).
+      if (sent.ok && persistent && !attachments.length) sent = { ...sent, goal: true };
     } finally {
       if (id) copySending.delete(id);
     }
@@ -2246,6 +2251,7 @@ function registerIpc() {
   registerBrowser();
   handle("chat:stop", (id: unknown) => (isUuid(id) ? chat.stop(id) : undefined));
   handle("chat:cancelResume", (id: unknown) => (isUuid(id) ? limits.cancelResume(id) : undefined));
+  handle("chat:goal", (id: unknown, action: unknown) => (isUuid(id) && (action === "pause" || action === "resume" || action === "clear") ? chat.goalAction(id, action) : undefined));
   handle("chat:resumes", () => limits.waits());
   // A "!" command in a new chat has no conversation id yet: it is stopped by the composer's key.
   handle("chat:stopShell", (key: unknown) => (isComposerKey(key) ? chat.stopDraftShell(key) : undefined));

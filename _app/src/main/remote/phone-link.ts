@@ -58,6 +58,7 @@ export const REMOTE_CHANNELS = new Set([
   "agy:usage",
   "agy:account",
   "chat:cancelResume",
+  "chat:goal",
   "chat:resumes",
   // Its own copy: the bar, the review, merge and discard.
   "copy:can",

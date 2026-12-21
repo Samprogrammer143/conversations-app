@@ -23,7 +23,7 @@ import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
-import type { Attachment, ChatStatus, ModelChoice, PermissionRequest } from "../../shared/types";
+import type { Attachment, ChatGoal, ChatStatus, ModelChoice, PermissionRequest } from "../../shared/types";
 import type { Decision, EffortLevel, PermissionMode } from "../validate";
 import { isDecision } from "../validate";
 import type { SessionLike } from "../chat/manager";
@@ -183,7 +183,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   private imageBudget: ImageBudget = { left: MAX_KEPT_PER_CHAT };
   private ended = false;
   private created = false;
-  private queue: { text: string; attachments: Attachment[]; context?: string }[] = [];
+  /** Messages waiting for the next turn; `persist`: Persistent mode for that message (its token budget, 0 for none). */
+  private queue: { text: string; attachments: Attachment[]; context?: string; persist?: number | null }[] = [];
   /** Messages handed to the running turn (turn/steer) that Codex hasn't taken in yet, in order. */
   private steered: Steered[] = [];
   /** Steers go one after another. */
@@ -206,6 +207,17 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   private subagents: CodexSubAgents;
   /** Agents this chat started on other models (start_agent). */
   private agentLink: ReturnType<typeof registerAgentHost>;
+  /** Persistent mode for the next message sent: its token budget, 0 for no limit (null: a plain message). */
+  private persistBudget: number | null = null;
+  /** A goal being set (its start's token): a turn Codex starts meanwhile is the goal's, and is followed. */
+  private goalStart: TurnToken | null = null;
+  /** A plain message pausing the goal (its start's token): a goal step that starts meanwhile is stopped. */
+  private goalPausing: TurnToken | null = null;
+  /** Ends once a goal step stopped that way has ended. */
+  private goalStepStopped: Promise<void> = Promise.resolve();
+  private goalStepEnded: (() => void) | null = null;
+  /** The chat's goal (Persistent mode), as Codex last reported it. */
+  private goal: ChatGoal | null = null;
 
   constructor(private opts: CodexSessionOptions) {
     super();
@@ -268,6 +280,41 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     return !this.ended;
   }
 
+  /** A goal is active: the session stays open while it rests between checks. */
+  get goalActive() {
+    return !this.ended && this.goal?.status === "active";
+  }
+
+  persistNext(budget: number | null) {
+    this.persistBudget = budget;
+  }
+
+  /** Pause (the turn under way may finish its step), resume or clear the goal. */
+  async goalAction(action: "pause" | "resume" | "clear") {
+    const s = this.threadServer;
+    if (!this.threadId || !s?.alive) return;
+    if (action === "clear") await s.request("thread/goal/clear", { threadId: this.threadId }, 30_000);
+    else await s.request("thread/goal/set", { threadId: this.threadId, status: action === "pause" ? "paused" : "active" }, 30_000);
+  }
+
+  private setGoal(raw: Record<string, unknown> | null) {
+    if (!raw) {
+      this.goal = null;
+    } else {
+      this.goal = {
+        objective: String(raw.objective ?? this.goal?.objective ?? ""),
+        status: String(raw.status ?? "active"),
+        working: !!this.turnId,
+        tokensUsed: Number(raw.tokensUsed ?? 0),
+        tokenBudget: typeof raw.tokenBudget === "number" ? raw.tokenBudget : null,
+        timeUsedSeconds: Number(raw.timeUsedSeconds ?? 0),
+      };
+    }
+    this.set({ goal: this.goal });
+    // A goal that won't run now (paused, out of budget, done) leaves nothing waiting on it.
+    if (this.goal && this.goal.status !== "active" && !this.turnId && !this.starting && this.status.state === "thinking") this.set({ state: "idle", activity: null });
+  }
+
   get busy() {
     return !!this.starting || !!this.turnId || ["starting", "thinking", "running-tool", "writing", "waiting-approval"].includes(this.status.state);
   }
@@ -284,11 +331,19 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   send(text: string, attachments: Attachment[] = [], context?: string) {
     if (this.ended) return;
+    // Persistent mode goes with this message (and its images can't go into a goal: then a plain message).
+    let persist = this.persistBudget;
+    this.persistBudget = null;
+    if (persist !== null && attachments.length) {
+      log("codex", "a message with images goes as a plain message, not a goal");
+      persist = null;
+    }
     if (this.busy) {
       // A turn is under way: the message joins it, as a follow-up does with Claude. While a turn
       // is still starting, while Stop is ending it, or once a message couldn't join this turn,
       // it waits for the next turn instead (so messages keep their order).
-      const canJoin = this.turnId && !this.starting && !this.stopping && this.steerRefused !== this.turnId && this.threadId && this.threadServer?.alive;
+      // A message that sets a goal never joins a turn: it waits, and sets the goal then.
+      const canJoin = persist === null && this.turnId && !this.starting && !this.stopping && this.steerRefused !== this.turnId && this.threadId && this.threadServer?.alive;
       if (canJoin) {
         const msg = { clientId: randomUUID(), turnId: this.turnId!, text, attachments, context };
         this.steered.push(msg);
@@ -297,11 +352,11 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         this.steering = this.steering.then(() => this.steer(msg));
         return;
       }
-      this.queue.push({ text, attachments, context });
+      this.queue.push({ text, attachments, context, persist });
       this.showQueued();
       return;
     }
-    void this.runTurn(text, attachments, context);
+    void this.runTurn(text, attachments, context, persist);
   }
 
   /** What's waiting at the bottom of the chat: messages Codex hasn't taken into its turn yet, then the queue. */
@@ -382,7 +437,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   }
 
   /** One message: Codex brought up to date, your message written to the transcript, the turn started. */
-  private async runTurn(text: string, attachments: Attachment[], context?: string) {
+  private async runTurn(text: string, attachments: Attachment[], context?: string, persist: number | null = null) {
     const token: TurnToken = { cancelled: false };
     this.starting = token;
     this.used = true;
@@ -426,6 +481,34 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       await codexHub.reloadServersIfChanged(server, this.threadId);
       if (token.cancelled) return this.cancelledStart();
       this.browserLink?.resume();
+      // Persistent mode: the message becomes the goal; Codex starts its turns itself, and keeps going.
+      if (persist !== null) {
+        const objective = (context ? `${text}\n\n${context}` : text).slice(0, 4000);
+        this.goalStart = token;
+        let g: { goal?: Record<string, unknown> };
+        try {
+          g = await server.request<{ goal?: Record<string, unknown> }>("thread/goal/set", { threadId: this.threadId, objective, status: "active", tokenBudget: persist > 0 ? persist : null });
+        } finally {
+          if (this.goalStart === token) this.goalStart = null;
+        }
+        saveLink(this.id, { threadId: this.threadId!, seenUuid: this.writer.last });
+        if (this.starting === token) this.starting = null;
+        this.setGoal(g.goal ?? { objective, status: "active", tokenBudget: persist > 0 ? persist : null });
+        // Stopped while it started: the goal pauses, and a turn it began stops.
+        if (token.cancelled) {
+          void this.goalAction("pause").catch(() => {});
+          if (this.turnId) void this.interruptTurn();
+        } else if (!this.turnId) this.set({ state: "idle", activity: null });
+        return;
+      }
+      // A plain message while a goal rests: the goal pauses first (Resume carries it on), so its
+      // next step and your turn never run at once; a step that started just before is stopped.
+      if (this.goal?.status === "active") {
+        this.goalPausing = token;
+        await this.goalAction("pause").catch((e) => log("codex", `couldn't pause the goal: ${(e as Error).message}`));
+        await this.goalStepStopped;
+      }
+      if (this.goalPausing === token) this.goalPausing = null;
       const r = await server.request<{ turn?: { id?: string } }>("turn/start", { threadId: this.threadId, input, model: this.model || undefined, effort: this.effort ?? undefined, ...this.policy() });
       const turnId = r.turn?.id ?? null;
       // The thread has your message now: save its place at once, so a crash doesn't hand it over twice.
@@ -447,7 +530,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     const next = this.queue.shift();
     if (next) {
       this.set({ queued: this.queue.map((q) => q.text) });
-      void this.runTurn(next.text, next.attachments, next.context);
+      void this.runTurn(next.text, next.attachments, next.context, next.persist ?? null);
     }
   }
 
@@ -481,6 +564,17 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       try {
         const r = await server.request<{ thread?: { id?: string } }>("thread/resume", { threadId: link.threadId, excludeTurns: true, ...settings });
         this.threadId = r.thread?.id ?? link.threadId;
+        // Its goal, if Codex still holds one: shown again, and paused rather than carrying on unseen.
+        try {
+          const g = await server.request<{ goal?: Record<string, unknown> | null }>("thread/goal/get", { threadId: this.threadId }, 15_000);
+          if (g.goal && g.goal.status !== "complete") {
+            if (g.goal.status === "active") {
+              await server.request("thread/goal/set", { threadId: this.threadId, status: "paused" }, 15_000);
+              g.goal = { ...g.goal, status: "paused" };
+            }
+            this.setGoal(g.goal);
+          }
+        } catch {}
       } catch (e) {
         log("codex", `couldn't resume thread ${link.threadId}: ${(e as Error).message}; starting a new one`);
       }
@@ -493,7 +587,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       if (this.id && this.created) saveLink(this.id, null);
     }
     this.threadServer = server;
-    codexHub.attach(this.threadId, { onNote: (m, p) => this.onNote(m, p), onRequest: (id, m, p) => this.onRequest(server, id, m, p), busy: () => this.busy && !this.ended });
+    codexHub.attach(this.threadId, { onNote: (m, p) => this.onNote(m, p), onRequest: (id, m, p) => this.onRequest(server, id, m, p), busy: () => (this.busy || this.goalActive) && !this.ended });
   }
 
   private write(entries: Entry[]) {
@@ -563,9 +657,52 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         if (u?.last?.inputTokens && win) this.set({ contextPercent: Math.min(100, Math.round((u.last.inputTokens / win) * 100)) });
         return;
       }
-      case "turn/completed":
-        this.endTurn((params.turn ?? {}) as { id?: string; status?: string; error?: { message?: string } | null });
+      case "turn/started": {
+        // A turn Codex started itself (a goal's next step): followed like one of ours.
+        const t = (params.turn ?? {}) as { id?: string };
+        // A goal step starting while your plain message pauses the goal: stopped, never followed.
+        if (t.id && this.goalPausing && this.starting === this.goalPausing && !this.doneTurns.has(t.id)) {
+          const stepId = t.id;
+          this.goalStepStopped = new Promise<void>((done) => {
+            this.goalStepEnded = done;
+            setTimeout(() => {
+              if (this.goalStepEnded === done) this.goalStepEnded = null;
+              done();
+            }, 10_000);
+          });
+          void this.threadServer?.request("turn/interrupt", { threadId: this.threadId, turnId: stepId }).catch(() => this.goalStepEnded?.());
+          return;
+        }
+        const forGoal = !!this.goalStart && this.starting === this.goalStart;
+        if (t.id && !this.turnId && !this.doneTurns.has(t.id) && (!this.starting || forGoal)) {
+          this.turnId = t.id;
+          this.streamText = "";
+          this.browserLink?.resume();
+          this.set({ state: "thinking", activity: null, error: null, streamingText: "", turnTokens: null });
+          if (this.goal) this.set({ goal: (this.goal = { ...this.goal, working: true }) });
+          // Stop was pressed while the goal was being set: its first turn stops too.
+          if (forGoal && this.goalStart?.cancelled) void this.interruptTurn();
+        }
         return;
+      }
+      case "thread/goal/updated":
+        this.setGoal((params.goal ?? null) as Record<string, unknown> | null);
+        return;
+      case "thread/goal/cleared":
+        this.setGoal(null);
+        return;
+      case "turn/completed": {
+        const ended = (params.turn ?? {}) as { id?: string };
+        // A goal step stopped for your message: it ends quietly (nothing of ours was running).
+        if (this.goalStepEnded && ended.id && ended.id !== this.turnId) {
+          this.goalStepEnded();
+          this.goalStepEnded = null;
+          return;
+        }
+        this.endTurn((params.turn ?? {}) as { id?: string; status?: string; error?: { message?: string } | null });
+        if (this.goal) this.set({ goal: (this.goal = { ...this.goal, working: false }) });
+        return;
+      }
       case "error": {
         const err = (params.error ?? {}) as { message?: string };
         if (!params.willRetry) log("codex", `turn error: ${err.message ?? "unknown"}`);
@@ -573,6 +710,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       }
       case "app/exited":
         this.browserLink?.cancel();
+        // Codex's server is gone, and the goal's state with it: no bar that can't be acted on.
+        if (this.goal) this.set({ goal: (this.goal = null) });
         // The server ended: its requests can't be answered any more (a new server reuses their
         // ids), and the thread has to be opened again for the next message.
         this.dropPending();
@@ -615,7 +754,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     const next = this.queue.shift();
     if (next) {
       this.set({ queued: this.queue.map((q) => q.text) });
-      void this.runTurn(next.text, next.attachments, next.context);
+      void this.runTurn(next.text, next.attachments, next.context, next.persist ?? null);
     }
   }
 
@@ -795,6 +934,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     this.browserLink?.cancel();
     // Stop on the reply stops the agents it started too.
     this.agentLink.stopAll();
+    // And a goal it was working towards pauses (Resume carries on).
+    if (this.goal?.status === "active") void this.goalAction("pause").catch((e) => log("codex", `couldn't pause the goal: ${(e as Error).message}`));
     if (this.starting) {
       this.starting.cancelled = true;
       // Shown as stopped at once; the start ends itself at its next step.

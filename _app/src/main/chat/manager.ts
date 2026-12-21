@@ -57,6 +57,8 @@ export interface StartArgs {
   idle?: boolean;
   /** Switching to another company's model: the model left writes a handoff brief, and the new one starts from it (Settings > Chats > Switching models). */
   handoff?: boolean;
+  /** Persistent mode: the message becomes a goal Codex works towards, with this token budget. */
+  persistent?: { budget: number } | null;
 }
 
 /** What the manager needs from a session: a ChatSession, or a stand-in in tests. */
@@ -74,6 +76,12 @@ export interface SessionLike extends EventEmitter {
   readonly used?: boolean;
   /** Agents still at work: they end with the session, so it isn't closed as idle. */
   readonly agentsRunning?: boolean;
+  /** A goal is active (Persistent mode): the session stays open while it rests between checks. */
+  readonly goalActive?: boolean;
+  /** Persistent mode for the next message: it becomes the goal, with this token budget (null: a plain message). */
+  persistNext?(budget: number | null): void;
+  /** Pause, resume or clear the chat's goal. */
+  goalAction?(action: "pause" | "resume" | "clear"): Promise<void>;
   agentResult?(agentId: string): AgentResult | null;
   readonly pastIds?: string[];
   stopAgent?(agentId: string): Promise<boolean>;
@@ -128,7 +136,7 @@ export interface ManagerDeps {
 }
 
 /** `ran`: a "!" command ran, so the window must not offer it to run again. */
-export type SendResult = { ok: boolean; conversationId?: string; err?: string; ran?: boolean };
+export type SendResult = { ok: boolean; conversationId?: string; err?: string; ran?: boolean; /** The message set a goal (Persistent mode). */ goal?: boolean };
 
 export const OPEN_IN_TERMINAL = `This conversation is open in a terminal on this ${PC}. Carry on there, or close it first.`;
 export const STILL_STARTING = "Claude Code is still starting for this conversation. Send it again in a moment.";
@@ -209,7 +217,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     this.reaper = setInterval(() => {
       for (const [id, s] of this.sessions) {
         const quiet = Date.now() - s.lastActivity;
-        if (!s.busy && (!s.agentsRunning || quiet > AGENT_SILENCE_MS) && quiet > (s.used === false ? UNUSED_CLOSE_MS : IDLE_CLOSE_MS)) {
+        if (!s.busy && !s.goalActive && (!s.agentsRunning || quiet > AGENT_SILENCE_MS) && quiet > (s.used === false ? UNUSED_CLOSE_MS : IDLE_CLOSE_MS)) {
           if (s.agentsRunning) log("chat", `closing ${id}: its agents have been silent for ${Math.round(quiet / 60_000)} min`);
           s.close();
           this.sessions.delete(id);
@@ -528,6 +536,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       if (await this.openInTerminal(id)) return { ok: false, err: OPEN_IN_TERMINAL };
       const s = this.sessions.get(id);
       if (s?.alive) {
+        s.persistNext?.(args.persistent ? args.persistent.budget : null);
         s.send(args.text, args.attachments ?? [], args.context);
         this.emit("owned", id, s.cwd);
         return { ok: true, conversationId: id };
@@ -645,7 +654,10 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       if (args.shell && s.startShell) s.startShell(args.shell);
       // Nothing to send: never an empty message.
       else if (args.idle) s.startIdle?.();
-      else s.start(args.text, args.attachments ?? [], args.context);
+      else {
+        s.persistNext?.(args.persistent ? args.persistent.budget : null);
+        s.start(args.text, args.attachments ?? [], args.context);
+      }
       started = true;
       // Started only to look at its servers: it becomes the app's chat when something is sent.
       if (!args.idle) this.emit("owned", id, cwd);
@@ -702,7 +714,10 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     this.drafts.set(draftId, { session: s, cwd: args.cwd });
     this.attach(s);
     if (args.shell && s.startShell) s.startShell(args.shell);
-    else s.start(args.text, args.attachments ?? [], args.context);
+    else {
+      s.persistNext?.(args.persistent ? args.persistent.budget : null);
+      s.start(args.text, args.attachments ?? [], args.context);
+    }
     // A new chat gets its id from Claude Code's first message.
     const id = await new Promise<string | null>((resolve) => {
       const timer = setTimeout(() => resolve(null), 60_000);
@@ -909,6 +924,11 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       if (list.length) return list;
     }
     return commandsFor(this.deps.claudePath(), cwd);
+  }
+
+  /** Pause, resume or clear a chat's goal (Persistent mode). */
+  async goalAction(id: string, action: "pause" | "resume" | "clear") {
+    await this.sessions.get(id)?.goalAction?.(action);
   }
 
   async setPermissionMode(id: string, mode: PermissionMode) {

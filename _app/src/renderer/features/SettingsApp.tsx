@@ -2015,6 +2015,21 @@ export function SettingsApp() {
           {section === "security" && ws && <PasswordsPage key={`${ws.id}-security`} workspace={ws} part="security" />}
           {section === "chats" && (
             <>
+            <Group title="Persistent mode">
+              <Row label="Token budget for one goal" detail="A goal stops when it has used this many tokens, so it can't use up your week's limit by itself.">
+                <Segmented
+                  label="Token budget for one goal"
+                  value={String(settings.goalTokenBudget)}
+                  onChange={(v) => set({ goalTokenBudget: Number(v) })}
+                  options={[
+                    { value: "1000000", label: "1M" },
+                    { value: "5000000", label: "5M" },
+                    { value: "20000000", label: "20M" },
+                    { value: "0", label: "No limit" },
+                  ]}
+                />
+              </Row>
+            </Group>
             <Group title="Switching models">
               <Row label="When you switch models mid-chat" detail="Whole chat: the new model reads the chat (from its last summary on). Handoff: the model you leave writes a short brief, and the new one starts from that.">
                 <Segmented
