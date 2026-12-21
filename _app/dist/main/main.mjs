@@ -3410,7 +3410,6 @@ async function agyUsage(fresh2 = false) {
   }
   return lastUsage;
 }
-var knownAgyUsage = () => lastUsage;
 
 // src/main/agents/agy-agent.ts
 import path27 from "node:path";
@@ -7156,7 +7155,6 @@ function saveAgyLink(conversationId, link) {
     log("antigravity", `couldn't save the session links: ${e.message}`);
   }
 }
-var anyAgyLinks = () => Object.keys(readAll()).length > 0;
 
 // src/main/antigravity/steps.ts
 var cut2 = (s, n) => s.length > n ? `${s.slice(0, n)}
@@ -22600,7 +22598,7 @@ function registerIpc() {
     broadcast("agy-account", { ok: r.ok, err: r.err ?? null });
     return r;
   });
-  handle("agy:usage", () => anyAgyLinks() ? agyUsage() : knownAgyUsage());
+  handle("agy:usage", () => agyUsage());
   handle("codex:claudeOnly", () => sharedServers(os28.homedir()).claudeOnly);
   const signingOut = /* @__PURE__ */ new Set();
   handle("workspace:signOut", async (id, confirmed) => {

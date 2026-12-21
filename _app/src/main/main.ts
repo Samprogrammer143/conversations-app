@@ -28,10 +28,9 @@ import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
 import { claudeDefaultModel, claudeInstall, hasWindowsTerminal, refreshClaude } from "./claude";
-import { agyAccount, agyInstall, agyUsage, knownAgyUsage } from "./antigravity/locate";
+import { agyAccount, agyInstall, agyUsage } from "./antigravity/locate";
 import { agyEngine } from "./agents/agy-agent";
 import { agySignOut, cancelAgySignIn, installAgy, startAgySignIn } from "./antigravity/account";
-import { anyAgyLinks } from "./antigravity/links";
 import { createFlyout, createMainWindow, createSettingsWindow, createWelcomeWindow, placeFlyout, setBrowserCaption, setTitleBarColors, themeColors, type WindowFiles } from "./windows";
 import { chooseFolder, isGenericFolder, launchInTerminal, newChatInCli, openInCli, pullConversation } from "./cli";
 import { ChatManager, type McpAction, type ResumePrep } from "./chat/manager";
@@ -1906,7 +1905,8 @@ function registerIpc() {
     broadcast("agy-account", { ok: r.ok, err: r.err ?? null });
     return r;
   });
-  handle("agy:usage", () => (anyAgyLinks() ? agyUsage() : knownAgyUsage()));
+  // Shown as soon as Antigravity is signed in here (a reading every few minutes; agyUsage keeps it five).
+  handle("agy:usage", () => agyUsage());
   handle("codex:claudeOnly", () => sharedServers(os.homedir()).claudeOnly);
   // One sign-out per workspace at a time (two windows may ask).
   const signingOut = new Set<string>();
