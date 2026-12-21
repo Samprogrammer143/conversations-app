@@ -12,7 +12,7 @@ import { fitImage, fromBase64, MAX_BASE64 } from "../lib/images";
 import { ctrlLabel, keyLabel, mod } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { Transcript } from "./Transcript";
-import { ResumeBanner, resumeFor } from "./Resume";
+import { ResumeBanner, useResume } from "./Resume";
 import { McpPanel } from "./McpPanel";
 import { copyMark, OwnCopyBar, useOwnCopy } from "./OwnCopy";
 import { BrowserChip, BrowserPane } from "./Browser";
@@ -1275,6 +1275,8 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
   const openMenu = useStore((s) => s.openMenu);
   const info = useStore((s) => s.info);
   const sent = useStore((s) => (detail ? s.sent[detail.row.id] : undefined));
+  // Carrying on by itself at a usage limit's reset (its card replaces the limit's error).
+  const resumeWait = useResume(detail?.row.id ?? "");
   const [scroll, setScroll] = useState({ scrolled: false, atBottom: true });
   const [newCount, setNewCount] = useState(0);
   const footer = useRef<HTMLDivElement>(null);
@@ -1439,8 +1441,8 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
             </div>
           </div>
         )}
-        <ResumeBanner id={row.id} />
-        {status?.error && status.state === "error" && !resumeFor(row.id) && (
+        <ResumeBanner id={row.id} wait={resumeWait} />
+        {status?.error && status.state === "error" && !resumeWait && (
           <div className="notice error">
             <span className="lead">
               <Icon name="triangle-alert" />

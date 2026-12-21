@@ -27,9 +27,9 @@ export interface AgyInstall {
 
 let found: AgyInstall | null = null;
 
-/** The program and its version (kept; `fresh` looks again, after an install). */
+/** The program and its version (kept once found; looked for again while it isn't, so an install made outside the app is seen). */
 export function agyInstall(fresh = false): AgyInstall {
-  if (found && !fresh) return found;
+  if (found?.path && !fresh) return found;
   const p = agyCandidates().find((c) => {
     try {
       return fs.statSync(c).isFile();

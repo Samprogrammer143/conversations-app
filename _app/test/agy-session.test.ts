@@ -213,6 +213,49 @@ describe("a Gemini chat", () => {
   });
 });
 
+describe("held by the app, whatever Antigravity's own mode does", () => {
+  it("Plan: a request to run or change anything is refused, with no card", async () => {
+    useFake();
+    const s = session({ permissionMode: "plan" });
+    s.send("approve npm install");
+    await until(s, idle(s));
+    expect(s.pendingRequests()).toEqual([]);
+    expect(requests().find((r) => r.result?.outcome)?.result.outcome).toEqual({ outcome: "selected", optionId: "deny" });
+  });
+
+  it("Accept edits: an edit inside the project goes through; a command still asks", async () => {
+    useFake();
+    const s = session({ permissionMode: "acceptEdits" });
+    s.send("edit src/a.ts");
+    await until(s, idle(s));
+    expect(requests().find((r) => r.result?.outcome)?.result.outcome).toEqual({ outcome: "selected", optionId: "allow" });
+    s.send("approve npm test");
+    await until(s, () => s.status.state === "waiting-approval");
+    s.respond(s.pendingRequests()[0].requestId, "deny");
+    await until(s, idle(s));
+  });
+
+  it("a model the plan doesn't offer is said, never run on quietly", async () => {
+    useFake();
+    const s = session({ model: "gemini-4-neon" });
+    s.send("hi");
+    await until(s, idle(s));
+    expect(s.status.error?.body).toMatch(/Gemini Neon isn't available on this Google plan/);
+    expect(sent("session/prompt")).toHaveLength(0);
+  });
+
+  it("what comes after a reply has ended is never written", async () => {
+    useFake({ FAKE_AGY_LATE: "1" });
+    const s = session();
+    s.send("one");
+    await until(s, idle(s));
+    await new Promise((r) => setTimeout(r, 150));
+    s.send("two");
+    await until(s, () => texts(fileOf(s)).length === 4 && idle(s)());
+    expect(texts(fileOf(s)).join("\n")).not.toContain("LATE CHUNK");
+  });
+});
+
 describe("the pieces", () => {
   it("maps the app's modes onto Antigravity's", () => {
     expect([agyMode("default"), agyMode("acceptEdits"), agyMode("auto"), agyMode("plan")]).toEqual(["default", "accept-edits", "auto", "plan"]);

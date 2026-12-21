@@ -61,6 +61,12 @@ export function forgetAgyModels() {
   cache = null;
 }
 
+/** "gemini-helium" → "Gemini Helium", "gemini-4-hydrogen-high" → "Gemini Hydrogen" (the menu's name, without the list). */
+export function agyLabel(model: string): string {
+  const m = /^gemini-(?:[\d.]+-)?([a-z]+)(?:-(?:low|medium|high|xhigh|max))?$/i.exec(model);
+  return m ? `Gemini ${m[1].charAt(0).toUpperCase()}${m[1].slice(1).toLowerCase()}` : model;
+}
+
 /** A Gemini model id, as the app tells which engine answers a chat. */
 export const GOOGLE_MODEL = /^gemini/i;
 export const isAgyModel = (model: string | null | undefined): boolean => !!model && GOOGLE_MODEL.test(model);

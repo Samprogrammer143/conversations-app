@@ -30,7 +30,7 @@ import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, 
 import { claudeDefaultModel, claudeInstall, hasWindowsTerminal, refreshClaude } from "./claude";
 import { agyAccount, agyInstall, agyUsage, knownAgyUsage } from "./antigravity/locate";
 import { agyEngine } from "./agents/agy-agent";
-import { agySignOut, installAgy, startAgySignIn } from "./antigravity/account";
+import { agySignOut, cancelAgySignIn, installAgy, startAgySignIn } from "./antigravity/account";
 import { anyAgyLinks } from "./antigravity/links";
 import { createFlyout, createMainWindow, createSettingsWindow, createWelcomeWindow, placeFlyout, setBrowserCaption, setTitleBarColors, themeColors, type WindowFiles } from "./windows";
 import { chooseFolder, isGenericFolder, launchInTerminal, newChatInCli, openInCli, pullConversation } from "./cli";
@@ -347,13 +347,14 @@ function broadcast(event: string, payload: unknown) {
   phoneLink?.broadcast(event, payload);
 }
 
-/** When a plan at its limit has room again: the earliest reset among its full meters (or its fullest meter's). */
+/** When a plan at its limit has room again: the latest reset among its full meters (or its fullest meter's). */
 function nearestReset(u: PlanUsage | null): number | null {
   const meters = (u?.meters ?? []).filter((m) => m.resetsAt && Number.isFinite(Date.parse(m.resetsAt)));
   if (!meters.length) return null;
   const full = meters.filter((m) => m.percent >= 95);
   const pick = full.length ? full : [meters.reduce((a, b) => (b.percent > a.percent ? b : a))];
-  return Math.min(...pick.map((m) => Date.parse(m.resetsAt!)));
+  // Room again only once every full window has reset (a 5-hour one first and a weekly one later: the weekly).
+  return Math.max(...pick.map((m) => Date.parse(m.resetsAt!)));
 }
 
 /** A chat stopped at its plan's usage limit: carry on with the other company (chat/limit-switch.ts). */
@@ -1892,7 +1893,8 @@ function registerIpc() {
   handle("codex:usage", () => codexUsage());
   // Antigravity: its install, the Google sign-in, its usage (Settings > Accounts, the sidebar).
   handle("agy:account", () => agyAccount());
-  handle("agy:signIn", () => startAgySignIn(() => broadcast("agy-account", { ok: true })));
+  handle("agy:signIn", () => startAgySignIn((signedIn) => broadcast("agy-account", { ok: signedIn })));
+  handle("agy:signInCancel", () => cancelAgySignIn());
   handle("agy:signOut", async () => {
     const r = await agySignOut();
     broadcast("agy-account", { ok: r.ok });
@@ -2239,6 +2241,7 @@ function registerIpc() {
   registerBrowser();
   handle("chat:stop", (id: unknown) => (isUuid(id) ? chat.stop(id) : undefined));
   handle("chat:cancelResume", (id: unknown) => (isUuid(id) ? limits.cancelResume(id) : undefined));
+  handle("chat:resumes", () => limits.waits());
   // A "!" command in a new chat has no conversation id yet: it is stopped by the composer's key.
   handle("chat:stopShell", (key: unknown) => (isComposerKey(key) ? chat.stopDraftShell(key) : undefined));
   // Answers to Claude's questions: question text -> answer, strings only.

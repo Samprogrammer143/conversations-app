@@ -85,6 +85,9 @@ export function modelLabel(model: string | null | undefined): string | null {
   // OpenAI's, through Codex: "gpt-6-sol" → "GPT-6 Sol".
   const gpt = /^gpt-([\d.]+)-([a-z]+)$/i.exec(model);
   if (gpt) return `GPT-${gpt[1]} ${gpt[2].charAt(0).toUpperCase()}${gpt[2].slice(1).toLowerCase()}`;
+  // Google's, through Antigravity: "gemini-helium" → "Gemini Helium", "gemini-4-hydrogen-high" → "Gemini Hydrogen".
+  const gem = /^gemini-(?:[\d.]+-)?([a-z]+)(?:-(?:low|medium|high|xhigh|max))?$/i.exec(model);
+  if (gem) return `Gemini ${gem[1].charAt(0).toUpperCase()}${gem[1].slice(1).toLowerCase()}`;
   if (/^(opus|sonnet|haiku|fable)(\[.*\])?$/i.test(model)) return model.charAt(0).toUpperCase() + model.slice(1).replace(/\[.*\]$/, "");
   const m = model.match(/claude-([a-z]+)-(\d+)(?:-(\d+))?/i);
   if (!m) return model;

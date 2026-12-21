@@ -4,7 +4,7 @@
 
 import os from "node:os";
 import { spawn } from "node:child_process";
-import { agyAccount, agyInstall, runAgy, type AgyAccount } from "./locate";
+import { agyAccount, agyInstall, runAgy } from "./locate";
 import { forgetAgyModels } from "./models";
 import { launchInTerminal } from "../cli";
 import { log } from "../log";
@@ -49,30 +49,43 @@ export function installAgy(timeoutMs = 10 * 60_000): Promise<{ ok: boolean; err?
 
 export const agyInstalling = () => !!installing;
 
-let watching: NodeJS.Timeout | null = null;
+let watching: { timer: NodeJS.Timeout; done: (signedIn: boolean) => void } | null = null;
 
 /**
  * Opens `agy login` in a terminal window (Google's sign-in opens in the browser from there, and
- * it asks which plan to use), then watches for the sign-in to land: `done` hears once it does,
- * or after ten minutes without it.
+ * it asks which plan to use), then watches for the sign-in to land: `done` hears once, true when
+ * it did, false after ten minutes without it or when called off.
  */
-export async function startAgySignIn(done: (account: AgyAccount) => void): Promise<{ ok: boolean; err?: string }> {
+export async function startAgySignIn(done: (signedIn: boolean) => void): Promise<{ ok: boolean; err?: string }> {
   const exe = agyInstall().path ?? agyInstall(true).path;
   if (!exe) return { ok: false, err: "Antigravity isn't installed yet." };
+  cancelAgySignIn();
   launchInTerminal(os.homedir(), exe, ["login"]);
-  if (watching) clearInterval(watching);
   const t0 = Date.now();
-  watching = setInterval(async () => {
+  let asking = false;
+  const finish = (signedIn: boolean) => {
+    if (!watching || watching.done !== finish) return;
+    clearInterval(watching.timer);
+    watching = null;
+    forgetAgyModels();
+    done(signedIn);
+  };
+  const timer = setInterval(async () => {
+    // One check at a time (each can take a few seconds).
+    if (asking) return;
+    asking = true;
     const a = await agyAccount().catch(() => null);
-    const late = Date.now() - t0 > 10 * 60_000;
-    if ((a && a.signedIn) || late) {
-      if (watching) clearInterval(watching);
-      watching = null;
-      forgetAgyModels();
-      if (a) done(a);
-    }
+    asking = false;
+    if (a?.signedIn) finish(true);
+    else if (Date.now() - t0 > 10 * 60_000) finish(false);
   }, 3000);
+  watching = { timer, done: finish };
   return { ok: true };
+}
+
+/** Stops watching for a sign-in (Cancel in Settings). */
+export function cancelAgySignIn() {
+  watching?.done(false);
 }
 
 export async function agySignOut(): Promise<{ ok: boolean; err?: string }> {

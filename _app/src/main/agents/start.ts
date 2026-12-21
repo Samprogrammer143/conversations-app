@@ -257,7 +257,7 @@ export function registerAgentHost(host: () => AgentHost | null): HostLink {
         r.mode = next;
         if (r.engine?.setMode) r.engine.setMode(next);
         else {
-          r.stopReason = `Pigeon stopped it because the chat's permission mode became stricter (${MODE_NAMES[next] ?? next}) and ${r.model.company === "OpenAI" ? "Codex" : "its engine"} can't change mode mid-task. Start it again if it's still needed; it will work in the new mode.`;
+          r.stopReason = `Pigeon stopped it because the chat's permission mode became stricter (${MODE_NAMES[next] ?? next}) and ${r.model.company === "OpenAI" ? "Codex" : r.model.company === "Google" ? "Antigravity" : "its engine"} can't change mode mid-task. Start it again if it's still needed; it will work in the new mode.`;
           stopRun(r);
         }
       }
@@ -329,7 +329,7 @@ export async function resolveModel(input: string): Promise<AgentModel | null> {
   const want = norm(input);
   const hit = list.find((m) => m.value.toLowerCase() === input.toLowerCase()) ?? list.find((m) => norm(m.label) === want || norm(m.value) === want);
   if (!hit) return null;
-  return { value: hit.value, label: hit.label, company: hit.company === "OpenAI" ? "OpenAI" : "Anthropic" };
+  return { value: hit.value, label: hit.label, company: hit.company === "OpenAI" || hit.company === "Google" ? hit.company : "Anthropic" };
 }
 
 /** The models an agent may be started on now (both companies' lists, as Settings allows). */
@@ -418,7 +418,7 @@ export async function startAgent(key: string, args: StartArgs, signal: AbortSign
   // Looked again after the question: others may have started meanwhile.
   if (full()) return refuse(`This chat already has ${MAX_RUNNING} agents running, the most it can. Wait for one to finish (${RESULT_TOOL}) or ask the user to stop one.`);
   const engine = config.engines[model.company];
-  if (!engine) return refuse(`Couldn't start ${model.label}: ${model.company === "OpenAI" ? "Codex" : "Claude Code"} isn't available in Pigeon on this ${PC}.`);
+  if (!engine) return refuse(`Couldn't start ${model.label}: ${(model.company === "OpenAI" ? "Codex" : model.company === "Google" ? "Antigravity" : "Claude Code")} isn't available in Pigeon on this ${PC}.`);
   const run = launch(link, host, engine, model, prompt, nameFor(args.name, prompt), wait, context);
   if (!wait) return { text: formatResult({ label: model.label, outcome: "background", ms: 0, id: run.id, files: [], answer: null }), isError: false };
   // The caller's reply stopped (or its request went away): the agent stops with it.

@@ -23,7 +23,7 @@ export class AcpError extends Error {
 
 export interface AcpInit {
   protocolVersion?: number;
-  agentCapabilities?: { loadSession?: boolean; promptCapabilities?: { image?: boolean } };
+  agentCapabilities?: { loadSession?: boolean; promptCapabilities?: { image?: boolean }; mcpCapabilities?: { http?: boolean } };
   agentInfo?: { name?: string; version?: string };
 }
 

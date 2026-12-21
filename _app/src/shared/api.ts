@@ -118,6 +118,8 @@ export interface ConversationsApi {
     stop(id: string): Promise<void>;
     /** Calls off carrying on by itself at a usage limit's reset. */
     cancelResume(id: string): Promise<void>;
+    /** The chats that carry on by themselves at a reset now. */
+    resumes(): Promise<{ conversationId: string; at: string; label: string | null }[]>;
     respond(requestId: string, decision: "allow" | "allow-always" | "deny"): Promise<void>;
     /** Answers to Claude's questions (question -> answer; several choices joined with ", "). */
     answer(requestId: string, answers: Record<string, string>): Promise<boolean>;
@@ -200,6 +202,8 @@ export interface ConversationsApi {
     /** Opens `agy login` in a terminal window; "agy-account" follows when the sign-in lands. */
     signIn(): Promise<{ ok: boolean; err?: string }>;
     signOut(): Promise<{ ok: boolean; err?: string }>;
+    /** Stops waiting for the sign-in (Cancel). */
+    signInCancel(): Promise<void>;
     /** Runs Google's installer (only after the window has said what it downloads). */
     install(): Promise<{ ok: boolean; err?: string }>;
     usage(): Promise<PlanUsage | null>;
@@ -359,6 +363,7 @@ export const CHANNELS = [
   "chat:send",
   "chat:stop",
   "chat:cancelResume",
+  "chat:resumes",
   "chat:stopShell",
   "chat:mcp",
   "chat:mcpAction",
@@ -405,6 +410,7 @@ export const CHANNELS = [
   "agy:account",
   "agy:signIn",
   "agy:signOut",
+  "agy:signInCancel",
   "agy:install",
   "agy:usage",
   "browser:state",

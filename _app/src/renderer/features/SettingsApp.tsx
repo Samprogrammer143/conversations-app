@@ -447,12 +447,12 @@ function GoogleRow({ here }: { here: boolean }) {
                 ? "Finish signing in in Antigravity's window…"
                 : account.signedIn
                   ? (account.email ?? "Signed in")
-                  : "Not signed in. Gemini models stay greyed out."}
+                  : "Not signed in. Sign in to use Gemini models."}
         </div>
       </div>
       {here &&
         (busy === "signin" ? (
-          <Button kind="plain" onClick={() => setBusy(null)}>
+          <Button kind="plain" onClick={() => (setBusy(null), void api.agy.signInCancel())}>
             Cancel
           </Button>
         ) : account.signedIn && confirm ? (
@@ -2062,7 +2062,7 @@ export function SettingsApp() {
               <Row label="Project instructions" detail="Codex also follows your CLAUDE.md files, yours and each project's.">
                 <Toggle label="Share project instructions with every model" checked={settings.shareInstructions} onChange={(v) => set({ shareInstructions: v })} />
               </Row>
-              <Row label="Connected tools" detail="Both models use the MCP servers you set up for Claude Code. A server you signed in to asks once more, for Codex.">
+              <Row label="Connected tools" detail="Every model uses the MCP servers you set up for Claude Code. A server you signed in to asks once more, for Codex.">
                 <Toggle label="Share connected tools with every model" checked={settings.shareTools} onChange={(v) => set({ shareTools: v })} />
               </Row>
               <ClaudeOnly />

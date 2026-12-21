@@ -657,7 +657,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     this.drafts.delete(draftId);
     if (!id || !s.alive) {
       s.close();
-      return { ok: false, err: s.status.error?.body ?? "Claude Code didn't start" };
+      return { ok: false, err: s.status.error?.body ?? `${ENGINE_NAME[engineFor(args.model)]} didn't start` };
     }
     this.sessions.set(id, s);
     this.emit("created", id, args.cwd);

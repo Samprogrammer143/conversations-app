@@ -27,7 +27,7 @@ import type { SessionLike } from "../chat/manager";
 import type { SessionOptions } from "../chat/session";
 import { classifyCommand } from "../chat/destructive";
 import { appendEntries, EntryWriter, HISTORY_MAX, lastUuid, newestTurns, readEntries, toTurns, type Entry } from "../codex/history";
-import { codexSharing, sharedInstructions } from "../codex/session";
+import { codexSharing, insideFolder, sharedInstructions } from "../codex/session";
 import { sharedServers } from "../codex/mcp";
 import { throughHub } from "../mcp-hub";
 import { log } from "../log";
@@ -35,7 +35,7 @@ import { projectsDir } from "../paths";
 import { encodeCwd } from "../resume-folder";
 import { AcpError, AcpProcess } from "./acp";
 import { agyInstall } from "./locate";
-import { agyModels, knownAgyModels } from "./models";
+import { agyLabel, agyModels, knownAgyModels } from "./models";
 import { agyLinkFor, saveAgyLink } from "./links";
 import { activityFor, plainPath, stepsForCall, type AcpToolCall } from "./steps";
 
@@ -46,7 +46,7 @@ export const AGY_NOTE = [
   "The user talks to you in the app's chat window, not a terminal.",
   "",
   "The browser: the app has its own browser beside this chat, through the conversations_browser tools. It is the one the user means by \"the browser\": use it for every web page.",
-  "To hand work to another model (Claude or OpenAI), use the start_agent tool.",
+  "To hand work to another model (Claude, OpenAI or Gemini), use the start_agent tool.",
   "Images you create or save as files in this chat are shown to the user in the chat: say where you saved them.",
   "Don't read or change the Pigeon app's own code, settings or processes to find out how it works, and don't install software or write files outside this chat's folder (other than what the user asked for), without asking the user first.",
 ].join("\n");
@@ -77,7 +77,8 @@ export const baseModel = (model: string) => model.replace(/-(low|medium|high|xhi
 
 /** A usage limit, said the way the app says Claude's and ChatGPT's. */
 export function agyLimitError(message: string): { title: string; body: string; kind: "limit" } | null {
-  if (!/quota|usage limit|rate limit|limit (was )?reached|resource.?exhausted|out of credits|weekly limit|five.?hour limit/i.test(message)) return null;
+  // The plan's quota, not a passing "too many requests" or a context or token limit.
+  if (!/quota|usage limit|resource.?exhausted|out of (ai )?credits|weekly limit|five.?hour limit/i.test(message)) return null;
   return { title: "Google's usage limit is reached", body: message, kind: "limit" };
 }
 
@@ -120,6 +121,10 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
   private briefed = false;
   /** session/load is replaying the conversation: what it sends is already in the transcript. */
   private loading = false;
+  /** The model options Antigravity offers this account (from the conversation it opened), when it said. */
+  private modelValues: string[] = [];
+  /** Whether this `agy` takes MCP servers over HTTP (the browser, start_agent and the hub's are). */
+  private httpMcp = true;
   private starting: TurnToken | null = null;
   private turning = false;
   private file: string;
@@ -151,7 +156,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
             conversationId: this.id,
             cwd: this.cwd,
             machine: this.opts.machine,
-            callerName: this.model ? knownLabel(this.model) : "Gemini",
+            callerName: this.model ? agyLabel(this.model) : "Gemini",
             mode: this.mode,
             confirm: (request, signal) => this.confirmAgent(request, signal),
             transcript: () => this.file || null,
@@ -219,14 +224,18 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       this.proc = null;
       this.sessionProc = null;
       this.agySession = null;
-      if (this.busy) {
-        this.starting = null;
-        this.turning = false;
-        this.fail(new Error("Antigravity stopped"));
-      }
+      // A turn in flight hears it from its own request (it fails once, there); anything else stuck is let go here.
+      if (this.busy && !this.starting && !this.turning) this.fail(new Error("Antigravity stopped"));
     });
+    // Only a process that has shaken hands is used; one that hasn't is ended.
+    try {
+      const init = await proc.ready;
+      this.httpMcp = init?.agentCapabilities?.mcpCapabilities?.http !== false;
+    } catch (e) {
+      proc.close();
+      throw e;
+    }
     this.proc = proc;
-    await proc.ready;
     return proc;
   }
 
@@ -292,7 +301,8 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     if (link) {
       this.loading = true;
       try {
-        await proc.request("session/load", { sessionId: link.sessionId, cwd: this.cwd, mcpServers }, 60_000);
+        const r = await proc.request<SessionInfo>("session/load", { sessionId: link.sessionId, cwd: this.cwd, mcpServers }, 60_000);
+        this.modelValues = modelValuesOf(r);
         this.agySession = link.sessionId;
         // It has had the note before, in this conversation.
         this.briefed = true;
@@ -304,34 +314,50 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       }
     }
     if (!this.agySession) {
-      let r: { sessionId?: string };
+      let r: SessionInfo;
       try {
-        r = await proc.request<{ sessionId?: string }>("session/new", { cwd: this.cwd, mcpServers }, 60_000);
+        r = await proc.request<SessionInfo>("session/new", { cwd: this.cwd, mcpServers }, 60_000);
       } catch (e) {
         if (isAuthError(e)) throw new NotSignedIn();
         throw e;
       }
       if (!r.sessionId) throw new Error("Antigravity didn't start a conversation");
+      this.modelValues = modelValuesOf(r);
       this.agySession = r.sessionId;
       this.briefed = false;
       if (this.id && this.created) saveAgyLink(this.id, null);
     }
     this.sessionProc = proc;
-    // Its model, effort and mode: the chat's choice now.
-    await this.applySettings(proc).catch((e) => log("antigravity", `settings: ${(e as Error).message}`));
+    // Its model, effort and mode: the chat's choice now (a model or mode it can't take is said, never run on quietly).
+    await this.applySettings(proc);
   }
 
   private async applySettings(proc: AcpProcess) {
     if (!this.agySession) return;
-    await proc.request("session/set_mode", { sessionId: this.agySession, modeId: agyMode(this.mode) }, 30_000).catch((e) => log("antigravity", `mode: ${(e as Error).message}`));
-    if (this.model) await proc.request("session/set_config_option", { sessionId: this.agySession, configId: "model", value: baseModel(this.model) }, 30_000);
-    if (this.effort) await proc.request("session/set_config_option", { sessionId: this.agySession, configId: "thought_level", value: this.effort === "max" ? "xhigh" : this.effort }, 30_000).catch(() => {});
+    const label = this.model ? agyLabel(this.model) : "";
+    if (this.model && this.modelValues.length && !this.modelValues.includes(baseModel(this.model))) throw new Error(`${label} isn't available on this Google plan. Pick another Gemini model.`);
+    try {
+      await proc.request("session/set_mode", { sessionId: this.agySession, modeId: agyMode(this.mode) }, 30_000);
+    } catch (e) {
+      // Plan must hold; the other modes still ask the app before anything runs.
+      if (this.mode === "plan") throw new Error(`Gemini couldn't be put in Plan mode: ${(e as Error).message}`);
+      log("antigravity", `mode: ${(e as Error).message}`);
+    }
+    if (this.model) {
+      try {
+        await proc.request("session/set_config_option", { sessionId: this.agySession, configId: "model", value: baseModel(this.model) }, 30_000);
+      } catch (e) {
+        throw new Error(`Gemini couldn't switch to ${label}: ${(e as Error).message}`);
+      }
+    }
+    if (this.effort) await proc.request("session/set_config_option", { sessionId: this.agySession, configId: "thought_level", value: this.effort === "max" ? "xhigh" : this.effort }, 30_000).catch((e) => log("antigravity", `effort: ${(e as Error).message}`));
   }
 
   /** The servers handed to the conversation: Claude Code's shared ones (web ones through the hub), the browser, start_agent. */
   private mcpServers(): unknown[] {
     const shared = codexSharing.tools ? throughHub(sharedServers(this.cwd, undefined, undefined, { plugins: true }).servers, this.cwd) : {};
-    return toAcpServers({ ...shared, ...this.browserServer(), ...this.agentsServer() });
+    const all = toAcpServers({ ...shared, ...this.browserServer(), ...this.agentsServer() }) as { type?: string }[];
+    return this.httpMcp ? all : all.filter((s) => s.type !== "http");
   }
 
   private write(entries: Entry[]) {
@@ -355,7 +381,8 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
   }
 
   private onUpdate(u: Record<string, unknown>) {
-    if (this.loading) return;
+    // Only what a prompt of ours brings: a load's replay (or anything late after it) is already in the transcript.
+    if (this.loading || !this.turning) return;
     this.lastActivity = Date.now();
     switch (u.sessionUpdate) {
       case "agent_message_chunk": {
@@ -433,6 +460,8 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
   private fail(e: Error) {
     this.browserLink?.cancel();
     this.flushMessage();
+    for (const call of this.calls.values()) if (this.writer) this.write(stepsForCall(this.writer, { ...call, status: "failed" }));
+    this.calls.clear();
     log("antigravity", `chat ${this.id} failed: ${e.message}`);
     this.dropPending();
     const limit = agyLimitError(e.message);
@@ -466,7 +495,23 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     }
     const call = (params.toolCall ?? {}) as AcpToolCall;
     const options = (Array.isArray(params.options) ? params.options : []) as AgyApproval["options"];
-    const who = this.model ? knownLabel(this.model) : "Gemini";
+    const pick = (kind: string) => options.find((o) => o.kind === kind)?.optionId ?? null;
+    // The app holds the mode too, as it does for Codex: Plan changes nothing, and Accept edits lets
+    // through edits whose files are all inside the project (anything else still asks).
+    if (this.mode === "plan") {
+      const no = pick("reject_once") ?? pick("reject_always");
+      proc.respond(rpcId, no ? { outcome: { outcome: "selected", optionId: no } } : { outcome: { outcome: "cancelled" } });
+      return;
+    }
+    if (this.mode === "acceptEdits" && call.kind === "edit") {
+      const files = [...(call.locations ?? []).map((l) => l.path), ...(call.content ?? []).map((c) => c.path)].filter((p): p is string => !!p).map(plainPath);
+      const yes = pick("allow_once") ?? pick("allow_always");
+      if (yes && files.length && files.every((f) => insideFolder(f, this.cwd))) {
+        proc.respond(rpcId, { outcome: { outcome: "selected", optionId: yes } });
+        return;
+      }
+    }
+    const who = this.model ? agyLabel(this.model) : "Gemini";
     const folder = path.basename(this.cwd);
     const args = call.args ?? call.rawInput ?? {};
     const base = { requestId: `agy-${String(rpcId)}-${randomUUID().slice(0, 8)}`, conversationId: this.id ?? "", createdAt: new Date().toISOString() };
@@ -729,7 +774,21 @@ export function historyText(entries: Entry[], seenUuid: string | null, ownThread
   return [head, ...kept.map((t) => `${t.role === "user" ? "User" : "Assistant"}:\n${t.text}`), "[End of the earlier chat. The user's new message follows.]"].join("\n\n");
 }
 
-const isAuthError = (e: unknown) => e instanceof AcpError && (e.code === -32000 || /auth|sign.?in|log.?in/i.test(e.message));
+const isAuthError = (e: unknown) => e instanceof AcpError && (e.code === -32000 || /authentication required|not signed in/i.test(e.message));
+
+/** What session/new and session/load say about the conversation's options. */
+interface SessionInfo {
+  sessionId?: string;
+  models?: { availableModels?: { modelId?: string }[] };
+  configOptions?: { id?: string; options?: { value?: string }[] }[];
+}
+
+/** The model values the conversation takes ("gemini-helium"), from its model option (or its model list). */
+export function modelValuesOf(r: SessionInfo | null | undefined): string[] {
+  const opt = r?.configOptions?.find((o) => o.id === "model")?.options?.map((o) => o.value).filter((v): v is string => !!v) ?? [];
+  if (opt.length) return opt;
+  return [...new Set((r?.models?.availableModels ?? []).map((m) => m.modelId).filter((v): v is string => !!v).map(baseModel))];
+}
 
 class NotSignedIn extends Error {
   constructor() {

@@ -51,6 +51,8 @@ export class LimitSwitcher {
   /** The companies tried for each chat since your last message there. */
   private tried = new Map<string, { since: number; companies: Set<Company> }>();
   private resumes = new Map<string, NodeJS.Timeout>();
+  /** What each wait is (for a window that opens later). */
+  private waitInfo = new Map<string, { at: number; label: string }>();
   constructor(private d: LimitDeps) {}
 
   /** You sent something to this chat: the next limit may move it again, and a wait for a reset is off. */
@@ -66,7 +68,13 @@ export class LimitSwitcher {
     if (!t) return;
     clearTimeout(t);
     this.resumes.delete(id);
+    this.waitInfo.delete(id);
     this.d.waiting?.(id, null);
+  }
+
+  /** The chats waiting for a reset now. */
+  waits(): { conversationId: string; at: string; label: string }[] {
+    return [...this.waitInfo].map(([conversationId, w]) => ({ conversationId, at: new Date(w.at).toISOString(), label: w.label }));
   }
 
   /** The companies already tried for this chat since your last message. */
@@ -164,6 +172,7 @@ export class LimitSwitcher {
     const since = this.sentAt.get(id) ?? 0;
     const timer = setTimeout(() => void this.resume(id, next.value, next.label, PLAN_NAME[best!.company], mode, cwd, since, chosen), at - Date.now());
     this.resumes.set(id, timer);
+    this.waitInfo.set(id, { at, label: next.label });
     this.d.waiting?.(id, { at, model: next.value, label: next.label });
     this.d.log(`${id}: every plan is at its limit; carrying on with ${next.value} at ${new Date(at).toISOString()}`);
     return null;
@@ -171,6 +180,7 @@ export class LimitSwitcher {
 
   private async resume(id: string, model: string, label: string, plan: string, mode: string, cwd: string, since: number, chosen: string | undefined) {
     this.resumes.delete(id);
+    this.waitInfo.delete(id);
     this.d.waiting?.(id, null);
     // Anything of yours since (a message, another model, a reply under way) wins.
     const st = this.d.status(id);

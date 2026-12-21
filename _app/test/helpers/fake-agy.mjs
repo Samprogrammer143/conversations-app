@@ -92,6 +92,8 @@ async function prompt(id, p) {
   s.history.push({ role: "assistant", text: reply });
   save();
   finish("end_turn");
+  // FAKE_AGY_LATE=1: a chunk that comes after the turn has ended (it must never be written).
+  if (process.env.FAKE_AGY_LATE === "1") setTimeout(() => update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "LATE CHUNK" }, messageId: "late" }), 30);
 }
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -120,7 +122,7 @@ rl.on("line", (raw) => {
       const sid = `sess-${process.pid}-${nextId++}`;
       sessions[sid] = { history: [], cwd: params.cwd, mcpServers: params.mcpServers ?? [] };
       save();
-      return send({ jsonrpc: "2.0", id, result: { sessionId: sid, models: { availableModels: [], currentModelId: "gemini-helium-high" } } });
+      return send({ jsonrpc: "2.0", id, result: { sessionId: sid, models: { availableModels: [], currentModelId: "gemini-helium-high" }, configOptions: [{ id: "model", options: [{ value: "gemini-helium" }, { value: "gemini-4-hydrogen" }] }] } });
     }
     case "session/load": {
       if (signedOut) return send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Authentication required" } });
