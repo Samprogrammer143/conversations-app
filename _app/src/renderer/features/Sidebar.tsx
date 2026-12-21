@@ -147,9 +147,10 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
             >
               <Icon name={p.logo} size={16} className={`usage-logo ${p.logo}`} />
               <div className="usage-bars" aria-hidden>
-                {[session, week].map((m, j) => (
+                {/* The bars the plan has: a plan with only a weekly limit (Google's free one) shows one. */}
+                {[session, week].filter((m): m is NonNullable<typeof m> => !!m).map((m, j) => (
                   <div key={j} className="usage-track">
-                    {m && <div className={`usage-fill${tone(m.percent)}`} style={{ width: `${m.percent}%` }} />}
+                    <div className={`usage-fill${tone(m.percent)}`} style={{ width: `${m.percent}%` }} />
                   </div>
                 ))}
               </div>
