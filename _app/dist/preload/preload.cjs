@@ -62,6 +62,8 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
     chat: {
       send: (id, text, opts) => invoke("chat:send", id, text, opts),
       stop: (id) => invoke("chat:stop", id),
+      cancelResume: (id) => invoke("chat:cancelResume", id),
+      resumes: () => invoke("chat:resumes"),
       stopShell: (key) => invoke("chat:stopShell", key),
       mcp: (id, projectId, folder, opts) => invoke("chat:mcp", id, projectId, folder, opts ?? {}),
       mcpAction: (id, name, action, opts) => invoke("chat:mcpAction", id, name, action, opts ?? {}),
@@ -115,6 +117,14 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       install: () => invoke("codex:install"),
       usage: () => invoke("codex:usage"),
       claudeOnly: () => invoke("codex:claudeOnly")
+    },
+    agy: {
+      account: () => invoke("agy:account"),
+      signIn: () => invoke("agy:signIn"),
+      signOut: () => invoke("agy:signOut"),
+      signInCancel: () => invoke("agy:signInCancel"),
+      install: () => invoke("agy:install"),
+      usage: () => invoke("agy:usage")
     },
     automations: {
       list: () => invoke("auto:list"),
