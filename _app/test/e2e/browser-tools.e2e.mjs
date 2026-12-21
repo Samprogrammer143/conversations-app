@@ -831,6 +831,20 @@ try {
   fs.writeFileSync(envFile, "SECRET=1");
   const secret = await call(upUrl, "file_upload", { paths: [envFile], ref: attach, tabId: upTab });
   check("a file named like a secret is never uploaded", secret?.isError === true && /never uploads/.test(textOf(secret)), textOf(secret));
+  // After a script on the page (Auto: it doesn't ask), files go only into a page loaded afresh.
+  await prefs({ setting: "allowScripts", value: true });
+  await call(upUrl, "navigate", { url: `${other}/upload`, tabId: upTab });
+  const attachOther = refIn(textOf(await call(upUrl, "read_page", { tabId: upTab })), "label", /Attach files/);
+  const leftSet = await call(upUrl, "javascript_tool", { action: "javascript_exec", text: "window.__left = 1", tabId: upTab });
+  check("…a script runs on the upload page on Auto", !leftSet?.isError, textOf(leftSet));
+  const afterScriptUp = await call(upUrl, "file_upload", { paths: [upFile], ref: attachOther, tabId: upTab });
+  check("after a script, an upload reloads the page first and asks the model to read it again", afterScriptUp?.isError === true && /loaded it afresh before handing it your files/.test(textOf(afterScriptUp)), textOf(afterScriptUp));
+  const attachNew = refIn(textOf(await call(upUrl, "read_page", { tabId: upTab })), "label", /Attach files/);
+  const upAgain = await call(upUrl, "file_upload", { paths: [upFile], ref: attachNew, tabId: upTab });
+  check("…and once the page is new, the upload goes ahead", !upAgain?.isError && /Got upload-e2e-\d+\.txt 12/.test(textOf(upAgain)), textOf(upAgain));
+  const leftGone = await call(upUrl, "javascript_tool", { action: "javascript_exec", text: "String(window.__left)", tabId: upTab });
+  check("…and nothing the script left was there", textOf(leftGone).trim() === "undefined", textOf(leftGone));
+  await prefs({ setting: "allowScripts", value: false });
   fs.rmSync(upFile, { force: true });
   fs.rmSync(envFile, { force: true });
   await app.evaluate(({}, i) => globalThis.testBrowserRelease(i), "chat-upload");
@@ -925,11 +939,12 @@ try {
   check("a double-click at a position reaches a canvas as one", /Canvas double/.test(textOf(canvasTwice)), textOf(canvasTwice).slice(0, 60));
   check("…and the model carries on in the tab after its own presses and keys", !(await call(ptUrl, "read_page", { tabId: ptTab }))?.isError);
 
-  // Scripts: off unless turned on; then asked for with the code (Auto too), unless no restrictions.
+  // Scripts: off unless turned on; then asked for with the code, except on Auto or with no restrictions.
   await call(ptUrl, "navigate", { url: `${other}/big`, tabId: ptTab });
   const offScript = await call(ptUrl, "javascript_tool", { action: "javascript_exec", text: "document.title", tabId: ptTab });
   check("scripts are refused while they're off", offScript?.isError === true && /off in this workspace/.test(textOf(offScript)), textOf(offScript));
   await prefs({ setting: "allowScripts", value: true });
+  await setMode("chat-points", "default");
   const askedScripts = (await askedOf("chat-points")).length;
   const ran = await call(ptUrl, "javascript_tool", { action: "javascript_exec", text: "const a = 2;\na + 3", tabId: ptTab });
   const asked18 = await askedOf("chat-points");
@@ -938,14 +953,28 @@ try {
   check("…top-level await works", /"ok": 7/.test(textOf(awaited)), textOf(awaited));
   const thrown = await call(ptUrl, "javascript_tool", { action: "javascript_exec", text: "throw new Error('nope')", tabId: ptTab });
   check("…and an error comes back as one", thrown?.isError === true && /JavaScript execution error: .*nope/.test(textOf(thrown)), textOf(thrown));
+  const askedChange = (await askedOf("chat-points")).length;
+  await call(ptUrl, "javascript_tool", { action: "javascript_exec", text: "document.title = 'Changed by a script'", tabId: ptTab });
   await win.waitForTimeout(1000);
   const afterScript = textOf(await call(ptUrl, "read_page", { tabId: ptTab }));
-  check("…and the tab reloads after it (nothing a script left behind stays)", afterScript.startsWith("Page: Big\n"), afterScript.slice(0, 60));
+  check("…and what a script changes stays (no reload, as in Claude in Chrome)", afterScript.startsWith("Page: Changed by a script\n") && (await askedOf("chat-points")).length === askedChange + 1, afterScript.slice(0, 60));
+  await setMode("chat-points", "auto");
+  const beforeAuto = (await askedOf("chat-points")).length;
+  const onAuto = await call(ptUrl, "javascript_tool", { action: "javascript_exec", text: "2 * 4", tabId: ptTab });
+  check("…on Auto a script runs without asking", textOf(onAuto).trim() === "8" && (await askedOf("chat-points")).length === beforeAuto, textOf(onAuto));
+  // Back to a page a script ran in brings a new document, never the old one kept alive (no back/forward cache).
+  await call(ptUrl, "javascript_tool", { action: "javascript_exec", text: "window.__kept = 1", tabId: ptTab });
+  await call(ptUrl, "navigate", { url: `${other}/article`, tabId: ptTab });
+  await call(ptUrl, "navigate", { url: "back", tabId: ptTab });
+  const kept = await call(ptUrl, "javascript_tool", { action: "javascript_exec", text: "String(window.__kept)", tabId: ptTab });
+  check("…and going back to a scripted page loads it afresh", textOf(kept).trim() === "undefined", textOf(kept));
+  await setMode("chat-points", "default");
   await prefs({ setting: "noRestrictions", value: true });
   const before = (await askedOf("chat-points")).length;
   const free = await call(ptUrl, "javascript_tool", { action: "javascript_exec", text: "1 + 1", tabId: ptTab });
   check("…with no restrictions a script runs without asking", textOf(free).trim() === "2" && (await askedOf("chat-points")).length === before, textOf(free));
   await prefs({ setting: "noRestrictions", value: false });
+  await setMode("chat-points", "auto");
   await call(ptUrl, "navigate", { url: `${other}/form`, tabId: ptTab });
   const pwScript = await call(ptUrl, "javascript_tool", { action: "javascript_exec", text: "1", tabId: ptTab });
   check("…but never on a page with a password field", pwScript?.isError === true && /sign-in or payment field/.test(textOf(pwScript)), textOf(pwScript));

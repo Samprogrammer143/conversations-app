@@ -133,7 +133,7 @@ const TOOLS = [
   },
   {
     name: "javascript_tool",
-    description: "Execute JavaScript code in the context of the current page. The code runs in the page's context and can interact with the DOM, window object, and page variables. Returns the result of the last expression or any thrown errors. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs. In the Pigeon browser it runs only if the user turned scripts on in Settings > Browser, never on pages with sign-in or payment fields, sites with a saved password, or payment and account pages; the user sees the code first.",
+    description: "Execute JavaScript code in the context of the current page. The code runs in the page's context and can interact with the DOM, window object, and page variables. Returns the result of the last expression or any thrown errors. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs. In the Pigeon browser it runs only if the user turned scripts on in Settings > Browser, never on pages with sign-in or payment fields, sites with a saved password, or payment and account pages; the user sees the code first unless the chat is on Auto (or has no restrictions). What it changes in the page stays.",
     inputSchema: {
       type: "object",
       properties: {

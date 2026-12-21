@@ -1384,7 +1384,7 @@ const CONFIRMS = {
   allowScripts: {
     title: "Let models run scripts?",
     why: "Not recommended. A script can do anything the page can, signed in as you: read what's on it, change it, and send it anywhere. The checks on clicks and typing don't see what a script does.",
-    box: "Without No restrictions, each script asks first and shows you all its code. Never on sign-in or payment pages.",
+    box: "On Auto, scripts run without asking. In Ask first and Accept edits, each one asks first and shows you all its code. Never on sign-in or payment pages.",
     agree: "I understand a script can read anything on a page and send it anywhere, signed in as me.",
     confirm: "Turn on",
     keep: "Keep it off",

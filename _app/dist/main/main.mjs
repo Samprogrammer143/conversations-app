@@ -17671,7 +17671,13 @@ var BrowserPane = class _BrowserPane extends EventEmitter12 {
     wc.on("page-title-updated", (_e, title) => (tab.title = title, this.changed()));
     wc.on("did-start-loading", () => (tab.loading = true, this.changed()));
     wc.on("did-stop-loading", () => (tab.loading = false, this.changed()));
-    wc.on("did-navigate", (_e, u) => (tab.url = u, this.changed()));
+    wc.on("did-navigate", (_e, u) => {
+      tab.url = u;
+      if (this.scripted.delete(id)) {
+        for (const w of this.popupsOf.get(id) ?? []) if (!w.isDestroyed()) w.destroy();
+      }
+      this.changed();
+    });
     wc.on("did-navigate-in-page", (_e, u) => (tab.url = u, this.changed()));
     wc.on("did-fail-load", (_e, code, desc, u, main) => {
       if (!main || code === -3) return;
@@ -17746,7 +17752,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter12 {
       const owner = this.owners.get(wc.id);
       if (!isPageUrl(url) || owner && !this.yoursNow(wc.id)) return { action: "deny" };
       const now = Date.now();
-      if (disposition === "new-window" && this.popups < MAX_POPUPS && now - this.lastPopup > 1e3) {
+      if (disposition === "new-window" && !this.scripted.has(wc.id) && this.popups < MAX_POPUPS && now - this.lastPopup > 1e3) {
         this.popups++;
         this.lastPopup = now;
         return { action: "allow", overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, parent: this.win() ?? void 0, webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } } };
@@ -17769,7 +17775,13 @@ var BrowserPane = class _BrowserPane extends EventEmitter12 {
       titled();
       child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       this.guardNavigation(child.webContents);
-      child.once("closed", () => this.popups = Math.max(0, this.popups - 1));
+      const mine = this.popupsOf.get(wc.id) ?? /* @__PURE__ */ new Set();
+      mine.add(child);
+      this.popupsOf.set(wc.id, mine);
+      child.once("closed", () => {
+        this.popups = Math.max(0, this.popups - 1);
+        mine.delete(child);
+      });
     });
     this.guardNavigation(wc);
   }
@@ -17799,6 +17811,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter12 {
     this.win()?.contentView.removeChildView(t.view);
     t.view.webContents.close();
     this.tabs.delete(id);
+    this.scripted.delete(id);
+    this.popupsOf.delete(id);
     const o = this.owners.get(id);
     o?.control.abort();
     if (o?.idle) clearTimeout(o.idle);
@@ -18082,6 +18096,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter12 {
       throw new AgentRefused("The saved passwords couldn't be opened. Ask the user to sign in.");
     }
     if (!login2 || !origin) throw new AgentRefused(`There's no saved password for ${host}. Ask the user to sign in in the browser beside the chat; the app then offers to save it for next time.`);
+    await this.freshAfterScript(id, wc, "signing in");
     const who = OPENAI.test(owner.model) ? "Codex" : "Claude";
     await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}
 
@@ -18099,6 +18114,10 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     this.stillUsable(key, id, signal);
     this.requireReadable(wc);
     if (browserOrigin(wc.getURL()) !== origin) throw new AgentRefused("The page moved to another site before the app signed in, so it didn't.");
+    if (this.scripted.has(id)) {
+      password = "";
+      await this.freshAfterScript(id, wc, "signing in");
+    }
     this.blockedNav.delete(id);
     this.guardFill(id, origin, password);
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, login2.username, password) }]).catch(() => "error");
@@ -18207,8 +18226,8 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
    * Before an action (a click, typing, a key, opening a page): refused on a blocked site and in
    * Plan mode, and otherwise asked for as the chat's mode says. Ask first: always. A plan
    * (acceptEdits): not on the plan's domains once you approved it. Auto: only before paying,
-   * buying or deleting. An allowed site never asks; with no restrictions nothing does. Scripts
-   * and uploads (`kind`) ask in every mode unless there are no restrictions.
+   * buying or deleting. An allowed site never asks; with no restrictions nothing does. Uploads
+   * (`kind`) ask in every mode unless there are no restrictions; scripts too, except on Auto.
    */
   async gate(key, owner, signal, request, at) {
     const prefs = this.preferences();
@@ -18217,6 +18236,7 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
     if (prefs.noRestrictions) return;
     const mode = this.modeNow(key, owner);
+    if (at.kind === "script" && mode === "auto") return;
     if ((at.kind ?? "act") === "act") {
       if (at.url !== "about:blank" && browserSiteAccess(prefs, at.url) === "allow" && (!at.destination || browserSiteAccess(prefs, at.destination) === "allow" || hostOf(at.destination) === hostOf(at.url))) return;
       if (mode === "auto") {
@@ -18707,6 +18727,24 @@ ${text}` }, { url });
    * Each by either name a key down can give it: its character ("!") or its key ("1" with Shift).
    */
   ownKeys = /* @__PURE__ */ new Map();
+  /** Tabs whose page a model's script ran in (until it loads a new document): what the script left can still be there. */
+  scripted = /* @__PURE__ */ new Set();
+  /** The popups each tab opened (they can reach back into it through their opener). */
+  popupsOf = /* @__PURE__ */ new Map();
+  /**
+   * Before the app hands a page something of yours (a saved password, files): a page a script ran
+   * in is loaded afresh first, so nothing the script left there (a watcher on a field) sees it, and
+   * the model reads it again (its references are from the old page).
+   */
+  async freshAfterScript(id, wc, what) {
+    if (!this.scripted.has(id)) return;
+    this.scripted.delete(id);
+    for (const w of this.popupsOf.get(id) ?? []) if (!w.isDestroyed()) w.destroy();
+    await wc.loadURL(wc.getURL()).catch(() => {
+    });
+    await this.settled(wc);
+    throw new AgentRefused(`A script ran on this page, so the app loaded it afresh before ${what}. Read the page again, then try again.`);
+  }
   sendKey(id, wc, c) {
     this.youActed.delete(id);
     const own = this.ownKeys.get(id);
@@ -18780,8 +18818,9 @@ ${String(value)}` }, { url, label: target.name });
   /**
    * javascript_tool (Settings > Browser > Advanced, off unless you turn it on): never on a page
    * with a sign-in or payment field, a site with a saved password, or a payment, account or
-   * compose address; asks first showing the code (unless there are no restrictions). Evaluated
-   * as a REPL in the page: top-level await, the last expression's value returned.
+   * compose address; asks first showing the code, except on Auto (or with no restrictions).
+   * Evaluated as a REPL in the page: top-level await, the last expression's value returned. What
+   * it changes stays (as with Claude in Chrome); only a script that timed out has its page reloaded.
    */
   async agentScript(key, owner, script) {
     const prefs = this.preferences();
@@ -18815,7 +18854,7 @@ ${String(value)}` }, { url, label: target.name });
       body: `${url}
 
 ${script}`,
-      why: "A script can do anything this page can, signed in as you. Read all of it before allowing; the tab reloads after it."
+      why: "A script can do anything this page can, signed in as you. Read all of it before allowing."
     }, { url, kind: "script" });
     this.stillUsable(key, id, signal);
     if (!this.preferences().allowScripts) throw new AgentRefused("Running scripts was turned off meanwhile.");
@@ -18823,6 +18862,7 @@ ${script}`,
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked, so the script didn't run.");
     if (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false) !== true) throw new AgentRefused("The page now shows a sign-in or payment field, so the script didn't run.");
     if (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SECRET_FILLED }]).catch(() => true) !== false) throw new AgentRefused("A password, code or card field on the page now holds something, so the script didn't run.");
+    this.scripted.add(id);
     this.agentState(id, "working", "running a script");
     let t;
     let timedOut = false;
@@ -18867,12 +18907,10 @@ ${script}`,
     } finally {
       clearTimeout(t);
       if (!attached && dbg.isAttached()) dbg.detach();
-      if (!wc.isDestroyed()) {
+      if (timedOut && !wc.isDestroyed()) {
         const again = wc.getURL();
-        if (timedOut) {
-          wc.forcefullyCrashRenderer();
-          await this.pause(300);
-        }
+        wc.forcefullyCrashRenderer();
+        await this.pause(300);
         if (!wc.isDestroyed()) {
           await wc.loadURL(again).catch(() => {
           });
@@ -18890,6 +18928,7 @@ ${script}`,
     const { id, wc, signal } = this.usable(key, owner);
     this.requireReadable(wc);
     if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
+    await this.freshAfterScript(id, wc, "handing it your files");
     if (!files2.length || files2.length > 20 || files2.some((f) => typeof f !== "string" || !f || f.length > 1e3)) throw new AgentRefused("Give the files' full paths on this PC (up to 20).");
     const home = fs46.realpathSync.native(os26.homedir());
     const picked = [];
@@ -18939,6 +18978,7 @@ ${url}`,
       }, { url, kind: "upload" });
       this.stillUsable(key, id, signal);
       this.requireReadable(wc);
+      await this.freshAfterScript(id, wc, "handing it your files");
       await this.show(id, wc, at, "uploading to", "the file field");
       const nonce = randomBytes8(12).toString("hex");
       const marked = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, nonce) }]).catch(() => "changed");
@@ -19243,7 +19283,7 @@ var TOOLS = [
   },
   {
     name: "javascript_tool",
-    description: "Execute JavaScript code in the context of the current page. The code runs in the page's context and can interact with the DOM, window object, and page variables. Returns the result of the last expression or any thrown errors. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs. In the Pigeon browser it runs only if the user turned scripts on in Settings > Browser, never on pages with sign-in or payment fields, sites with a saved password, or payment and account pages; the user sees the code first.",
+    description: "Execute JavaScript code in the context of the current page. The code runs in the page's context and can interact with the DOM, window object, and page variables. Returns the result of the last expression or any thrown errors. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs. In the Pigeon browser it runs only if the user turned scripts on in Settings > Browser, never on pages with sign-in or payment fields, sites with a saved password, or payment and account pages; the user sees the code first unless the chat is on Auto (or has no restrictions). What it changes in the page stays.",
     inputSchema: {
       type: "object",
       properties: {

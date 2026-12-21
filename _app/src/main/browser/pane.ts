@@ -448,7 +448,12 @@ export class BrowserPane extends EventEmitter {
     wc.on("page-title-updated", (_e, title) => ((tab.title = title), this.changed()));
     wc.on("did-start-loading", () => ((tab.loading = true), this.changed()));
     wc.on("did-stop-loading", () => ((tab.loading = false), this.changed()));
-    wc.on("did-navigate", (_e, u) => ((tab.url = u), this.changed()));
+    wc.on("did-navigate", (_e, u) => {
+      tab.url = u;
+      // A new document: nothing a script left behind is in it, nor in a popup that could reach it.
+      if (this.scripted.delete(id)) for (const w of this.popupsOf.get(id) ?? []) if (!w.isDestroyed()) w.destroy();
+      this.changed();
+    });
     wc.on("did-navigate-in-page", (_e, u) => ((tab.url = u), this.changed()));
     wc.on("did-fail-load", (_e, code, desc, u, main) => {
       if (!main || code === -3) return; // -3: replaced by another navigation
@@ -531,7 +536,8 @@ export class BrowserPane extends EventEmitter {
       // A real popup (a sign-in window that reports back to the page): a small window of its
       // own, same profile, nothing of the app; a few at most.
       const now = Date.now();
-      if (disposition === "new-window" && this.popups < MAX_POPUPS && now - this.lastPopup > 1000) {
+      // Never from a page a script ran in: a popup holds on to it (its opener) through a reload.
+      if (disposition === "new-window" && !this.scripted.has(wc.id) && this.popups < MAX_POPUPS && now - this.lastPopup > 1000) {
         this.popups++;
         this.lastPopup = now;
         return { action: "allow", overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, parent: this.win() ?? undefined, webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } } };
@@ -557,7 +563,13 @@ export class BrowserPane extends EventEmitter {
       titled();
       child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       this.guardNavigation(child.webContents);
-      child.once("closed", () => (this.popups = Math.max(0, this.popups - 1)));
+      const mine = this.popupsOf.get(wc.id) ?? new Set<BrowserWindow>();
+      mine.add(child);
+      this.popupsOf.set(wc.id, mine);
+      child.once("closed", () => {
+        this.popups = Math.max(0, this.popups - 1);
+        mine.delete(child);
+      });
     });
     this.guardNavigation(wc);
   }
@@ -592,6 +604,8 @@ export class BrowserPane extends EventEmitter {
     this.win()?.contentView.removeChildView(t.view);
     t.view.webContents.close();
     this.tabs.delete(id);
+    this.scripted.delete(id);
+    this.popupsOf.delete(id);
     const o = this.owners.get(id);
     o?.control.abort();
     if (o?.idle) clearTimeout(o.idle);
@@ -909,6 +923,7 @@ export class BrowserPane extends EventEmitter {
       throw new AgentRefused("The saved passwords couldn't be opened. Ask the user to sign in.");
     }
     if (!login || !origin) throw new AgentRefused(`There's no saved password for ${host}. Ask the user to sign in in the browser beside the chat; the app then offers to save it for next time.`);
+    await this.freshAfterScript(id, wc, "signing in");
     const who = OPENAI.test(owner.model) ? "Codex" : "Claude";
     // Without Windows Hello locking them (or with "Ask for Windows Hello first" off), the chat's approval card asks.
     // The app's own card always comes first and names the site and the model: Windows Hello's prompt
@@ -928,6 +943,11 @@ export class BrowserPane extends EventEmitter {
     this.stillUsable(key, id, signal);
     this.requireReadable(wc);
     if (browserOrigin(wc.getURL()) !== origin) throw new AgentRefused("The page moved to another site before the app signed in, so it didn't.");
+    // A script that ran while you were asked: the page is loaded afresh, the password not filled.
+    if (this.scripted.has(id)) {
+      password = "";
+      await this.freshAfterScript(id, wc, "signing in");
+    }
     this.blockedNav.delete(id);
     this.guardFill(id, origin, password);
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, login.username, password) }]).catch(() => "error");
@@ -1048,8 +1068,8 @@ export class BrowserPane extends EventEmitter {
    * Before an action (a click, typing, a key, opening a page): refused on a blocked site and in
    * Plan mode, and otherwise asked for as the chat's mode says. Ask first: always. A plan
    * (acceptEdits): not on the plan's domains once you approved it. Auto: only before paying,
-   * buying or deleting. An allowed site never asks; with no restrictions nothing does. Scripts
-   * and uploads (`kind`) ask in every mode unless there are no restrictions.
+   * buying or deleting. An allowed site never asks; with no restrictions nothing does. Uploads
+   * (`kind`) ask in every mode unless there are no restrictions; scripts too, except on Auto.
    */
   private async gate(key: string, owner: AgentOwner, signal: AbortSignal, request: BrowserApproval, at: { url: string; label?: string; destination?: string; kind?: "act" | "script" | "upload" | "frame" }) {
     const prefs = this.preferences();
@@ -1058,6 +1078,9 @@ export class BrowserPane extends EventEmitter {
     if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
     if (prefs.noRestrictions) return;
     const mode = this.modeNow(key, owner);
+    // A script on Auto runs as clicks and typing do (its own checks, sign-in and payment pages,
+    // saved passwords, have already refused what never runs); the other modes show its code first.
+    if (at.kind === "script" && mode === "auto") return;
     if ((at.kind ?? "act") === "act") {
       if (at.url !== "about:blank" && browserSiteAccess(prefs, at.url) === "allow" && (!at.destination || browserSiteAccess(prefs, at.destination) === "allow" || hostOf(at.destination) === hostOf(at.url))) return;
       if (mode === "auto") {
@@ -1589,6 +1612,25 @@ export class BrowserPane extends EventEmitter {
    * Each by either name a key down can give it: its character ("!") or its key ("1" with Shift).
    */
   private ownKeys = new Map<number, { keys: string[][]; until: number }>();
+  /** Tabs whose page a model's script ran in (until it loads a new document): what the script left can still be there. */
+  private scripted = new Set<number>();
+  /** The popups each tab opened (they can reach back into it through their opener). */
+  private popupsOf = new Map<number, Set<BrowserWindow>>();
+
+  /**
+   * Before the app hands a page something of yours (a saved password, files): a page a script ran
+   * in is loaded afresh first, so nothing the script left there (a watcher on a field) sees it, and
+   * the model reads it again (its references are from the old page).
+   */
+  private async freshAfterScript(id: number, wc: WebContents, what: string) {
+    if (!this.scripted.has(id)) return;
+    this.scripted.delete(id);
+    // Its popups first: one could put the script's watcher back into the fresh page.
+    for (const w of this.popupsOf.get(id) ?? []) if (!w.isDestroyed()) w.destroy();
+    await wc.loadURL(wc.getURL()).catch(() => {});
+    await this.settled(wc);
+    throw new AgentRefused(`A script ran on this page, so the app loaded it afresh before ${what}. Read the page again, then try again.`);
+  }
   private sendKey(id: number, wc: WebContents, c: KeyPress) {
     this.youActed.delete(id);
     const own = this.ownKeys.get(id);
@@ -1665,8 +1707,9 @@ export class BrowserPane extends EventEmitter {
   /**
    * javascript_tool (Settings > Browser > Advanced, off unless you turn it on): never on a page
    * with a sign-in or payment field, a site with a saved password, or a payment, account or
-   * compose address; asks first showing the code (unless there are no restrictions). Evaluated
-   * as a REPL in the page: top-level await, the last expression's value returned.
+   * compose address; asks first showing the code, except on Auto (or with no restrictions).
+   * Evaluated as a REPL in the page: top-level await, the last expression's value returned. What
+   * it changes stays (as with Claude in Chrome); only a script that timed out has its page reloaded.
    */
   async agentScript(key: string, owner: AgentOwner, script: string) {
     const prefs = this.preferences();
@@ -1697,7 +1740,7 @@ export class BrowserPane extends EventEmitter {
     await this.gate(key, owner, signal, {
       title: "Run a script on " + hostOf(url) + "?",
       body: `${url}\n\n${script}`,
-      why: "A script can do anything this page can, signed in as you. Read all of it before allowing; the tab reloads after it.",
+      why: "A script can do anything this page can, signed in as you. Read all of it before allowing.",
     }, { url, kind: "script" });
     this.stillUsable(key, id, signal);
     if (!this.preferences().allowScripts) throw new AgentRefused("Running scripts was turned off meanwhile.");
@@ -1705,6 +1748,8 @@ export class BrowserPane extends EventEmitter {
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked, so the script didn't run.");
     if ((await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false)) !== true) throw new AgentRefused("The page now shows a sign-in or payment field, so the script didn't run.");
     if ((await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SECRET_FILLED }]).catch(() => true)) !== false) throw new AgentRefused("A password, code or card field on the page now holds something, so the script didn't run.");
+    // Marked before it runs: a sign-in or upload called alongside it waits for a fresh page.
+    this.scripted.add(id);
     this.agentState(id, "working", "running a script");
     let t: NodeJS.Timeout | undefined;
     let timedOut = false;
@@ -1751,15 +1796,12 @@ export class BrowserPane extends EventEmitter {
     } finally {
       clearTimeout(t);
       if (!attached && dbg.isAttached()) dbg.detach();
-      // Nothing a script left behind (a timer, a watcher on a field) outlives it: the page is
-      // loaded afresh (its address again, never a form sent twice), one still running stopped
-      // first, and the answer waits until it has loaded.
-      if (!wc.isDestroyed()) {
+      // A script that ran past its limit is stopped: its page is loaded afresh (its address
+      // again, never a form sent twice), and the answer waits until it has loaded.
+      if (timedOut && !wc.isDestroyed()) {
         const again = wc.getURL();
-        if (timedOut) {
-          wc.forcefullyCrashRenderer();
-          await this.pause(300);
-        }
+        wc.forcefullyCrashRenderer();
+        await this.pause(300);
         if (!wc.isDestroyed()) {
           await wc.loadURL(again).catch(() => {});
           await this.settled(wc);
@@ -1777,6 +1819,7 @@ export class BrowserPane extends EventEmitter {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireReadable(wc);
     if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
+    await this.freshAfterScript(id, wc, "handing it your files");
     if (!files.length || files.length > 20 || files.some((f) => typeof f !== "string" || !f || f.length > 1000)) throw new AgentRefused("Give the files' full paths on this PC (up to 20).");
     const home = fs.realpathSync.native(os.homedir());
     const picked: { real: string; st: fs.Stats }[] = [];
@@ -1827,6 +1870,8 @@ export class BrowserPane extends EventEmitter {
       }, { url, kind: "upload" });
       this.stillUsable(key, id, signal);
       this.requireReadable(wc);
+      // A script that ran while you were asked: the page is loaded afresh, the files not given.
+      await this.freshAfterScript(id, wc, "handing it your files");
       await this.show(id, wc, at, "uploading to", "the file field");
       // Marked only now (the page can't have copied the mark onto a field of its own), and exactly one.
       const nonce = randomBytes(12).toString("hex");
