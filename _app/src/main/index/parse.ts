@@ -910,7 +910,8 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
         else if (e.subtype === "compact_boundary") {
           openCommand = null;
           closeTurn();
-          items.push({ kind: "compact", seq: seq++, ts: e.timestamp ?? null });
+          const h = (e as { pigeonHandoff?: { fromLabel?: unknown; brief?: unknown } }).pigeonHandoff;
+          items.push({ kind: "compact", seq: seq++, ts: e.timestamp ?? null, ...(h && typeof h.brief === "string" ? { handoff: { from: String(h.fromLabel ?? "the model"), brief: h.brief } } : {}) });
         } else if (e.subtype === "api_error") {
           flushGroup();
           const err = (e.error ?? {}) as { status?: number; error?: { error?: { message?: string; type?: string } } };

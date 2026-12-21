@@ -306,3 +306,28 @@ describe("handing a long Codex run to Claude", () => {
     expect(claudeHandover(big)).toEqual([]);
   });
 });
+
+describe("a handoff when you switch models", () => {
+  it("is a summary point every model starts from, with the brief kept for the window", async () => {
+    const { handoffEntries, lastReplyModel, historyFor, lastBoundary } = await import("../src/main/codex/history");
+    const { historyText } = await import("../src/main/antigravity/session");
+    const chat: Entry[] = [
+      user("u1", null, "Long story about the sync engine", { sessionId: "s", cwd: "/w" }),
+      assistant("a1", "u1", [{ type: "text", text: "A very long Claude answer with SECRET-DETAIL." }], { sessionId: "s", cwd: "/w" }),
+    ];
+    expect(lastReplyModel(chat)).toBe("claude-opus-5-5");
+    const add = handoffEntries(chat, "Goal: v4. Next: migrate.", { model: "claude-opus-5-5", label: "Opus 5.5" }, { model: "gpt-6-sol", label: "GPT-6 Sol" });
+    expect(add).toHaveLength(2);
+    expect(add[0]).toMatchObject({ type: "system", subtype: "compact_boundary", logicalParentUuid: "a1", pigeonHandoff: { fromLabel: "Opus 5.5", brief: "Goal: v4. Next: migrate." } });
+    expect(add[1]).toMatchObject({ isCompactSummary: true, parentUuid: add[0].uuid });
+    const all = [...chat, ...add];
+    expect(lastBoundary(all)).toBe(3);
+    // Codex and Gemini start from the brief, not the chat before it.
+    const codex = JSON.stringify(historyFor(all, null));
+    expect(codex).toContain("Goal: v4. Next: migrate.");
+    expect(codex).not.toContain("SECRET-DETAIL");
+    const gemini = historyText(all, null, "agy:x");
+    expect(gemini).toContain("Goal: v4. Next: migrate.");
+    expect(gemini).not.toContain("SECRET-DETAIL");
+  });
+});

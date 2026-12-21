@@ -483,3 +483,64 @@ describe("switching between Claude Code and Codex", async () => {
     expect(limits).toHaveLength(1);
   });
 });
+
+describe("a handoff when you switch company", () => {
+  const transcriptWith = (model: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "handoff-"));
+    const file = path.join(dir, `${ID}.jsonl`);
+    const lines = [
+      { type: "user", uuid: "u1", parentUuid: null, sessionId: ID, cwd: "C:/p", message: { role: "user", content: "Build the thing" } },
+      { type: "assistant", uuid: "a1", parentUuid: "u1", sessionId: ID, cwd: "C:/p", message: { role: "assistant", model, content: [{ type: "text", text: "Half built." }] } },
+    ];
+    fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    return file;
+  };
+  const read = (file: string) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+
+  it("the model you leave writes the brief, shown while it works, before the new model starts", async () => {
+    const file = transcriptWith("claude-opus-5-5");
+    const writeHandoff = vi.fn(async () => ({ brief: "Goal: the thing. Next: finish it.", label: "Opus 5.5" }));
+    const { m, created, statuses, release } = setup({ localTranscript: () => file, writeHandoff, modelLabel: (x) => (x === "gpt-6-sol" ? "GPT-6 Sol" : x) });
+    release();
+    expect(await m.send({ id: ID, text: "carry on", cwd: "C:/p", model: "gpt-6-sol", handoff: true })).toEqual({ ok: true, conversationId: ID });
+    expect(writeHandoff).toHaveBeenCalledWith(expect.objectContaining({ model: "claude-opus-5-5", conversationId: ID }));
+    expect(statuses.some((s) => s.activity === "claude-opus-5-5 is writing a handoff for GPT-6 Sol")).toBe(true);
+    const lines = read(file);
+    expect(lines.at(-2)).toMatchObject({ type: "system", subtype: "compact_boundary", pigeonHandoff: { brief: "Goal: the thing. Next: finish it." } });
+    expect(created).toHaveLength(1);
+    // Asked again before the new model has answered: the brief already there is not written twice.
+    created[0].close();
+    await m.send({ id: ID, text: "again", cwd: "C:/p", model: "gpt-6-sol", handoff: true });
+    expect(writeHandoff).toHaveBeenCalledTimes(1);
+  });
+
+  it("when it cannot be written, the whole chat goes over instead, and it says so", async () => {
+    const file = transcriptWith("claude-opus-5-5");
+    const failed: string[] = [];
+    const { m, release } = setup({ localTranscript: () => file, writeHandoff: async () => ({ brief: null, err: "plan at its limit", label: "Opus 5.5" }) });
+    m.on("handoff-failed", (_id: string, t: string) => failed.push(t));
+    release();
+    expect((await m.send({ id: ID, text: "x", cwd: "C:/p", model: "gpt-6-sol", handoff: true })).ok).toBe(true);
+    expect(failed[0]).toMatch(/Opus 5.5 couldn.t write the handoff \(plan at its limit\)/);
+    expect(read(file)).toHaveLength(2);
+  });
+
+  it("Stop calls off a handoff being written; the same company never needs one", async () => {
+    const file = transcriptWith("claude-opus-5-5");
+    let aborted = false;
+    const writeHandoff = (a: { signal?: AbortSignal }) => new Promise<{ brief: string | null; label: string }>((r) => a.signal?.addEventListener("abort", () => ((aborted = true), r({ brief: null, label: "Opus 5.5" }))));
+    const { m, created, release } = setup({ localTranscript: () => file, writeHandoff });
+    release();
+    const sent = m.send({ id: ID, text: "x", cwd: "C:/p", model: "gpt-6-sol", handoff: true });
+    await new Promise((r) => setTimeout(r, 20));
+    await m.stop(ID);
+    expect(aborted).toBe(true);
+    expect(await sent).toEqual({ ok: false, err: STOPPED_BEFORE_START });
+    expect(created).toHaveLength(0);
+    const spy = vi.fn();
+    const same = setup({ localTranscript: () => file, writeHandoff: spy });
+    same.release();
+    await same.m.send({ id: ID, text: "x", cwd: "C:/p", model: "sonnet", handoff: true });
+    expect(spy).not.toHaveBeenCalled();
+  });
+});

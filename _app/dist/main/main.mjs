@@ -1824,6 +1824,7 @@ var DEFAULT_SETTINGS = {
   defaultPermissionMode: "default",
   switchOnLimit: true,
   carryOnAtReset: true,
+  switchHandover: "whole",
   shareInstructions: true,
   shareTools: true,
   agentsStartModels: true,
@@ -1855,6 +1856,7 @@ var CHECKS = {
   defaultPermissionMode: isPermissionMode,
   switchOnLimit: isBool,
   carryOnAtReset: isBool,
+  switchHandover: (v) => v === "whole" || v === "handoff" || v === "ask",
   shareInstructions: isBool,
   shareTools: isBool,
   agentsStartModels: isBool,
@@ -2522,13 +2524,42 @@ function toResponseItems(turns, max = HISTORY_MAX) {
   return items;
 }
 function historyFor(entries, seenUuid, threadId = null) {
-  let from = 0;
+  let from = lastBoundary(entries);
   if (seenUuid) {
     const i = entries.findIndex((e) => e.uuid === seenUuid);
-    if (i < 0) return toResponseItems(toTurns(entries));
-    from = i + 1;
+    if (i < 0) return toResponseItems(toTurns(entries.slice(from)));
+    from = Math.max(from, i + 1);
   }
   return toResponseItems(toTurns(entries.slice(from).filter((e) => !threadId || e.codex?.threadId !== threadId)));
+}
+function lastBoundary(entries) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (!e.isSidechain && e.type === "system" && e.subtype === "compact_boundary") return i + 1;
+  }
+  return 0;
+}
+function handoffEntries(entries, brief, from, to) {
+  const parent = lastUuid(entries);
+  const last2 = [...entries].reverse().find((e) => !e.isSidechain && e.sessionId && e.cwd);
+  if (!parent || !last2) return [];
+  const text = [
+    "This session is being continued from a previous conversation. The summary below covers the earlier portion of the conversation.",
+    `[Pigeon app: the user switched this chat from ${from.label} to ${to.label}. ${from.label} wrote this handoff brief for you; start from it. The full chat stays in the chat's file.]`,
+    brief
+  ].join("\n\n");
+  const handoff = { from: from.model, fromLabel: from.label, to: to.model, brief };
+  const base = { isSidechain: false, timestamp: (/* @__PURE__ */ new Date()).toISOString(), userType: "external", entrypoint: "conversations", cwd: last2.cwd, sessionId: last2.sessionId };
+  const boundary = { ...base, parentUuid: null, logicalParentUuid: parent, type: "system", subtype: "compact_boundary", content: "Conversation compacted", level: "info", compactMetadata: { trigger: "manual" }, pigeonHandoff: handoff, uuid: randomUUID2() };
+  const summary2 = { ...base, parentUuid: boundary.uuid, type: "user", message: { role: "user", content: text }, isVisibleInTranscriptOnly: true, isCompactSummary: true, pigeonHandoff: handoff, uuid: randomUUID2() };
+  return [boundary, summary2];
+}
+function lastReplyModel(entries) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (!e.isSidechain && e.type === "assistant" && e.message?.model && e.message.model !== "<synthetic>") return e.message.model;
+  }
+  return null;
 }
 var CLAUDE_HANDOVER_MAX = 6e5;
 var IMAGE_CHARS = 6e3;
@@ -3725,6 +3756,84 @@ function formatResult(r) {
   return lines.join("\n");
 }
 
+// src/shared/models.ts
+var TIERS = ["Most capable", "Strong", "Balanced", "Fastest", "Other"];
+var FAMILY_TIER = {
+  fable: "Most capable",
+  astra: "Most capable",
+  opus: "Strong",
+  sol: "Strong",
+  sonnet: "Balanced",
+  terra: "Balanced",
+  haiku: "Fastest",
+  luna: "Fastest",
+  // Google's, as Antigravity names them ("Gemini Neon"): ordered like the elements, heaviest strongest.
+  argon: "Most capable",
+  neon: "Most capable",
+  carbon: "Strong",
+  helium: "Balanced",
+  hydrogen: "Fastest"
+};
+function companyOfId(model) {
+  return /^(gpt-|o\d|codex)/i.test(model) ? "OpenAI" : /^gemini/i.test(model) ? "Google" : "Anthropic";
+}
+var DEFAULT_MODEL = "default";
+function parseModel(m) {
+  if (m.value === DEFAULT_MODEL) return null;
+  const label = m.label.trim();
+  const company = m.company ?? (/^gpt/i.test(m.value) || /^gpt/i.test(label) ? "OpenAI" : /^gemini/i.test(m.value) || /^gemini/i.test(label) ? "Google" : "Anthropic");
+  const openai = /^gpt[-\s]?([\d.]+)\s+([a-z]+)(.*)$/i.exec(label);
+  if (openai) return finish(m, company, openai[2], openai[1], openai[3]);
+  const gemini = /^gemini(?:\s+([\d.]+))?\s+([a-z]+)(.*)$/i.exec(label);
+  if (gemini) return finish(m, company, gemini[2], gemini[1] ?? "", gemini[3]);
+  const named = /^([a-z]+)(?:\s+(\d+(?:\.\d+)*))?(.*)$/i.exec(label);
+  if (named && (named[2] || !named[3].trim())) return finish(m, company, named[1], named[2] ?? "", named[3]);
+  return { ...m, company, family: label.toLowerCase(), version: [], variant: "", tier: "Other" };
+}
+function finish(m, company, family, version, rest) {
+  const f = family.toLowerCase();
+  return { ...m, company, family: f, version: version ? version.split(".").map(Number) : [], variant: rest.trim(), tier: FAMILY_TIER[f] ?? "Other" };
+}
+function compareVersion(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (b[i] ?? 0) - (a[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+function sameModel(a, b) {
+  return !!a && !!b && a.company === b.company && a.family === b.family && a.variant === b.variant && !compareVersion(a.version, b.version);
+}
+var tierIndex = (t) => TIERS.indexOf(t);
+var aliasFirst = (a, b) => Number(a.value.startsWith("claude-")) - Number(b.value.startsWith("claude-"));
+var plainFirst = (a, b) => Number(!!a.variant) - Number(!!b.variant) || a.variant.localeCompare(b.variant);
+function ranked(models) {
+  const out = [];
+  for (const m of models.map(parseModel).filter((m2) => !!m2).sort((a, b) => a.family.localeCompare(b.family) || compareVersion(a.version, b.version) || plainFirst(a, b) || aliasFirst(a, b))) {
+    if (out.some((x) => sameModel(x, m))) continue;
+    out.push(m);
+  }
+  return out;
+}
+function matchingModel(model, models, skip = []) {
+  const all = ranked(models);
+  const company = companyOfId(model);
+  const fromId = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)/i.exec(model);
+  const label = model === DEFAULT_MODEL ? "Opus" : fromId ? `${fromId[1]} ${fromId[2]}${fromId[3] ? `.${fromId[3]}` : ""}` : model;
+  const own = all.find((m) => m.value === model) ?? parseModel({ value: model === DEFAULT_MODEL ? "opus" : model, label, hint: "", current: false, company });
+  if (!own) return null;
+  const other = all.filter((m) => m.company !== own.company && !skip.includes(m.company) && m.tier !== "Other");
+  if (!other.length) return null;
+  const at = tierIndex(own.tier === "Other" ? "Strong" : own.tier);
+  const order = [0, -1, 1, -2, 2, -3, 3].map((d) => at + d).filter((i) => i >= 0 && i < TIERS.length - 1);
+  const companyRank = (c) => ["OpenAI", "Anthropic", "Google"].indexOf(c);
+  for (const t of order) {
+    const inTier = other.filter((m) => tierIndex(m.tier) === t);
+    if (inTier.length) return inTier.sort((a, b) => companyRank(a.company) - companyRank(b.company) || compareVersion(a.version, b.version) || a.label.localeCompare(b.label))[0];
+  }
+  return null;
+}
+
 // src/main/agents/start.ts
 var AGENT_NOTE = [
   "You are an agent started by another model (the caller) in the Pigeon app, to do one task in this folder.",
@@ -4087,6 +4196,56 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
 var parents = /* @__PURE__ */ new WeakMap();
 function isUnder(r, parent) {
   return parents.get(r) === parent;
+}
+function modelName(model) {
+  const known = knownLabel(model);
+  if (known !== model) return known;
+  model = model.replace(/\[[^\]]*\]$/, "");
+  const c = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)/i.exec(model);
+  if (c) return `${c[1][0].toUpperCase()}${c[1].slice(1)} ${c[2]}${c[3] ? `.${c[3]}` : ""}`;
+  const g = /^gpt-([\d.]+)-([a-z]+)$/i.exec(model);
+  if (g) return `GPT-${g[1]} ${g[2][0].toUpperCase()}${g[2].slice(1)}`;
+  const m = /^gemini-(?:[\d.]+-)?([a-z]+)(?:-(?:low|medium|high|xhigh|max))?$/i.exec(model);
+  if (m) return `Gemini ${m[1][0].toUpperCase()}${m[1].slice(1)}`;
+  return model;
+}
+var HANDOFF_PROMPT = [
+  "The user is switching this chat to another AI model. Write a handoff brief for that model: it will start from your brief alone, without reading this chat.",
+  "Write it as plain text, at most about 600 words, with these parts: the user's goal; what has been done (with the files changed); what is next, in order; decisions made and why; open questions or anything you were waiting on; the user's preferences worth keeping.",
+  "Don't run tools or change anything: write the brief from the chat itself. Reply with the brief only."
+].join("\n");
+async function writeHandoff(args) {
+  const company = companyOfId(args.model);
+  const model = await resolveModel(args.model) ?? { value: args.model, label: modelName(args.model), company };
+  const engine = config.engines[model.company];
+  if (!engine) return { brief: null, err: `${model.label} isn't available here`, label: model.label };
+  const run3 = engine({
+    model,
+    prompt: HANDOFF_PROMPT,
+    cwd: args.cwd,
+    machine: args.machine,
+    mode: "plan",
+    context: "chat",
+    conversationId: args.conversationId,
+    transcript: args.transcript,
+    agentsUrl: null,
+    confirm: async () => "deny",
+    events: { step: () => {
+    }, stepDone: () => {
+    }, line: () => {
+    }, file: () => {
+    } }
+  });
+  const onAbort = () => run3.stop();
+  args.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const o = await run3.done;
+    const brief = o.answer?.trim() || null;
+    if (o.status === "finished" && brief) return { brief, label: model.label };
+    return { brief: null, err: o.error?.message ?? (o.status === "stopped" ? "Stopped" : "It wrote nothing"), label: model.label };
+  } finally {
+    args.signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 // src/main/antigravity/session.ts
@@ -7931,10 +8090,10 @@ ${context}` : text].filter(Boolean).join("\n\n") },
   }
 };
 function historyText(entries, seenUuid, ownThread) {
-  let from = 0;
+  let from = lastBoundary(entries);
   if (seenUuid) {
     const i = entries.findIndex((e) => e.uuid === seenUuid);
-    from = i < 0 ? 0 : i + 1;
+    if (i >= 0) from = Math.max(from, i + 1);
   }
   const turns = toTurns(entries.slice(from).filter((e) => e.codex?.threadId !== ownThread));
   if (!turns.length) return "";
@@ -11253,6 +11412,52 @@ var ChatManager = class extends EventEmitter11 {
     }
     return this.resume(id, args, claudePath);
   }
+  /**
+   * Switching to another company's model with a handoff (part of the start, after the sync): the
+   * model that answered last writes the brief, which goes into the transcript as a summary point;
+   * the new model starts from it. Stop calls it off; when it can't be written (or takes over three
+   * minutes), the switch goes ahead with the whole chat, and says so.
+   */
+  async handOff(id, args, cwd, start) {
+    const resumed = path39.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
+    const file4 = fs37.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
+    if (!this.deps.writeHandoff || !file4 || !fs37.existsSync(file4)) return;
+    const tail = readForHandover(file4);
+    const from = lastReplyModel(tail);
+    if (!from || engineFor(from) === engineFor(args.model)) return;
+    const at = lastBoundary(tail);
+    if (at > 0 && tail[at - 1].pigeonHandoff && !tail.slice(at).some((e) => !e.isSidechain && e.type === "assistant")) return;
+    const label = (m) => this.deps.modelLabel?.(m) ?? m;
+    const toLabel = label(args.model);
+    start.status = { ...start.status, activity: `${label(from)} is writing a handoff for ${toLabel}` };
+    this.emit("status", start.status);
+    const abort = new AbortController();
+    start.abort = abort;
+    const timer = setTimeout(() => abort.abort(), 3 * 6e4);
+    try {
+      const r = await this.deps.writeHandoff({ model: from, conversationId: id, cwd, machine: this.deps.machine(), transcript: file4, signal: abort.signal });
+      if (start.cancelled) return;
+      if (!r.brief) {
+        log("chat", `${id}: handoff from ${from} failed (${r.err}); switching with the whole chat`);
+        this.emit("handoff-failed", id, `${r.label} couldn't write the handoff (${abort.signal.aborted ? "it took too long" : r.err ?? "no reply"}), so ${toLabel} reads the whole chat instead.`);
+        return;
+      }
+      const add = handoffEntries(readForHandover(file4), r.brief, { model: from, label: r.label }, { model: args.model, label: toLabel });
+      if (!add.length) return;
+      const raw = fs37.readFileSync(file4);
+      if (raw.length && raw[raw.length - 1] !== 10) fs37.appendFileSync(file4, "\n");
+      appendEntries(file4, add);
+      this.ownWrites.set(id, Date.now());
+      log("chat", `${id}: ${from} wrote a handoff for ${args.model} (${r.brief.length} characters)`);
+    } catch (e) {
+      log("chat", `${id}: handoff failed: ${e.message}`);
+      this.emit("handoff-failed", id, `The handoff couldn't be written, so ${toLabel} reads the whole chat instead.`);
+    } finally {
+      clearTimeout(timer);
+      start.abort = void 0;
+      start.status = { ...start.status, activity: null };
+    }
+  }
   resume(id, args, claudePath) {
     if (this.starting.has(id)) return Promise.resolve({ ok: false, err: STILL_STARTING });
     if (this.sessions.get(id)?.alive) return this.send(args);
@@ -11291,6 +11496,8 @@ var ChatManager = class extends EventEmitter11 {
       } catch (e) {
         log("chat", `sync before resume failed: ${e.message}`);
       }
+      if (start.cancelled) return { ok: false, err: STOPPED_BEFORE_START };
+      if (args.handoff && !args.idle && !args.shell && args.model) await this.handOff(id, args, cwd, start);
       if (start.cancelled) return { ok: false, err: STOPPED_BEFORE_START };
       if (await this.openInTerminal(id)) return { ok: false, err: OPEN_IN_TERMINAL };
       if (start.cancelled) return { ok: false, err: STOPPED_BEFORE_START };
@@ -11424,6 +11631,7 @@ var ChatManager = class extends EventEmitter11 {
     const start = this.starting.get(id);
     if (!start) return false;
     start.cancelled = true;
+    start.abort?.abort();
     await start.done;
     return true;
   }
@@ -12947,84 +13155,6 @@ async function removeCopy(copy, branch) {
 async function tidyCopies() {
   for (const c of Object.values(readCopies())) if (c.state !== "open" && fs44.existsSync(c.path)) await removeCopy(c, c.state === "discarded" ? "keep" : "merged").catch(() => {
   });
-}
-
-// src/shared/models.ts
-var TIERS = ["Most capable", "Strong", "Balanced", "Fastest", "Other"];
-var FAMILY_TIER = {
-  fable: "Most capable",
-  astra: "Most capable",
-  opus: "Strong",
-  sol: "Strong",
-  sonnet: "Balanced",
-  terra: "Balanced",
-  haiku: "Fastest",
-  luna: "Fastest",
-  // Google's, as Antigravity names them ("Gemini Neon"): ordered like the elements, heaviest strongest.
-  argon: "Most capable",
-  neon: "Most capable",
-  carbon: "Strong",
-  helium: "Balanced",
-  hydrogen: "Fastest"
-};
-function companyOfId(model) {
-  return /^(gpt-|o\d|codex)/i.test(model) ? "OpenAI" : /^gemini/i.test(model) ? "Google" : "Anthropic";
-}
-var DEFAULT_MODEL = "default";
-function parseModel(m) {
-  if (m.value === DEFAULT_MODEL) return null;
-  const label = m.label.trim();
-  const company = m.company ?? (/^gpt/i.test(m.value) || /^gpt/i.test(label) ? "OpenAI" : /^gemini/i.test(m.value) || /^gemini/i.test(label) ? "Google" : "Anthropic");
-  const openai = /^gpt[-\s]?([\d.]+)\s+([a-z]+)(.*)$/i.exec(label);
-  if (openai) return finish(m, company, openai[2], openai[1], openai[3]);
-  const gemini = /^gemini(?:\s+([\d.]+))?\s+([a-z]+)(.*)$/i.exec(label);
-  if (gemini) return finish(m, company, gemini[2], gemini[1] ?? "", gemini[3]);
-  const named = /^([a-z]+)(?:\s+(\d+(?:\.\d+)*))?(.*)$/i.exec(label);
-  if (named && (named[2] || !named[3].trim())) return finish(m, company, named[1], named[2] ?? "", named[3]);
-  return { ...m, company, family: label.toLowerCase(), version: [], variant: "", tier: "Other" };
-}
-function finish(m, company, family, version, rest) {
-  const f = family.toLowerCase();
-  return { ...m, company, family: f, version: version ? version.split(".").map(Number) : [], variant: rest.trim(), tier: FAMILY_TIER[f] ?? "Other" };
-}
-function compareVersion(a, b) {
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const d = (b[i] ?? 0) - (a[i] ?? 0);
-    if (d) return d;
-  }
-  return 0;
-}
-function sameModel(a, b) {
-  return !!a && !!b && a.company === b.company && a.family === b.family && a.variant === b.variant && !compareVersion(a.version, b.version);
-}
-var tierIndex = (t) => TIERS.indexOf(t);
-var aliasFirst = (a, b) => Number(a.value.startsWith("claude-")) - Number(b.value.startsWith("claude-"));
-var plainFirst = (a, b) => Number(!!a.variant) - Number(!!b.variant) || a.variant.localeCompare(b.variant);
-function ranked(models) {
-  const out = [];
-  for (const m of models.map(parseModel).filter((m2) => !!m2).sort((a, b) => a.family.localeCompare(b.family) || compareVersion(a.version, b.version) || plainFirst(a, b) || aliasFirst(a, b))) {
-    if (out.some((x) => sameModel(x, m))) continue;
-    out.push(m);
-  }
-  return out;
-}
-function matchingModel(model, models, skip = []) {
-  const all = ranked(models);
-  const company = companyOfId(model);
-  const fromId = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)/i.exec(model);
-  const label = model === DEFAULT_MODEL ? "Opus" : fromId ? `${fromId[1]} ${fromId[2]}${fromId[3] ? `.${fromId[3]}` : ""}` : model;
-  const own = all.find((m) => m.value === model) ?? parseModel({ value: model === DEFAULT_MODEL ? "opus" : model, label, hint: "", current: false, company });
-  if (!own) return null;
-  const other = all.filter((m) => m.company !== own.company && !skip.includes(m.company) && m.tier !== "Other");
-  if (!other.length) return null;
-  const at = tierIndex(own.tier === "Other" ? "Strong" : own.tier);
-  const order = [0, -1, 1, -2, 2, -3, 3].map((d) => at + d).filter((i) => i >= 0 && i < TIERS.length - 1);
-  const companyRank = (c) => ["OpenAI", "Anthropic", "Google"].indexOf(c);
-  for (const t of order) {
-    const inTier = other.filter((m) => tierIndex(m.tier) === t);
-    if (inTier.length) return inTier.sort((a, b) => companyRank(a.company) - companyRank(b.company) || compareVersion(a.version, b.version) || a.label.localeCompare(b.label))[0];
-  }
-  return null;
 }
 
 // src/main/chat/limit-switch.ts
@@ -21203,6 +21333,8 @@ async function prepareResume(id, projectFolder) {
   return folder ? { cwd: folder } : { refuse: NO_FOLDER };
 }
 var chat = new ChatManager({
+  writeHandoff: (a) => writeHandoff(a),
+  modelLabel: (m) => modelName(m),
   claudePath: () => claudeInstall().path,
   machine: () => thisMachine(),
   localTranscript,
@@ -22925,7 +23057,9 @@ function registerIpc() {
     if (id) copySending.add(id);
     let sent;
     try {
-      sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
+      const how = settings.get().switchHandover;
+      const handoff = how === "handoff" || how === "ask" && opts?.handoff === true;
+      sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context, handoff });
     } finally {
       if (id) copySending.delete(id);
     }
@@ -23452,6 +23586,7 @@ void app5.whenReady().then(async () => {
   });
   chat.on("closed", () => scheduler?.retrySoon());
   chat.on("limit", (id, model, mode, cwd) => automations.runner.switchPending(id, limits.atLimit(id, model, mode, cwd)));
+  chat.on("handoff-failed", (_id, text) => broadcast("toast", { text }));
   chat.on("changed", () => updateTrayBadge());
   chat.on("permission", (p) => {
     updateTrayBadge();

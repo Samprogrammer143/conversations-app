@@ -106,7 +106,7 @@ export interface ConversationsApi {
     newChat(projectId: string | null): Promise<{ ok: boolean; message: string }>;
   };
   chat: {
-    send(id: string | null, text: string, opts: { projectId?: string | null; folder?: string | null; /** A new chat works in its own copy (a git worktree on a new branch). */ asBranch?: boolean; model?: string | null; permissionMode?: string; effort?: Effort | null; attachments?: Attachment[]; /** The text is a "!" shell command. */ shell?: boolean; /** A new chat's composer key, to stop its command by. */ draftKey?: string }): Promise<{ ok: boolean; conversationId?: string; err?: string; /** A "!" command ran: never offer it to run again. */ ran?: boolean }>;
+    send(id: string | null, text: string, opts: { projectId?: string | null; folder?: string | null; /** A new chat works in its own copy (a git worktree on a new branch). */ asBranch?: boolean; model?: string | null; permissionMode?: string; effort?: Effort | null; attachments?: Attachment[]; /** The text is a "!" shell command. */ shell?: boolean; /** A new chat's composer key, to stop its command by. */ draftKey?: string; /** Switching company with Ask each time: hand over a brief. */ handoff?: boolean }): Promise<{ ok: boolean; conversationId?: string; err?: string; /** A "!" command ran: never offer it to run again. */ ran?: boolean }>;
     /** Stops a "!" command running in a new chat (by its composer key). */
     stopShell(key: string): Promise<void>;
     /** /mcp: the chat's MCP servers (from its running session when there is one). */

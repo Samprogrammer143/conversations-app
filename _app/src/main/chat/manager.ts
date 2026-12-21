@@ -23,7 +23,7 @@ import { encodeCwd } from "../resume-folder";
 import { agentLogFile, mergeAgentLogs, readAgentLog, type AgentResult } from "./agents";
 import { PC } from "../words";
 import { CodexChatSession } from "../codex/session";
-import { appendEntries, claudeHandover, lastReplyIsCodex, readForHandover } from "../codex/history";
+import { appendEntries, claudeHandover, handoffEntries, lastBoundary, lastReplyIsCodex, lastReplyModel, readForHandover } from "../codex/history";
 import { AgyChatSession } from "../antigravity/session";
 import { agyModels, isAgyModel, knownAgyModels } from "../antigravity/models";
 import { codexModels, isCodexModel, knownCodexModels } from "../codex/models";
@@ -55,6 +55,8 @@ export interface StartArgs {
   shell?: [string, string];
   /** Start Claude Code with nothing to send (for /mcp): no turn starts. */
   idle?: boolean;
+  /** Switching to another company's model: the model left writes a handoff brief, and the new one starts from it (Settings > Chats > Switching models). */
+  handoff?: boolean;
 }
 
 /** What the manager needs from a session: a ChatSession, or a stand-in in tests. */
@@ -110,6 +112,10 @@ export interface ManagerDeps {
   machine: () => string;
   /** The conversation's transcript on this PC, if there is one. */
   localTranscript: (id: string) => string | null;
+  /** The model you leave writes a handoff brief for the one you switch to (agents/start.ts). */
+  writeHandoff?: (a: { model: string; conversationId: string; cwd: string; machine: string; transcript: string | null; signal?: AbortSignal }) => Promise<{ brief: string | null; err?: string; label: string }>;
+  /** A model's name as the menu says it. */
+  modelLabel?: (model: string) => string;
   /** Brings the newest copy from GitHub before continuing, and says where Claude Code must start to find it. */
   syncBeforeResume: (id: string, cwd: string) => Promise<ResumePrep>;
   /** Claude Code's registry of open sessions: is a terminal on this PC in it? null when there is no registry. */
@@ -143,6 +149,8 @@ interface Start {
   status: ChatStatus;
   cancelled: boolean;
   done: Promise<SendResult>;
+  /** Stop calls off work the start is waiting on (a handoff being written). */
+  abort?: AbortController;
 }
 
 export const NEW_CHAT_STARTING = "A new chat is already starting in this folder. Send it again in a moment.";
@@ -529,6 +537,56 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     return this.resume(id, args, claudePath);
   }
 
+  /**
+   * Switching to another company's model with a handoff (part of the start, after the sync): the
+   * model that answered last writes the brief, which goes into the transcript as a summary point;
+   * the new model starts from it. Stop calls it off; when it can't be written (or takes over three
+   * minutes), the switch goes ahead with the whole chat, and says so.
+   */
+  private async handOff(id: string, args: StartArgs, cwd: string, start: Start) {
+    // The file the new engine resumes, in the folder the sync settled on (it may have moved it).
+    const resumed = path.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
+    const file = fs.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
+    if (!this.deps.writeHandoff || !file || !fs.existsSync(file)) return;
+    const tail = readForHandover(file);
+    const from = lastReplyModel(tail);
+    if (!from || engineFor(from) === engineFor(args.model)) return;
+    // A brief already waiting (written for a switch that didn't get its answer yet): not written twice.
+    const at = lastBoundary(tail);
+    if (at > 0 && (tail[at - 1] as { pigeonHandoff?: unknown }).pigeonHandoff && !tail.slice(at).some((e) => !e.isSidechain && e.type === "assistant")) return;
+    const label = (m: string) => this.deps.modelLabel?.(m) ?? m;
+    const toLabel = label(args.model!);
+    start.status = { ...start.status, activity: `${label(from)} is writing a handoff for ${toLabel}` };
+    this.emit("status", start.status);
+    const abort = new AbortController();
+    start.abort = abort;
+    const timer = setTimeout(() => abort.abort(), 3 * 60_000);
+    try {
+      const r = await this.deps.writeHandoff({ model: from, conversationId: id, cwd, machine: this.deps.machine(), transcript: file, signal: abort.signal });
+      if (start.cancelled) return;
+      if (!r.brief) {
+        log("chat", `${id}: handoff from ${from} failed (${r.err}); switching with the whole chat`);
+        this.emit("handoff-failed", id, `${r.label} couldn't write the handoff (${abort.signal.aborted ? "it took too long" : (r.err ?? "no reply")}), so ${toLabel} reads the whole chat instead.`);
+        return;
+      }
+      const add = handoffEntries(readForHandover(file), r.brief, { model: from, label: r.label }, { model: args.model!, label: toLabel });
+      if (!add.length) return;
+      // A line left half-written by another program: the brief starts on a line of its own.
+      const raw = fs.readFileSync(file);
+      if (raw.length && raw[raw.length - 1] !== 0x0a) fs.appendFileSync(file, "\n");
+      appendEntries(file, add);
+      this.ownWrites.set(id, Date.now());
+      log("chat", `${id}: ${from} wrote a handoff for ${args.model} (${r.brief.length} characters)`);
+    } catch (e) {
+      log("chat", `${id}: handoff failed: ${(e as Error).message}`);
+      this.emit("handoff-failed", id, `The handoff couldn't be written, so ${toLabel} reads the whole chat instead.`);
+    } finally {
+      clearTimeout(timer);
+      start.abort = undefined;
+      start.status = { ...start.status, activity: null };
+    }
+  }
+
   private resume(id: string, args: StartArgs, claudePath: string): Promise<SendResult> {
     // Registered before anything is awaited: a second send while this one is
     // starting is refused instead of starting a second Claude Code.
@@ -570,6 +628,9 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       } catch (e) {
         log("chat", `sync before resume failed: ${(e as Error).message}`);
       }
+      if (start.cancelled) return { ok: false, err: STOPPED_BEFORE_START };
+      // Switching company with a handoff: the brief first, from the copy the sync just brought.
+      if (args.handoff && !args.idle && !args.shell && args.model) await this.handOff(id, args, cwd, start);
       if (start.cancelled) return { ok: false, err: STOPPED_BEFORE_START };
       // The download can take a while: look again before Claude Code starts writing.
       if (await this.openInTerminal(id)) return { ok: false, err: OPEN_IN_TERMINAL };
@@ -727,6 +788,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     const start = this.starting.get(id);
     if (!start) return false;
     start.cancelled = true;
+    start.abort?.abort();
     await start.done;
     return true;
   }

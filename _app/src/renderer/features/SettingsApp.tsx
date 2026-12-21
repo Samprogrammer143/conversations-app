@@ -2015,6 +2015,20 @@ export function SettingsApp() {
           {section === "security" && ws && <PasswordsPage key={`${ws.id}-security`} workspace={ws} part="security" />}
           {section === "chats" && (
             <>
+            <Group title="Switching models">
+              <Row label="When you switch models mid-chat" detail="Whole chat: the new model reads the chat (from its last summary on). Handoff: the model you leave writes a short brief, and the new one starts from that.">
+                <Segmented
+                  label="When you switch models mid-chat"
+                  value={settings.switchHandover}
+                  onChange={(v) => set({ switchHandover: v })}
+                  options={[
+                    { value: "whole", label: "Whole chat" },
+                    { value: "handoff", label: "Handoff" },
+                    { value: "ask", label: "Ask each time" },
+                  ]}
+                />
+              </Row>
+            </Group>
             <Group>
               <Row label="Ask before tools run" detail="New chats start in this mode, on any model. Bypassing permissions is not offered.">
                 <Segmented

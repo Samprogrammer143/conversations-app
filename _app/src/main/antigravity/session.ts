@@ -26,7 +26,7 @@ import { isDecision } from "../validate";
 import type { SessionLike } from "../chat/manager";
 import type { SessionOptions } from "../chat/session";
 import { classifyCommand } from "../chat/destructive";
-import { appendEntries, EntryWriter, HISTORY_MAX, lastUuid, newestTurns, readEntries, toTurns, type Entry } from "../codex/history";
+import { appendEntries, EntryWriter, HISTORY_MAX, lastBoundary, lastUuid, newestTurns, readEntries, toTurns, type Entry } from "../codex/history";
 import { codexSharing, insideFolder, sharedInstructions } from "../codex/session";
 import { sharedServers } from "../codex/mcp";
 import { throughHub } from "../mcp-hub";
@@ -798,10 +798,11 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
  * PC's), the newest HISTORY_MAX characters of it, tool outputs cut short.
  */
 export function historyText(entries: Entry[], seenUuid: string | null, ownThread: string): string {
-  let from = 0;
+  // From the chat's last summary on (Claude Code's compaction, or a handoff), as Claude reads it.
+  let from = lastBoundary(entries);
   if (seenUuid) {
     const i = entries.findIndex((e) => e.uuid === seenUuid);
-    from = i < 0 ? 0 : i + 1;
+    if (i >= 0) from = Math.max(from, i + 1);
   }
   const turns = toTurns(entries.slice(from).filter((e) => e.codex?.threadId !== ownThread));
   if (!turns.length) return "";

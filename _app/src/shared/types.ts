@@ -196,7 +196,8 @@ export type TranscriptItem =
   | { kind: "thinking"; seq: number; uuid: string; ts: string | null; durationMs: number | null }
   | { kind: "meta"; seq: number; ts: string | null; model: string | null; pc: string | null; durationMs: number | null }
   | { kind: "notice"; seq: number; ts: string | null; tone: "info" | "error"; title: string; body: string | null }
-  | { kind: "compact"; seq: number; ts: string | null }
+  /** A summary point: Claude Code's compaction, or a handoff brief written when you switched models. */
+  | { kind: "compact"; seq: number; ts: string | null; handoff?: { from: string; brief: string } }
   | { kind: "parts"; seq: number; ts: string | null; label: string }
   | { kind: "part"; seq: number; ts: string | null; label: string };
 
@@ -372,6 +373,8 @@ export interface Settings {
   switchOnLimit: boolean;
   /** When every plan is at its limit, the chat carries on by itself when the first one resets. */
   carryOnAtReset: boolean;
+  /** Switching to another company's model: it reads the whole chat, starts from a handoff brief the model you leave writes, or you choose each time. */
+  switchHandover: "whole" | "handoff" | "ask";
   /** Codex also follows your CLAUDE.md instructions (Settings > Chats). */
   shareInstructions: boolean;
   /** Codex also gets your Claude Code MCP servers (Settings > Chats). */

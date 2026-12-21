@@ -20,7 +20,7 @@ import { signInWorkspace } from "./Workspaces";
 import { slots } from "../lib/slots";
 import { LiveAgentCard, ModelMark, companyFor } from "./AgentCall";
 import { clock } from "../../shared/agent-call";
-import { allMenu, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, parseModel, shortMenu, type Company } from "../lib/models";
+import { allMenu, companyOfId, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, parseModel, shortMenu, type Company } from "../lib/models";
 
 const MODES: { value: string; label: string; icon: string; hint: string }[] = [
   { value: "default", label: "Ask first", icon: "shield-check", hint: "Asks before each tool runs" },
@@ -474,6 +474,14 @@ const LOGO: Record<Company, string> = { Anthropic: "logo-claude", OpenAI: "logo-
  * ability, with the company under each name, then All models, which lists every version in the
  * same groups on one line each, with a Back row.
  */
+/** Whose model a value is, from the menu's list or from the id itself ("Default" is Claude's). */
+function companyOfValue(v: string, models: ModelChoice[]): Company {
+  const m = models.find((x) => x.value === v);
+  const p = m ? parseModel(m) : null;
+  if (p) return p.company;
+  return companyOfId(v);
+}
+
 function ModelMenu({ models, value, onPick, onClose, anchor }: { models: ModelChoice[]; value: string | null; onPick: (v: string) => void; onClose: () => void; anchor: DOMRect }) {
   const ref = useRef<HTMLDivElement>(null);
   const [all, setAll] = useState(false);
@@ -644,7 +652,16 @@ function Composer({
   const mode = prefs?.mode ?? null;
   const model = prefs?.model ?? null;
   const effort = prefs?.effort ?? null;
-  const [menu, setMenu] = useState<{ kind: "model" | "mode" | "effort" | "works"; at: DOMRect } | null>(null);
+  const [menu, setMenu] = useState<{ kind: "model" | "mode" | "effort" | "works" | "handover"; at: DOMRect } | null>(null);
+  // Switching to another company's model with Settings > Chats on Ask each time: how this switch hands over (for the next message).
+  const handoffNext = useRef<boolean | undefined>(undefined);
+  // A choice made for one chat never carries into another.
+  useEffect(() => {
+    handoffNext.current = undefined;
+  }, [id]);
+  const switchHandover = useStore((s) => s.settings?.switchHandover ?? "whole");
+  // Read for a send; cleared once one goes through (a send that fails keeps the choice for the next try).
+  const takeHandoff = () => handoffNext.current;
   // A new chat works in this folder or in its own copy (a git worktree), when the project can have one.
   const [copyOk, setCopyOk] = useState<{ ok: boolean; err?: string } | null>(null);
   useEffect(() => {
@@ -875,13 +892,14 @@ function Composer({
     if (shell) setShellRunning(sentKey, true);
     let r: Awaited<ReturnType<typeof api.chat.send>>;
     try {
-      r = await api.chat.send(id, shell ? command : value, { projectId, folder, asBranch: ownCopy && !shell ? true : undefined, permissionMode: mode ?? defaultMode, model, effort, shell, draftKey: id ? undefined : sentKey, attachments: images.map(({ name, mediaType, data }) => ({ name, mediaType, data })) });
+      r = await api.chat.send(id, shell ? command : value, { projectId, folder, asBranch: ownCopy && !shell ? true : undefined, permissionMode: mode ?? defaultMode, model, effort, shell, handoff: takeHandoff(), draftKey: id ? undefined : sentKey, attachments: images.map(({ name, mediaType, data }) => ({ name, mediaType, data })) });
     } catch (e) {
       r = { ok: false, err: (e as Error).message };
     }
     if (mounted.current) setSending(false);
     if (shell) setShellRunning(sentKey, false);
     if (r.ok) useStore.getState().markAgentsSeen(endedAgents);
+    if (r.ok) handoffNext.current = undefined;
     if (!r.ok) {
       if (id) useStore.getState().clearSent(id, [shown]);
       if (r.ran) {
@@ -1105,10 +1123,29 @@ function Composer({
           anchor={menu.at}
           onClose={() => setMenu(null)}
           onPick={(v) => {
+            const before = chosen ?? null;
+            const otherCompany = !!before && companyOfValue(before, models) !== companyOfValue(v, models);
             setPrefs(key, { model: v });
             // A live session switches now; otherwise the choice goes with the next message.
             if (id) void api.chat.setModel(id, v);
+            handoffNext.current = undefined;
+            // Ask each time: how this switch hands over, asked right where the model was chosen
+            // (after the model menu has closed itself).
+            const at = menu.at;
+            if (id && otherCompany && switchHandover === "ask") setTimeout(() => setMenu({ kind: "handover", at }), 0);
           }}
+        />
+      )}
+      {menu?.kind === "handover" && (
+        <ChoiceMenu
+          items={[
+            { value: "whole", label: "Hand over the whole chat", icon: "messages-square", hint: "The new model reads everything said so far", heading: "Switching models" },
+            { value: "handoff", label: "Hand over a brief", icon: "file-text", hint: "The model you leave writes a handoff; the new one starts from it" },
+          ]}
+          value={handoffNext.current === true ? "handoff" : "whole"}
+          anchor={menu.at}
+          onClose={() => setMenu(null)}
+          onPick={(v) => (handoffNext.current = v === "handoff")}
         />
       )}
       {slashOpen && <SlashMenu items={slashItems} active={slashActive} onPick={pickCommand} onHover={setSlashActive} />}

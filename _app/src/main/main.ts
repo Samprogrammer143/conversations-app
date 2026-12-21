@@ -55,7 +55,7 @@ import { codexHub } from "./codex/server";
 import { chatImageRoots, decodable, keptImage, MAX_THUMB_BYTES, readFileImage, type Thumbnail } from "./inline-images";
 import { imageShrink, MAX_KEPT_IMAGE } from "./codex/history";
 import { codexInstall } from "./codex/locate";
-import { configureAgents } from "./agents/start";
+import { configureAgents, modelName, writeHandoff } from "./agents/start";
 import { startAgentServer } from "./agents/server";
 import { claudeEngine } from "./agents/claude-agent";
 import { codexEngine } from "./agents/codex-agent";
@@ -232,6 +232,8 @@ async function prepareResume(id: string, projectFolder: string): Promise<ResumeP
 }
 
 const chat = new ChatManager({
+  writeHandoff: (a) => writeHandoff(a),
+  modelLabel: (m) => modelName(m),
   claudePath: () => claudeInstall().path,
   machine: () => thisMachine(),
   localTranscript,
@@ -2145,7 +2147,7 @@ function registerIpc() {
     return newChatInCli(folder ?? app.getPath("home"));
   });
 
-  handle("chat:send", async (rawId: unknown, text: unknown, opts?: { projectId?: unknown; folder?: unknown; asBranch?: unknown; model?: unknown; permissionMode?: unknown; effort?: unknown; attachments?: unknown; shell?: unknown; draftKey?: unknown }) => {
+  handle("chat:send", async (rawId: unknown, text: unknown, opts?: { projectId?: unknown; folder?: unknown; asBranch?: unknown; model?: unknown; permissionMode?: unknown; effort?: unknown; attachments?: unknown; shell?: unknown; draftKey?: unknown; handoff?: unknown }) => {
     if (rawId !== null && !isUuid(rawId)) return { ok: false, err: BAD_ID };
     const id = rawId as string | null;
     if (id && copyBusy.has(id)) return { ok: false, err: COPY_BUSY };
@@ -2224,7 +2226,10 @@ function registerIpc() {
     if (id) copySending.add(id);
     let sent: Awaited<ReturnType<typeof chat.send>>;
     try {
-      sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context });
+      // Switching to another company's model: a handoff brief, as Settings > Chats says (or as you chose this time).
+      const how = settings.get().switchHandover;
+      const handoff = how === "handoff" || (how === "ask" && opts?.handoff === true);
+      sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context, handoff });
     } finally {
       if (id) copySending.delete(id);
     }
@@ -2869,6 +2874,7 @@ void app.whenReady().then(async () => {
   // pull-all leaves conversations the app has open alone; once one closes, it is brought up to date.
   chat.on("closed", () => scheduler?.retrySoon());
   chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => automations.runner.switchPending(id, limits.atLimit(id, model, mode, cwd)));
+  chat.on("handoff-failed", (_id: string, text: string) => broadcast("toast", { text }));
   chat.on("changed", () => updateTrayBadge());
   chat.on("permission", (p) => {
     updateTrayBadge();

@@ -251,6 +251,25 @@ function AgentSwitch({ model, ts }: { model: string; ts: string | null }) {
   );
 }
 
+/** A handoff (Figma "Persistent & handoff" H2): the brief the model you left wrote, behind a pill, exactly as the new model got it. */
+function Handoff({ from, brief }: { from: string; brief: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="handoff">
+      <button type="button" className="tools-head handoff-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name="file-text" size={14} />
+        <span>{`Handoff from ${from}`}</span>
+        <Icon name="chevron-right" size={12} className={open ? "open" : ""} />
+      </button>
+      {open && (
+        <div className="handoff-brief">
+          <Markdown text={brief} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Output taller than this many lines starts folded. */
 const SHELL_FOLD_LINES = 14;
 
@@ -338,7 +357,7 @@ function Other({ item }: { item: TranscriptItem }) {
   if (item.kind === "shell") return <Shell item={item} />;
   if (item.kind === "command") return <Command item={item} />;
   if (item.kind === "day") return <div className="day-sep">{dayLabel(item.date)}</div>;
-  if (item.kind === "compact") return <div className="compact-sep">Earlier messages were summarised to save context{item.ts ? `${SEP}${time24(item.ts)}` : ""}</div>;
+  if (item.kind === "compact") return item.handoff ? <Handoff from={item.handoff.from} brief={item.handoff.brief} /> : <div className="compact-sep">Earlier messages were summarised to save context{item.ts ? `${SEP}${time24(item.ts)}` : ""}</div>;
   if (item.kind === "parts")
     return (
       <div className="parts-pill">

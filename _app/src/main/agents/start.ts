@@ -16,6 +16,7 @@ import type { AgentDetail, AgentRun, AgentStep, ModelChoice, PermissionRequest }
 import type { Decision, PermissionMode } from "../validate";
 import { formatResult, shortName, withArticle, took, RESULT_TOOL } from "../../shared/agent-call";
 import { PC } from "../words";
+import { companyOfId } from "../../shared/models";
 
 /** What an agent is told about where it runs (after its engine's own instructions). */
 export const AGENT_NOTE = [
@@ -610,4 +611,63 @@ export function resetAgentsForTests() {
   links.clear();
   runsById.clear();
   allowed.clear();
+}
+
+// ------------------------------------------------------------ a handoff when you switch models
+
+/** A model's name for what the app says, from the menu or from the id ("claude-opus-5-5" → "Opus 5.5"). */
+export function modelName(model: string): string {
+  const known = knownLabel(model);
+  if (known !== model) return known;
+  // A variant's mark ("claude-opus-5-5[1m]") isn't part of the name.
+  model = model.replace(/\[[^\]]*\]$/, "");
+  const c = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)/i.exec(model);
+  if (c) return `${c[1][0].toUpperCase()}${c[1].slice(1)} ${c[2]}${c[3] ? `.${c[3]}` : ""}`;
+  const g = /^gpt-([\d.]+)-([a-z]+)$/i.exec(model);
+  if (g) return `GPT-${g[1]} ${g[2][0].toUpperCase()}${g[2].slice(1)}`;
+  const m = /^gemini-(?:[\d.]+-)?([a-z]+)(?:-(?:low|medium|high|xhigh|max))?$/i.exec(model);
+  if (m) return `Gemini ${m[1][0].toUpperCase()}${m[1].slice(1)}`;
+  return model;
+}
+
+/** What the model you leave is asked to write (Settings > Chats > Switching models: Handoff). */
+export const HANDOFF_PROMPT = [
+  "The user is switching this chat to another AI model. Write a handoff brief for that model: it will start from your brief alone, without reading this chat.",
+  "Write it as plain text, at most about 600 words, with these parts: the user's goal; what has been done (with the files changed); what is next, in order; decisions made and why; open questions or anything you were waiting on; the user's preferences worth keeping.",
+  "Don't run tools or change anything: write the brief from the chat itself. Reply with the brief only.",
+].join("\n");
+
+/**
+ * The model you leave writes the brief, as an agent of its own on the chat (read-only: Plan, every
+ * step refused). Null and why, when it can't (its program missing, its plan at its limit).
+ */
+export async function writeHandoff(args: { model: string; conversationId: string; cwd: string; machine: string; transcript: string | null; signal?: AbortSignal }): Promise<{ brief: string | null; err?: string; label: string }> {
+  // The model as the transcript names it ("claude-opus-5-5"): the menu's alias if it has one, else the id itself.
+  const company = companyOfId(args.model);
+  const model = (await resolveModel(args.model)) ?? { value: args.model, label: modelName(args.model), company };
+  const engine = config.engines[model.company];
+  if (!engine) return { brief: null, err: `${model.label} isn't available here`, label: model.label };
+  const run = engine({
+    model,
+    prompt: HANDOFF_PROMPT,
+    cwd: args.cwd,
+    machine: args.machine,
+    mode: "plan",
+    context: "chat",
+    conversationId: args.conversationId,
+    transcript: args.transcript,
+    agentsUrl: null,
+    confirm: async () => "deny",
+    events: { step: () => {}, stepDone: () => {}, line: () => {}, file: () => {} },
+  });
+  const onAbort = () => run.stop();
+  args.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const o = await run.done;
+    const brief = o.answer?.trim() || null;
+    if (o.status === "finished" && brief) return { brief, label: model.label };
+    return { brief: null, err: o.error?.message ?? (o.status === "stopped" ? "Stopped" : "It wrote nothing"), label: model.label };
+  } finally {
+    args.signal?.removeEventListener("abort", onAbort);
+  }
 }

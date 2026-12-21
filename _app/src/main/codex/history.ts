@@ -143,14 +143,54 @@ export function toResponseItems(turns: Turn[], max = HISTORY_MAX): unknown[] {
  * added since that weren't its own (Claude's, after a switch back and forth).
  */
 export function historyFor(entries: Entry[], seenUuid: string | null, threadId: string | null = null): unknown[] {
-  let from = 0;
+  // From the chat's last summary on (Claude Code's compaction, or a handoff), as Claude reads it.
+  let from = lastBoundary(entries);
   if (seenUuid) {
     const i = entries.findIndex((e) => e.uuid === seenUuid);
-    if (i < 0) return toResponseItems(toTurns(entries));
-    from = i + 1;
+    if (i < 0) return toResponseItems(toTurns(entries.slice(from)));
+    from = Math.max(from, i + 1);
   }
   // This thread's own turns it has; anyone else's (Claude, or Codex on another PC) it hasn't.
   return toResponseItems(toTurns(entries.slice(from).filter((e) => !threadId || e.codex?.threadId !== threadId)));
+}
+
+/** Where the part a model reads begins: just after the main chat's last compact boundary (0 when there is none). */
+export function lastBoundary(entries: Entry[]): number {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (!e.isSidechain && e.type === "system" && e.subtype === "compact_boundary") return i + 1;
+  }
+  return 0;
+}
+
+/**
+ * A handoff (Settings > Chats > Switching models): the brief the model you left wrote, as a
+ * summary point in Claude Code's own shape, so whichever model answers next starts from it
+ * alone. The full chat stays above it in the file.
+ */
+export function handoffEntries(entries: Entry[], brief: string, from: { model: string; label: string }, to: { model: string; label: string }): Entry[] {
+  const parent = lastUuid(entries);
+  const last = [...entries].reverse().find((e) => !e.isSidechain && e.sessionId && e.cwd);
+  if (!parent || !last) return [];
+  const text = [
+    "This session is being continued from a previous conversation. The summary below covers the earlier portion of the conversation.",
+    `[Pigeon app: the user switched this chat from ${from.label} to ${to.label}. ${from.label} wrote this handoff brief for you; start from it. The full chat stays in the chat's file.]`,
+    brief,
+  ].join("\n\n");
+  const handoff = { from: from.model, fromLabel: from.label, to: to.model, brief };
+  const base = { isSidechain: false, timestamp: new Date().toISOString(), userType: "external", entrypoint: "conversations", cwd: last.cwd, sessionId: last.sessionId };
+  const boundary: Entry = { ...base, parentUuid: null, logicalParentUuid: parent, type: "system", subtype: "compact_boundary", content: "Conversation compacted", level: "info", compactMetadata: { trigger: "manual" }, pigeonHandoff: handoff, uuid: randomUUID() };
+  const summary: Entry = { ...base, parentUuid: boundary.uuid as string, type: "user", message: { role: "user", content: text }, isVisibleInTranscriptOnly: true, isCompactSummary: true, pigeonHandoff: handoff, uuid: randomUUID() };
+  return [boundary, summary];
+}
+
+/** Which model wrote the chat's latest reply (null: none yet). */
+export function lastReplyModel(entries: Entry[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (!e.isSidechain && e.type === "assistant" && e.message?.model && e.message.model !== "<synthetic>") return e.message.model;
+  }
+  return null;
 }
 
 // ------------------------------------------------------------ transcript → Claude, after Codex
