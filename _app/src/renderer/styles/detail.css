@@ -1771,6 +1771,9 @@
 .model-menu .menu-item .icon.logo-claude {
   color: var(--brand-assistant);
 }
+.model-menu .menu-item .icon.logo-gemini {
+  color: var(--brand-gemini);
+}
 .model-menu .menu-item .icon.logo-openai {
   color: var(--label-primary);
 }
@@ -1786,6 +1789,9 @@
 }
 .chip .icon.logo-claude {
   color: var(--brand-assistant);
+}
+.chip .icon.logo-gemini {
+  color: var(--brand-gemini);
 }
 
 /* Where a chat moved between companies' models (Figma: "Codex (for review)" C3, Agent Switch). */
@@ -2320,6 +2326,9 @@
 .agent-ind .logo-claude {
   color: var(--brand-assistant);
 }
+.agent-ind .logo-gemini {
+  color: var(--brand-gemini);
+}
 .agent-ind .logo-openai {
   color: var(--label-primary);
 }
@@ -2433,6 +2442,9 @@
 }
 .model-mark.logo-claude {
   color: var(--brand-assistant);
+}
+.model-mark.logo-gemini {
+  color: var(--brand-gemini);
 }
 .model-mark.logo-openai {
   color: var(--label-primary);
