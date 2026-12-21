@@ -244,6 +244,23 @@ describe("held by the app, whatever Antigravity's own mode does", () => {
     expect(sent("session/prompt")).toHaveLength(0);
   });
 
+  it("a model picked mid-chat is set before the next message, and one the plan lacks is said then", async () => {
+    useFake();
+    const s = session();
+    s.send("one");
+    await until(s, idle(s));
+    await s.setModel("gemini-4-hydrogen");
+    s.send("two");
+    await until(s, () => texts(fileOf(s)).length === 4 && idle(s)());
+    const models = sent("session/set_config_option").filter((r) => r.params.configId === "model").map((r) => r.params.value);
+    expect(models).toEqual(["gemini-helium", "gemini-4-hydrogen"]);
+    await s.setModel("gemini-4-neon");
+    s.send("three");
+    await until(s, idle(s));
+    expect(s.status.error?.body).toMatch(/Gemini Neon isn't available/);
+    expect(sent("session/prompt")).toHaveLength(2);
+  });
+
   it("what comes after a reply has ended is never written", async () => {
     useFake({ FAKE_AGY_LATE: "1" });
     const s = session();

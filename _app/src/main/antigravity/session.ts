@@ -125,6 +125,8 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
   private modelValues: string[] = [];
   /** Whether this `agy` takes MCP servers over HTTP (the browser, start_agent and the hub's are). */
   private httpMcp = true;
+  /** The conversation has the chat's model, effort and mode now (false after a change or a failure: set again before the next prompt). */
+  private settingsApplied = false;
   private starting: TurnToken | null = null;
   private turning = false;
   private file: string;
@@ -262,6 +264,9 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       if (!link && this.agySession && this.sessionProc === proc) link = { sessionId: this.agySession, seenUuid: this.writer?.last ?? null };
       await this.openSession(proc, link);
       if (token.cancelled) return this.cancelledStart();
+      // The chat's model, effort and mode, set before every prompt they changed for (a model or mode it can't take is said, never run on quietly).
+      if (!this.settingsApplied) await this.applySettings(proc);
+      if (token.cancelled) return this.cancelledStart();
       // Everything the conversation hasn't seen (Claude's or Codex's turns since), before your message.
       const seen = link && link.sessionId === this.agySession ? link.seenUuid : null;
       const history = historyText(before, seen, `agy:${this.agySession}`);
@@ -328,12 +333,13 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       if (this.id && this.created) saveAgyLink(this.id, null);
     }
     this.sessionProc = proc;
-    // Its model, effort and mode: the chat's choice now (a model or mode it can't take is said, never run on quietly).
-    await this.applySettings(proc);
+    // A conversation just opened has Antigravity's defaults: the chat's settings go before its prompt.
+    this.settingsApplied = false;
   }
 
   private async applySettings(proc: AcpProcess) {
     if (!this.agySession) return;
+    this.settingsApplied = false;
     const label = this.model ? agyLabel(this.model) : "";
     if (this.model && this.modelValues.length && !this.modelValues.includes(baseModel(this.model))) throw new Error(`${label} isn't available on this Google plan. Pick another Gemini model.`);
     try {
@@ -351,6 +357,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       }
     }
     if (this.effort) await proc.request("session/set_config_option", { sessionId: this.agySession, configId: "thought_level", value: this.effort === "max" ? "xhigh" : this.effort }, 30_000).catch((e) => log("antigravity", `effort: ${(e as Error).message}`));
+    this.settingsApplied = true;
   }
 
   /** The servers handed to the conversation: Claude Code's shared ones (web ones through the hub), the browser, start_agent. */
@@ -679,7 +686,8 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     this.model = model;
     this.writer?.setModel(model);
     this.set({ model });
-    if (this.agySession && this.proc?.alive && this.sessionProc === this.proc) await this.proc.request("session/set_config_option", { sessionId: this.agySession, configId: "model", value: baseModel(model) }, 30_000).catch((e) => log("antigravity", `model: ${(e as Error).message}`));
+    // Set (and checked against the plan) before the next prompt, where a failure is said.
+    this.settingsApplied = false;
   }
 
   async setPermissionMode(mode: PermissionMode) {
@@ -690,12 +698,17 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       if (this.busy && !this.ended) this.browserLink?.resume();
     }
     this.set({ permissionMode: mode });
-    if (this.agySession && this.proc?.alive && this.sessionProc === this.proc) await this.proc.request("session/set_mode", { sessionId: this.agySession, modeId: agyMode(mode) }, 30_000).catch((e) => log("antigravity", `mode: ${(e as Error).message}`));
+    // At once, for a reply under way (the app holds Plan and Accept edits itself meanwhile); a failure is tried again before the next prompt.
+    if (this.agySession && this.proc?.alive && this.sessionProc === this.proc)
+      await this.proc.request("session/set_mode", { sessionId: this.agySession, modeId: agyMode(mode) }, 30_000).catch((e) => {
+        this.settingsApplied = false;
+        log("antigravity", `mode: ${(e as Error).message}`);
+      });
   }
 
   async setEffort(level: EffortLevel) {
     this.effort = level;
-    if (this.agySession && this.proc?.alive && this.sessionProc === this.proc) await this.proc.request("session/set_config_option", { sessionId: this.agySession, configId: "thought_level", value: level === "max" ? "xhigh" : level }, 30_000).catch(() => {});
+    this.settingsApplied = false;
   }
 
   async models(): Promise<ModelChoice[]> {
