@@ -7157,6 +7157,25 @@ function saveAgyLink(conversationId, link) {
 }
 
 // src/main/antigravity/steps.ts
+function mcpCallOf(call) {
+  const a = call.args ?? call.rawInput ?? {};
+  const named = typeof a.ServerName === "string" && !!a.ServerName && typeof a.ToolName === "string" && !!a.ToolName;
+  if (call.name !== "call_mcp_tool" && !named) return null;
+  return { server: String(a.ServerName || "mcp"), tool: String(a.ToolName || "tool"), args: a.Arguments && typeof a.Arguments === "object" ? a.Arguments : {}, named };
+}
+function pickOption(options, want, prefer = "once") {
+  const order = prefer === "once" ? ["once", "always"] : ["always", "once"];
+  for (const o of order) {
+    const hit = options.find((x) => x.kind === `${want}_${o}`);
+    if (hit?.optionId) return hit.optionId;
+  }
+  const family = options.find((x) => x.kind?.startsWith(want) && x.optionId);
+  if (family?.optionId) return family.optionId;
+  const says = want === "allow" ? /\b(allow|accept|approve|yes)\b/i : /\b(reject|deny|decline|no)\b/i;
+  const negated = /\b(don'?t|do not|not|never|dis)\w*/i;
+  const byName = options.find((x) => !x.kind && x.optionId && says.test(`${x.name ?? ""} ${x.optionId}`) && (want === "reject" || !negated.test(x.name ?? "")));
+  return byName?.optionId ?? null;
+}
 var cut2 = (s, n) => s.length > n ? `${s.slice(0, n)}
 [\u2026 ${s.length - n} more characters]` : s;
 function plainPath(p) {
@@ -7204,6 +7223,8 @@ function stepsForCall(w, call) {
   const failed = call.status === "failed";
   const out = cut2(outputText2(call), 2e4);
   const firstPath = call.locations?.find((l) => l.path)?.path;
+  const mcp = mcpCallOf(call);
+  if (mcp) return w.step(`mcp__${mcp.server.replace(/[^A-Za-z0-9_-]/g, "_")}__${mcp.tool.replace(/[^A-Za-z0-9_-]/g, "_")}`, mcp.args, out || (failed ? "It failed." : "Done."), failed);
   switch (call.kind) {
     case "execute": {
       const command = String(args.CommandLine ?? args.command ?? args.Command ?? call.title ?? "");
@@ -7239,6 +7260,8 @@ function stepsForCall(w, call) {
 }
 function activityFor(call) {
   const args = call.args ?? call.rawInput ?? {};
+  const mcp = mcpCallOf(call);
+  if (mcp) return `Using ${mcp.server}`;
   switch (call.kind) {
     case "execute": {
       const c = String(args.CommandLine ?? args.command ?? "").split("\n")[0];
@@ -7349,6 +7372,8 @@ var AgyChatSession = class extends EventEmitter9 {
   created = false;
   queue = [];
   pending = [];
+  /** MCP tools you chose "Always allow" for in this chat ("server/tool"): not asked about again. */
+  alwaysMcp = /* @__PURE__ */ new Set();
   /** The reply being written now (one message of Antigravity's, by its id). */
   message = { id: null, text: "" };
   calls = /* @__PURE__ */ new Map();
@@ -7652,27 +7677,46 @@ ${context}` : text].filter(Boolean).join("\n\n") },
     }
     const call = params.toolCall ?? {};
     const options = Array.isArray(params.options) ? params.options : [];
-    const pick = (kind) => options.find((o) => o.kind === kind)?.optionId ?? null;
+    const allowNow = () => {
+      const yes = pickOption(options, "allow");
+      if (!yes) return false;
+      proc.respond(rpcId, { outcome: { outcome: "selected", optionId: yes } });
+      return true;
+    };
+    const mcp = mcpCallOf(call);
     if (this.mode === "plan") {
-      const no = pick("reject_once") ?? pick("reject_always");
+      const no = pickOption(options, "reject");
       proc.respond(rpcId, no ? { outcome: { outcome: "selected", optionId: no } } : { outcome: { outcome: "cancelled" } });
       return;
     }
     if (this.mode === "acceptEdits" && call.kind === "edit") {
       const files2 = [...(call.locations ?? []).map((l) => l.path), ...(call.content ?? []).map((c) => c.path)].filter((p) => !!p).map(plainPath);
-      const yes = pick("allow_once") ?? pick("allow_always");
+      const yes = pickOption(options, "allow");
       if (yes && files2.length && files2.every((f) => insideFolder(f, this.cwd))) {
         proc.respond(rpcId, { outcome: { outcome: "selected", optionId: yes } });
         return;
       }
     }
+    if (mcp && (this.mode === "auto" || mcp.named && this.alwaysMcp.has(`${mcp.server}/${mcp.tool}`)) && allowNow()) return;
     const who = this.model ? agyLabel(this.model) : "Gemini";
     const folder = path26.basename(this.cwd);
     const args = call.args ?? call.rawInput ?? {};
     const base = { requestId: `agy-${String(rpcId)}-${randomUUID8().slice(0, 8)}`, conversationId: this.id ?? "", createdAt: (/* @__PURE__ */ new Date()).toISOString() };
     const canAlways = options.some((o) => o.kind === "allow_always");
     let request;
-    if (call.kind === "execute") {
+    if (mcp) {
+      request = {
+        ...base,
+        toolName: `mcp__${mcp.server}__${mcp.tool}`,
+        title: `Allow ${who} to use ${mcp.tool} (${mcp.server})?`,
+        context: [who, "MCP tool", `in ${folder}`, this.opts.machine].join("  \xB7  "),
+        body: Object.keys(mcp.args).length ? JSON.stringify(mcp.args, null, 2).slice(0, 2e3) : null,
+        consequence: null,
+        destructive: false,
+        // The app remembers it for this chat (Antigravity offers only once), for a call that names its tool.
+        allowAlways: mcp.named
+      };
+    } else if (call.kind === "execute") {
       const command = String(args.CommandLine ?? args.command ?? call.title ?? "");
       const v = classifyCommand(command, this.cwd);
       request = {
@@ -7709,7 +7753,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
         allowAlways: canAlways
       };
     }
-    this.pending.push({ rpcId, options, request, proc });
+    this.pending.push({ rpcId, options, request, proc, mcpKey: mcp?.named ? `${mcp.server}/${mcp.tool}` : void 0 });
     this.showNext();
   }
   showNext() {
@@ -7721,14 +7765,12 @@ ${context}` : text].filter(Boolean).join("\n\n") },
   }
   /** The option Antigravity offered for a decision. */
   optionFor(p, decision) {
-    const by = (kind) => p.options.find((o) => o.kind === kind)?.optionId ?? null;
-    if (decision === "allow-always") return by("allow_always") ?? by("allow_once");
-    if (decision === "allow") return by("allow_once") ?? by("allow_always");
-    return by("reject_once") ?? by("reject_always");
+    return decision === "deny" ? pickOption(p.options, "reject") : pickOption(p.options, "allow", decision === "allow-always" ? "always" : "once");
   }
   settleApproval(p, decision) {
     if ("answer" in p) return p.answer(decision);
     if (!p.proc.alive) return;
+    if (decision === "allow-always" && p.mcpKey) this.alwaysMcp.add(p.mcpKey);
     const optionId = this.optionFor(p, decision);
     p.proc.respond(p.rpcId, optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
   }
@@ -7928,6 +7970,8 @@ function agyStep(call, cwd) {
   };
   const id = String(call.toolCallId ?? "");
   const files2 = (call.locations ?? []).map((l) => l.path).filter((p) => !!p).map(rel).join(", ");
+  const mcp = mcpCallOf(call);
+  if (mcp) return { id, kind: "mcp", verb: mcp.server, verbNow: mcp.server, what: mcp.tool.replace(/_/g, " "), pending: true, error: false, seconds: null };
   switch (call.kind) {
     case "execute":
       return { id, kind: "command", verb: "Ran", verbNow: "Running", what: String(args.CommandLine ?? args.command ?? call.title ?? "").split("\n")[0], pending: true, error: false, seconds: null };
@@ -7993,21 +8037,23 @@ function agyEngine() {
       if (method !== "session/request_permission" || params.sessionId !== sessionId) return p.respondError(rpcId, `Pigeon doesn't handle ${method}`);
       const call = params.toolCall ?? {};
       const options = Array.isArray(params.options) ? params.options : [];
-      const pick = (d) => {
-        const by = (k) => options.find((o) => o.kind === k)?.optionId ?? null;
-        return d === "allow-always" ? by("allow_always") ?? by("allow_once") : d === "allow" ? by("allow_once") ?? by("allow_always") : by("reject_once") ?? by("reject_always");
-      };
+      const pick = (d) => d === "deny" ? pickOption(options, "reject") : pickOption(options, "allow", d === "allow-always" ? "always" : "once");
       const answerWith = (d) => {
         const optionId = pick(d);
         if (p.alive) p.respond(rpcId, optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
       };
+      if (a.mode === "plan") return answerWith("deny");
       const ctl = new AbortController();
       asks.add(ctl);
       try {
         const base = { context: [`${a.model.label} agent`, `in ${folder}`, a.machine].join("  \xB7  "), mark: "Google" };
         const args = call.args ?? call.rawInput ?? {};
         const canAlways = options.some((o) => o.kind === "allow_always");
-        if (call.kind === "execute") {
+        const mcp = mcpCallOf(call);
+        if (mcp && a.mode === "auto") return answerWith("allow");
+        if (mcp) {
+          answerWith(await a.confirm({ ...base, toolName: `mcp__${mcp.server}__${mcp.tool}`, title: `Allow ${who}'s agent to use ${mcp.tool} (${mcp.server})?`, body: Object.keys(mcp.args).length ? JSON.stringify(mcp.args, null, 2).slice(0, 2e3) : null, consequence: null, destructive: false, allowAlways: false }, ctl.signal));
+        } else if (call.kind === "execute") {
           const command = String(args.CommandLine ?? args.command ?? call.title ?? "");
           const v = classifyCommand(command, a.cwd);
           answerWith(await a.confirm({ ...base, toolName: "Bash", title: v.destructive ? `Allow ${who}'s agent to run a command that can't be undone?` : `Allow ${who}'s agent to run this command?`, body: command || null, consequence: v.consequence ?? null, destructive: v.destructive, allowAlways: canAlways && !v.destructive }, ctl.signal));

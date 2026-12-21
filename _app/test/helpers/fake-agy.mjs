@@ -75,6 +75,20 @@ async function prompt(id, p) {
     save();
     return finish("end_turn");
   }
+  if (line.startsWith("mcp ")) {
+    // An MCP tool through call_mcp_tool, as agy 1.6.1 sends it (it asks whatever its mode); "mcp N" calls it N times.
+    const n = Number(line.slice(4)) || 1;
+    for (let i = 0; i < n; i++) {
+      const id = `call_mcp_${i}`;
+      const call = { toolCallId: id, name: "call_mcp_tool", args: { Arguments: { query: `q${i}` }, ServerName: "posthog", ToolName: "exec" }, kind: "execute", title: "MCP Tool exec", status: "pending" };
+      update(sid, { sessionUpdate: "tool_call", ...call, status: "in_progress" });
+      const r = await ask("session/request_permission", { sessionId: sid, toolCall: call, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
+      const ok = r?.outcome?.outcome === "selected" && r.outcome.optionId === "allow";
+      update(sid, { sessionUpdate: "tool_call_update", toolCallId: id, name: "call_mcp_tool", status: ok ? "completed" : "failed", rawOutput: ok ? `rows ${i}` : "denied" });
+    }
+    update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Checked." }, messageId: "step-9" });
+    return finish("end_turn");
+  }
   if (line.startsWith("edit ")) {
     const file = line.slice(5);
     const call = { toolCallId: "call_2", name: "replace_file_content", args: { TargetFile: file }, kind: "edit", title: file, status: "pending", locations: [{ path: file }] };

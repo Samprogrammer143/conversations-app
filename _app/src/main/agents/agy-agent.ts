@@ -7,7 +7,7 @@ import path from "node:path";
 import { AcpProcess } from "../antigravity/acp";
 import { agyInstall } from "../antigravity/locate";
 import { agyCommand, agyLimitError, agyMode, baseModel, historyText, toAcpServers } from "../antigravity/session";
-import { plainPath, type AcpToolCall } from "../antigravity/steps";
+import { mcpCallOf, pickOption, plainPath, type AcpToolCall } from "../antigravity/steps";
 import { codexSharing, sharedInstructions } from "../codex/session";
 import { readEntries } from "../codex/history";
 import { sharedServers } from "../codex/mcp";
@@ -29,6 +29,8 @@ export function agyStep(call: AcpToolCall, cwd: string): AgentStep {
   };
   const id = String(call.toolCallId ?? "");
   const files = (call.locations ?? []).map((l) => l.path).filter((p): p is string => !!p).map(rel).join(", ");
+  const mcp = mcpCallOf(call);
+  if (mcp) return { id, kind: "mcp", verb: mcp.server, verbNow: mcp.server, what: mcp.tool.replace(/_/g, " "), pending: true, error: false, seconds: null };
   switch (call.kind) {
     case "execute":
       return { id, kind: "command", verb: "Ran", verbNow: "Running", what: String(args.CommandLine ?? args.command ?? call.title ?? "").split("\n")[0], pending: true, error: false, seconds: null };
@@ -97,21 +99,25 @@ export function agyEngine(): Engine {
       if (method !== "session/request_permission" || params.sessionId !== sessionId) return p.respondError(rpcId, `Pigeon doesn't handle ${method}`);
       const call = (params.toolCall ?? {}) as AcpToolCall;
       const options = (Array.isArray(params.options) ? params.options : []) as { optionId?: string; kind?: string }[];
-      const pick = (d: Decision) => {
-        const by = (k: string) => options.find((o) => o.kind === k)?.optionId ?? null;
-        return d === "allow-always" ? (by("allow_always") ?? by("allow_once")) : d === "allow" ? (by("allow_once") ?? by("allow_always")) : (by("reject_once") ?? by("reject_always"));
-      };
+      const pick = (d: Decision) => (d === "deny" ? pickOption(options, "reject") : pickOption(options, "allow", d === "allow-always" ? "always" : "once"));
       const answerWith = (d: Decision) => {
         const optionId = pick(d);
         if (p.alive) p.respond(rpcId, optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
       };
+      // Plan changes nothing, as in a chat (whatever Antigravity's own mode did).
+      if (a.mode === "plan") return answerWith("deny");
       const ctl = new AbortController();
       asks.add(ctl);
       try {
         const base = { context: [`${a.model.label} agent`, `in ${folder}`, a.machine].join("  ·  "), mark: "Google" as const };
         const args = call.args ?? call.rawInput ?? {};
         const canAlways = options.some((o) => o.kind === "allow_always");
-        if (call.kind === "execute") {
+        const mcp = mcpCallOf(call);
+        // MCP tools go ahead in Auto, as in a chat.
+        if (mcp && a.mode === "auto") return answerWith("allow");
+        if (mcp) {
+          answerWith(await a.confirm({ ...base, toolName: `mcp__${mcp.server}__${mcp.tool}`, title: `Allow ${who}'s agent to use ${mcp.tool} (${mcp.server})?`, body: Object.keys(mcp.args).length ? JSON.stringify(mcp.args, null, 2).slice(0, 2000) : null, consequence: null, destructive: false, allowAlways: false }, ctl.signal));
+        } else if (call.kind === "execute") {
           const command = String(args.CommandLine ?? args.command ?? call.title ?? "");
           const v = classifyCommand(command, a.cwd);
           answerWith(await a.confirm({ ...base, toolName: "Bash", title: v.destructive ? `Allow ${who}'s agent to run a command that can't be undone?` : `Allow ${who}'s agent to run this command?`, body: command || null, consequence: v.consequence ?? null, destructive: v.destructive, allowAlways: canAlways && !v.destructive }, ctl.signal));

@@ -37,7 +37,7 @@ import { AcpError, AcpProcess } from "./acp";
 import { agyInstall } from "./locate";
 import { agyLabel, agyModels, knownAgyModels } from "./models";
 import { agyLinkFor, saveAgyLink } from "./links";
-import { activityFor, plainPath, stepsForCall, type AcpToolCall } from "./steps";
+import { activityFor, mcpCallOf, pickOption, plainPath, stepsForCall, type AcpToolCall } from "./steps";
 
 /** What Gemini is told about where it runs (once per Antigravity conversation, with its first message). */
 export const AGY_NOTE = [
@@ -83,6 +83,8 @@ export function agyLimitError(message: string): { title: string; body: string; k
 }
 
 interface AgyApproval {
+  /** An MCP tool's "server/tool", for Always allow. */
+  mcpKey?: string;
   rpcId: number | string;
   options: { optionId?: string; kind?: string; name?: string }[];
   request: PermissionRequest;
@@ -135,6 +137,8 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
   private created = false;
   private queue: { text: string; attachments: Attachment[]; context?: string }[] = [];
   private pending: Pending[] = [];
+  /** MCP tools you chose "Always allow" for in this chat ("server/tool"): not asked about again. */
+  private alwaysMcp = new Set<string>();
   /** The reply being written now (one message of Antigravity's, by its id). */
   private message: { id: string | null; text: string } = { id: null, text: "" };
   private calls = new Map<string, AcpToolCall>();
@@ -504,29 +508,50 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     }
     const call = (params.toolCall ?? {}) as AcpToolCall;
     const options = (Array.isArray(params.options) ? params.options : []) as AgyApproval["options"];
-    const pick = (kind: string) => options.find((o) => o.kind === kind)?.optionId ?? null;
+    const allowNow = () => {
+      const yes = pickOption(options, "allow");
+      if (!yes) return false;
+      proc.respond(rpcId, { outcome: { outcome: "selected", optionId: yes } });
+      return true;
+    };
+    const mcp = mcpCallOf(call);
     // The app holds the mode too, as it does for Codex: Plan changes nothing, and Accept edits lets
     // through edits whose files are all inside the project (anything else still asks).
     if (this.mode === "plan") {
-      const no = pick("reject_once") ?? pick("reject_always");
+      const no = pickOption(options, "reject");
       proc.respond(rpcId, no ? { outcome: { outcome: "selected", optionId: no } } : { outcome: { outcome: "cancelled" } });
       return;
     }
     if (this.mode === "acceptEdits" && call.kind === "edit") {
       const files = [...(call.locations ?? []).map((l) => l.path), ...(call.content ?? []).map((c) => c.path)].filter((p): p is string => !!p).map(plainPath);
-      const yes = pick("allow_once") ?? pick("allow_always");
+      const yes = pickOption(options, "allow");
       if (yes && files.length && files.every((f) => insideFolder(f, this.cwd))) {
         proc.respond(rpcId, { outcome: { outcome: "selected", optionId: yes } });
         return;
       }
     }
+    // Antigravity asks before every MCP tool, whatever its mode. In Auto they go ahead, as Claude's
+    // do; one you chose "Always allow" for in this chat goes ahead from then on.
+    if (mcp && (this.mode === "auto" || (mcp.named && this.alwaysMcp.has(`${mcp.server}/${mcp.tool}`))) && allowNow()) return;
     const who = this.model ? agyLabel(this.model) : "Gemini";
     const folder = path.basename(this.cwd);
     const args = call.args ?? call.rawInput ?? {};
     const base = { requestId: `agy-${String(rpcId)}-${randomUUID().slice(0, 8)}`, conversationId: this.id ?? "", createdAt: new Date().toISOString() };
     const canAlways = options.some((o) => o.kind === "allow_always");
     let request: PermissionRequest;
-    if (call.kind === "execute") {
+    if (mcp) {
+      request = {
+        ...base,
+        toolName: `mcp__${mcp.server}__${mcp.tool}`,
+        title: `Allow ${who} to use ${mcp.tool} (${mcp.server})?`,
+        context: [who, "MCP tool", `in ${folder}`, this.opts.machine].join("  ·  "),
+        body: Object.keys(mcp.args).length ? JSON.stringify(mcp.args, null, 2).slice(0, 2000) : null,
+        consequence: null,
+        destructive: false,
+        // The app remembers it for this chat (Antigravity offers only once), for a call that names its tool.
+        allowAlways: mcp.named,
+      };
+    } else if (call.kind === "execute") {
       const command = String(args.CommandLine ?? args.command ?? call.title ?? "");
       const v = classifyCommand(command, this.cwd);
       request = {
@@ -563,7 +588,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
         allowAlways: canAlways,
       };
     }
-    this.pending.push({ rpcId, options, request, proc });
+    this.pending.push({ rpcId, options, request, proc, mcpKey: mcp?.named ? `${mcp.server}/${mcp.tool}` : undefined });
     this.showNext();
   }
 
@@ -577,15 +602,13 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
 
   /** The option Antigravity offered for a decision. */
   private optionFor(p: AgyApproval, decision: Decision): string | null {
-    const by = (kind: string) => p.options.find((o) => o.kind === kind)?.optionId ?? null;
-    if (decision === "allow-always") return by("allow_always") ?? by("allow_once");
-    if (decision === "allow") return by("allow_once") ?? by("allow_always");
-    return by("reject_once") ?? by("reject_always");
+    return decision === "deny" ? pickOption(p.options, "reject") : pickOption(p.options, "allow", decision === "allow-always" ? "always" : "once");
   }
 
   private settleApproval(p: Pending, decision: Decision) {
     if ("answer" in p) return p.answer(decision);
     if (!p.proc.alive) return;
+    if (decision === "allow-always" && p.mcpKey) this.alwaysMcp.add(p.mcpKey);
     const optionId = this.optionFor(p, decision);
     p.proc.respond(p.rpcId, optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
   }

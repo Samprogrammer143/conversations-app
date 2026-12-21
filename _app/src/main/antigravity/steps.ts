@@ -18,6 +18,39 @@ export interface AcpToolCall {
   content?: { type?: string; path?: string; oldText?: string | null; newText?: string; content?: { type?: string; text?: string } }[];
 }
 
+/** An MCP server's tool, called through Antigravity's call_mcp_tool (seen live: args { ServerName, ToolName, Arguments }). `named`: both names were given. */
+export function mcpCallOf(call: AcpToolCall): { server: string; tool: string; args: Record<string, unknown>; named: boolean } | null {
+  const a = (call.args ?? call.rawInput ?? {}) as { ServerName?: unknown; ToolName?: unknown; Arguments?: unknown };
+  const named = typeof a.ServerName === "string" && !!a.ServerName && typeof a.ToolName === "string" && !!a.ToolName;
+  if (call.name !== "call_mcp_tool" && !named) return null;
+  return { server: String(a.ServerName || "mcp"), tool: String(a.ToolName || "tool"), args: a.Arguments && typeof a.Arguments === "object" ? (a.Arguments as Record<string, unknown>) : {}, named };
+}
+
+export interface PermissionOption {
+  optionId?: string;
+  kind?: string;
+  name?: string;
+}
+
+/**
+ * The option to answer a permission request with: by its kind (allow_once / allow_always /
+ * reject_once / reject_always), the preferred one first; only an option with no kind is matched by
+ * its name, and never one that says the opposite ("Don't allow"). Null: none fits.
+ */
+export function pickOption(options: PermissionOption[], want: "allow" | "reject", prefer: "once" | "always" = "once"): string | null {
+  const order = prefer === "once" ? ["once", "always"] : ["always", "once"];
+  for (const o of order) {
+    const hit = options.find((x) => x.kind === `${want}_${o}`);
+    if (hit?.optionId) return hit.optionId;
+  }
+  const family = options.find((x) => x.kind?.startsWith(want) && x.optionId);
+  if (family?.optionId) return family.optionId;
+  const says = want === "allow" ? /\b(allow|accept|approve|yes)\b/i : /\b(reject|deny|decline|no)\b/i;
+  const negated = /\b(don'?t|do not|not|never|dis)\w*/i;
+  const byName = options.find((x) => !x.kind && x.optionId && says.test(`${x.name ?? ""} ${x.optionId}`) && (want === "reject" || !negated.test(x.name ?? "")));
+  return byName?.optionId ?? null;
+}
+
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[… ${s.length - n} more characters]` : s);
 
 /** ACP gives paths as "/C:/Users/..." on Windows: the path as the PC writes it. */
@@ -77,6 +110,9 @@ export function stepsForCall(w: EntryWriter, call: AcpToolCall): Entry[] {
   const failed = call.status === "failed";
   const out = cut(outputText(call), 20_000);
   const firstPath = call.locations?.find((l) => l.path)?.path;
+  // An MCP tool, written as Claude Code writes one (mcp__server__tool), so the chat shows it as such.
+  const mcp = mcpCallOf(call);
+  if (mcp) return w.step(`mcp__${mcp.server.replace(/[^A-Za-z0-9_-]/g, "_")}__${mcp.tool.replace(/[^A-Za-z0-9_-]/g, "_")}`, mcp.args, out || (failed ? "It failed." : "Done."), failed);
   switch (call.kind) {
     case "execute": {
       const command = String(args.CommandLine ?? args.command ?? args.Command ?? call.title ?? "");
@@ -114,6 +150,8 @@ export function stepsForCall(w: EntryWriter, call: AcpToolCall): Entry[] {
 /** What the window says while a call runs ("Running npm test", "Editing files"). */
 export function activityFor(call: AcpToolCall): string {
   const args = call.args ?? call.rawInput ?? {};
+  const mcp = mcpCallOf(call);
+  if (mcp) return `Using ${mcp.server}`;
   switch (call.kind) {
     case "execute": {
       const c = String(args.CommandLine ?? args.command ?? "").split("\n")[0];

@@ -261,6 +261,28 @@ describe("held by the app, whatever Antigravity's own mode does", () => {
     expect(sent("session/prompt")).toHaveLength(2);
   });
 
+  it("MCP tools: Auto lets them through; elsewhere the card names the tool, and Always allow holds for the chat", async () => {
+    useFake();
+    const auto = session({ permissionMode: "auto" });
+    auto.send("mcp 3");
+    await until(auto, idle(auto));
+    expect(auto.pendingRequests()).toEqual([]);
+    const steps = readEntries(fileOf(auto)).flatMap((e) => (Array.isArray(e.message?.content) ? (e.message!.content as { type: string; name?: string }[]) : [])).filter((b) => b.type === "tool_use").map((b) => b.name);
+    expect(steps).toEqual(["mcp__posthog__exec", "mcp__posthog__exec", "mcp__posthog__exec"]);
+
+    const ask = session();
+    ask.send("mcp 3");
+    await until(ask, () => ask.status.state === "waiting-approval");
+    const first = ask.pendingRequests()[0];
+    expect(first).toMatchObject({ toolName: "mcp__posthog__exec", title: "Allow Gemini Helium to use exec (posthog)?", allowAlways: true });
+    expect(first.body).toContain('"query": "q0"');
+    ask.respond(first.requestId, "allow-always");
+    await until(ask, idle(ask));
+    // The next two calls went ahead without a card.
+    expect(texts(fileOf(ask)).at(-1)).toBe("assistant:Checked.");
+    expect(requests().filter((r) => r.result?.outcome?.optionId === "allow")).toHaveLength(6);
+  });
+
   it("what comes after a reply has ended is never written", async () => {
     useFake({ FAKE_AGY_LATE: "1" });
     const s = session();
@@ -270,6 +292,31 @@ describe("held by the app, whatever Antigravity's own mode does", () => {
     s.send("two");
     await until(s, () => texts(fileOf(s)).length === 4 && idle(s)());
     expect(texts(fileOf(s)).join("\n")).not.toContain("LATE CHUNK");
+  });
+});
+
+describe("answering Antigravity's options", () => {
+  it("goes by kind; a nameless match never picks an option that says no", async () => {
+    const { pickOption } = await import("../src/main/antigravity/steps");
+    const live = [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
+    expect(pickOption(live, "allow")).toBe("allow");
+    expect(pickOption(live, "reject")).toBe("deny");
+    expect(pickOption([{ optionId: "a1", name: "Always allow", kind: "allow_always" }, { optionId: "r", name: "Don't allow", kind: "reject_once" }], "allow")).toBe("a1");
+    expect(pickOption([{ optionId: "x", name: "Don't allow" }, { optionId: "y", name: "Allow" }], "allow")).toBe("y");
+    expect(pickOption([{ optionId: "x", name: "Don't allow" }], "allow")).toBeNull();
+  });
+
+  it("Plan refuses an MCP tool; Accept edits still asks for one", async () => {
+    useFake();
+    const plan = session({ permissionMode: "plan" });
+    plan.send("mcp 1");
+    await until(plan, idle(plan));
+    expect(plan.pendingRequests()).toEqual([]);
+    const edits = session({ permissionMode: "acceptEdits" });
+    edits.send("mcp 1");
+    await until(edits, () => edits.status.state === "waiting-approval");
+    edits.respond(edits.pendingRequests()[0].requestId, "deny");
+    await until(edits, idle(edits));
   });
 });
 
