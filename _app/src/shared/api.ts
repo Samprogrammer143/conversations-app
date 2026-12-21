@@ -116,6 +116,8 @@ export interface ConversationsApi {
     /** signin opens the provider's sign-in page in the browser; callback takes the address it ended on (`opts.url`). */
     mcpAction(id: string, name: string, action: "reconnect" | "enable" | "disable" | "signin" | "callback" | "signout", opts?: { model?: string | null; effort?: Effort | null; permissionMode?: string; url?: string }): Promise<McpActionResult>;
     stop(id: string): Promise<void>;
+    /** Calls off carrying on by itself at a usage limit's reset. */
+    cancelResume(id: string): Promise<void>;
     respond(requestId: string, decision: "allow" | "allow-always" | "deny"): Promise<void>;
     /** Answers to Claude's questions (question -> answer; several choices joined with ", "). */
     answer(requestId: string, answers: Record<string, string>): Promise<boolean>;
@@ -294,6 +296,8 @@ export interface ConversationsApi {
   on(event: "workspace-codex", cb: (r: { id: string; ok: boolean }) => void): () => void;
   on(event: "codex-usage", cb: (u: PlanUsage | null) => void): () => void;
   on(event: "agy-account", cb: (r: { ok: boolean; err?: string | null }) => void): () => void;
+  /** A chat now carries on by itself at a reset (`at`), or no longer does (null). */
+  on(event: "chat-resume", cb: (r: { conversationId: string; at: string | null; label: string | null }) => void): () => void;
   /** A chat's own copy was made, merged or discarded. */
   on(event: "copy-changed", cb: (id: string) => void): () => void;
   /** The browser's tabs or what they show changed. */
@@ -354,6 +358,7 @@ export const CHANNELS = [
   "cli:newChat",
   "chat:send",
   "chat:stop",
+  "chat:cancelResume",
   "chat:stopShell",
   "chat:mcp",
   "chat:mcpAction",
@@ -455,7 +460,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;

@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
 import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import type { EditField, EditValue } from "../shared/api";
-import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, Settings } from "../shared/types";
+import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings } from "../shared/types";
 import { IndexService } from "./index/service";
 import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sidebarData, type PendingEdits, type QueryContext } from "./index/queries";
 import { readDevices } from "./sync/repo-read";
@@ -347,12 +347,25 @@ function broadcast(event: string, payload: unknown) {
   phoneLink?.broadcast(event, payload);
 }
 
+/** When a plan at its limit has room again: the earliest reset among its full meters (or its fullest meter's). */
+function nearestReset(u: PlanUsage | null): number | null {
+  const meters = (u?.meters ?? []).filter((m) => m.resetsAt && Number.isFinite(Date.parse(m.resetsAt)));
+  if (!meters.length) return null;
+  const full = meters.filter((m) => m.percent >= 95);
+  const pick = full.length ? full : [meters.reduce((a, b) => (b.percent > a.percent ? b : a))];
+  return Math.min(...pick.map((m) => Date.parse(m.resetsAt!)));
+}
+
 /** A chat stopped at its plan's usage limit: carry on with the other company (chat/limit-switch.ts). */
 const limits = new LimitSwitcher({
   // An automation's run follows its own switch; every other chat, Settings.
   enabled: (id) => automations.forChat(id)?.switchOnLimit ?? settings.get().switchOnLimit,
+  // And when every plan is at its limit, carrying on by itself at the first reset (not for automations' runs).
+  resumeEnabled: (id) => !automations.forChat(id) && settings.get().carryOnAtReset,
   models: () => chat.models(),
-  openAiSignedIn: async () => (await codexAccount()).signedIn,
+  signedIn: async (company) => (company === "OpenAI" ? (await codexAccount()).signedIn : company === "Google" ? (await agyAccount()).signedIn : true),
+  resetAt: async (company) => nearestReset(company === "OpenAI" ? await codexUsage(true) : company === "Google" ? await agyUsage(true) : lastUsage()),
+  waiting: (id, wait) => broadcast("chat-resume", { conversationId: id, at: wait ? new Date(wait.at).toISOString() : null, label: wait?.label ?? null }),
   status: (id) => chat.status(id),
   chosenModel: (id) => composer.get().prefs[id]?.model,
   saveModel: (id, model) => composer.save({ prefs: { [id]: { ...(composer.get().prefs[id] ?? {}), model } } }),
@@ -2225,6 +2238,7 @@ function registerIpc() {
   registerAutomations();
   registerBrowser();
   handle("chat:stop", (id: unknown) => (isUuid(id) ? chat.stop(id) : undefined));
+  handle("chat:cancelResume", (id: unknown) => (isUuid(id) ? limits.cancelResume(id) : undefined));
   // A "!" command in a new chat has no conversation id yet: it is stopped by the composer's key.
   handle("chat:stopShell", (key: unknown) => (isComposerKey(key) ? chat.stopDraftShell(key) : undefined));
   // Answers to Claude's questions: question text -> answer, strings only.

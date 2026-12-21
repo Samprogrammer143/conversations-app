@@ -370,6 +370,8 @@ export interface Settings {
   defaultPermissionMode: "default" | "acceptEdits" | "plan" | "auto";
   /** When a plan's usage limit is reached, the chat carries on with the other company's matching model. */
   switchOnLimit: boolean;
+  /** When every plan is at its limit, the chat carries on by itself when the first one resets. */
+  carryOnAtReset: boolean;
   /** Codex also follows your CLAUDE.md instructions (Settings > Chats). */
   shareInstructions: boolean;
   /** Codex also gets your Claude Code MCP servers (Settings > Chats). */

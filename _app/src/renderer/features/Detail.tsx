@@ -12,6 +12,7 @@ import { fitImage, fromBase64, MAX_BASE64 } from "../lib/images";
 import { ctrlLabel, keyLabel, mod } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { Transcript } from "./Transcript";
+import { ResumeBanner, resumeFor } from "./Resume";
 import { McpPanel } from "./McpPanel";
 import { copyMark, OwnCopyBar, useOwnCopy } from "./OwnCopy";
 import { BrowserChip, BrowserPane } from "./Browser";
@@ -1438,7 +1439,8 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
             </div>
           </div>
         )}
-        {status?.error && status.state === "error" && (
+        <ResumeBanner id={row.id} />
+        {status?.error && status.state === "error" && !resumeFor(row.id) && (
           <div className="notice error">
             <span className="lead">
               <Icon name="triangle-alert" />

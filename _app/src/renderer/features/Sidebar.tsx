@@ -66,9 +66,22 @@ export function UsageMeters({ usage }: { usage: PlanUsage | null }) {
       window.clearInterval(t);
     };
   }, []);
+  // Google's (Antigravity's) too, once it has answered a chat here; read every few minutes (it has no live feed).
+  const [google, setGoogle] = useState<PlanUsage | null>(null);
+  useEffect(() => {
+    const read = () => void api.agy.usage().then((u) => setGoogle(u), () => {});
+    read();
+    const offAccount = api.on("agy-account", () => void api.agy.account().then((a) => (a.signedIn ? read() : setGoogle(null))));
+    const t = window.setInterval(read, 5 * 60_000);
+    return () => {
+      offAccount();
+      window.clearInterval(t);
+    };
+  }, []);
   const pills: PlanPill[] = [
     ...(openai?.meters.length ? [{ name: "ChatGPT", logo: "logo-openai", usage: openai }] : []),
     ...(usage?.meters.length ? [{ name: "Claude", logo: "logo-claude", usage }] : []),
+    ...(google?.meters.length ? [{ name: "Google", logo: "logo-gemini", usage: google }] : []),
   ];
   if (!pills.length) return null;
   const tone = (p: number) => (p >= 90 ? " hot" : p >= 70 ? " warm" : "");
