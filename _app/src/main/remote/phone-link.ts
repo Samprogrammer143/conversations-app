@@ -55,6 +55,10 @@ export const REMOTE_CHANNELS = new Set([
   // ChatGPT's plan usage, beside Claude's, in the phone's Settings.
   "codex:usage",
   "codex:account",
+  "agy:usage",
+  "agy:account",
+  "chat:cancelResume",
+  "chat:resumes",
   // Its own copy: the bar, the review, merge and discard.
   "copy:can",
   "copy:get",
@@ -85,7 +89,7 @@ export function remoteRefusal(channel: string, args: unknown[]): string | null {
 }
 
 /** What a phone hears. */
-export const REMOTE_EVENTS = new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed", "codex-usage", "codex-account", "model-switched", "copy-changed"]);
+export const REMOTE_EVENTS = new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed", "codex-usage", "codex-account", "agy-account", "chat-resume", "model-switched", "copy-changed"]);
 
 /** A channel's phone version, when it has one (the same call, but nothing opens on the PC). */
 export const phoneVersion = (channel: string) => `${channel}#phone`;

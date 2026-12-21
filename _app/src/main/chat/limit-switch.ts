@@ -1,64 +1,127 @@
 // When a chat stops at its plan's usage limit (Settings > Accounts > Usage limits, on unless
-// you turned it off), it carries on with the other company's model of the same ability, which
-// gets the whole chat; the window's model chip moves with it. Rules:
-// - once per message of yours: if the other side is at its limit too, it stops there instead
-//   of going back and forth;
-// - you win: if you send or pick another model while it decides, it does nothing;
+// you turned it off), it carries on with another company's model of the same ability, which
+// gets the whole chat; the window's model chip moves with it. When every plan it could go to is
+// at its limit too, it waits for the first one to reset and carries on then by itself (Figma
+// "Antigravity (for review)" G3), unless that's turned off. Rules:
+// - each company once per message of yours: one already tried for this message isn't tried
+//   again, so it never goes back and forth;
+// - you win: if you send or pick another model while it decides (or while it waits for a reset),
+//   it does nothing;
 // - the other side must be signed in (otherwise it says so);
 // - the app's reason goes to the model as a note, not as words of yours.
 
 import type { ChatStatus, ModelChoice } from "../../shared/types";
-import { matchingModel } from "../../shared/models";
+import { companyOfId, matchingModel, type Company } from "../../shared/models";
 
 export interface LimitDeps {
   /** On for this chat? (Settings, or the automation's own switch for its runs.) */
   enabled: (id: string) => boolean;
+  /** Carry on by itself when a limit resets? (Settings; off for automations' runs.) */
+  resumeEnabled?: (id: string) => boolean;
   models: () => Promise<ModelChoice[]>;
-  openAiSignedIn: () => Promise<boolean>;
+  /** Whether this company's program is signed in here. */
+  signedIn: (company: Company) => Promise<boolean>;
+  /** When this company's plan has room again (ms), if known. */
+  resetAt?: (company: Company) => Promise<number | null>;
   status: (id: string) => ChatStatus | null;
   /** The model chosen in the chat's message box. */
   chosenModel: (id: string) => string | undefined;
   saveModel: (id: string, model: string) => void;
   send: (args: { id: string; cwd: string; model: string; permissionMode: string; text: string; context: string }) => Promise<{ ok: boolean; err?: string }>;
   modelSwitched: (id: string, model: string) => void;
+  /** A chat now waits for a reset (or no longer does: null). */
+  waiting?: (id: string, wait: { at: number; model: string; label: string } | null) => void;
   toast: (text: string) => void;
   log: (text: string) => void;
 }
 
-const isOpenAi = (model: string) => /^(gpt-|o\d|codex)/i.test(model);
+/** How a company's plan is named in what the app says. */
+export const PLAN_NAME: Record<Company, string> = { Anthropic: "Claude", OpenAI: "ChatGPT", Google: "Google" };
+const SIGN_IN: Record<Company, string> = { Anthropic: "Sign in to Claude", OpenAI: "Sign in to ChatGPT", Google: "Sign in to Google" };
+
+/** A reset this far off isn't waited for (a weekly limit days away): the chat just stops. */
+const LONGEST_WAIT_MS = 24 * 60 * 60 * 1000;
+/** Carrying on a little after the reset time, so the plan has its room back for sure. */
+const AFTER_RESET_MS = 60_000;
 
 export class LimitSwitcher {
   // Order of events per chat (a counter, so two in the same millisecond still have an order).
   private seq = 0;
-  private switchedAt = new Map<string, number>();
   private sentAt = new Map<string, number>();
+  /** The companies tried for each chat since your last message there. */
+  private tried = new Map<string, { since: number; companies: Set<Company> }>();
+  private resumes = new Map<string, NodeJS.Timeout>();
+  /** What each wait is (for a window that opens later). */
+  private waitInfo = new Map<string, { at: number; label: string }>();
   constructor(private d: LimitDeps) {}
 
-  /** You sent something to this chat: the next limit may move it again. */
+  /** You sent something to this chat: the next limit may move it again, and a wait for a reset is off. */
   sent(id: string) {
     this.sentAt.set(id, ++this.seq);
+    this.tried.delete(id);
+    this.cancelResume(id);
+  }
+
+  /** Called off: the chat no longer carries on by itself at a reset. */
+  cancelResume(id: string) {
+    const t = this.resumes.get(id);
+    if (!t) return;
+    clearTimeout(t);
+    this.resumes.delete(id);
+    this.waitInfo.delete(id);
+    this.d.waiting?.(id, null);
+  }
+
+  /** The chats waiting for a reset now. */
+  waits(): { conversationId: string; at: string; label: string }[] {
+    return [...this.waitInfo].map(([conversationId, w]) => ({ conversationId, at: new Date(w.at).toISOString(), label: w.label }));
+  }
+
+  /** The companies already tried for this chat since your last message. */
+  private triedFor(id: string): Set<Company> {
+    const since = this.sentAt.get(id) ?? 0;
+    const t = this.tried.get(id);
+    if (t && t.since === since) return t.companies;
+    const fresh = { since, companies: new Set<Company>() };
+    this.tried.set(id, fresh);
+    return fresh.companies;
   }
 
   /** The chat stopped at a usage limit on `model`. Resolves to the model it moved to, if it did. */
   async atLimit(id: string, model: string | null, mode: string, cwd: string): Promise<string | null> {
-    if (!this.d.enabled(id) || !model) return null;
-    const from = isOpenAi(model) ? "ChatGPT" : "Claude";
-    if ((this.switchedAt.get(id) ?? 0) > (this.sentAt.get(id) ?? 0)) {
-      this.d.toast("Both plans are at their usage limit. The chat carries on when one resets.");
-      return null;
-    }
+    if (!model) return null;
+    const company = companyOfId(model);
+    const from = PLAN_NAME[company];
+    const tried = this.triedFor(id);
+    tried.add(company);
     const chosen = this.d.chosenModel(id);
-    const to = matchingModel(model, await this.d.models());
-    if (!to) return null;
-    if (to.company === "OpenAI" && !(await this.d.openAiSignedIn())) {
-      this.d.toast(`${from}'s usage limit is reached. Sign in to ChatGPT (Settings > Accounts) to carry on with ${to.label}.`);
-      return null;
+    if (!this.d.enabled(id)) return this.waitForReset(id, model, mode, cwd, chosen, null);
+    const models = await this.d.models();
+    // The best match among the companies not tried yet; one not signed in is skipped (and said, if it was the only one).
+    const skip = new Set<Company>(tried);
+    let notSignedIn: Company | null = null;
+    let to: ModelChoice | null = null;
+    for (;;) {
+      to = matchingModel(model, models, [...skip]);
+      if (!to) break;
+      const c = to.company ?? companyOfId(to.value);
+      if (await this.d.signedIn(c)) break;
+      notSignedIn ??= c;
+      skip.add(c);
+    }
+    if (!to) {
+      if (notSignedIn && tried.size === 1) {
+        this.d.toast(`${from}'s usage limit is reached. ${SIGN_IN[notSignedIn]} (Settings > Accounts) to carry on with its models.`);
+        return null;
+      }
+      return this.waitForReset(id, model, mode, cwd, chosen, tried.size > 1 ? "Every plan is at its usage limit." : null);
     }
     // You did something meanwhile (sent, picked another model): yours wins.
     const st = this.d.status(id);
     if ((st && st.state !== "error" && st.state !== "idle") || this.d.chosenModel(id) !== chosen) return null;
+    const toCompany = to.company ?? companyOfId(to.value);
+    tried.add(toCompany);
     this.d.log(`${id} reached ${from}'s usage limit: carrying on with ${to.value}`);
-    this.switchedAt.set(id, ++this.seq);
     const r = await this.d.send({
       id,
       cwd,
@@ -76,5 +139,62 @@ export class LimitSwitcher {
     this.d.modelSwitched(id, to.value);
     this.d.toast(`${from}'s usage limit is reached: carrying on with ${to.label}`);
     return to.value;
+  }
+
+  /**
+   * Nobody can take over now: the chat carries on by itself when the first of the tried plans
+   * resets (within a day), with that plan's model; otherwise it says so and stops.
+   */
+  private async waitForReset(id: string, model: string, mode: string, cwd: string, chosen: string | undefined, stopped: string | null): Promise<null> {
+    const say = (more: string) => stopped && this.d.toast(`${stopped} ${more}`);
+    if (!this.d.resumeEnabled?.(id) || !this.d.resetAt) {
+      say("The chat carries on when you send a message after one resets.");
+      return null;
+    }
+    const models = await this.d.models();
+    let best: { at: number; company: Company } | null = null;
+    for (const c of this.triedFor(id)) {
+      const at = await this.d.resetAt(c).catch(() => null);
+      if (at && at > Date.now() && at - Date.now() < LONGEST_WAIT_MS && (!best || at < best.at)) best = { at, company: c };
+    }
+    if (!best) {
+      say("The chat carries on when you send a message after one resets.");
+      return null;
+    }
+    // The model to carry on with: yours if its plan resets first, else that plan's matching one.
+    const own = companyOfId(model);
+    const next = best.company === own ? { value: model, label: models.find((m) => m.value === model)?.label ?? model } : matchingModel(model, models.filter((m) => (m.company ?? companyOfId(m.value)) === best!.company));
+    if (!next) return null;
+    // You did something meanwhile: yours wins.
+    if (this.d.chosenModel(id) !== chosen) return null;
+    this.cancelResume(id);
+    const at = best.at + AFTER_RESET_MS;
+    const since = this.sentAt.get(id) ?? 0;
+    const timer = setTimeout(() => void this.resume(id, next.value, next.label, PLAN_NAME[best!.company], mode, cwd, since, chosen), at - Date.now());
+    this.resumes.set(id, timer);
+    this.waitInfo.set(id, { at, label: next.label });
+    this.d.waiting?.(id, { at, model: next.value, label: next.label });
+    this.d.log(`${id}: every plan is at its limit; carrying on with ${next.value} at ${new Date(at).toISOString()}`);
+    return null;
+  }
+
+  private async resume(id: string, model: string, label: string, plan: string, mode: string, cwd: string, since: number, chosen: string | undefined) {
+    this.resumes.delete(id);
+    this.waitInfo.delete(id);
+    this.d.waiting?.(id, null);
+    // Anything of yours since (a message, another model, a reply under way) wins.
+    const st = this.d.status(id);
+    if ((this.sentAt.get(id) ?? 0) !== since || this.d.chosenModel(id) !== chosen || (st && st.state !== "error" && st.state !== "idle")) return;
+    this.tried.delete(id);
+    const r = await this.d.send({ id, cwd, model, permissionMode: mode, text: "Carry on.", context: `[Pigeon app: ${plan}'s usage limit has reset, so this chat carries on (${label}). Carry on from where it stopped.]` });
+    if (!r.ok) {
+      this.d.toast(`${plan}'s limit has reset, but ${label} couldn't carry on: ${r.err ?? "try again"}`);
+      return;
+    }
+    if (model !== chosen) {
+      this.d.saveModel(id, model);
+      this.d.modelSwitched(id, model);
+    }
+    this.d.toast(`${plan}'s limit has reset: carrying on with ${label}`);
   }
 }

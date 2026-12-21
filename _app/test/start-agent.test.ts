@@ -39,7 +39,7 @@ function standIn({ canSetMode = true } = {}) {
   return { engine, runs };
 }
 
-let settings = { enabled: true, claude: true, openai: true };
+let settings = { enabled: true, claude: true, openai: true, google: true };
 let ready: (c: string) => Promise<string | null> = async () => null;
 let claude = standIn();
 let openai = standIn();
@@ -72,7 +72,7 @@ const until = async (test: () => boolean, ms = 3000) => {
 
 beforeEach(() => {
   start.resetAgentsForTests();
-  settings = { enabled: true, claude: true, openai: true };
+  settings = { enabled: true, claude: true, openai: true, google: true };
   ready = async () => null;
   claude = standIn();
   openai = standIn();
@@ -128,6 +128,19 @@ describe("start_agent: Settings", () => {
     expect(r.text).toMatch(/OpenAI models are turned off for agents/);
     expect((await start.startableModels()).map((m) => m.company)).toEqual(["Anthropic", "Anthropic"]);
     expect((await start.startAgent(h.key, { model: "opus", prompt: "x", wait: false }, signal())).isError).toBe(false);
+  });
+
+  it("starts a Gemini model on Google's engine, under Google's own switch", async () => {
+    const google = standIn();
+    const withGemini = [...MODELS, { value: "gemini-helium", label: "Gemini Helium", hint: "", current: true, company: "Google" as const }];
+    start.configureAgents({ models: async () => withGemini, engines: { Anthropic: claude.engine, OpenAI: openai.engine, Google: google.engine } });
+    const h = start.registerAgentHost(() => host("auto"));
+    expect((await start.startAgent(h.key, { model: "Gemini Helium", prompt: "x", wait: false }, signal())).isError).toBe(false);
+    expect(google.runs).toHaveLength(1);
+    expect(claude.runs).toHaveLength(0);
+    settings.google = false;
+    expect((await start.startAgent(h.key, { model: "gemini-helium", prompt: "x", wait: false }, signal())).text).toMatch(/Gemini models are turned off for agents/);
+    expect((await start.startableModels()).some((m) => m.company === "Google")).toBe(false);
   });
 
   it("says why when the engine can't start here (not signed in), and starts nothing", async () => {

@@ -114,7 +114,7 @@ export function toTurns(entries: Entry[]): Turn[] {
 }
 
 /** The newest turns that fit in `max` characters, and how many earlier ones were left out. */
-function newestTurns(turns: Turn[], max: number): { kept: Turn[]; from: number } {
+export function newestTurns(turns: Turn[], max: number): { kept: Turn[]; from: number } {
   let total = 0;
   let from = turns.length;
   while (from > 0 && total + turns[from - 1].text.length <= max) total += turns[--from].text.length;
@@ -265,7 +265,7 @@ export function claudeHandover(entries: Entry[]): Entry[] {
   const { kept, from: left } = newestTurns(toTurns(tail), CLAUDE_SUMMARY_MAX);
   const text = [
     "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.",
-    `[Pigeon app: this chat ran on another model through Codex, and its record was too long to hand over whole. Below is the chat since its last summary, with long tool outputs cut short${left ? `; its first ${left} turns are left out to fit` : ""}. The full record stays in the chat's file.]`,
+    `[Pigeon app: this chat ran on another company's model (through Codex or Antigravity), and its record was too long to hand over whole. Below is the chat since its last summary, with long tool outputs cut short${left ? `; its first ${left} turns are left out to fit` : ""}. The full record stays in the chat's file.]`,
     ...kept.map((t) => `${t.role === "user" ? "User" : "Assistant"}:\n${t.text}`),
   ].join("\n\n");
   const base = { isSidechain: false, timestamp: new Date().toISOString(), userType: "external", entrypoint: "conversations", cwd: last.cwd, sessionId: last.sessionId };

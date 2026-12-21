@@ -370,15 +370,18 @@ export interface Settings {
   defaultPermissionMode: "default" | "acceptEdits" | "plan" | "auto";
   /** When a plan's usage limit is reached, the chat carries on with the other company's matching model. */
   switchOnLimit: boolean;
+  /** When every plan is at its limit, the chat carries on by itself when the first one resets. */
+  carryOnAtReset: boolean;
   /** Codex also follows your CLAUDE.md instructions (Settings > Chats). */
   shareInstructions: boolean;
   /** Codex also gets your Claude Code MCP servers (Settings > Chats). */
   shareTools: boolean;
   /** Chat agents may start agents on other models (Settings > Chats > Agents). */
   agentsStartModels: boolean;
-  /** ...on Claude's models, and on OpenAI's (one switch per company). */
+  /** ...on Claude's models, on OpenAI's and on Google's (one switch per company). */
   agentsStartClaude: boolean;
   agentsStartOpenAI: boolean;
+  agentsStartGoogle: boolean;
   folders: Record<string, string>;
   welcomed: boolean;
   /** When the licence and the Claude plan's terms were accepted on the welcome screen (null: not yet). */
@@ -412,7 +415,7 @@ export interface PermissionRequest {
   /** Claude asks you something (AskUserQuestion): answered with the question card, not Allow/Deny. */
   questions?: ClaudeQuestion[];
   /** Starting an agent on another model: the card shows that company's mark. */
-  mark?: "Anthropic" | "OpenAI";
+  mark?: "Anthropic" | "OpenAI" | "Google";
 }
 
 /** One of Claude's questions: pick an option (or several), or write your own answer. */
@@ -442,7 +445,7 @@ export interface AgentRun {
   /** Started on a model of its own (start_agent, or Codex's own sub-agents): which one. */
   model?: string | null;
   modelLabel?: string | null;
-  company?: "Anthropic" | "OpenAI" | null;
+  company?: "Anthropic" | "OpenAI" | "Google" | null;
   /** start_agent: what it was asked, and whether the caller waits for it. */
   prompt?: string | null;
   wait?: boolean;
@@ -594,6 +597,14 @@ export interface CodexAccount {
   error?: string;
 }
 
+/** Antigravity on this PC and the Google account it is signed in with (Settings > Accounts). */
+export interface AgyAccount {
+  installed: boolean;
+  version: string | null;
+  signedIn: boolean;
+  email: string | null;
+}
+
 /** A model in the composer's menu, as Claude Code offers it to this account. */
 export interface ModelChoice {
   value: string;
@@ -601,7 +612,7 @@ export interface ModelChoice {
   hint: string;
   current: boolean;
   /** Whose model it is, from the list it came in (Claude Code's or Codex's), not from its name. */
-  company?: "Anthropic" | "OpenAI";
+  company?: "Anthropic" | "OpenAI" | "Google";
   /** Effort levels the model takes; empty when it has none. */
   efforts?: Effort[];
 }

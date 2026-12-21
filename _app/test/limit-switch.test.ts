@@ -12,7 +12,7 @@ function setup(over: Partial<LimitDeps> = {}) {
   const d: LimitDeps = {
     enabled: () => true,
     models: async () => MODELS,
-    openAiSignedIn: async () => true,
+    signedIn: async () => true,
     status: () => ({ state: "error" }) as ChatStatus,
     chosenModel: (id) => prefs[id],
     saveModel: (id, model) => (prefs[id] = model),
@@ -43,7 +43,7 @@ describe("carrying on at a usage limit", () => {
     await l.atLimit("c1", "opus", "default", "C:/p");
     expect(await l.atLimit("c1", "gpt-6-sol", "default", "C:/p")).toBeNull();
     expect(d.send).toHaveBeenCalledTimes(1);
-    expect(toasts.at(-1)).toMatch(/Both plans/);
+    expect(toasts.at(-1)).toMatch(/Every plan is at its usage limit/);
     // Your next message may move it again.
     l.sent("c1");
     expect(await l.atLimit("c1", "gpt-6-sol", "default", "C:/p")).toBe("opus");
@@ -66,7 +66,7 @@ describe("carrying on at a usage limit", () => {
   });
 
   it("asks you to sign in to ChatGPT rather than moving there signed out", async () => {
-    const { l, d, toasts } = setup({ openAiSignedIn: async () => false });
+    const { l, d, toasts } = setup({ signedIn: async (c) => c !== "OpenAI" });
     expect(await l.atLimit("c1", "opus", "default", "C:/p")).toBeNull();
     expect(d.send).not.toHaveBeenCalled();
     expect(toasts.at(-1)).toMatch(/Sign in to ChatGPT/);
@@ -88,6 +88,57 @@ describe("carrying on at a usage limit", () => {
     expect(await l.atLimit("c1", "opus", "default", "C:/p")).toBeNull();
     expect(prefs.c1).toBe("opus");
     expect(toasts.at(-1)).toMatch(/couldn't take over: Codex isn't installed/);
+  });
+
+  it("with three companies, goes on to the third rather than back to the first", async () => {
+    const all = [...MODELS, m("gemini-carbon", "Gemini Carbon", "Google" as "OpenAI")].map((x) => (x.value.startsWith("gemini") ? { ...x, company: "Google" as const } : x));
+    const { l, d } = setup({ models: async () => all });
+    l.sent("c1");
+    expect(await l.atLimit("c1", "opus", "default", "C:/p")).toBe("gpt-6-sol");
+    expect(await l.atLimit("c1", "gpt-6-sol", "default", "C:/p")).toBe("gemini-carbon");
+    // All three tried for this message: it stops.
+    expect(await l.atLimit("c1", "gemini-carbon", "default", "C:/p")).toBeNull();
+    expect(d.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("when every plan is at its limit, carries on by itself at the first reset, with that plan's model", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const waits: unknown[] = [];
+      const resets: Record<string, number> = { Anthropic: now + 60 * 60_000, OpenAI: now + 30 * 60_000 };
+      const { l, d, prefs } = setup({ resumeEnabled: () => true, resetAt: async (c) => resets[c] ?? null, waiting: (_id, w) => waits.push(w) });
+      l.sent("c1");
+      await l.atLimit("c1", "opus", "default", "C:/p");
+      expect(prefs.c1).toBe("gpt-6-sol");
+      expect(await l.atLimit("c1", "gpt-6-sol", "default", "C:/p")).toBeNull();
+      // ChatGPT resets first: it waits for that, a minute after.
+      expect(waits.at(-1)).toMatchObject({ model: "gpt-6-sol", at: resets.OpenAI + 60_000 });
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      expect(d.send).toHaveBeenLastCalledWith(expect.objectContaining({ model: "gpt-6-sol", text: "Carry on." }));
+      expect(vi.mocked(d.send).mock.calls.at(-1)![0].context).toMatch(/ChatGPT's usage limit has reset/);
+      expect(waits.at(-1)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a message of yours calls the wait off; a reset days away isn't waited for", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const { l, d } = setup({ enabled: () => false, resumeEnabled: () => true, resetAt: async () => now + 10 * 60_000 });
+      await l.atLimit("c1", "opus", "default", "C:/p");
+      l.sent("c1");
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(d.send).not.toHaveBeenCalled();
+      const far = setup({ enabled: () => false, resumeEnabled: () => true, resetAt: async () => now + 3 * 24 * 60 * 60_000 });
+      await far.l.atLimit("c1", "opus", "default", "C:/p");
+      await vi.advanceTimersByTimeAsync(25 * 60 * 60_000);
+      expect(far.d.send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stays put with nobody to go to", async () => {

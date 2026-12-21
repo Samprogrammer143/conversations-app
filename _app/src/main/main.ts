@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
 import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import type { EditField, EditValue } from "../shared/api";
-import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, Settings } from "../shared/types";
+import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings } from "../shared/types";
 import { IndexService } from "./index/service";
 import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sidebarData, type PendingEdits, type QueryContext } from "./index/queries";
 import { readDevices } from "./sync/repo-read";
@@ -28,6 +28,10 @@ import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
 import { claudeDefaultModel, claudeInstall, hasWindowsTerminal, refreshClaude } from "./claude";
+import { agyAccount, agyInstall, agyUsage, knownAgyUsage } from "./antigravity/locate";
+import { agyEngine } from "./agents/agy-agent";
+import { agySignOut, cancelAgySignIn, installAgy, startAgySignIn } from "./antigravity/account";
+import { anyAgyLinks } from "./antigravity/links";
 import { createFlyout, createMainWindow, createSettingsWindow, createWelcomeWindow, placeFlyout, setBrowserCaption, setTitleBarColors, themeColors, type WindowFiles } from "./windows";
 import { chooseFolder, isGenericFolder, launchInTerminal, newChatInCli, openInCli, pullConversation } from "./cli";
 import { ChatManager, type McpAction, type ResumePrep } from "./chat/manager";
@@ -343,12 +347,26 @@ function broadcast(event: string, payload: unknown) {
   phoneLink?.broadcast(event, payload);
 }
 
+/** When a plan at its limit has room again: the latest reset among its full meters (or its fullest meter's). */
+function nearestReset(u: PlanUsage | null): number | null {
+  const meters = (u?.meters ?? []).filter((m) => m.resetsAt && Number.isFinite(Date.parse(m.resetsAt)));
+  if (!meters.length) return null;
+  const full = meters.filter((m) => m.percent >= 95);
+  const pick = full.length ? full : [meters.reduce((a, b) => (b.percent > a.percent ? b : a))];
+  // Room again only once every full window has reset (a 5-hour one first and a weekly one later: the weekly).
+  return Math.max(...pick.map((m) => Date.parse(m.resetsAt!)));
+}
+
 /** A chat stopped at its plan's usage limit: carry on with the other company (chat/limit-switch.ts). */
 const limits = new LimitSwitcher({
   // An automation's run follows its own switch; every other chat, Settings.
   enabled: (id) => automations.forChat(id)?.switchOnLimit ?? settings.get().switchOnLimit,
+  // And when every plan is at its limit, carrying on by itself at the first reset (not for automations' runs).
+  resumeEnabled: (id) => !automations.forChat(id) && settings.get().carryOnAtReset,
   models: () => chat.models(),
-  openAiSignedIn: async () => (await codexAccount()).signedIn,
+  signedIn: async (company) => (company === "OpenAI" ? (await codexAccount()).signedIn : company === "Google" ? (await agyAccount()).signedIn : true),
+  resetAt: async (company) => nearestReset(company === "OpenAI" ? await codexUsage(true) : company === "Google" ? await agyUsage(true) : lastUsage()),
+  waiting: (id, wait) => broadcast("chat-resume", { conversationId: id, at: wait ? new Date(wait.at).toISOString() : null, label: wait?.label ?? null }),
   status: (id) => chat.status(id),
   chosenModel: (id) => composer.get().prefs[id]?.model,
   saveModel: (id, model) => composer.save({ prefs: { [id]: { ...(composer.get().prefs[id] ?? {}), model } } }),
@@ -853,11 +871,12 @@ function registerBrowser() {
     models: () => chat.models(),
     settings: () => {
       const s = settings.get();
-      return { enabled: s.agentsStartModels, claude: s.agentsStartClaude, openai: s.agentsStartOpenAI };
+      return { enabled: s.agentsStartModels, claude: s.agentsStartClaude, openai: s.agentsStartOpenAI, google: s.agentsStartGoogle };
     },
-    engines: { Anthropic: claudeEngine({ claudePath: () => claudeInstall().path }), OpenAI: codexEngine() },
+    engines: { Anthropic: claudeEngine({ claudePath: () => claudeInstall().path }), OpenAI: codexEngine(), Google: agyEngine() },
     ready: async (company) => {
       if (company === "Anthropic") return claudeInstall().path ? null : `Claude Code isn't installed on this ${PC}`;
+      if (company === "Google") return agyInstall().path ? null : `Antigravity isn't installed on this ${PC}`;
       return codexHub.command || codexInstall().path ? null : `Codex isn't installed on this ${PC}`;
     },
   });
@@ -1872,6 +1891,22 @@ function registerIpc() {
     return r;
   });
   handle("codex:usage", () => codexUsage());
+  // Antigravity: its install, the Google sign-in, its usage (Settings > Accounts, the sidebar).
+  handle("agy:account", () => agyAccount());
+  handle("agy:signIn", () => startAgySignIn((signedIn) => broadcast("agy-account", { ok: signedIn })));
+  handle("agy:signInCancel", () => cancelAgySignIn());
+  handle("agy:signOut", async () => {
+    const r = await agySignOut();
+    broadcast("agy-account", { ok: r.ok });
+    return r;
+  });
+  handle("agy:install", async () => {
+    const r = await installAgy();
+    log("app", r.ok ? "Antigravity installed" : `Antigravity install failed: ${r.err}`);
+    broadcast("agy-account", { ok: r.ok, err: r.err ?? null });
+    return r;
+  });
+  handle("agy:usage", () => (anyAgyLinks() ? agyUsage() : knownAgyUsage()));
   handle("codex:claudeOnly", () => sharedServers(os.homedir()).claudeOnly);
   // One sign-out per workspace at a time (two windows may ask).
   const signingOut = new Set<string>();
@@ -2205,6 +2240,8 @@ function registerIpc() {
   registerAutomations();
   registerBrowser();
   handle("chat:stop", (id: unknown) => (isUuid(id) ? chat.stop(id) : undefined));
+  handle("chat:cancelResume", (id: unknown) => (isUuid(id) ? limits.cancelResume(id) : undefined));
+  handle("chat:resumes", () => limits.waits());
   // A "!" command in a new chat has no conversation id yet: it is stopped by the composer's key.
   handle("chat:stopShell", (key: unknown) => (isComposerKey(key) ? chat.stopDraftShell(key) : undefined));
   // Answers to Claude's questions: question text -> answer, strings only.

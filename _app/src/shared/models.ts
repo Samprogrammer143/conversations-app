@@ -6,7 +6,7 @@
 
 import type { ModelChoice } from "./types";
 
-export type Company = "Anthropic" | "OpenAI";
+export type Company = "Anthropic" | "OpenAI" | "Google";
 export const TIERS = ["Most capable", "Strong", "Balanced", "Fastest", "Other"] as const;
 export type Tier = (typeof TIERS)[number];
 
@@ -20,7 +20,18 @@ const FAMILY_TIER: Record<string, Tier> = {
   terra: "Balanced",
   haiku: "Fastest",
   luna: "Fastest",
+  // Google's, as Antigravity names them ("Gemini Neon"): ordered like the elements, heaviest strongest.
+  argon: "Most capable",
+  neon: "Most capable",
+  carbon: "Strong",
+  helium: "Balanced",
+  hydrogen: "Fastest",
 };
+
+/** Whose model an id is, by its look, when no list says. */
+export function companyOfId(model: string): Company {
+  return /^(gpt-|o\d|codex)/i.test(model) ? "OpenAI" : /^gemini/i.test(model) ? "Google" : "Anthropic";
+}
 
 /** How many families of each company the short menu shows. */
 const SHORT_PER_COMPANY = 3;
@@ -45,9 +56,12 @@ export interface RankedModel extends ModelChoice {
 export function parseModel(m: ModelChoice): RankedModel | null {
   if (m.value === DEFAULT_MODEL) return null;
   const label = m.label.trim();
-  const company: Company = m.company ?? (/^gpt/i.test(m.value) || /^gpt/i.test(label) ? "OpenAI" : "Anthropic");
+  const company: Company = m.company ?? (/^gpt/i.test(m.value) || /^gpt/i.test(label) ? "OpenAI" : /^gemini/i.test(m.value) || /^gemini/i.test(label) ? "Google" : "Anthropic");
   const openai = /^gpt[-\s]?([\d.]+)\s+([a-z]+)(.*)$/i.exec(label);
   if (openai) return finish(m, company, openai[2], openai[1], openai[3]);
+  // "Gemini Helium", "Gemini 4 Hydrogen": the element is the family.
+  const gemini = /^gemini(?:\s+([\d.]+))?\s+([a-z]+)(.*)$/i.exec(label);
+  if (gemini) return finish(m, company, gemini[2], gemini[1] ?? "", gemini[3]);
   // "Opus" alone (the menu before Claude Code has answered) counts too, with no version.
   const named = /^([a-z]+)(?:\s+(\d+(?:\.\d+)*))?(.*)$/i.exec(label);
   if (named && (named[2] || !named[3].trim())) return finish(m, company, named[1], named[2] ?? "", named[3]);
@@ -101,7 +115,7 @@ export interface MenuGroup {
 export function shortMenu(models: ModelChoice[]): MenuGroup[] {
   const all = ranked(models).filter((m) => m.tier !== "Other");
   const picked: RankedModel[] = [];
-  for (const company of ["Anthropic", "OpenAI"] as Company[]) {
+  for (const company of ["Anthropic", "OpenAI", "Google"] as Company[]) {
     const newestPerFamily = new Map<string, RankedModel>();
     for (const m of all) if (m.company === company && !newestPerFamily.has(m.family)) newestPerFamily.set(m.family, m);
     picked.push(...[...newestPerFamily.values()].sort((a, b) => tierIndex(a.tier) - tierIndex(b.tier) || a.label.localeCompare(b.label)).slice(0, SHORT_PER_COMPANY));
@@ -110,7 +124,7 @@ export function shortMenu(models: ModelChoice[]): MenuGroup[] {
 }
 
 // A family's name for ordering, the same way its labels read ("Fable", "GPT Sol"), so neither company always comes first.
-const familyName = (m: RankedModel) => (m.company === "OpenAI" ? `GPT ${m.family}` : m.family);
+const familyName = (m: RankedModel) => (m.company === "OpenAI" ? `GPT ${m.family}` : m.company === "Google" ? `Gemini ${m.family}` : m.family);
 
 /** Every model, grouped by tier; within a tier, family by family (by name), newest first. */
 export function allMenu(models: ModelChoice[]): MenuGroup[] {
@@ -154,25 +168,27 @@ export function nextInCycle(list: ModelChoice[], value: string | null | undefine
 }
 
 /**
- * The other company's model of the same ability (Opus 5.5 → GPT-6 Sol, GPT-6 Sol → Opus 5.5): its
+ * Another company's model of the same ability (Opus 5.5 → GPT-6 Sol, GPT-6 Sol → Opus 5.5): its
  * newest version of a family in the same tier; failing that, the nearest tier, stronger first.
- * Null when the other company has no models here.
+ * `skip` leaves out companies that can't take it (at their own limit, or not signed in); among the
+ * rest, the same tier wins, then OpenAI, Anthropic and Google in that order. Null when none has models here.
  */
-export function matchingModel(model: string, models: ModelChoice[]): ModelChoice | null {
+export function matchingModel(model: string, models: ModelChoice[], skip: Company[] = []): ModelChoice | null {
   const all = ranked(models);
-  const company: Company = /^(gpt-|o\d|codex)/i.test(model) ? "OpenAI" : "Anthropic";
+  const company: Company = companyOfId(model);
   // A full id the list doesn't have ("claude-opus-5-5") reads as its family; Default as Opus, the default model.
   const fromId = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)/i.exec(model);
   const label = model === DEFAULT_MODEL ? "Opus" : fromId ? `${fromId[1]} ${fromId[2]}${fromId[3] ? `.${fromId[3]}` : ""}` : model;
   const own = all.find((m) => m.value === model) ?? parseModel({ value: model === DEFAULT_MODEL ? "opus" : model, label, hint: "", current: false, company });
   if (!own) return null;
-  const other = all.filter((m) => m.company !== own.company && m.tier !== "Other");
+  const other = all.filter((m) => m.company !== own.company && !skip.includes(m.company) && m.tier !== "Other");
   if (!other.length) return null;
   const at = tierIndex(own.tier === "Other" ? "Strong" : own.tier);
   const order = [0, -1, 1, -2, 2, -3, 3].map((d) => at + d).filter((i) => i >= 0 && i < TIERS.length - 1);
+  const companyRank = (c: Company) => (["OpenAI", "Anthropic", "Google"] as Company[]).indexOf(c);
   for (const t of order) {
     const inTier = other.filter((m) => tierIndex(m.tier) === t);
-    if (inTier.length) return inTier.sort((a, b) => compareVersion(a.version, b.version) || a.label.localeCompare(b.label))[0];
+    if (inTier.length) return inTier.sort((a, b) => companyRank(a.company) - companyRank(b.company) || compareVersion(a.version, b.version) || a.label.localeCompare(b.label))[0];
   }
   return null;
 }

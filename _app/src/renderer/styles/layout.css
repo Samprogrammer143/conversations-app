@@ -180,6 +180,9 @@ body.solid .sidebar,
 .usage-logo.logo-claude {
   color: var(--brand-assistant);
 }
+.usage-logo.logo-gemini {
+  color: var(--brand-gemini);
+}
 .usage-logo.logo-openai {
   color: var(--label-primary);
 }
@@ -902,6 +905,9 @@ body.solid .sidebar,
 }
 .ws-sheet .check-row .icon.logo-claude {
   color: var(--brand-assistant);
+}
+.ws-sheet .check-row .icon.logo-gemini {
+  color: var(--brand-gemini);
 }
 .ws-projects {
   max-height: 168px;

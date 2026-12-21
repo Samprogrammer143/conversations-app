@@ -114,7 +114,7 @@ describe("a sub-agent's turn", () => {
 
 describe("an OpenAI agent started by start_agent", () => {
   it("runs on a thread of its own (not saved), writes its file, and answers", async () => {
-    start.configureAgents({ models: async () => [{ value: "gpt-6.3-astra", label: "GPT-6.3 Astra", hint: "", current: true, company: "OpenAI" }], settings: () => ({ enabled: true, claude: true, openai: true }), engines: { OpenAI: codexEngine() }, ready: async () => null, urlFor: null });
+    start.configureAgents({ models: async () => [{ value: "gpt-6.3-astra", label: "GPT-6.3 Astra", hint: "", current: true, company: "OpenAI" }], settings: () => ({ enabled: true, claude: true, openai: true, google: true }), engines: { OpenAI: codexEngine() }, ready: async () => null, urlFor: null });
     const h = start.registerAgentHost(() => ({ conversationId: null, cwd: work, machine: "Home PC", callerName: "Claude", mode: "auto", confirm: async () => "allow", transcript: () => null }));
     const r = await start.startAgent(h.key, { model: "gpt-6.3-astra", prompt: "write textures/stone.png grey" }, new AbortController().signal);
     const read = readResult(r.text)!;
@@ -127,7 +127,7 @@ describe("an OpenAI agent started by start_agent", () => {
   });
 
   it("its own sub-agent finishing first neither ends it nor becomes its answer", async () => {
-    start.configureAgents({ models: async () => [{ value: "gpt-6-luna", label: "GPT-6 Luna", hint: "", current: true, company: "OpenAI" }], settings: () => ({ enabled: true, claude: true, openai: true }), engines: { OpenAI: codexEngine() }, ready: async () => null, urlFor: null });
+    start.configureAgents({ models: async () => [{ value: "gpt-6-luna", label: "GPT-6 Luna", hint: "", current: true, company: "OpenAI" }], settings: () => ({ enabled: true, claude: true, openai: true, google: true }), engines: { OpenAI: codexEngine() }, ready: async () => null, urlFor: null });
     const h = start.registerAgentHost(() => ({ conversationId: null, cwd: work, machine: "Home PC", callerName: "Claude", mode: "auto", confirm: async () => "allow", transcript: () => null }));
     const r = await start.startAgent(h.key, { model: "gpt-6-luna", prompt: "spawn" }, new AbortController().signal);
     const read = readResult(r.text)!;
@@ -139,7 +139,7 @@ describe("an OpenAI agent started by start_agent", () => {
 
   it("its approvals ask on the chat's card, and a No is respected", async () => {
     const asked: string[] = [];
-    start.configureAgents({ models: async () => [{ value: "gpt-6-luna", label: "GPT-6 Luna", hint: "", current: true, company: "OpenAI" }], settings: () => ({ enabled: true, claude: true, openai: true }), engines: { OpenAI: codexEngine() }, ready: async () => null, urlFor: null });
+    start.configureAgents({ models: async () => [{ value: "gpt-6-luna", label: "GPT-6 Luna", hint: "", current: true, company: "OpenAI" }], settings: () => ({ enabled: true, claude: true, openai: true, google: true }), engines: { OpenAI: codexEngine() }, ready: async () => null, urlFor: null });
     const h = start.registerAgentHost(() => ({ conversationId: null, cwd: work, machine: "Home PC", callerName: "Claude", mode: "acceptEdits", confirm: async (req) => (asked.push(req.title), "deny"), transcript: () => null }));
     const r = await start.startAgent(h.key, { model: "gpt-6-luna", prompt: "approve npm test" }, new AbortController().signal);
     expect(asked).toEqual(["Allow Luna's agent to run this command?"]);
@@ -156,7 +156,7 @@ describe("a Codex chat calling start_agent", () => {
       claudeRuns.push(args.prompt);
       return { done: Promise.resolve<EngineOutcome>({ status: "finished", answer: "Reviewed: one bug." }), stop: () => {} };
     };
-    start.configureAgents({ models: async () => [{ value: "opus", label: "Opus 5.5", hint: "", current: true, company: "Anthropic" }], settings: () => ({ enabled: true, claude: true, openai: true }), engines: { Anthropic: claude }, ready: async () => null, urlFor: (k) => server.urlFor(k) });
+    start.configureAgents({ models: async () => [{ value: "opus", label: "Opus 5.5", hint: "", current: true, company: "Anthropic" }], settings: () => ({ enabled: true, claude: true, openai: true, google: true }), engines: { Anthropic: claude }, ready: async () => null, urlFor: (k) => server.urlFor(k) });
     try {
       const s = session();
       s.start("start-agent opus wait Review the branch");

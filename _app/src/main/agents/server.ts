@@ -134,7 +134,7 @@ export async function startAgentServer(version: string): Promise<AgentToolServer
               protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
               capabilities: { tools: {} },
               serverInfo: { name: "conversations-agents", version },
-              instructions: `Pigeon's tools for handing work to another model: ${START_TOOL} starts an agent on any model the app offers (Claude's through Claude Code, OpenAI's through Codex) in this chat's folder; ${RESULT_TOOL} gets the answer of one running in the background.`,
+              instructions: `Pigeon's tools for handing work to another model: ${START_TOOL} starts an agent on any model the app offers (Claude's through Claude Code, OpenAI's through Codex, Google's through Antigravity) in this chat's folder; ${RESULT_TOOL} gets the answer of one running in the background.`,
             });
           case "ping":
             return ok({});

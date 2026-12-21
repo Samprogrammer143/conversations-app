@@ -26,7 +26,7 @@ export { addressFor, isWebUrl };
 
 /** A model using a tab: whose, and what it is doing (the glowing logo in the address bar). */
 export interface TabAgent {
-  company: "Anthropic" | "OpenAI";
+  company: "Anthropic" | "OpenAI" | "Google";
   model: string;
   conversationId: string | null;
   /** working: acting now; waiting: needs your OK; idle: open, not acting. */

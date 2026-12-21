@@ -5,6 +5,7 @@ import type {
   AgentDetail,
   Automation,
   AutomationRun,
+  AgyAccount,
   CodexAccount,
   OwnCopyState,
   Attachment,
@@ -115,6 +116,10 @@ export interface ConversationsApi {
     /** signin opens the provider's sign-in page in the browser; callback takes the address it ended on (`opts.url`). */
     mcpAction(id: string, name: string, action: "reconnect" | "enable" | "disable" | "signin" | "callback" | "signout", opts?: { model?: string | null; effort?: Effort | null; permissionMode?: string; url?: string }): Promise<McpActionResult>;
     stop(id: string): Promise<void>;
+    /** Calls off carrying on by itself at a usage limit's reset. */
+    cancelResume(id: string): Promise<void>;
+    /** The chats that carry on by themselves at a reset now. */
+    resumes(): Promise<{ conversationId: string; at: string; label: string | null }[]>;
     respond(requestId: string, decision: "allow" | "allow-always" | "deny"): Promise<void>;
     /** Answers to Claude's questions (question -> answer; several choices joined with ", "). */
     answer(requestId: string, answers: Record<string, string>): Promise<boolean>;
@@ -190,6 +195,18 @@ export interface ConversationsApi {
     usage(): Promise<PlanUsage | null>;
     /** Your Claude Code MCP servers Codex can't use (Settings > Chats > Claude only), with why. */
     claudeOnly(): Promise<{ name: string; why: string }[]>;
+  };
+  /** Antigravity (Google's Gemini models): its install, the Google sign-in on this PC, and its usage. */
+  agy: {
+    account(): Promise<AgyAccount>;
+    /** Opens `agy login` in a terminal window; "agy-account" follows when the sign-in lands. */
+    signIn(): Promise<{ ok: boolean; err?: string }>;
+    signOut(): Promise<{ ok: boolean; err?: string }>;
+    /** Stops waiting for the sign-in (Cancel). */
+    signInCancel(): Promise<void>;
+    /** Runs Google's installer (only after the window has said what it downloads). */
+    install(): Promise<{ ok: boolean; err?: string }>;
+    usage(): Promise<PlanUsage | null>;
   };
   /** The built-in browser (Figma "Browser (for review)"): pages beside the chat, one profile per workspace. */
   browser: {
@@ -282,6 +299,9 @@ export interface ConversationsApi {
   /** A workspace's ChatGPT sign-in for Codex ended (Add a workspace, Figma W1). */
   on(event: "workspace-codex", cb: (r: { id: string; ok: boolean }) => void): () => void;
   on(event: "codex-usage", cb: (u: PlanUsage | null) => void): () => void;
+  on(event: "agy-account", cb: (r: { ok: boolean; err?: string | null }) => void): () => void;
+  /** A chat now carries on by itself at a reset (`at`), or no longer does (null). */
+  on(event: "chat-resume", cb: (r: { conversationId: string; at: string | null; label: string | null }) => void): () => void;
   /** A chat's own copy was made, merged or discarded. */
   on(event: "copy-changed", cb: (id: string) => void): () => void;
   /** The browser's tabs or what they show changed. */
@@ -342,6 +362,8 @@ export const CHANNELS = [
   "cli:newChat",
   "chat:send",
   "chat:stop",
+  "chat:cancelResume",
+  "chat:resumes",
   "chat:stopShell",
   "chat:mcp",
   "chat:mcpAction",
@@ -385,6 +407,12 @@ export const CHANNELS = [
   "codex:install",
   "codex:usage",
   "codex:claudeOnly",
+  "agy:account",
+  "agy:signIn",
+  "agy:signOut",
+  "agy:signInCancel",
+  "agy:install",
+  "agy:usage",
   "browser:state",
   "browser:preferences",
   "browser:configure",
@@ -438,7 +466,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;
@@ -535,7 +563,7 @@ export type BrowserPreferenceChange =
 export interface BrowserState {
   open: boolean;
   shown: boolean;
-  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI"; model: string; conversationId: string | null; state: "working" | "waiting" | "idle"; action: string | null } | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
+  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI" | "Google"; model: string; conversationId: string | null; state: "working" | "waiting" | "idle"; action: string | null } | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
   activeId: number | null;
   canGoBack: boolean;
   canGoForward: boolean;
