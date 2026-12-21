@@ -114,7 +114,7 @@ export function toTurns(entries: Entry[]): Turn[] {
 }
 
 /** The newest turns that fit in `max` characters, and how many earlier ones were left out. */
-function newestTurns(turns: Turn[], max: number): { kept: Turn[]; from: number } {
+export function newestTurns(turns: Turn[], max: number): { kept: Turn[]; from: number } {
   let total = 0;
   let from = turns.length;
   while (from > 0 && total + turns[from - 1].text.length <= max) total += turns[--from].text.length;

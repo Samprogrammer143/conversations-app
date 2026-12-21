@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { AppInfo, CodexAccount, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
+import type { AgyAccount, AppInfo, CodexAccount, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
 import type { BrowserPreferenceChange, BrowserPreferences, ChatSource, PasswordImportPreview, PasswordSyncStatus, SavedLoginInfo } from "../../shared/api";
 import { Icon } from "../components/Icon";
 import { ConfirmSheet, type Confirm } from "../components/ConfirmSheet";
@@ -249,11 +249,12 @@ function Accounts({ info, settings, set, only, part }: { info: AppInfo; settings
           </Value>
         </Row>
         <CodexInstalled />
+        <AgyInstalled />
       </Group>
     );
   return (
     <>
-      <p className="s-intro">Each workspace signs in to its own accounts. Claude and Codex both run on your subscriptions, so nothing is billed per message.</p>
+      <p className="s-intro">Each workspace signs in to its own accounts. Claude, Codex and Antigravity all run on your own plans, so nothing is billed per message.</p>
       {(list ?? []).map((w) => {
         const asking = confirming?.id === w.id ? confirming : null;
         return (
@@ -329,6 +330,7 @@ function Accounts({ info, settings, set, only, part }: { info: AppInfo; settings
                 </Button>
               )}
             </div>
+            <GoogleRow here={w.id === current} />
           </Group>
         );
       })}
@@ -394,6 +396,142 @@ function CodexInstalled() {
           )}
         </div>
     </>
+  );
+}
+
+/**
+ * Google (Antigravity) in Settings > Accounts (Figma "Antigravity (for review)" G1). One Google
+ * sign-in serves this PC (Antigravity keeps it for every workspace); it is made in `agy` itself,
+ * in a terminal window it opens, and the row follows it from there.
+ */
+function GoogleRow({ here }: { here: boolean }) {
+  const [account, setAccount] = useState<AgyAccount | null>(null);
+  const [busy, setBusy] = useState<"signin" | "signout" | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let asked = 0;
+    const load = () => {
+      const n = ++asked;
+      void api.agy.account().then((a) => n === asked && setAccount(a));
+    };
+    load();
+    return api.on("agy-account", (r) => {
+      setBusy(null);
+      if (!r.ok && r.err) setErr(r.err);
+      load();
+    });
+  }, []);
+  if (!account?.installed) return null;
+  const act = async (what: "signin" | "signout") => {
+    setErr(null);
+    setConfirm(false);
+    setBusy(what);
+    const r = what === "signin" ? await api.agy.signIn() : await api.agy.signOut();
+    // The sign-in finishes in Antigravity's own window ("agy-account" says when).
+    if (what !== "signin" || !r.ok) setBusy(null);
+    if (!r.ok) setErr(r.err ?? "That didn't work");
+    void api.agy.account().then(setAccount);
+  };
+  return (
+    <div className="s-row">
+      <Icon name="logo-gemini" size={20} className="s-logo logo-gemini" />
+      <div className="s-text">
+        <div className="s-label">{confirm ? "Sign out of Google?" : "Google"}</div>
+        <div className={`s-detail${confirm ? " s-warn" : ""}`} role={confirm ? "alert" : undefined}>
+          {confirm
+            ? `Chats can't use Gemini until you sign in again. This also signs Antigravity out on this ${pcWord()}, in every workspace and in the terminal.`
+            : err
+              ? err
+              : busy === "signin"
+                ? "Finish signing in in Antigravity's window…"
+                : account.signedIn
+                  ? (account.email ?? "Signed in")
+                  : "Not signed in. Gemini models stay greyed out."}
+        </div>
+      </div>
+      {here &&
+        (busy === "signin" ? (
+          <Button kind="plain" onClick={() => setBusy(null)}>
+            Cancel
+          </Button>
+        ) : account.signedIn && confirm ? (
+          <>
+            <Button kind="plain" autoFocus onClick={() => setConfirm(false)} onKeyDown={(e) => e.key === "Escape" && setConfirm(false)}>
+              Cancel
+            </Button>
+            <Button kind="danger" onClick={() => void act("signout")} onKeyDown={(e) => e.key === "Escape" && setConfirm(false)}>
+              Sign out
+            </Button>
+          </>
+        ) : account.signedIn ? (
+          <Button kind="plain" disabled={busy === "signout"} onClick={() => setConfirm(true)}>
+            {busy === "signout" ? "Signing out…" : "Sign out"}
+          </Button>
+        ) : (
+          <Button kind="primary" onClick={() => void act("signin")}>
+            Sign in…
+          </Button>
+        ))}
+    </div>
+  );
+}
+
+/** Antigravity on this PC (Installed on this PC): its version, or Install, asking first. */
+function AgyInstalled() {
+  const [account, setAccount] = useState<AgyAccount | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    const load = () => void api.agy.account().then(setAccount);
+    load();
+    return api.on("agy-account", load);
+  }, []);
+  const install = async () => {
+    setErr(null);
+    setConfirm(false);
+    setInstalling(true);
+    const r = await api.agy.install();
+    setInstalling(false);
+    if (!r.ok) setErr(r.err ?? "That didn't work");
+    void api.agy.account().then(setAccount);
+  };
+  return (
+    <div className="s-row">
+      <div className="s-text">
+        <div className="s-label">{confirm ? "Install Antigravity?" : "Antigravity CLI"}</div>
+        <div className="s-detail">
+          {confirm
+            ? "Google's coding agent, for Gemini models: Google's installer downloads it (it checks the download before placing it). Then you sign in with your Google account."
+            : err
+              ? err
+              : installing
+                ? "Installing Antigravity from Google…"
+                : account?.installed
+                  ? "Google's coding agent, for Gemini models."
+                  : "Not installed. Install it to use Gemini models."}
+        </div>
+      </div>
+      {confirm ? (
+        <>
+          <Button kind="plain" autoFocus onClick={() => setConfirm(false)}>
+            Cancel
+          </Button>
+          <Button kind="primary" onClick={() => void install()}>
+            Install
+          </Button>
+        </>
+      ) : account?.installed ? (
+        <Value chevron={null} keep>
+          {`Version ${account.version ?? "?"}`}
+        </Value>
+      ) : (
+        <Button kind="secondary" disabled={installing || !account} onClick={() => setConfirm(true)}>
+          {installing ? "Installing…" : "Install Antigravity…"}
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -1937,6 +2075,9 @@ export function SettingsApp() {
               </Row>
               <Row label="OpenAI models" detail={`OpenAI${SEP}your ChatGPT plan`}>
                 <Toggle label="Agents may start OpenAI models" checked={settings.agentsStartOpenAI} disabled={!settings.agentsStartModels} onChange={(v) => set({ agentsStartOpenAI: v })} />
+              </Row>
+              <Row label="Google models" detail={`Google${SEP}your Google AI plan, through Antigravity`}>
+                <Toggle label="Agents may start Google models" checked={settings.agentsStartGoogle} disabled={!settings.agentsStartModels} onChange={(v) => set({ agentsStartGoogle: v })} />
               </Row>
             </Group>
             </>

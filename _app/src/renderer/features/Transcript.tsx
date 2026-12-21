@@ -193,7 +193,7 @@ function ClaudeTurn({ items, last, running, conversationId }: { items: Transcrip
   const meta = items.find((i) => i.kind === "meta") as Extract<TranscriptItem, { kind: "meta" }> | undefined;
   const text = items.filter((i) => i.kind === "text").map((i) => (i as { markdown: string }).markdown).join("\n\n");
   const showMeta = !!meta && !!text && !(last && running);
-  const images = useTurnImages(conversationId, items, running && last, companyOf(meta?.model) === "OpenAI" ? "Codex" : "Claude");
+  const images = useTurnImages(conversationId, items, running && last, ({ OpenAI: "Codex", Google: "Gemini", Anthropic: "Claude" } as const)[companyOf(meta?.model) ?? "Anthropic"]);
   return (
     <div className={`claude${last && !running ? " last" : ""}`}>
       {items.map((it) => {
@@ -217,8 +217,8 @@ function ClaudeTurn({ items, last, running, conversationId }: { items: Transcrip
   );
 }
 
-/** Whose model wrote a reply: OpenAI's (through Codex) or Anthropic's. */
-export const companyOf = (model: string | null | undefined): "OpenAI" | "Anthropic" | null => (!model ? null : /^(gpt|o\d|codex)/i.test(model) ? "OpenAI" : "Anthropic");
+/** Whose model wrote a reply: OpenAI's (through Codex), Google's (through Antigravity) or Anthropic's. */
+export const companyOf = (model: string | null | undefined): "OpenAI" | "Anthropic" | "Google" | null => (!model ? null : /^(gpt|o\d|codex)/i.test(model) ? "OpenAI" : /^gemini/i.test(model) ? "Google" : "Anthropic");
 
 /**
  * Where the chat moved from one company's model to the other's (Figma: "Codex (for review)" C3):

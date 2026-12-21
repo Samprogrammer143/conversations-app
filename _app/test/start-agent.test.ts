@@ -39,7 +39,7 @@ function standIn({ canSetMode = true } = {}) {
   return { engine, runs };
 }
 
-let settings = { enabled: true, claude: true, openai: true };
+let settings = { enabled: true, claude: true, openai: true, google: true };
 let ready: (c: string) => Promise<string | null> = async () => null;
 let claude = standIn();
 let openai = standIn();
@@ -72,7 +72,7 @@ const until = async (test: () => boolean, ms = 3000) => {
 
 beforeEach(() => {
   start.resetAgentsForTests();
-  settings = { enabled: true, claude: true, openai: true };
+  settings = { enabled: true, claude: true, openai: true, google: true };
   ready = async () => null;
   claude = standIn();
   openai = standIn();

@@ -10,7 +10,7 @@ import { agentBarText, agentCounts, agentTime, endedWord, orderAgents } from "..
 import { api } from "../lib/api";
 import { SEP, plural } from "../lib/format";
 import { useStore } from "../lib/store";
-import { ModelMark, StepRow, companyFor, type Company } from "./AgentCall";
+import { ENGINE_OF, ModelMark, StepRow, companyFor, type Company } from "./AgentCall";
 import { clock } from "../../shared/agent-call";
 
 /** The steps shown until you ask for the earlier ones. */
@@ -130,7 +130,7 @@ function AgentView({ conversationId, a, onClose, chat }: { conversationId: strin
   const earlier = (data?.total ?? 0) - shown.length;
   const showSteps = running || stepsOpen;
   const stats = [a.modelLabel ?? null, running ? null : endedWord(a).split(":")[0], total ? plural(total, "step") : null, timeOf(a)].filter(Boolean).join(SEP);
-  const caller = chat === "OpenAI" ? "Codex" : "Claude";
+  const caller = ENGINE_OF[chat];
   const line = running ? a.line : a.status === "failed" ? a.line : null;
 
   return (

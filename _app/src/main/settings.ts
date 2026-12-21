@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS: Settings = {
   agentsStartModels: true,
   agentsStartClaude: true,
   agentsStartOpenAI: true,
+  agentsStartGoogle: true,
   folders: {},
   welcomed: false,
   termsAcceptedAt: null,
@@ -58,6 +59,7 @@ const CHECKS: { [K in keyof Settings]: (v: unknown) => boolean } = {
   agentsStartModels: isBool,
   agentsStartClaude: isBool,
   agentsStartOpenAI: isBool,
+  agentsStartGoogle: isBool,
   folders: isFolders,
   welcomed: isBool,
   // Set by the welcome screen's "I accept" (app:finishWelcome); kept as a date.

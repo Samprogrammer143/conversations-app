@@ -5,6 +5,7 @@ import type {
   AgentDetail,
   Automation,
   AutomationRun,
+  AgyAccount,
   CodexAccount,
   OwnCopyState,
   Attachment,
@@ -191,6 +192,16 @@ export interface ConversationsApi {
     /** Your Claude Code MCP servers Codex can't use (Settings > Chats > Claude only), with why. */
     claudeOnly(): Promise<{ name: string; why: string }[]>;
   };
+  /** Antigravity (Google's Gemini models): its install, the Google sign-in on this PC, and its usage. */
+  agy: {
+    account(): Promise<AgyAccount>;
+    /** Opens `agy login` in a terminal window; "agy-account" follows when the sign-in lands. */
+    signIn(): Promise<{ ok: boolean; err?: string }>;
+    signOut(): Promise<{ ok: boolean; err?: string }>;
+    /** Runs Google's installer (only after the window has said what it downloads). */
+    install(): Promise<{ ok: boolean; err?: string }>;
+    usage(): Promise<PlanUsage | null>;
+  };
   /** The built-in browser (Figma "Browser (for review)"): pages beside the chat, one profile per workspace. */
   browser: {
     state(): Promise<BrowserState>;
@@ -282,6 +293,7 @@ export interface ConversationsApi {
   /** A workspace's ChatGPT sign-in for Codex ended (Add a workspace, Figma W1). */
   on(event: "workspace-codex", cb: (r: { id: string; ok: boolean }) => void): () => void;
   on(event: "codex-usage", cb: (u: PlanUsage | null) => void): () => void;
+  on(event: "agy-account", cb: (r: { ok: boolean; err?: string | null }) => void): () => void;
   /** A chat's own copy was made, merged or discarded. */
   on(event: "copy-changed", cb: (id: string) => void): () => void;
   /** The browser's tabs or what they show changed. */
@@ -385,6 +397,11 @@ export const CHANNELS = [
   "codex:install",
   "codex:usage",
   "codex:claudeOnly",
+  "agy:account",
+  "agy:signIn",
+  "agy:signOut",
+  "agy:install",
+  "agy:usage",
   "browser:state",
   "browser:preferences",
   "browser:configure",
@@ -438,7 +455,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;
@@ -535,7 +552,7 @@ export type BrowserPreferenceChange =
 export interface BrowserState {
   open: boolean;
   shown: boolean;
-  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI"; model: string; conversationId: string | null; state: "working" | "waiting" | "idle"; action: string | null } | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
+  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI" | "Google"; model: string; conversationId: string | null; state: "working" | "waiting" | "idle"; action: string | null } | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
   activeId: number | null;
   canGoBack: boolean;
   canGoForward: boolean;

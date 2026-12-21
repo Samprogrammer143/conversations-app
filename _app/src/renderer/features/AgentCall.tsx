@@ -13,14 +13,19 @@ import { api } from "../lib/api";
 import { SEP, modelLabel } from "../lib/format";
 import { useStore } from "../lib/store";
 
-export type Company = "Anthropic" | "OpenAI";
+export type Company = "Anthropic" | "OpenAI" | "Google";
 
-/** Whose model, when nothing better is known (a run or the app's lists say it otherwise): OpenAI's ids look like "gpt-…". */
-export const companyFor = (model: string | null | undefined): Company => (/^(gpt|o\d|codex)/i.test(model ?? "") ? "OpenAI" : "Anthropic");
+/** Whose model, when nothing better is known (a run or the app's lists say it otherwise): OpenAI's ids look like "gpt-…", Google's "gemini-…". */
+export const companyFor = (model: string | null | undefined): Company => (/^(gpt|o\d|codex)/i.test(model ?? "") ? "OpenAI" : /^gemini/i.test(model ?? "") ? "Google" : "Anthropic");
 
-/** The model's own mark: Claude's in its orange, OpenAI's in the label colour. */
+/** Each company's mark (an icon name, also its colour class). */
+export const LOGO_OF: Record<Company, string> = { Anthropic: "logo-claude", OpenAI: "logo-openai", Google: "logo-gemini" };
+/** The program each company's models answer through. */
+export const ENGINE_OF: Record<Company, string> = { Anthropic: "Claude", OpenAI: "Codex", Google: "Gemini" };
+
+/** The model's own mark: Claude's in its orange, OpenAI's in the label colour, Gemini's in its blue. */
 export function ModelMark({ company, size = 14 }: { company: Company; size?: number }) {
-  return <Icon name={company === "OpenAI" ? "logo-openai" : "logo-claude"} size={size} className={`model-mark ${company === "OpenAI" ? "logo-openai" : "logo-claude"}`} />;
+  return <Icon name={LOGO_OF[company]} size={size} className={`model-mark ${LOGO_OF[company]}`} />;
 }
 
 /** One step, as the Agents panel shows it. */

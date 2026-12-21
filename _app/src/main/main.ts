@@ -28,6 +28,10 @@ import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
 import { claudeDefaultModel, claudeInstall, hasWindowsTerminal, refreshClaude } from "./claude";
+import { agyAccount, agyInstall, agyUsage, knownAgyUsage } from "./antigravity/locate";
+import { agyEngine } from "./agents/agy-agent";
+import { agySignOut, installAgy, startAgySignIn } from "./antigravity/account";
+import { anyAgyLinks } from "./antigravity/links";
 import { createFlyout, createMainWindow, createSettingsWindow, createWelcomeWindow, placeFlyout, setBrowserCaption, setTitleBarColors, themeColors, type WindowFiles } from "./windows";
 import { chooseFolder, isGenericFolder, launchInTerminal, newChatInCli, openInCli, pullConversation } from "./cli";
 import { ChatManager, type McpAction, type ResumePrep } from "./chat/manager";
@@ -853,11 +857,12 @@ function registerBrowser() {
     models: () => chat.models(),
     settings: () => {
       const s = settings.get();
-      return { enabled: s.agentsStartModels, claude: s.agentsStartClaude, openai: s.agentsStartOpenAI };
+      return { enabled: s.agentsStartModels, claude: s.agentsStartClaude, openai: s.agentsStartOpenAI, google: s.agentsStartGoogle };
     },
-    engines: { Anthropic: claudeEngine({ claudePath: () => claudeInstall().path }), OpenAI: codexEngine() },
+    engines: { Anthropic: claudeEngine({ claudePath: () => claudeInstall().path }), OpenAI: codexEngine(), Google: agyEngine() },
     ready: async (company) => {
       if (company === "Anthropic") return claudeInstall().path ? null : `Claude Code isn't installed on this ${PC}`;
+      if (company === "Google") return agyInstall().path ? null : `Antigravity isn't installed on this ${PC}`;
       return codexHub.command || codexInstall().path ? null : `Codex isn't installed on this ${PC}`;
     },
   });
@@ -1872,6 +1877,21 @@ function registerIpc() {
     return r;
   });
   handle("codex:usage", () => codexUsage());
+  // Antigravity: its install, the Google sign-in, its usage (Settings > Accounts, the sidebar).
+  handle("agy:account", () => agyAccount());
+  handle("agy:signIn", () => startAgySignIn(() => broadcast("agy-account", { ok: true })));
+  handle("agy:signOut", async () => {
+    const r = await agySignOut();
+    broadcast("agy-account", { ok: r.ok });
+    return r;
+  });
+  handle("agy:install", async () => {
+    const r = await installAgy();
+    log("app", r.ok ? "Antigravity installed" : `Antigravity install failed: ${r.err}`);
+    broadcast("agy-account", { ok: r.ok, err: r.err ?? null });
+    return r;
+  });
+  handle("agy:usage", () => (anyAgyLinks() ? agyUsage() : knownAgyUsage()));
   handle("codex:claudeOnly", () => sharedServers(os.homedir()).claudeOnly);
   // One sign-out per workspace at a time (two windows may ask).
   const signingOut = new Set<string>();

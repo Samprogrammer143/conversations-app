@@ -24,6 +24,8 @@ import { agentLogFile, mergeAgentLogs, readAgentLog, type AgentResult } from "./
 import { PC } from "../words";
 import { CodexChatSession } from "../codex/session";
 import { appendEntries, claudeHandover, lastReplyIsCodex, readForHandover } from "../codex/history";
+import { AgyChatSession } from "../antigravity/session";
+import { agyModels, isAgyModel, knownAgyModels } from "../antigravity/models";
 import { codexModels, isCodexModel, knownCodexModels } from "../codex/models";
 import { encodeCwd as encodeFolder } from "../resume-folder";
 import { agentDetail as startedAgentDetail, isStartedAgent, stopAgentById } from "../agents/start";
@@ -64,8 +66,8 @@ export interface SessionLike extends EventEmitter {
   readonly busy: boolean;
   lastActivity: number;
   lastWriteAt: number;
-  /** "codex" for a chat an OpenAI model answers through Codex; Claude Code otherwise. */
-  readonly engine?: "codex";
+  /** "codex" for a chat an OpenAI model answers through Codex, "agy" for a Gemini model through Antigravity; Claude Code otherwise. */
+  readonly engine?: "codex" | "agy";
   /** Something has been handed to it (a message or a command's record), not just started for /mcp. */
   readonly used?: boolean;
   /** Agents still at work: they end with the session, so it isn't closed as idle. */
@@ -511,7 +513,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       if (file) await waitQuiet(file);
       this.ownWrites.set(id, Math.max(this.ownWrites.get(id) ?? 0, live.lastWriteAt, Date.now()));
       if (this.sessions.get(id) === live) this.sessions.delete(id);
-      log("chat", `${id} switches to ${engineFor(args.model) === "codex" ? "Codex" : "Claude Code"} (${args.model})`);
+      log("chat", `${id} switches to ${ENGINE_NAME[engineFor(args.model)]} (${args.model})`);
     }
     if (this.sessions.get(id)?.alive) {
       // Someone may have resumed it in a terminal since the app started its session.
@@ -574,7 +576,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       // Nothing is awaited from here on, so a Stop or release can no longer slip in.
       if (start.cancelled) return { ok: false, err: STOPPED_BEFORE_START };
       // Not for a start only to look at its servers: nothing is said to Claude then.
-      if (engineFor(args.model) !== "codex" && !args.idle && !args.shell) this.fitForClaude(id, cwd);
+      if (engineFor(args.model) === "claude" && !args.idle && !args.shell) this.fitForClaude(id, cwd);
       const s = this.create({ resume: id, cwd, claudePath, machine: this.deps.machine(), model: args.model ?? null, permissionMode: args.permissionMode ?? "default", effort: args.effort ?? null });
       this.attach(s);
       this.sessions.set(id, s);
@@ -671,6 +673,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
   private create(opts: SessionOptions): SessionLike {
     if (this.deps.createSession) return this.deps.createSession(opts);
     if (engineFor(opts.model) === "codex") return new CodexChatSession({ ...opts, transcript: opts.resume ? (this.deps.localTranscript(opts.resume) ?? path.join(projectsDir(), encodeFolder(opts.cwd), `${opts.resume}.jsonl`)) : undefined });
+    if (engineFor(opts.model) === "agy") return new AgyChatSession({ ...opts, transcript: opts.resume ? (this.deps.localTranscript(opts.resume) ?? path.join(projectsDir(), encodeFolder(opts.cwd), `${opts.resume}.jsonl`)) : undefined });
     return new ChatSession(opts);
   }
 
@@ -855,7 +858,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     // Claude's from a live Claude Code (newest), else the kept list; then Codex's, when it answers soon.
     let claude: ModelChoice[] = [];
     for (const s of this.sessions.values()) {
-      if (engineOf(s) === "codex") continue;
+      if (engineOf(s) !== "claude") continue;
       const list = await s.models();
       if (list.length) {
         claude = list;
@@ -866,7 +869,10 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     // Codex's list as kept (instant); only the very first ask waits for it, briefly.
     const kept = knownCodexModels();
     const codex = kept.length ? kept : await Promise.race([codexModels(), new Promise<ModelChoice[]>((r) => setTimeout(() => r([]), 4000))]);
-    return [...claude.map((m) => ({ ...m, company: m.company ?? ("Anthropic" as const) })), ...codex];
+    // Gemini's, the same way (only once Antigravity is installed).
+    const keptAgy = knownAgyModels();
+    const gemini = keptAgy.length ? keptAgy : await Promise.race([agyModels(), new Promise<ModelChoice[]>((r) => setTimeout(() => r([]), 4000))]);
+    return [...claude.map((m) => ({ ...m, company: m.company ?? ("Anthropic" as const) })), ...codex, ...gemini];
   }
 
   closeAll() {
@@ -901,10 +907,12 @@ export class NoChat extends EventEmitter implements ChatManagerLike {
 }
 
 /** Which engine answers a chat on this model: Codex for OpenAI's, Claude Code for the rest. */
-export function engineFor(model: string | null | undefined): "codex" | "claude" {
-  return isCodexModel(model) ? "codex" : "claude";
+export type Engine = "codex" | "agy" | "claude";
+export function engineFor(model: string | null | undefined): Engine {
+  return isCodexModel(model) ? "codex" : isAgyModel(model) ? "agy" : "claude";
 }
-const engineOf = (s: SessionLike): "codex" | "claude" => (s.engine === "codex" ? "codex" : "claude");
+const engineOf = (s: SessionLike): Engine => s.engine ?? "claude";
+const ENGINE_NAME: Record<Engine, string> = { codex: "Codex", agy: "Antigravity", claude: "Claude Code" };
 
 /** Waits until a file has stopped changing for `quietMs` (its size and time both), or `capMs` has passed. */
 export async function waitQuiet(file: string, quietMs = 500, capMs = 10_000): Promise<void> {

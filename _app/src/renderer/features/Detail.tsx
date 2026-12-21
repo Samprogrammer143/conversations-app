@@ -466,7 +466,7 @@ function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value:
   );
 }
 
-const LOGO: Record<Company, string> = { Anthropic: "logo-claude", OpenAI: "logo-openai" };
+const LOGO: Record<Company, string> = { Anthropic: "logo-claude", OpenAI: "logo-openai", Google: "logo-gemini" };
 
 /**
  * The model menu (Figma: "Codex (for review)" C2): each company's top three families grouped by
@@ -952,7 +952,7 @@ function Composer({
   const effortInfo = effort ? EFFORTS.find((e) => e.value === effort) : null;
   // Named after whoever answers: Claude, or the OpenAI model chosen ("Reply to GPT-6 Luna…").
   const chosenModel = chosen ? models.find((m) => m.value === chosen) : null;
-  const who = chosenModel && parseModel(chosenModel)?.company === "OpenAI" ? chosenModel.label : "Claude";
+  const who = chosenModel && parseModel(chosenModel)?.company !== "Anthropic" ? chosenModel.label : "Claude";
   const placeholder = !id ? `Ask ${who}… (/ for commands and skills, ! for the shell)` : running ? `Message ${who} while it works…` : `Reply to ${who}…`;
   const contextPercent = status?.contextPercent ?? savedContextPercent;
   // "!" at the start: the message is a shell command for this chat's folder.

@@ -29,7 +29,7 @@ const MAX_PROMPT = 100_000;
 const MAX_STEPS = 500;
 const KEEP_ENDED = 20;
 
-export type Company = "Anthropic" | "OpenAI";
+export type Company = "Anthropic" | "OpenAI" | "Google";
 export interface AgentModel {
   value: string;
   label: string;
@@ -111,7 +111,7 @@ export type Engine = (args: EngineArgs) => EngineRun;
 
 export interface AgentsConfig {
   models: () => Promise<ModelChoice[]>;
-  settings: () => { enabled: boolean; claude: boolean; openai: boolean };
+  settings: () => { enabled: boolean; claude: boolean; openai: boolean; google: boolean };
   engines: Partial<Record<Company, Engine>>;
   /** Null when that company's engine can start here; otherwise why not (not installed, not signed in). */
   ready: (company: Company) => Promise<string | null>;
@@ -120,7 +120,7 @@ export interface AgentsConfig {
 
 const config: AgentsConfig = {
   models: async () => [],
-  settings: () => ({ enabled: true, claude: true, openai: true }),
+  settings: () => ({ enabled: true, claude: true, openai: true, google: true }),
   engines: {},
   ready: async () => null,
   urlFor: null,
@@ -341,12 +341,14 @@ export async function startableModels(): Promise<AgentModel[]> {
   // The menu's current choices only (pinned older versions are left out of the list, though still accepted by id).
   return list
     .filter((m) => m.current !== false)
-    .map((m) => ({ value: m.value, label: m.label, company: (m.company === "OpenAI" ? "OpenAI" : "Anthropic") as Company }))
-    .filter((m) => (m.company === "OpenAI" ? s.openai : s.claude));
+    .map((m) => ({ value: m.value, label: m.label, company: (m.company === "OpenAI" || m.company === "Google" ? m.company : "Anthropic") as Company }))
+    .filter((m) => companyOn(m.company, s));
 }
 
-const plan = (c: Company) => (c === "OpenAI" ? "your ChatGPT plan" : "your Claude plan");
-const companyWord = (c: Company) => (c === "OpenAI" ? "OpenAI" : "Claude");
+/** Whether Settings > Chats lets agents start this company's models. */
+const companyOn = (c: Company, s: { claude: boolean; openai: boolean; google: boolean }) => (c === "OpenAI" ? s.openai : c === "Google" ? s.google : s.claude);
+const plan = (c: Company) => (c === "OpenAI" ? "your ChatGPT plan" : c === "Google" ? "your Google plan" : "your Claude plan");
+const companyWord = (c: Company) => (c === "OpenAI" ? "OpenAI" : c === "Google" ? "Gemini" : "Claude");
 
 export interface StartArgs {
   model?: unknown;
@@ -382,7 +384,7 @@ export async function startAgent(key: string, args: StartArgs, signal: AbortSign
     const list = await startableModels();
     return refuse(`There's no model called "${args.model}" here. ${list.length ? `You can start: ${list.map((m) => `${m.label} (${m.value})`).join(", ")}.` : "No model can be started now."}`);
   }
-  if (model.company === "OpenAI" ? !s.openai : !s.claude) return refuse(`${companyWord(model.company)} models are turned off for agents in Pigeon (Settings > Chats > Models agents may start). Tell the user, or pick a model from the other company.`);
+  if (!companyOn(model.company, s)) return refuse(`${companyWord(model.company)} models are turned off for agents in Pigeon (Settings > Chats > Models agents may start). Tell the user, or pick a model from another company.`);
   const full = () => [...link.root.runs.values()].filter((r) => r.status === "running").length >= MAX_RUNNING;
   if (full()) return refuse(`This chat already has ${MAX_RUNNING} agents running, the most it can. Wait for one to finish (${RESULT_TOOL}) or ask the user to stop one.`);
   const notReady = await config.ready(model.company);
@@ -454,7 +456,7 @@ function answerFor(run: Run): ToolAnswer {
 function failureWords(run: Run): string {
   const f = run.failure;
   if (!f) return "It stopped without saying why.";
-  if (f.kind === "limit") return `${shortName(run.model.label)}'s usage limit is reached (${plan(run.model.company)}): ${f.message} Tell the user; you may suggest the matching model from the other company, but don't switch on your own.`;
+  if (f.kind === "limit") return `${shortName(run.model.label)}'s usage limit is reached (${plan(run.model.company)}): ${f.message} Tell the user; you may suggest the matching model from another company, but don't switch on your own.`;
   if (f.kind === "missing") return `Couldn't start ${run.model.label}: ${f.message}. Tell the user, or pick another model.`;
   return f.message;
 }

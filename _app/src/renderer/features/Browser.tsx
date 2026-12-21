@@ -10,6 +10,7 @@ import { IconButton } from "../components/controls";
 import { api } from "../lib/api";
 import { isMac } from "../lib/keys";
 import { useStore } from "../lib/store";
+import { ENGINE_OF, LOGO_OF } from "./AgentCall";
 
 /** Elements that can draw over the page's spot: while one does, the page hides. */
 const OVERLAYS = ".scrim, .menu, .sheet, .palette, .popover, .toast, .usage-card, .context-menu, .agent-panel";
@@ -46,8 +47,8 @@ const SIZES = [
 ] as const;
 
 type Agent = NonNullable<BrowserState["tabs"][number]["agent"]>;
-const WHO = { Anthropic: "Claude", OpenAI: "Codex" } as const;
-const LOGO = { Anthropic: "logo-claude", OpenAI: "logo-openai" } as const;
+const WHO = ENGINE_OF;
+const LOGO = LOGO_OF;
 const SAYS: Record<Agent["state"], string> = { working: "is using this tab", waiting: "is waiting for your OK", idle: "opened this tab" };
 
 /**
@@ -91,7 +92,7 @@ function AgentIndicator({ tabId, agent }: { tabId: number; agent: Agent }) {
   const who = WHO[agent.company];
   return (
     <div className="agent-ind-wrap" ref={ref}>
-      <button ref={button} type="button" className={`agent-ind ${agent.state} ${agent.company === "OpenAI" ? "openai" : "claude"}`} aria-label={`${who} ${SAYS[agent.state]}`} title={`${who} ${SAYS[agent.state]}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button ref={button} type="button" className={`agent-ind ${agent.state} ${agent.company.toLowerCase().replace("anthropic", "claude")}`} aria-label={`${who} ${SAYS[agent.state]}`} title={`${who} ${SAYS[agent.state]}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name={LOGO[agent.company]} size={16} className={`logo ${LOGO[agent.company]}`} />
         {agent.state === "waiting" && <span className="badge" aria-hidden />}
       </button>
@@ -203,7 +204,7 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
               title={t.title}
             >
               {t.agent && !t.loading ? (
-                <span className={`agent-ind tiny ${t.agent.state} ${t.agent.company === "OpenAI" ? "openai" : "claude"}`} role="img" aria-label={`${WHO[t.agent.company]} ${SAYS[t.agent.state]}`}>
+                <span className={`agent-ind tiny ${t.agent.state} ${t.agent.company.toLowerCase().replace("anthropic", "claude")}`} role="img" aria-label={`${WHO[t.agent.company]} ${SAYS[t.agent.state]}`}>
                   <Icon name={LOGO[t.agent.company]} size={12} className={`logo ${LOGO[t.agent.company]}`} />
                 </span>
               ) : (
@@ -334,7 +335,7 @@ export function BrowserChip({ state }: { state: BrowserState }) {
   return (
     <button type="button" className="glass browser-chip no-drag" title="Show the browser (Ctrl+Shift+B)" aria-label={`Show the browser: ${host}${active.agent ? `, ${WHO[active.agent.company]} ${SAYS[active.agent.state]}` : ""}`} onClick={() => void api.browser.setShown(true)}>
       {active.agent ? (
-        <span className={`agent-ind small ${active.agent.state} ${active.agent.company === "OpenAI" ? "openai" : "claude"}`} aria-hidden>
+        <span className={`agent-ind small ${active.agent.state} ${active.agent.company.toLowerCase().replace("anthropic", "claude")}`} aria-hidden>
           <Icon name={LOGO[active.agent.company]} size={14} className={`logo ${LOGO[active.agent.company]}`} />
           {active.agent.state === "waiting" && <span className="badge" />}
         </span>
