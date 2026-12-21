@@ -144,11 +144,14 @@ export class AcpProcess extends EventEmitter {
     try {
       this.child.stdin.end();
     } catch {}
-    // A process that doesn't leave by itself goes after a moment.
+    // A process that doesn't leave by itself goes after a moment, with what it started (on
+    // Windows a kill alone leaves its children running).
     const child = this.child;
     setTimeout(() => {
       try {
-        if (child.exitCode === null) child.kill();
+        if (child.exitCode !== null || !child.pid) return;
+        if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => child.kill());
+        else child.kill();
       } catch {}
     }, 2000);
   }

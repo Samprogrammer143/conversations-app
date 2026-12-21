@@ -413,7 +413,9 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       }
       case "usage_update": {
         const used = Number(u.used), size = Number(u.size);
-        if (used > 0 && size > 0) this.set({ contextPercent: Math.min(100, Math.round((used / size) * 100)) });
+        // The reply's own output so far, as Claude's turns count it.
+        const turn = (u._meta as { antigravity?: { turnUsage?: { outputTokens?: number } } } | undefined)?.antigravity?.turnUsage;
+        this.set({ ...(used > 0 && size > 0 ? { contextPercent: Math.min(100, Math.round((used / size) * 100)) } : {}), ...(typeof turn?.outputTokens === "number" ? { turnTokens: turn.outputTokens } : {}) });
         return;
       }
       default:
