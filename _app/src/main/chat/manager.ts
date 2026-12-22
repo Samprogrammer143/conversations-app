@@ -581,8 +581,16 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       const add = handoffEntries(readForHandover(file), r.brief, { model: from, label: r.label }, { model: args.model!, label: toLabel });
       if (!add.length) return;
       // A line left half-written by another program: the brief starts on a line of its own.
-      const raw = fs.readFileSync(file);
-      if (raw.length && raw[raw.length - 1] !== 0x0a) fs.appendFileSync(file, "\n");
+      const fd = fs.openSync(file, "r");
+      const last = Buffer.alloc(1);
+      let cut = false;
+      try {
+        const { size } = fs.fstatSync(fd);
+        cut = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (cut) fs.appendFileSync(file, "\n");
       appendEntries(file, add);
       this.ownWrites.set(id, Date.now());
       log("chat", `${id}: ${from} wrote a handoff for ${args.model} (${r.brief.length} characters)`);

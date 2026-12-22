@@ -25,9 +25,23 @@ export interface Entry {
   [k: string]: unknown;
 }
 
-export function readEntries(file: string): Entry[] {
+/** Above this a transcript is read from its end only: one string holds at most 512 MB, and only the newest part is ever handed over. */
+const READ_WHOLE_MAX = 500 * 1024 * 1024;
+/** How much of its end, further back when that isn't enough: up to its last summary, or more text than is handed over. */
+const READ_ENDS = [64 * 1024 * 1024, 256 * 1024 * 1024, READ_WHOLE_MAX];
+
+export function readEntries(file: string, wholeMax = READ_WHOLE_MAX, ends = READ_ENDS): Entry[] {
   let text: string;
   try {
+    if (fs.statSync(file).size > wholeMax) {
+      let tail: Entry[] = [];
+      for (const end of ends) {
+        tail = tailEntries(file, end);
+        if (lastBoundary(tail) || toTurns(tail).reduce((n, t) => n + t.text.length, 0) > HISTORY_MAX) return tail;
+      }
+      // Said to the model, so part of a chat never passes for all of it.
+      return [{ type: "user", message: { role: "user", content: "[Pigeon app: this chat is very long; its start is left out here. What follows is its newest part.]" } }, ...tail];
+    }
     text = fs.readFileSync(file, "utf8");
   } catch {
     return [];

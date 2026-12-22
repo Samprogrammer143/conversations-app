@@ -308,6 +308,17 @@ export const SKIP_FILE_OVER_BYTES = Number(process.env.CLAUDE_SYNC_MAX_FILE_BYTE
  */
 export const PART_BYTES = Number(process.env.CLAUDE_SYNC_PART_BYTES) || 16 * 1024 * 1024; // small: each change is a small download on the other PCs too
 const PARTS_FILE = "transcript.parts.json";
+/**
+ * An upload bigger than this goes up in steps of about this much, each its own commit and push:
+ * one that is cut off (a slow line, a closed laptop) carries on from the last step that arrived,
+ * and never comes near the 2 GB GitHub takes in one push.
+ */
+const STEP_BYTES = Number(process.env.CLAUDE_SYNC_STEP_BYTES) || 64 * 1024 * 1024;
+const STEP_COMMIT = /\[step \d+\]$/;
+/** For git on many or big files (staging, checking out): as long as a slow disk may need. */
+const BIG_GIT_MS = 30 * 60_000;
+/** How long one upload goes on sending steps before it lets this PC's other syncs in. */
+const STEPS_MS = Number(process.env.CLAUDE_SYNC_STEPS_MS) || 10 * 60_000;
 const PART_FILE = /^transcript\.(\d{3})\.jsonl$/;
 const partName = (i) => `transcript.${String(i + 1).padStart(3, "0")}.jsonl`;
 export const PUSH_DEBOUNCE_MS = Number(process.env.CLAUDE_SYNC_DEBOUNCE_MS) || 2 * 60 * 1000;
@@ -617,7 +628,7 @@ export function git(args, opts = {}) {
       timeout: opts.timeout ?? 120_000,
       windowsHide: true,
     });
-    return { ok: r.status === 0, code: r.status, out: (r.stdout || "").trim(), err: (r.stderr || r.error?.message || "").trim() };
+    return { ok: r.status === 0, code: r.status, out: (r.stdout || "").trim(), err: (r.stderr || r.error?.message || "").trim(), timedOut: r.error?.code === "ETIMEDOUT" };
   };
   let res = run();
   // Refused for want of a login: put right once if it can be, then the same command again.
@@ -736,7 +747,45 @@ export function signInToGitHub() {
 }
 
 export const toGitPath = (p) => p.split(path.sep).join("/");
-export const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+// Files and buffers of any size. Node reads, writes and hashes at most 2 GB in one call, and one
+// string holds at most 512 MB: a conversation can be bigger than either, so it is only ever
+// handled as bytes, a piece at a time, and never turned into one string.
+const PIECE = 256 * 1024 * 1024;
+
+export function sha(data) {
+  const h = crypto.createHash("sha256");
+  if (typeof data === "string" || data.length <= PIECE) h.update(data);
+  else for (let i = 0; i < data.length; i += PIECE) h.update(data.subarray(i, i + PIECE));
+  return h.digest("hex");
+}
+
+/** A whole file, whatever its size (as long as it was when opened: one still being written may grow). */
+export function readBig(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const size = fs.fstatSync(fd).size;
+    const buf = Buffer.allocUnsafeSlow(size);
+    let at = 0;
+    while (at < size) {
+      const n = fs.readSync(fd, buf, at, Math.min(PIECE, size - at), at);
+      if (!n) break; // cut shorter meanwhile
+      at += n;
+    }
+    return at === size ? buf : buf.subarray(0, at);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Writes a buffer of any size as the whole file. */
+function writeBig(file, buf) {
+  const fd = fs.openSync(file, "w");
+  try {
+    for (let at = 0; at < buf.length; ) at += fs.writeSync(fd, buf, at, Math.min(PIECE, buf.length - at));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 export const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
 export function webUrl(remote) {
@@ -1250,8 +1299,7 @@ export function inspectTranscript(buf) {
   let customTitle = null;
   let sawSdk = false;
   let sawInteractive = false;
-  for (const line of completeLines(buf)) {
-    if (!line.trim()) continue;
+  for (const line of eachLine(buf)) {
     info.lines++;
     let j;
     try { j = JSON.parse(line); } catch { continue; }
@@ -1290,11 +1338,63 @@ export function inspectTranscript(buf) {
 // appending to each side the lines it lacks. A final line without a newline is
 // still being written by Claude and is left for the next sync.
 
-export function completeLines(buf) {
-  const text = buf.toString("utf8");
-  const parts = text.split("\n");
-  parts.pop(); // "" after a trailing newline, or an unfinished last line
-  return parts.filter((l) => l.trim());
+const NL = 10;
+/** Text is made of at most about this much of a transcript at a time (whole lines; a longer line on its own). */
+const TEXT_BYTES = 16 * 1024 * 1024;
+
+// Buffer.indexOf and lastIndexOf take any position past 2 GB as 2 GB: past it they'd look in the
+// wrong place (and a loop over lines would never end). So they look in a piece that starts there.
+/** Where the next newline is, from `from` on, or -1. */
+function nextNewline(buf, from) {
+  for (let at = from; at < buf.length; at += PIECE) {
+    const i = buf.subarray(at, at + PIECE).indexOf(NL);
+    if (i !== -1) return at + i;
+  }
+  return -1;
+}
+
+/** Where the last newline before `before` is, or -1. */
+function lastNewline(buf, before = buf.length) {
+  for (let end = before; end > 0; end -= PIECE) {
+    const start = Math.max(0, end - PIECE);
+    const i = buf.subarray(start, end).lastIndexOf(NL);
+    if (i !== -1) return start + i;
+  }
+  return -1;
+}
+
+/** Where each complete line with something in it starts and ends (its newline left out), from `from` on. */
+function* lineSpans(buf, from = 0) {
+  for (let start = from; start < buf.length; ) {
+    const end = nextNewline(buf, start);
+    if (end === -1) return; // an unfinished last line
+    // (Nearly every line is a JSON object: only another one is looked at for being blank.)
+    if (end > start && (buf[start] === 0x7b || buf.subarray(start, end).toString("utf8").trim())) yield [start, end];
+    start = end + 1;
+  }
+}
+
+/** Its complete lines as text, one after another, without ever holding them all. */
+export function* eachLine(buf) {
+  for (const [start, end] of lineSpans(buf)) yield buf.subarray(start, end).toString("utf8");
+}
+
+export const completeLines = (buf) => [...eachLine(buf)];
+
+/** The same bytes without blank lines or an unfinished last one (the buffer itself when there are none). */
+export function wholeLines(buf) {
+  const pieces = [];
+  let start = 0; // of the run being kept
+  let at = 0;
+  for (const [s, e] of lineSpans(buf)) {
+    if (s !== at) {
+      if (at > start) pieces.push(buf.subarray(start, at));
+      start = s;
+    }
+    at = e + 1;
+  }
+  if (at > start) pieces.push(buf.subarray(start, at));
+  return pieces.length === 1 ? pieces[0] : Buffer.concat(pieces);
 }
 
 // The top-level "uuid" of a transcript line, or null.
@@ -1308,33 +1408,67 @@ function lineUuid(line) {
   }
 }
 
+/** How many bytes both begin with, in whole lines. */
+function commonStart(a, b) {
+  const max = Math.min(a.length, b.length);
+  const step = 1024 * 1024;
+  let at = 0;
+  while (at < max && a.subarray(at, Math.min(at + step, max)).equals(b.subarray(at, Math.min(at + step, max)))) at = Math.min(at + step, max);
+  const stop = Math.min(at + step, max);
+  while (at < stop && a[at] === b[at]) at++;
+  return lastNewline(a, at) + 1;
+}
+
+/**
+ * The complete lines of `from` that `into` lacks, in order, as bytes (each without its
+ * newline). Two copies nearly always begin the same, so only what follows is compared, by
+ * hash: neither copy's lines are ever all held as text.
+ */
 export function missingLines(from, into) {
-  const intoLines = into ? completeLines(into) : [];
-  const have = new Set(intoLines);
-  let haveIds = null; // built only when some line is not there word for word
-  const out = [];
-  const seen = new Set();
+  const news = [];
+  for (const [s, e] of lineSpans(from, into ? commonStart(from, into) : 0)) news.push(from.subarray(s, e));
+  if (!news.length) return news;
+  const lengths = new Set(news.map((l) => l.length));
+  const have = new Set();
+  if (into) for (const [s, e] of lineSpans(into)) if (lengths.has(e - s)) have.add(sha(into.subarray(s, e)));
+  const left = [];
+  for (const line of news) {
+    const hash = sha(line);
+    if (have.has(hash)) continue;
+    have.add(hash); // the same line twice goes over once
+    left.push({ line, id: lineUuid(line.toString("utf8")) });
+  }
+  // One entry can read differently in two copies (redacted under other rules, or allowed
+  // on one PC only). An entry that is already there under its uuid is not added again.
+  const wanted = new Set(left.map((l) => l.id).filter(Boolean));
   const seenIds = new Set();
-  for (const l of completeLines(from)) {
-    if (have.has(l) || seen.has(l)) continue;
-    // One entry can read differently in two copies (redacted under other rules, or allowed
-    // on one PC only). An entry that is already there under its uuid is not added again.
-    const id = lineUuid(l);
+  if (into && wanted.size) {
+    for (const text of eachLine(into)) {
+      // Only a line that names one of them is parsed (most of a long conversation doesn't).
+      if (![...text.matchAll(/"uuid"\s*:\s*"([^"\\]+)"/g)].some((m) => wanted.has(m[1]))) continue;
+      const id = lineUuid(text);
+      if (id) seenIds.add(id);
+    }
+  }
+  const out = [];
+  for (const { line, id } of left) {
     if (id) {
-      haveIds ??= new Set(intoLines.map(lineUuid).filter(Boolean));
-      if (haveIds.has(id) || seenIds.has(id)) continue;
+      if (seenIds.has(id)) continue;
       seenIds.add(id);
     }
-    seen.add(l);
-    out.push(l);
+    out.push(line);
   }
   return out;
 }
 
+/** Lines (bytes or text) as they go into a file: each with its newline. */
+const NEWLINE = Buffer.from("\n");
+const asLines = (lines) => lines.flatMap((l) => [typeof l === "string" ? Buffer.from(l, "utf8") : l, NEWLINE]);
+
 export function withLinesAppended(buf, lines) {
-  let base = buf ? buf.toString("utf8") : "";
-  if (base && !base.endsWith("\n")) base = base.slice(0, base.lastIndexOf("\n") + 1); // drop an unfinished line
-  return Buffer.from(base + (lines.length ? lines.join("\n") + "\n" : ""), "utf8");
+  let base = buf ?? Buffer.alloc(0);
+  if (base.length && base[base.length - 1] !== NL) base = base.subarray(0, lastNewline(base) + 1); // drop an unfinished line
+  return lines.length ? Buffer.concat([base, ...asLines(lines)]) : base;
 }
 
 // ---------------------------------------------------------------- redaction
@@ -1395,6 +1529,17 @@ function redactValue(v, ctx, key, parent) {
 }
 
 export function redactJsonl(buf, ctx) {
+  const pieces = chunkAtLines(buf, TEXT_BYTES);
+  let changed = false;
+  for (let i = 0; i < pieces.length; i++) {
+    const piece = redactLines(pieces[i], ctx);
+    if (piece !== pieces[i]) changed = true;
+    pieces[i] = piece;
+  }
+  return changed ? Buffer.concat(pieces) : buf;
+}
+
+function redactLines(buf, ctx) {
   const text = buf.toString("utf8");
   if (!ANY_SECRET.test(text)) return buf;
   const lines = text.split("\n");
@@ -1536,7 +1681,7 @@ export function recoverFromConflict(branch = currentBranch()) {
     const copy = path.join(SYNC_DIR, `rules-from-this-pc-${new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "")}.md`);
     try { fs.writeFileSync(copy, myRules.out); log(`shared rules were edited on two PCs at once; this PC's version is kept at ${copy}`); } catch {}
   }
-  const reset = git(["reset", "--quiet", "--hard", `origin/${branch}`]);
+  const reset = git(["reset", "--quiet", "--hard", `origin/${branch}`], { timeout: BIG_GIT_MS });
   if (!reset.ok) return { ok: false, err: reset.err };
   git(["clean", "-fdq"], { quiet: true });
   for (const [id, cwd] of touched) markPending(id, { cwd, reason: "conflict" });
@@ -1584,13 +1729,13 @@ export function refreshRepo() {
   clearStaleGitLocks();
   git(["rebase", "--abort"], { quiet: true });
   commitSharedEdits();
-  const clean = git(["reset", "--quiet", "--hard", "HEAD"]);
+  const clean = git(["reset", "--quiet", "--hard", "HEAD"], { timeout: BIG_GIT_MS });
   if (!clean.ok) {
     noteSyncResult({ ok: false, error: clean.err });
     return { ok: false, err: `the sync folder is busy: ${clean.err}`, code: "git-busy" };
   }
   git(["clean", "-fdq"], { quiet: true });
-  const f = git(["fetch", "--quiet", "origin"], { timeout: 10 * 60_000 });
+  const f = git(["fetch", "--quiet", "origin"], { timeout: BIG_GIT_MS });
   if (!f.ok) {
     noteSyncResult({ ok: false, error: f.err });
     return { ok: false, err: f.err, ...(isAuthError(f.err) ? { code: "auth" } : {}) };
@@ -1600,7 +1745,14 @@ export function refreshRepo() {
     noteSyncResult({ ok: true, fetched: true });
     return { ok: true, branch };
   }
-  const r = git(["rebase", "--quiet", `origin/${branch}`], { timeout: 10 * 60_000 });
+  const r = git(["rebase", "--quiet", `origin/${branch}`], { timeout: BIG_GIT_MS });
+  if (!r.ok && r.timedOut) {
+    // Too slow (big chats still downloading) is not a conflict: nothing is set aside, the next sync tries again.
+    git(["rebase", "--abort"], { quiet: true, timeout: BIG_GIT_MS });
+    const err = "downloading from GitHub took too long; the next sync tries again";
+    noteSyncResult({ ok: false, error: err });
+    return { ok: false, err };
+  }
   if (!r.ok) {
     git(["rebase", "--abort"], { quiet: true });
     const rec = recoverFromConflict(branch);
@@ -1656,7 +1808,7 @@ function readRemoteParts(dir) {
 export function readRemoteTranscript(dir) {
   const plain = path.join(dir, "transcript.jsonl");
   const gz = path.join(dir, "transcript.jsonl.gz");
-  const single = fs.existsSync(plain) ? fs.readFileSync(plain) : fs.existsSync(gz) ? zlib.gunzipSync(fs.readFileSync(gz)) : null;
+  const single = fs.existsSync(plain) ? readBig(plain) : fs.existsSync(gz) ? zlib.gunzipSync(fs.readFileSync(gz)) : null;
   const parts = readRemoteParts(dir);
   if (!parts) return single;
   if (!single) return parts;
@@ -1671,8 +1823,8 @@ export function chunkAtLines(buf, max) {
   while (start < buf.length) {
     let end = Math.min(start + max, buf.length);
     if (end < buf.length) {
-      const nl = buf.lastIndexOf(10, end - 1);
-      end = nl >= start ? nl + 1 : buf.indexOf(10, end) + 1 || buf.length;
+      const nl = lastNewline(buf.subarray(start, end));
+      end = nl !== -1 ? start + nl + 1 : nextNewline(buf, end) + 1 || buf.length;
     }
     out.push(buf.subarray(start, end));
     start = end;
@@ -1741,14 +1893,34 @@ export function listFiles(root) {
 function writeNew(dst, buf) {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   const tmp = `${dst}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, buf);
+  writeBig(tmp, buf);
   fs.renameSync(tmp, dst);
 }
 
 function appendLines(dst, lines) {
   if (!lines.length) return;
-  const text = fs.readFileSync(dst, "utf8");
-  fs.appendFileSync(dst, (text && !text.endsWith("\n") ? "\n" : "") + lines.join("\n") + "\n");
+  const fd = fs.openSync(dst, "r");
+  let open = false; // its last line has no newline yet
+  try {
+    const { size } = fs.fstatSync(fd);
+    const last = Buffer.alloc(1);
+    open = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== NL;
+  } finally {
+    fs.closeSync(fd);
+  }
+  // In one write each (up to a few MB), so a stop half way never leaves part of a line behind the others.
+  let batch = open ? [NEWLINE] : [];
+  let bytes = 0;
+  for (const piece of asLines(lines)) {
+    batch.push(piece);
+    bytes += piece.length;
+    if (bytes >= TEXT_BYTES && piece === NEWLINE) {
+      fs.appendFileSync(dst, Buffer.concat(batch));
+      batch = [];
+      bytes = 0;
+    }
+  }
+  if (batch.length) fs.appendFileSync(dst, Buffer.concat(batch));
 }
 
 // Local session folder -> repo, redacting on the way. Returns changed files.
@@ -1782,7 +1954,7 @@ export function pullFiles(from, to, allow = new Set()) {
     const dst = path.join(to, path.relative(from, src));
     const buf = fs.readFileSync(src);
     if (!fs.existsSync(dst)) {
-      writeNew(dst, src.endsWith(".jsonl") ? withLinesAppended(null, completeLines(buf)) : buf);
+      writeNew(dst, src.endsWith(".jsonl") ? wholeLines(buf) : buf);
       continue;
     }
     if (!dst.endsWith(".jsonl")) continue;
@@ -1803,7 +1975,7 @@ function pushHead({ redo = false } = {}) {
   }
   let lastErr = "";
   for (let attempt = 0; attempt < 4; attempt++) {
-    const p = git(["push", "--quiet", "origin", "HEAD"], { timeout: 20 * 60_000 });
+    const p = pushSteps();
     if (p.ok) {
       noteSyncResult({ ok: true, pushed: true });
       return { ok: true };
@@ -1813,12 +1985,64 @@ function pushHead({ redo = false } = {}) {
       noteSyncResult({ ok: false, error: p.err });
       return { ok: false, code: "auth", err: p.err }; // trying again won't change GitHub's mind
     }
+    if (p.timedOut || p.paused) {
+      // Straight on would keep every other sync waiting: what arrived stays, the rest goes next time.
+      const err = p.paused ? "a big conversation is still going up; the next sync carries on from there" : "uploading to GitHub took too long; the next sync carries on from there";
+      noteSyncResult({ ok: false, error: err });
+      return { ok: false, err };
+    }
     const rf = refreshRepo();
     if (!rf.ok) return { ok: false, err: rf.err || p.err, ...(rf.code === "auth" ? { code: "auth" } : {}) };
     if (rf.recovered && redo) return { ok: false, recovered: true, err: "another PC changed it at the same time" };
   }
   noteSyncResult({ ok: false, error: lastErr });
   return { ok: false, err: `push kept being rejected: ${lastErr}` };
+}
+
+/** Pushes HEAD: first up to each step of a big upload, one push each, so every step that arrives is kept. */
+function pushSteps() {
+  const branch = currentBranch();
+  const since = Date.now();
+  let ahead = git(["log", "--reverse", "--format=%H %s", `origin/${branch}..HEAD`], { quiet: true });
+  if (!ahead.ok) ahead = git(["log", "--reverse", "--format=%H %s", "HEAD"], { quiet: true }); // nothing on GitHub yet
+  for (const l of ahead.ok ? ahead.out.split("\n") : []) {
+    if (!STEP_COMMIT.test(l)) continue;
+    if (Date.now() - since > STEPS_MS) return { ok: false, paused: true, err: "" };
+    const p = git(["push", "--quiet", "origin", `${l.split(" ")[0]}:refs/heads/${branch}`], { timeout: 20 * 60_000 });
+    if (!p.ok) return p;
+  }
+  return git(["push", "--quiet", "origin", "HEAD"], { timeout: 20 * 60_000 });
+}
+
+/**
+ * Commits all but the last of these files (written already, in the order they should arrive) in
+ * steps of about STEP_BYTES. The last, and whatever says the upload is complete (the list of
+ * parts, meta.json), is left to the upload's own commit: until that arrives, other PCs read the
+ * conversation as it was, or, when it's new, don't list it.
+ */
+function commitSteps(message, files) {
+  let step = 0;
+  let batch = [];
+  let bytes = 0;
+  for (const f of files.slice(0, -1)) {
+    batch.push(f);
+    bytes += Math.max(0, sizeOf(f));
+    if (bytes < STEP_BYTES) continue;
+    // (A hundred at a time: Windows takes about 32,000 characters in one command.)
+    for (let i = 0; i < batch.length; i += 100) {
+      const add = git(["add", "--", ...batch.slice(i, i + 100).map((p) => toGitPath(path.relative(REPO_DIR, p)))], { timeout: BIG_GIT_MS });
+      // (One this PC's own git settings ignore, *.log say, is left out, as the upload's own commit leaves it out.)
+      if (!add.ok && !/ignored by one of your/.test(add.err)) return { ok: false, err: `git add failed: ${add.err}` };
+    }
+    // (Steps an upload cut off earlier committed already leave nothing to commit here.)
+    if (git(["diff", "--cached", "--quiet"], { quiet: true }).code === 1) {
+      const c = git(["commit", "--quiet", "-m", `${message} [step ${++step}]`], { timeout: BIG_GIT_MS });
+      if (!c.ok) return { ok: false, err: `git commit failed: ${c.err}` };
+    }
+    batch = [];
+    bytes = 0;
+  }
+  return { ok: true, steps: step };
 }
 
 /** Unpushed commits in the working copy. */
@@ -1833,7 +2057,7 @@ export function aheadCount() {
  * hold: commit only; the caller pushes a batch of commits at once (uploadMany).
  */
 export function commitAndPush(message, paths, { redo = false, hold = false } = {}) {
-  const add = git(["add", "-A", "--", ...[...paths, ...sharedPaths()].map(toGitPath)]);
+  const add = git(["add", "-A", "--", ...[...paths, ...sharedPaths()].map(toGitPath)], { timeout: BIG_GIT_MS });
   if (!add.ok) return { ok: false, err: `git add failed: ${add.err}`, code: "git-error" };
   const d = git(["diff", "--cached", "--quiet"], { quiet: true });
   if (d.code !== 0 && d.code !== 1) return { ok: false, err: `git diff failed: ${d.err}`, code: "git-error" };
@@ -1843,7 +2067,7 @@ export function commitAndPush(message, paths, { redo = false, hold = false } = {
     const p = pushHead({ redo });
     return p.ok ? { ok: true, nothing: true } : { ok: false, err: p.err, ...(p.code ? { code: p.code } : {}), committed: !p.recovered, recovered: !!p.recovered };
   }
-  const c = git(["commit", "--quiet", "-m", message]);
+  const c = git(["commit", "--quiet", "-m", message], { timeout: BIG_GIT_MS });
   if (!c.ok) return { ok: false, err: `git commit failed: ${c.err}`, code: "git-error" };
   if (hold) return { ok: true, held: true };
   const p = pushHead({ redo });
@@ -2305,7 +2529,7 @@ export function appendStateOps(ops, { push = true, writtenBy = null } = {}) {
     const label = clean.map((o) => `${o.field} ${o.session.slice(0, 8)}`).join(", ").slice(0, 80);
     // Every git step is checked: an edit that did not make it into a commit would be
     // wiped by the next sync, so it is reported as failed instead.
-    const add = git(["add", "-A", "--", ...[...paths, ...sharedPaths()].map(toGitPath)]);
+    const add = git(["add", "-A", "--", ...[...paths, ...sharedPaths()].map(toGitPath)], { timeout: BIG_GIT_MS });
     if (!add.ok) return { ok: false, code: "git-error", err: `git add failed: ${add.err}` };
     const d = git(["diff", "--cached", "--quiet"], { quiet: true });
     if (d.code === 0) return { ok: true, nothing: true };
@@ -2422,9 +2646,9 @@ function retireCopy(p, kind) {
   const destDir = path.join(BACKUP_DIR, kind, path.basename(path.dirname(p)));
   fs.mkdirSync(destDir, { recursive: true });
   let to = path.join(destDir, path.basename(p));
-  const raw = fs.readFileSync(p);
-  if (fs.existsSync(to) && raw.length && raw[raw.length - 1] === 0x0a) {
-    appendLines(to, missingLines(raw, fs.readFileSync(to)));
+  const raw = fs.existsSync(to) ? readBig(p) : null; // (a first backup is a move: nothing to read)
+  if (raw?.length && raw[raw.length - 1] === NL) {
+    appendLines(to, missingLines(raw, readBig(to)));
     fs.unlinkSync(p);
   } else {
     to = uniquePath(to);
@@ -2481,7 +2705,24 @@ export function pushSession(args, { hold = false } = {}) {
   const project = projectInfo(cwd);
   const allow = new Set(config.allow || []);
   const known = loadState().sessions[id];
-  const raw = fs.readFileSync(transcript);
+  // Whatever goes wrong before the upload itself (a transcript that can't be read or gone
+  // through) is remembered as well, so the app says it waits instead of nobody knowing.
+  const remembered = (fn) => {
+    try {
+      return fn();
+    } catch (e) {
+      if (!dryRun) try { markPending(id, { transcript, cwd, reason: "failed" }); } catch {}
+      throw e;
+    }
+  };
+  let raw = remembered(() => readBig(transcript));
+  // One entry too big even to be read as text (none is anywhere near GitHub's limit): said once, not tried at every sync.
+  for (const [s, e] of raw.length > PIECE ? lineSpans(raw) : []) {
+    if (e - s <= PIECE) continue;
+    if (!dryRun) patchSession(id, { skip: "too-big-entry" });
+    log(`not uploading ${id}: one entry is ${humanBytes(e - s)}, over GitHub's limit`);
+    return { ok: false, auto, id, tooBig: true, msg: `This conversation has one entry too large to upload (${humanBytes(e - s)} on its own); GitHub accepts files up to 100 MB. It stays on this PC only. Other conversations keep syncing.` };
+  }
 
   // Scripted runs (only ever the Agent SDK or `claude -p`) are not uploaded, unless the
   // Conversations app ran them (it says so in the environment, or with its "app" edit).
@@ -2520,7 +2761,8 @@ export function pushSession(args, { hold = false } = {}) {
   }
 
   const ctx = newRedactionCtx(allow);
-  const local = redactJsonl(raw, ctx);
+  const local = remembered(() => redactJsonl(raw, ctx));
+  raw = null; // (a big conversation: one copy less in memory from here on)
   const localSha = sha(local);
   // Nothing new since the last upload (an upload waiting to be retried always goes).
   if (auto && !args.retry && known?.pushedAt && known.sha256 === localSha && !known.pending) return;
@@ -2574,7 +2816,7 @@ export function pushSession(args, { hold = false } = {}) {
       const changedFiles = fs.existsSync(siblingDir) ? pushFiles(siblingDir, path.join(dir, "files"), ctx, dryRun) : [];
       const redacted = redactionSummary(ctx);
       const transcriptChanged = remote === null || toAdd.length > 0;
-      const merged = remote === null ? withLinesAppended(null, completeLines(local)) : withLinesAppended(remote, toAdd);
+      const merged = remote === null ? wholeLines(local) : withLinesAppended(remote, toAdd);
       const info = inspectTranscript(merged);
 
       if (dryRun) {
@@ -2625,7 +2867,13 @@ export function pushSession(args, { hold = false } = {}) {
       }
       paths.push(...pruneResurrected(state));
 
-      const res = commitAndPush(`${remote ? "Update" : "Add"} ${key}: ${info.title.slice(0, 60)} (${machine})`, paths, { redo: true, hold });
+      const message = `${remote ? "Update" : "Add"} ${key}: ${info.title.replace(/\s+/g, " ").slice(0, 60)} (${machine})`;
+      const files = [...changedFiles.map((f) => path.join(dir, "files", f)), ...(stored?.write ?? []).filter(([f]) => PART_FILE.test(f)).map(([f]) => path.join(dir, f))];
+      // In steps: remembered first, so one stopped between two of them is finished by the next sync.
+      if (files.reduce((n, f) => n + Math.max(0, sizeOf(f)), 0) >= STEP_BYTES) markPending(id, { transcript, cwd, reason: "steps" });
+      const steps = commitSteps(message, files);
+      if (!steps.ok) return { ok: false, auto, id, key, msg: `Upload failed: ${steps.err}` };
+      const res = commitAndPush(message, paths, { redo: true, hold });
       // Another PC uploaded the same conversation at the same moment: merge again on top of it.
       if (!res.ok && res.recovered && attempt < 3) {
         log(`upload of ${id} met another PC's upload of it; merging again`);
@@ -3020,7 +3268,7 @@ export function pullOne(s, targetDir, allow, { open = openSessions(), known = kn
   for (const other of copies) {
     if (samePath(other, dest)) continue;
     try {
-      const extra = missingLines(fs.readFileSync(other), fs.readFileSync(dest));
+      const extra = missingLines(readBig(other), readBig(dest));
       if (extra.length) {
         appendLines(dest, extra);
         added += extra.length;
@@ -3034,10 +3282,10 @@ export function pullOne(s, targetDir, allow, { open = openSessions(), known = kn
     }
   }
   if (!fs.existsSync(dest)) {
-    writeNew(dest, withLinesAppended(null, completeLines(remote)));
+    writeNew(dest, wholeLines(remote));
     status = "downloaded";
   } else {
-    const missing = missingLines(remote, redactJsonl(fs.readFileSync(dest), newRedactionCtx(allow)));
+    const missing = missingLines(remote, redactJsonl(readBig(dest), newRedactionCtx(allow)));
     if (missing.length) {
       appendLines(dest, missing); // append-only, like Claude itself
       added += missing.length;

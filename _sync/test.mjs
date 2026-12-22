@@ -1711,5 +1711,40 @@ console.log(JSON.stringify({ ...r, asked }));`;
   check("public repository: once it's private (marker gone), uploads carry on", again?.ok === true, JSON.stringify(again));
 }
 
+// ---- A big upload goes up in steps: one cut off carries on from the last step that arrived.
+{
+  const S = "5e5e5e5e-1111-4222-8333-444444444444";
+  const f = tpath(A, PA, S);
+  const small = { CLAUDE_SYNC_GZIP_OVER_BYTES: "1000", CLAUDE_SYNC_PART_BYTES: "3000", CLAUDE_SYNC_STEP_BYTES: "6000" };
+  fs.writeFileSync(f, Array.from({ length: 60 }, (_, i) => line(`step message ${i} ${"y".repeat(300)}`, PA, S)).join(""));
+  // GitHub takes two pushes, then the line drops.
+  const hooks = path.join(REMOTE, "hooks");
+  const counter = path.join(T, "pushes").replace(/\\/g, "/");
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.writeFileSync(path.join(hooks, "pre-receive"), `#!/bin/sh\necho x >> "${counter}"\n[ $(wc -l < "${counter}") -le 2 ]\n`, { mode: 0o755 });
+  const cut = run(A, ["push", "--session", S, "--cwd", PA], small);
+  const partsThere = () => gitq(["ls-tree", "--name-only", "main", `website/${S}/`], REMOTE).stdout.split("\n").filter((n) => /transcript\.\d{3}\.jsonl$/.test(n)).length;
+  const kept = partsThere();
+  check("steps: a cut-off big upload keeps the parts that arrived, and waits", cut.status !== 0 && kept >= 2 && !!JSON.parse(fs.readFileSync(path.join(A.sync, "state.json"), "utf8")).sessions[S]?.pending, `${kept} parts; ${cut.stdout}${cut.stderr}`);
+  const seen = run(B, ["pull", S, "--cwd", PB]);
+  check("steps: until it is complete, another PC isn't shown half of it", !fs.existsSync(path.join(B.claude, "projects", enc(PB), `${S}.jsonl`)), seen.stdout + seen.stderr);
+  fs.rmSync(path.join(hooks, "pre-receive"));
+  // Meanwhile another chat isn't held up, and the chat goes on.
+  const O = "5e5e5e5e-1111-4222-8333-555555555555";
+  fs.writeFileSync(tpath(A, PA, O), line("a small chat meanwhile", PA, O));
+  fs.appendFileSync(f, line("written after the cut", PA, S));
+  const other = run(A, ["push", "--session", O, "--cwd", PA], small);
+  check("steps: another chat goes up meanwhile", other.status === 0 && !!remoteFile("website", O), other.stdout + other.stderr);
+  // With no time left after its first step, it stops there and waits, instead of holding the others up.
+  fs.appendFileSync(f, Array.from({ length: 60 }, (_, i) => line(`later ${i} ${"z".repeat(300)}`, PA, S)).join(""));
+  const paused = run(A, ["push", "--session", S, "--cwd", PA], { ...small, CLAUDE_SYNC_STEPS_MS: "1" });
+  check("steps: a long upload stops between steps and waits its turn", paused.status !== 0 && /carries on from there/.test(paused.stdout + paused.stderr) && !!JSON.parse(fs.readFileSync(path.join(A.sync, "state.json"), "utf8")).sessions[S]?.pending, paused.stdout + paused.stderr);
+  const again = run(A, ["push", "--session", S, "--cwd", PA], small);
+  check("steps: once finished, nothing is left waiting", !JSON.parse(fs.readFileSync(path.join(A.sync, "state.json"), "utf8")).sessions[S]?.pending, again.stdout + again.stderr);
+  const down = run(B, ["pull", S, "--cwd", PB]);
+  const got = path.join(B.claude, "projects", enc(PB), `${S}.jsonl`);
+  check("steps: the next sync finishes it, whole on another PC", again.status === 0 && down.status === 0 && fs.existsSync(got) && fs.readFileSync(got).equals(fs.readFileSync(f)), again.stdout + again.stderr + down.stdout + down.stderr);
+}
+
 for (const x of results) console.log(`${x.ok ? "PASS" : "FAIL"}  ${x.name}${x.ok || !x.detail ? "" : `\n      ${String(x.detail).trim().slice(0, 500).replace(/\n/g, "\n      ")}`}`);
 console.log(`\n${results.filter((x) => x.ok).length}/${results.length} passed`);

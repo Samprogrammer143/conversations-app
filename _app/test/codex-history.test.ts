@@ -331,3 +331,24 @@ describe("a handoff when you switch models", () => {
     expect(gemini).not.toContain("SECRET-DETAIL");
   });
 });
+
+describe("A transcript too big to read whole", () => {
+  it("is read from its end, whole entries only, instead of coming back empty", () => {
+    const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "big-")), "t.jsonl");
+    fs.writeFileSync(f, Array.from({ length: 100 }, (_, i) => JSON.stringify({ type: "user", uuid: `u${i}`, message: { role: "user", content: `message ${i}` } })).join("\n") + "\n");
+    const got = readEntries(f, 1000, [500]);
+    expect(got.length).toBeGreaterThan(2);
+    expect(got.length).toBeLessThan(10);
+    expect(got.at(-1)?.uuid).toBe("u99");
+    // The model is told the start is missing.
+    expect(JSON.stringify(historyFor(got, null)[0])).toContain("its start is left out");
+    // Its last summary further back than the first read: read back to it, and nothing to tell.
+    const lines = fs.readFileSync(f, "utf8").trimEnd().split("\n");
+    lines.splice(80, 0, JSON.stringify({ type: "system", subtype: "compact_boundary", uuid: "b" }));
+    fs.writeFileSync(f, lines.join("\n") + "\n");
+    const back = readEntries(f, 1000, [500, 4000]);
+    expect(back.some((e) => e.uuid === "b")).toBe(true);
+    expect(JSON.stringify(historyFor(back, null))).not.toContain("left out");
+    expect(readEntries(f)).toHaveLength(101);
+  });
+});

@@ -280,7 +280,7 @@ export class SyncScheduler extends EventEmitter {
         if (skip.length) args.push("--skip", skip.join(","));
         // Closes noted from here on come after this pull-all's skip list: they still need one.
         const requests = this.retryRequests;
-        const pull = await runEngineSerial<PullAllResult>(args);
+        const pull = await runEngineSerial<PullAllResult>(args, { timeoutMs: 30 * 60_000 });   // big chats on a slow line
         const res = pull.json;
         if (res?.ok) {
           this.retryServed = Math.max(this.retryServed, requests);
@@ -305,7 +305,7 @@ export class SyncScheduler extends EventEmitter {
           this.phase = "uploading";
           this.emitStatus();
         }
-        const pp = await runEngineSerial<{ ok: boolean; code?: string }>(["push-pending", "--json"]);
+        const pp = await runEngineSerial<{ ok: boolean; code?: string }>(["push-pending", "--json"], { timeoutMs: 30 * 60_000 });
         if (pp.ok) this.record({ kind: "uploaded", text: "Uploaded changes made while offline" });
         await this.refreshEngineStatus();
         if (pp.json?.code === "auth") {

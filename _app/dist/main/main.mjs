@@ -2276,7 +2276,7 @@ var SyncScheduler = class extends EventEmitter3 {
         const skip = this.opts.skipIds?.() ?? [];
         if (skip.length) args.push("--skip", skip.join(","));
         const requests = this.retryRequests;
-        const pull = await runEngineSerial(args);
+        const pull = await runEngineSerial(args, { timeoutMs: 30 * 6e4 });
         const res = pull.json;
         if (res?.ok) {
           this.retryServed = Math.max(this.retryServed, requests);
@@ -2299,7 +2299,7 @@ var SyncScheduler = class extends EventEmitter3 {
           this.phase = "uploading";
           this.emitStatus();
         }
-        const pp = await runEngineSerial(["push-pending", "--json"]);
+        const pp = await runEngineSerial(["push-pending", "--json"], { timeoutMs: 30 * 6e4 });
         if (pp.ok) this.record({ kind: "uploaded", text: "Uploaded changes made while offline" });
         await this.refreshEngineStatus();
         if (pp.json?.code === "auth") {
@@ -2438,9 +2438,19 @@ import { randomUUID as randomUUID2 } from "node:crypto";
 var GENERATE_IMAGE = "GenerateImage";
 
 // src/main/codex/history.ts
-function readEntries(file4) {
+var READ_WHOLE_MAX = 500 * 1024 * 1024;
+var READ_ENDS = [64 * 1024 * 1024, 256 * 1024 * 1024, READ_WHOLE_MAX];
+function readEntries(file4, wholeMax = READ_WHOLE_MAX, ends = READ_ENDS) {
   let text;
   try {
+    if (fs15.statSync(file4).size > wholeMax) {
+      let tail = [];
+      for (const end of ends) {
+        tail = tailEntries(file4, end);
+        if (lastBoundary(tail) || toTurns(tail).reduce((n, t) => n + t.text.length, 0) > HISTORY_MAX) return tail;
+      }
+      return [{ type: "user", message: { role: "user", content: "[Pigeon app: this chat is very long; its start is left out here. What follows is its newest part.]" } }, ...tail];
+    }
     text = fs15.readFileSync(file4, "utf8");
   } catch {
     return [];
@@ -11589,8 +11599,16 @@ var ChatManager = class extends EventEmitter11 {
       }
       const add = handoffEntries(readForHandover(file4), r.brief, { model: from, label: r.label }, { model: args.model, label: toLabel });
       if (!add.length) return;
-      const raw = fs37.readFileSync(file4);
-      if (raw.length && raw[raw.length - 1] !== 10) fs37.appendFileSync(file4, "\n");
+      const fd = fs37.openSync(file4, "r");
+      const last2 = Buffer.alloc(1);
+      let cut3 = false;
+      try {
+        const { size } = fs37.fstatSync(fd);
+        cut3 = size > 0 && fs37.readSync(fd, last2, 0, 1, size - 1) === 1 && last2[0] !== 10;
+      } finally {
+        fs37.closeSync(fd);
+      }
+      if (cut3) fs37.appendFileSync(file4, "\n");
       appendEntries(file4, add);
       this.ownWrites.set(id, Date.now());
       log("chat", `${id}: ${from} wrote a handoff for ${args.model} (${r.brief.length} characters)`);
