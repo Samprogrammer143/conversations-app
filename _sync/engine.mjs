@@ -22,6 +22,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
@@ -44,8 +45,19 @@ export const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, ".cla
 export const PROJECTS_DIR = path.join(CLAUDE_DIR, "projects");
 export const LEGACY_SYNC_DIR = path.join(CLAUDE_DIR, "conversation-sync");
 
+/**
+ * The Microsoft Store's version of the app keeps this engine, with everything else, in
+ * ~/.pigeon (src/shared/dirs.ts says why). An engine that sits there uses the folders beside it,
+ * whoever runs it: the app, or Claude Code's hooks in a terminal.
+ */
+function storeBase() {
+  const base = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
+  return path.basename(base).toLowerCase() === ".pigeon" ? base : null;
+}
+
 export function defaultSyncDir() {
   if (process.env.CLAUDE_SYNC_HOME) return process.env.CLAUDE_SYNC_HOME;
+  if (storeBase()) return path.join(storeBase(), "claude-conversation-sync");
   if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA || path.join(HOME, "AppData", "Local"), "claude-conversation-sync");
   if (process.platform === "darwin") return path.join(HOME, "Library", "Application Support", "claude-conversation-sync");
   return path.join(process.env.XDG_DATA_HOME || path.join(HOME, ".local", "share"), "claude-conversation-sync");
@@ -73,6 +85,7 @@ export const RESULT_DIR = path.join(SYNC_DIR, "results");
 export const APP_REPO_URL = process.env.CONVERSATIONS_APP_REPO_URL || "https://github.com/Samprogrammer143/conversations-app.git";
 export function defaultAppDir() {
   if (process.env.CONVERSATIONS_APP_HOME) return process.env.CONVERSATIONS_APP_HOME;
+  if (storeBase()) return path.join(storeBase(), "conversations-app");
   if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA || path.join(HOME, "AppData", "Local"), "conversations-app");
   if (process.platform === "darwin") return path.join(HOME, "Library", "Application Support", "conversations-app");
   return path.join(process.env.XDG_DATA_HOME || path.join(HOME, ".local", "share"), "conversations-app");

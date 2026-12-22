@@ -24,6 +24,7 @@ import { readDevices } from "./sync/repo-read";
 import { SyncScheduler } from "./sync/scheduler";
 import { detectEngineVersion, runEngine, runEngineSerial } from "./sync/engine-bridge";
 import { keepTaskbarShortcut } from "./taskbar-shortcut";
+import { isStore } from "../shared/dirs";
 import { claudeProjects, codexSessions, importChats, importPlan } from "./import-chats";
 import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
@@ -165,7 +166,8 @@ function closeMark() {
 // "Electron" shortcut behind for the id it runs with, which would otherwise give the installed
 // app Electron's icon on the taskbar.
 const APP_ID = app.isPackaged ? "com.samcan.conversations" : "com.samcan.conversations.dev";
-if (process.platform === "win32") app.setAppUserModelId(APP_ID);
+// (The Store's version has its id from its package: another one would cut it off from its icon and notifications.)
+if (process.platform === "win32" && !isStore()) app.setAppUserModelId(APP_ID);
 
 let mainWin: BrowserWindow | null = null;
 let settingsWin: BrowserWindow | null = null;
@@ -2745,7 +2747,7 @@ void app.whenReady().then(async () => {
   const loginChoice = sharedStartAtLogin();
   if (loginChoice !== null && loginChoice !== s.startAtLogin) settings.set({ startAtLogin: loginChoice });
   shareWithCodex(settings.get());
-  if (process.platform === "win32" && app.isPackaged) tidyShortcuts();
+  if (process.platform === "win32" && app.isPackaged && !isStore()) tidyShortcuts();
   // Copies merged or discarded while their folder was in use: removed now.
   void tidyCopies();
   // Automations run while the app is open (or in the tray) on their PC.

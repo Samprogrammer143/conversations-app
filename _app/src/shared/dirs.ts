@@ -2,13 +2,21 @@
 // and (as defaultSyncDir and defaultAppDir in _sync/engine.mjs) the sync engine: %LOCALAPPDATA%
 // on Windows, Application Support on a Mac. Each has an environment override the callers
 // check first (CLAUDE_SYNC_HOME, CONVERSATIONS_APP_HOME, CONVERSATIONS_DATA_DIR).
+//
+// The Microsoft Store's version keeps them in ~/.pigeon instead: Windows makes what a Store app
+// (and any git or Claude Code it starts) adds to %LOCALAPPDATA% private to that app, so a
+// terminal's Claude Code would never find the sync. The home folder is everyone's.
 
 import os from "node:os";
 import path from "node:path";
 
+/** Running as the Microsoft Store's version (a worker is told: only the main process knows by itself). */
+export const isStore = () => process.windowsStore === true || process.env.PIGEON_STORE_WORKER === "1";
+
 /** Where this user's app folders go. */
 export function localBase(): string {
   const home = os.homedir();
+  if (isStore()) return process.env.PIGEON_STORE_HOME || path.join(home, ".pigeon");
   if (process.platform === "win32") return process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
   if (process.platform === "darwin") return path.join(home, "Library", "Application Support");
   return process.env.XDG_DATA_HOME || path.join(home, ".local", "share");

@@ -11,3 +11,4 @@ dist/**/*.map
 runtime/node_modules/
 *.tmp
 dist-phone/
+release-store/

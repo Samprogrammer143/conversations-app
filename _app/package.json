@@ -18,6 +18,7 @@
     "dist": "node scripts/build.mjs && electron-builder --win nsis --publish never",
     "dist:public": "node scripts/dist-public.mjs",
     "dist:mac": "node scripts/dist-public.mjs --mac",
+    "dist:store": "node scripts/dist-store.mjs",
     "phone:build": "vite build -c vite.phone.config.ts && cap sync android",
     "phone:apk": "node scripts/phone-apk.mjs"
   },

@@ -13,7 +13,7 @@ import { addWorkspace, baseEngine, baseEnv, baseRepoDir, currentWorkspace, isWor
 import { log } from "./log";
 import { openElsewhere } from "./open-windows";
 import { findClaudeNow } from "./claude";
-import { localBase } from "../shared/dirs";
+import { isStore, localBase } from "../shared/dirs";
 import { PC } from "./words";
 
 /** Is this workspace's Claude Code signed in? (Only whether a login exists is read, never the login itself.) */
@@ -209,6 +209,8 @@ function launcherDir(): string {
   // Tests keep their launcher out of the real command folder.
   if (process.env.CONVERSATIONS_LAUNCHER_DIR) return process.env.CONVERSATIONS_LAUNCHER_DIR;
   if (process.platform !== "win32") return path.join(os.homedir(), ".local", "bin");
+  // (What the Store's version adds to WindowsApps only it can see: there, where Claude Code's own installer puts `claude`.)
+  if (isStore()) return path.join(os.homedir(), ".local", "bin");
   return path.join(localBase(), "Microsoft", "WindowsApps");
 }
 
