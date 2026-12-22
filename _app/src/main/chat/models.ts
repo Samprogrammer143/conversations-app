@@ -137,15 +137,19 @@ export function refresh(claudePath: string): Promise<void> {
   refreshing ??= (async () => {
     const env: Record<string, string | undefined> = { ...process.env, CLAUDE_SYNC_DISABLE: "1" };
     delete env.ELECTRON_RUN_AS_NODE;
-    const q = query({ prompt: nothing(), options: { cwd: os.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
-    const timer = setTimeout(() => q.close(), 30_000);
+    let q: ReturnType<typeof query> | null = null;
+    let timer: NodeJS.Timeout | undefined;
     try {
+      // Starting it can fail too (no Agent SDK on this PC yet): logged, never an unhandled error.
+      q = query({ prompt: nothing(), options: { cwd: os.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
+      const running = q;
+      timer = setTimeout(() => running.close(), 30_000);
       remember(toChoices(await q.supportedModels()));
     } catch (e) {
       log("chat", `model list: ${(e as Error).message}`);
     } finally {
       clearTimeout(timer);
-      q.close();
+      q?.close();
       refreshing = null;
     }
   })();

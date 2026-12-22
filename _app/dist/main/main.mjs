@@ -9416,15 +9416,18 @@ function refresh2(claudePath) {
   refreshing2 ??= (async () => {
     const env = { ...process.env, CLAUDE_SYNC_DISABLE: "1" };
     delete env.ELECTRON_RUN_AS_NODE;
-    const q = query({ prompt: nothing2(), options: { cwd: os20.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
-    const timer = setTimeout(() => q.close(), 3e4);
+    let q = null;
+    let timer;
     try {
+      q = query({ prompt: nothing2(), options: { cwd: os20.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
+      const running = q;
+      timer = setTimeout(() => running.close(), 3e4);
       remember(toChoices3(await q.supportedModels()));
     } catch (e) {
       log("chat", `model list: ${e.message}`);
     } finally {
       clearTimeout(timer);
-      q.close();
+      q?.close();
       refreshing2 = null;
     }
   })();
