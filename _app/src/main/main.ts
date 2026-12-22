@@ -23,6 +23,7 @@ import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage
 import { readDevices } from "./sync/repo-read";
 import { SyncScheduler } from "./sync/scheduler";
 import { detectEngineVersion, runEngine, runEngineSerial } from "./sync/engine-bridge";
+import { keepTaskbarShortcut } from "./taskbar-shortcut";
 import { claudeProjects, codexSessions, importChats, importPlan } from "./import-chats";
 import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
@@ -163,7 +164,8 @@ function closeMark() {
 // from the source (development, tests, screenshots) use an id of their own: Electron leaves an
 // "Electron" shortcut behind for the id it runs with, which would otherwise give the installed
 // app Electron's icon on the taskbar.
-if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? "com.samcan.conversations" : "com.samcan.conversations.dev");
+const APP_ID = app.isPackaged ? "com.samcan.conversations" : "com.samcan.conversations.dev";
+if (process.platform === "win32") app.setAppUserModelId(APP_ID);
 
 let mainWin: BrowserWindow | null = null;
 let settingsWin: BrowserWindow | null = null;
@@ -2687,11 +2689,10 @@ const forwarderStage = process.env.CONVERSATIONS_FORWARDER_STAGE || null;
 delete process.env.CONVERSATIONS_FORWARDER_STAGE;
 
 /**
- * The Start menu shortcut was "Conversations" before the app was Pigeon; installers since
- * 0.5.75 add "Pigeon" beside it, so Windows' search found both. The old one goes once the
- * new one is there, and only when it opens this app.
+ * The Start menu's shortcuts: the one Windows' taskbar takes the icon from is kept, hidden (see
+ * taskbar-shortcut.ts), and the one a run from the source left is removed.
  */
-function removeOldShortcut() {
+function tidyShortcuts() {
   try {
     const dir = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
     // Runs from this app's source before 0.5.82 left an "Electron" shortcut with the app's id
@@ -2701,13 +2702,31 @@ function removeOldShortcut() {
       fs.rmSync(stray, { force: true });
       log("app", "removed the Electron shortcut left by a run from the source");
     }
-    const old = path.join(dir, "Conversations.lnk");
-    if (!fs.existsSync(old) || !fs.existsSync(path.join(dir, "Pigeon.lnk"))) return;
-    if (path.resolve(shell.readShortcutLink(old).target).toLowerCase() !== path.resolve(process.execPath).toLowerCase()) return;
-    fs.rmSync(old, { force: true });
-    log("app", "removed the old Conversations shortcut from the Start menu");
   } catch (e) {
-    log("app", `could not remove the old Start menu shortcut: ${(e as Error).message}`);
+    log("app", `could not check the Electron shortcut: ${(e as Error).message}`);
+  }
+  try {
+    const dir = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    const kept = keepTaskbarShortcut({
+      dir,
+      exe: process.execPath,
+      appId: APP_ID,
+      exists: fs.existsSync,
+      target: (f) => shell.readShortcutLink(f).target,
+      create: (f, link) => {
+        const made = shell.writeShortcutLink(f, "create", link);
+        if (!made) log("app", `could not write ${f}`);
+        return made;
+      },
+      // (attrib says what went wrong on its output, and still ends as if all went well.)
+      hide: (f) =>
+        execFile(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "attrib.exe"), ["+h", f], { windowsHide: true }, (e, out) => {
+          if (e || out.trim()) log("app", `could not hide ${f}: ${e?.message ?? out.trim()}`);
+        }),
+    });
+    if (kept === "added") log("app", "put back the shortcut the taskbar takes the app's icon from");
+  } catch (e) {
+    log("app", `could not tidy the Start menu shortcuts: ${(e as Error).message}`);
   }
 }
 
@@ -2726,7 +2745,7 @@ void app.whenReady().then(async () => {
   const loginChoice = sharedStartAtLogin();
   if (loginChoice !== null && loginChoice !== s.startAtLogin) settings.set({ startAtLogin: loginChoice });
   shareWithCodex(settings.get());
-  if (process.platform === "win32" && app.isPackaged) removeOldShortcut();
+  if (process.platform === "win32" && app.isPackaged) tidyShortcuts();
   // Copies merged or discarded while their folder was in use: removed now.
   void tidyCopies();
   // Automations run while the app is open (or in the tray) on their PC.

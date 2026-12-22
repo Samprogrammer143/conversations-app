@@ -250,9 +250,9 @@ else {
   Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait
   Done "Installed"
 }
-# The Start menu shortcut is "Pigeon" now: an older install's "Conversations" one goes.
+# The Start menu shortcut is "Pigeon"; the "Conversations" one is hidden, not deleted: the taskbar takes the app's icon from it.
 $oldLink = Join-Path ([Environment]::GetFolderPath("Programs")) "Conversations.lnk"
-if (-not $Check -and (Test-Path (Join-Path ([Environment]::GetFolderPath("Programs")) "Pigeon.lnk")) -and (Test-Path $oldLink)) { Remove-Item $oldLink -Force -ErrorAction SilentlyContinue }
+if (-not $Check -and (Test-Path (Join-Path ([Environment]::GetFolderPath("Programs")) "Pigeon.lnk")) -and (Test-Path $oldLink)) { attrib +h $oldLink }
 
 # ---------------------------------------------------------------- 5. Claude sign-in
 Step 5 "Claude account"
