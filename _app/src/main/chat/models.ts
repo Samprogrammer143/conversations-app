@@ -103,10 +103,28 @@ export function remember(models: ModelChoice[]) {
   } catch {}
 }
 
-/** The known list now (possibly empty), refreshed in the background when old. */
+/** When Claude Code was installed or last updated (its program file's time, never later than now), 0 when unknown. */
+export function claudeInstalledAt(claudePath: string | null): number {
+  if (!claudePath) return 0;
+  try {
+    return Math.min(fs.statSync(claudePath).mtimeMs, Date.now());
+  } catch {
+    return 0;
+  }
+}
+
+/** The install a refresh was already started for because the list was older than it (once per install). */
+let refreshedForInstall = 0;
+
+/** The known list now (possibly empty), refreshed in the background when old or older than the Claude Code installed. */
 export function knownModels(claudePath: string | null): ModelChoice[] {
   const c = load();
-  if (claudePath && (!c || Date.now() - c.at > MAX_AGE_MS)) void refresh(claudePath);
+  const installed = claudeInstalledAt(claudePath);
+  const newerInstall = !!c && c.at < installed && installed !== refreshedForInstall;
+  if (claudePath && (!c || Date.now() - c.at > MAX_AGE_MS || newerInstall)) {
+    if (newerInstall) refreshedForInstall = installed;
+    void refresh(claudePath);
+  }
   return c?.models ?? [];
 }
 

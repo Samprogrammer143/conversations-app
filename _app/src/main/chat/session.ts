@@ -22,7 +22,7 @@ import { toMcpInfo } from "./mcp";
 import { log } from "../log";
 import { isDecision, type Decision, type EffortLevel, type PermissionMode } from "../validate";
 import { classifyTool, destructiveFallback, serverName } from "./destructive";
-import { remember, rememberCommands, toChoices, toCommands, type ModelChoice } from "./models";
+import { rememberCommands, toChoices, toCommands, type ModelChoice } from "./models";
 import { PC } from "../words";
 import { refsDir } from "./refs";
 
@@ -1120,9 +1120,8 @@ export class ChatSession extends EventEmitter {
 
   async models(): Promise<ModelChoice[]> {
     try {
-      const list = toChoices((await this.q?.supportedModels()) ?? []);
-      remember(list);
-      return list;
+      // Not kept here: this Claude Code may be older than the one installed now (the manager decides).
+      return toChoices((await this.q?.supportedModels()) ?? []);
     } catch {
       return [];
     }

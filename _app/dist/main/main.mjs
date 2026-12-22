@@ -9389,9 +9389,23 @@ function remember(models) {
   } catch {
   }
 }
+function claudeInstalledAt(claudePath) {
+  if (!claudePath) return 0;
+  try {
+    return Math.min(fs32.statSync(claudePath).mtimeMs, Date.now());
+  } catch {
+    return 0;
+  }
+}
+var refreshedForInstall = 0;
 function knownModels(claudePath) {
   const c = load();
-  if (claudePath && (!c || Date.now() - c.at > MAX_AGE_MS3)) void refresh2(claudePath);
+  const installed = claudeInstalledAt(claudePath);
+  const newerInstall = !!c && c.at < installed && installed !== refreshedForInstall;
+  if (claudePath && (!c || Date.now() - c.at > MAX_AGE_MS3 || newerInstall)) {
+    if (newerInstall) refreshedForInstall = installed;
+    void refresh2(claudePath);
+  }
   return c?.models ?? [];
 }
 async function* nothing2() {
@@ -10967,9 +10981,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
   }
   async models() {
     try {
-      const list = toChoices3(await this.q?.supportedModels() ?? []);
-      remember(list);
-      return list;
+      return toChoices3(await this.q?.supportedModels() ?? []);
     } catch {
       return [];
     }
@@ -11723,7 +11735,11 @@ var ChatManager = class extends EventEmitter11 {
     if (engineFor(opts.model) === "agy") return new AgyChatSession({ ...opts, transcript: opts.resume ? this.deps.localTranscript(opts.resume) ?? path39.join(projectsDir(), encodeCwd(opts.cwd), `${opts.resume}.jsonl`) : void 0 });
     return new ChatSession(opts);
   }
+  /** When each session's Claude Code started, and in what order (`seq`): the latest runs the newest installed. */
+  startedAt = /* @__PURE__ */ new WeakMap();
+  starts = 0;
   attach(s) {
+    this.startedAt.set(s, { at: Date.now(), seq: ++this.starts });
     let limited = false;
     s.on("status", (st) => {
       const atLimit = st.state === "error" && st.error?.kind === "limit";
@@ -11877,10 +11893,12 @@ var ChatManager = class extends EventEmitter11 {
   /** A live session's list when there is one; otherwise the list kept on disk (refreshed in the background). */
   async models() {
     let claude = [];
-    for (const s of this.sessions.values()) {
-      if (engineOf(s) !== "claude") continue;
-      const list = await s.models();
+    const installed = claudeInstalledAt(this.deps.claudePath());
+    const live2 = [...this.sessions.values()].filter((s) => engineOf(s) === "claude" && (this.startedAt.get(s)?.at ?? 0) >= installed).sort((a, b) => (this.startedAt.get(b)?.seq ?? 0) - (this.startedAt.get(a)?.seq ?? 0));
+    for (const s of live2) {
+      const list = await Promise.race([s.models(), new Promise((r) => setTimeout(() => r([]), 3e3))]);
       if (list.length) {
+        remember(list);
         claude = list;
         break;
       }

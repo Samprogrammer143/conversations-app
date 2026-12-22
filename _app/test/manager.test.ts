@@ -545,6 +545,74 @@ describe("a handoff when you switch company", () => {
   });
 });
 
+describe("The model menu after a Claude Code update", () => {
+  const OTHER = "22222222-3333-4444-8555-666666666666";
+  const opus = (label: string) => [{ value: "opus", label, hint: "", current: true, company: "Anthropic" as const, efforts: [] }];
+  /** Two chats, the first on the old Claude Code ("Opus 5.5"), the second on the new one ("Opus 5.6"). */
+  function twoChats(claudePath: () => string) {
+    let n = 0;
+    const asked: string[] = [];
+    const made: FakeSession[] = [];
+    const t = setup({
+      claudePath,
+      createSession: (o) => {
+        const s = new FakeSession(o);
+        const label = ++n === 1 ? "Opus 5.5" : "Opus 5.6";
+        (s as unknown as { models: () => Promise<unknown[]> }).models = async () => {
+          asked.push(label);
+          return opus(label);
+        };
+        made.push(s);
+        return s;
+      },
+    });
+    t.release();
+    return { ...t, asked, made };
+  }
+  const kept = () => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(process.env.CONVERSATIONS_DATA_DIR!, "models.json"), "utf8")).models as { value: string; label: string }[];
+    } catch {
+      return null;
+    }
+  };
+
+  it("takes Claude's list from the chat started last, and keeps it", async () => {
+    const { m, asked } = twoChats(() => "claude-not-on-disk.exe");
+    await m.send({ id: NEW_ID, text: "old chat", cwd: "C:/p" });
+    await m.send({ id: OTHER, text: "new chat", cwd: "C:/p" });
+    const list = await m.models();
+    expect(list.find((x) => x.value === "opus")?.label).toBe("Opus 5.6");
+    expect(asked).toEqual(["Opus 5.6"]);
+    expect(kept()?.find((x) => x.value === "opus")?.label).toBe("Opus 5.6");
+  }, 15_000);
+
+  it("never asks, nor keeps the list of, a chat still running a Claude Code older than the one installed", async () => {
+    const exe = path.join(os.tmpdir(), `claude-test-${process.pid}.exe`);
+    fs.writeFileSync(exe, "");
+    const { m, asked, made } = twoChats(() => exe);
+    await m.send({ id: NEW_ID, text: "old chat", cwd: "C:/p" });
+    // Claude Code is updated after the first chat started.
+    await new Promise((r) => setTimeout(r, 20));
+    const now = new Date();
+    fs.utimesSync(exe, now, now);
+    await new Promise((r) => setTimeout(r, 20));
+    // Only the old chat is live: it isn't asked, and what's kept (the first test's list) stays.
+    await m.models();
+    expect(asked).toEqual([]);
+    expect(kept()?.find((x) => x.value === "opus")?.label).toBe("Opus 5.6");
+    // A new chat starts on the new Claude Code: its list is taken and kept.
+    await m.send({ id: OTHER, text: "new chat", cwd: "C:/p" });
+    expect((await m.models()).find((x) => x.value === "opus")?.label).toBe("Opus 5.6");
+    // The new chat ends; the old one lives on: still never asked, the new list stays.
+    made[1].close();
+    await m.models();
+    expect(asked).toEqual(["Opus 5.6"]);
+    expect(kept()?.find((x) => x.value === "opus")?.label).toBe("Opus 5.6");
+    fs.rmSync(exe, { force: true });
+  }, 30_000);
+});
+
 describe("Persistent mode reaches the session", () => {
   it("a new chat's first message, and a message to a live chat, carry the goal's budget", async () => {
     const budgets: (number | null)[] = [];

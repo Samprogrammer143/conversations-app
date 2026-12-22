@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import type { AgentDetail, Attachment, ChatStatus, McpActionResult, McpPanelData, McpServerInfo, PermissionRequest, SlashCommandInfo } from "../../shared/types";
 import { probeMcp } from "./mcp";
-import { commandsFor, knownModels, type ModelChoice } from "./models";
+import { claudeInstalledAt, commandsFor, knownModels, remember, type ModelChoice } from "./models";
 import type { Decision, EffortLevel, PermissionMode } from "../validate";
 import { ChatSession, type ReturnedMessage, type SessionOptions } from "./session";
 import { runShell, shellMessages, type RunningShell } from "./shell";
@@ -753,7 +753,12 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     return new ChatSession(opts);
   }
 
+  /** When each session's Claude Code started, and in what order (`seq`): the latest runs the newest installed. */
+  private startedAt = new WeakMap<SessionLike, { at: number; seq: number }>();
+  private starts = 0;
+
   private attach(s: SessionLike) {
+    this.startedAt.set(s, { at: Date.now(), seq: ++this.starts });
     let limited = false;
     s.on("status", (st: ChatStatus) => {
       // A usage limit, once per stop: main decides whether the chat carries on elsewhere.
@@ -937,12 +942,19 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
 
   /** A live session's list when there is one; otherwise the list kept on disk (refreshed in the background). */
   async models(): Promise<ModelChoice[]> {
-    // Claude's from a live Claude Code (newest), else the kept list; then Codex's, when it answers soon.
+    // Claude's from a live Claude Code that started after the one installed now was put in place
+    // (chats still running an older Claude Code would list the older models), the latest first,
+    // each given a few seconds; that list is kept. Else the kept list (refreshed by asking the
+    // installed Claude Code when it's newer than the list). Then Codex's, when it answers soon.
     let claude: ModelChoice[] = [];
-    for (const s of this.sessions.values()) {
-      if (engineOf(s) !== "claude") continue;
-      const list = await s.models();
+    const installed = claudeInstalledAt(this.deps.claudePath());
+    const live = [...this.sessions.values()]
+      .filter((s) => engineOf(s) === "claude" && (this.startedAt.get(s)?.at ?? 0) >= installed)
+      .sort((a, b) => (this.startedAt.get(b)?.seq ?? 0) - (this.startedAt.get(a)?.seq ?? 0));
+    for (const s of live) {
+      const list = await Promise.race([s.models(), new Promise<ModelChoice[]>((r) => setTimeout(() => r([]), 3000))]);
       if (list.length) {
+        remember(list);
         claude = list;
         break;
       }
