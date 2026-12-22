@@ -190,7 +190,7 @@ function AutomationsItem() {
   const setAutomations = useStore((s) => s.setAutomations);
   const [count, setCount] = useState<number | null>(null);
   useEffect(() => {
-    const load = () => void api.automations.list().then((r) => setCount(r.automations.length));
+    const load = () => void api.automations.list().then((r) => setCount(r.automations.length), () => {});   // not over the phone link
     load();
     return api.on("automations-changed", load);
   }, []);

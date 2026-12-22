@@ -49,7 +49,7 @@ export function ResumeBanner({ id, wait }: { id: string; wait: Wait | null }) {
         <span className="title">{`Carries on at ${time24(wait.at)}, when the limit resets`}</span>
         <span className="sub">{`The chat sends “Carry on” to ${wait.label ?? "the model"} by itself. Sending anything first cancels it.`}</span>
       </div>
-      <Button kind="plain" onClick={() => void api.chat.cancelResume(id)}>
+      <Button kind="plain" onClick={() => void api.chat.cancelResume(id).catch(() => {})}>
         Don't carry on
       </Button>
     </div>

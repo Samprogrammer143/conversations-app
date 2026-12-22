@@ -4,7 +4,7 @@ import type { CapacitorConfig } from "@capacitor/cli";
 
 const config: CapacitorConfig = {
   appId: "com.samcan.conversations",
-  appName: "Conversations",
+  appName: "Pigeon",
   webDir: "dist-phone",
   android: { allowMixedContent: false },
   plugins: {

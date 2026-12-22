@@ -1,5 +1,5 @@
-// Settings > Plan usage on the phone (Figma P3): each plan of the PC the phone talks to, ChatGPT
-// and Claude, every limit with its bar and the day it resets. Amber from 70%, red from 90%.
+// Settings > Plan usage on the phone (Figma P3): each plan of the PC the phone talks to, ChatGPT,
+// Claude and Google, every limit with its bar and the day it resets. Amber from 70%, red from 90%.
 
 import { useEffect, useState } from "react";
 import type { PlanUsage } from "../shared/types";
@@ -13,6 +13,18 @@ const meterName = (key: string, label: string) => (key === "session" ? "Session"
 export function PhoneUsage() {
   const claude = useStore((s) => s.usage);
   const [openai, setOpenai] = useState<PlanUsage | null>(null);
+  // Google's (Antigravity's): read every few minutes, as on the PC (it has no live feed).
+  const [google, setGoogle] = useState<PlanUsage | null>(null);
+  useEffect(() => {
+    const read = () => void api.agy.usage().then(setGoogle, () => {});
+    read();
+    const off = api.on("agy-account", () => void api.agy.account().then((a) => (a.signedIn ? read() : setGoogle(null)), () => {}));
+    const t = window.setInterval(read, 5 * 60_000);
+    return () => {
+      off();
+      window.clearInterval(t);
+    };
+  }, []);
   useEffect(() => {
     void api.codex.usage().then(setOpenai, () => setOpenai(null));
     const off = api.on("codex-usage", (u) => u && setOpenai(u));
@@ -25,6 +37,7 @@ export function PhoneUsage() {
   const plans = [
     ...(openai?.meters.length ? [{ name: "ChatGPT", logo: "logo-openai", usage: openai }] : []),
     ...(claude?.meters.length ? [{ name: "Claude", logo: "logo-claude", usage: claude }] : []),
+    ...(google?.meters.length ? [{ name: "Google", logo: "logo-gemini", usage: google }] : []),
   ];
   if (!plans.length) return null;
   const now = Date.now();

@@ -128,7 +128,7 @@ export function ImageViewer({ image, conversationId, close }: { image: ShownImag
     // The whole picture (a thumbnail is smaller), read only now.
     let alive = true;
     const ref = image.ref.key ? { key: image.ref.key } : image.ref.path ? { path: image.ref.path } : null;
-    if (ref && conversationId) void api.list.inlineImage(conversationId, ref, true).then((r) => alive && r?.src && setSrc(r.src));
+    if (ref && conversationId) void api.list.inlineImage(conversationId, ref, true).then((r) => alive && r?.src && setSrc(r.src), () => {});   // not there (or slow over the phone link): the small one stays
     return () => {
       alive = false;
     };

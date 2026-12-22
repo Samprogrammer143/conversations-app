@@ -350,7 +350,7 @@ export function SyncPopover() {
       )}
       <div className="sync-actions">
         <Button onClick={() => void api.sync.now()}>{sync.phase === "attention" ? "Retry now" : "Sync now"}</Button>
-        <Button kind="plain" onClick={() => void api.sync.setPaused(!sync.paused)}>
+        <Button kind="plain" onClick={() => void api.sync.setPaused(!sync.paused).catch(() => {})}>
           {sync.paused ? "Resume" : "Pause"}
         </Button>
         {sync.phase === "attention" ? (

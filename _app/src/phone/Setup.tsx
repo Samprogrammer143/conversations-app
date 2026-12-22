@@ -112,7 +112,7 @@ export function Setup({ workspace, state, onWorkspace }: { workspace: WorkspaceL
       <div className="phone-setup sign-in">
         <div className="hero">
           <div className="phone-app-icon" aria-hidden dangerouslySetInnerHTML={{ __html: APP_ICON }} />
-          <h1>Conversations</h1>
+          <h1>Pigeon</h1>
           <p>Your Claude Code chats from every PC, on your phone.</p>
         </div>
         {code ? (
@@ -199,7 +199,7 @@ export function Setup({ workspace, state, onWorkspace }: { workspace: WorkspaceL
             ))}
           </div>
         ) : found ? (
-          <p className="body">None of your chat repositories has the phone link yet. Update Conversations on a PC and leave it open for a minute.</p>
+          <p className="body">None of your chat repositories has the phone link yet. Update Pigeon on a PC and leave it open for a minute.</p>
         ) : null}
         {err && <p className="body error">{err}</p>}
       </section>
@@ -211,7 +211,7 @@ export function Setup({ workspace, state, onWorkspace }: { workspace: WorkspaceL
           ) : state.error ? (
             <p className="body error">{state.error}</p>
           ) : (
-            <p className="body">On a PC that's on, Conversations is asking “Allow this phone?”. Check the code matches, then choose Allow.</p>
+            <p className="body">On a PC that's on, Pigeon is asking “Allow this phone?”. Check the code matches, then choose Allow.</p>
           )}
           <div className="code" aria-label={`Code ${state.code}`}>
             {state.code.split("").map((d, i) => (

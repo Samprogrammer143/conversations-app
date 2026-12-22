@@ -35,7 +35,7 @@ export function PhoneListHeader({ onNewChat }: ListHeaderProps) {
     <div className="phone-list-header">
       <div className="phone-appbar">
         <button className="ws-switch" onClick={() => setOpen("workspaces")} aria-label="Workspaces" aria-haspopup="dialog">
-          <span>{name ?? session?.ws.name ?? "Conversations"}</span>
+          <span>{name ?? session?.ws.name ?? "Pigeon"}</span>
           <Icon name="chevron-down" size={20} />
         </button>
         <button className="icon-48" onClick={() => setOpen("search")} aria-label="Search">

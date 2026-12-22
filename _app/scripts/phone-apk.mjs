@@ -40,7 +40,7 @@ run("npx", ["vite", "build", "-c", "vite.phone.config.ts"]);
 run("npx", ["cap", "sync", "android"]);
 
 const android = path.join(root, "android");
-// The app's own version: 0.5.36 is versionName "0.5.36", versionCode 536 (each release a higher one, so Android updates in place).
+// The app's own version: 0.5.36 is versionName "0.5.36", versionCode 5036 (each release a higher one, so Android updates in place).
 {
   const v = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
   const [a, b, c] = v.split(".").map(Number);
@@ -56,7 +56,7 @@ const kind = release ? "release" : "debug";
 const outDir = path.join(android, "app", "build", "outputs", "apk", kind);
 const apk = fs.readdirSync(outDir).find((f) => f.endsWith(".apk"));
 const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
-const dest = path.join(root, "release", "phone", `Conversations-${version}-${kind}.apk`);
+const dest = path.join(root, "release", "phone", `Pigeon-${version}-${kind}.apk`);
 fs.mkdirSync(path.dirname(dest), { recursive: true });
 fs.copyFileSync(path.join(outDir, apk), dest);
 console.log(`${dest} (${(fs.statSync(dest).size / 1024 / 1024).toFixed(1)} MB)`);

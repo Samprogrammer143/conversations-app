@@ -301,6 +301,11 @@
   background: var(--status-danger);
 }
 
+/* The Gemini mark in Plan usage: its brand colour, as on the PC. */
+.phone-usage .icon.logo-gemini {
+  color: var(--brand-gemini);
+}
+
 /* The Claude mark in Plan usage: its brand colour, as elsewhere. */
 .phone-usage .icon.logo-claude {
   color: var(--brand-assistant);

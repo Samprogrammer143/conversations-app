@@ -32,6 +32,8 @@ export const REMOTE_CHANNELS = new Set([
   "list:markSeen",
   "list:search",
   "list:image",
+  // Images in a chat (only from its own project folders, its copy and Codex's, as on the PC).
+  "list:inlineImage",
   "edit:apply",
   "sync:status",
   "sync:now",
