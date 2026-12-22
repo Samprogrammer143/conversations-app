@@ -128,7 +128,8 @@ const APP_VERSION: string = (() => {
 // A sandbox (development, tests) keeps its own Electron profile too, so its
 // single-instance lock never collides with the installed app's. On a Mac the profile always
 // goes inside the app's data folder: Electron's own place for it is that same folder.
-if (process.env.CONVERSATIONS_DATA_DIR || isMac) app.setPath("userData", path.join(appDataDir(), "electron"));
+// (The Store's version too: in the usual folder it would find a normal Pigeon already open, and leave.)
+if (process.env.CONVERSATIONS_DATA_DIR || isMac || isStore()) app.setPath("userData", path.join(appDataDir(), "electron"));
 if (!app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
