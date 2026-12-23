@@ -137,6 +137,24 @@ describe("carrying on at a usage limit", () => {
     }
   });
 
+  it("after a wait, names only the agents that really didn't finish", async () => {
+    vi.useFakeTimers();
+    try {
+      const run = (id: string, status: string) => ({ id, description: id, type: null, status, line: null, steps: 1, startedAt: 1, endedAt: status === "running" ? null : Date.now() + 5 });
+      let agents = [run("Gate", "running"), run("Tower", "running"), run("Moat", "failed"), run("Gone", "running")];
+      const { l, d } = setup({ enabled: () => false, resumeEnabled: () => true, resetAt: async () => Date.now() + 10 * 60_000, status: () => ({ state: "error", agents }) as unknown as ChatStatus });
+      l.sent("c1");
+      await l.atLimit("c1", "opus", "default", "C:/p");
+      // Meanwhile one finished, one still works, and one went with its session.
+      agents = [run("Gate", "finished"), run("Tower", "running"), run("Moat", "failed")];
+      await vi.advanceTimersByTimeAsync(12 * 60_000);
+      const note = vi.mocked(d.send).mock.calls[0][0].context;
+      expect(note).toMatch(/2 agents it had started didn't finish: "Moat", "Gone"\./);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a message of yours calls the wait off; a reset days away isn't waited for", async () => {
     vi.useFakeTimers();
     try {

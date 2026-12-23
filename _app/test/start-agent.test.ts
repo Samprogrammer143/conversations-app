@@ -245,7 +245,10 @@ describe("start_agent: carrying on at a usage limit", () => {
     openai.runs[0].finish({ status: "failed", answer: null, error: { kind: "other", message: "model not available on your plan" } });
     await until(() => google.runs.length === 1);
     expect(said).toEqual([]);
+    // The engine's own "Thinking" isn't the model at work yet.
     google.runs[0].args.events.line("Thinking");
+    expect(said).toEqual([]);
+    google.runs[0].args.events.step(step("s1", "x.ts"));
     expect(said).toEqual(["Claude's usage limit is reached: the agent “T” carries on with Gemini Helium"]);
   });
 
@@ -288,8 +291,79 @@ describe("start_agent: carrying on at a usage limit", () => {
     claude.runs[0].finish(atLimit());
     await until(() => h.list()[0].line === "Moving to another model");
     ctl.abort();
-    expect((await p).text).toMatch(/was stopped/);
+    const r = await p;
+    expect(r.text).toMatch(/^Opus 5\.5 was stopped/);
+    expect(r.text).not.toMatch(/moved it to/);
     expect(openai.runs).toHaveLength(0);
+  });
+
+  it("Stop on the reply while a card is open isn't a No to that model; starting it later ends an earlier No", async () => {
+    let decide!: (d: Decision) => void;
+    let mode: AgentHost["mode"] = "default";
+    const h = start.registerAgentHost(() => ({ ...host(mode), confirm: () => new Promise<Decision>((r) => (decide = r)) }));
+    const target = "gpt-6.3-astra";
+    // Leave one OpenAI model, so the match is known.
+    start.configureAgents({ models: async () => MODELS.filter((m) => m.value !== "gpt-6-luna") });
+    const move = async (n: number) => {
+      mode = "auto";
+      void start.startAgent(h.key, { model: "opus", prompt: "x", wait: false }, signal());
+      await until(() => claude.runs.length === n);
+      claude.runs[n - 1].finish(atLimit());
+      await until(() => !h.list().some((a) => a.status === "running" && a.company === "Anthropic"));
+      mode = "default";
+    };
+    const stopped = start.startAgent(h.key, { model: target, prompt: "x" }, signal());
+    await until(() => !!decide);
+    h.stopAll();
+    decide("deny");
+    await stopped;
+    await move(1);
+    expect(openai.runs).toHaveLength(1);
+    decide = undefined as unknown as typeof decide;
+    const no = start.startAgent(h.key, { model: target, prompt: "x" }, signal());
+    await until(() => !!decide);
+    decide("deny");
+    await no;
+    await move(2);
+    expect(openai.runs).toHaveLength(1);
+    mode = "auto";
+    void start.startAgent(h.key, { model: target, prompt: "x", wait: false }, signal());
+    await until(() => openai.runs.length === 2);
+    await move(3);
+    expect(openai.runs).toHaveLength(3);
+  });
+
+  it("a second move names only the agents cut off by it; one the user stopped isn't among them", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    void start.startAgent(h.key, { model: "opus", prompt: "x", wait: false }, signal());
+    await until(() => claude.runs.length === 1);
+    const key = claude.runs[0].args.agentsUrl!.split("/").pop()!;
+    await start.startAgent(key, { model: "sonnet", prompt: "a", name: "First", wait: false }, signal());
+    await start.startAgent(key, { model: "sonnet", prompt: "b", name: "Unwanted", wait: false }, signal());
+    // Stopped by the user, and still winding down when the limit comes.
+    h.stop(h.list().find((a) => a.description === "Unwanted")!.id);
+    claude.runs[0].finish(atLimit());
+    await until(() => openai.runs.length === 1);
+    expect(openai.runs[0].args.prompt).toMatch(/"First"/);
+    expect(openai.runs[0].args.prompt).not.toMatch(/"Unwanted"/);
+    await start.startAgent(key, { model: "sonnet", prompt: "c", name: "Second", wait: false }, signal());
+    openai.runs[0].finish(atLimit());
+    await until(() => google.runs.length === 1);
+    expect(google.runs[0].args.prompt).toMatch(/"Second"/);
+    expect(google.runs[0].args.prompt).not.toMatch(/"First"/);
+  });
+
+  it("one whose sign-in runs out after it had worked has failed; it isn't passed over", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    const p = start.startAgent(h.key, { model: "opus", prompt: "x" }, signal());
+    await until(() => claude.runs.length === 1);
+    claude.runs[0].finish(atLimit());
+    await until(() => openai.runs.length === 1);
+    openai.runs[0].args.events.step(step("s1", "x.ts"));
+    openai.runs[0].finish({ status: "failed", answer: null, error: { kind: "missing", message: "ChatGPT isn't signed in on this PC" } });
+    const r = readResult((await p).text)!;
+    expect(r).toMatchObject({ outcome: "failed", reason: "ChatGPT isn't signed in on this PC" });
+    expect(google.runs).toHaveLength(0);
   });
 
   it("Stop while it moves stops it: no other model starts; a stricter mode then is the one it goes on in", async () => {

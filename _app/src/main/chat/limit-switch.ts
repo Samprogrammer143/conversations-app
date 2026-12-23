@@ -49,11 +49,28 @@ const AFTER_RESET_MS = 60_000;
 const RECENT_MS = 30 * 60_000;
 
 /** The agents this stop cut off: still running (they end when the chat moves), or failed since your message. */
-export function cutOff(agents: AgentRun[] | undefined, since: number): string[] {
-  return (agents ?? []).filter((a) => a.status === "running" || (a.status === "failed" && (a.endedAt ?? 0) >= since)).map((a) => a.description.split("\n")[0].slice(0, 80));
+export function cutOff(agents: AgentRun[] | undefined, since: number): CutOff[] {
+  return (agents ?? []).filter((a) => a.status === "running" || (a.status === "failed" && (a.endedAt ?? 0) >= since)).map((a) => ({ id: a.id, name: a.description.split("\n")[0].slice(0, 80) }));
 }
 
-const unfinishedNote = (names: string[]) =>
+interface CutOff {
+  id: string;
+  name: string;
+}
+
+/**
+ * Of the agents under way when a chat began to wait for a reset, the ones not finished when it
+ * goes on: they may have ended meanwhile, and one still running goes on by itself unless the chat
+ * moves to another company's model. One the chat no longer knows ended with its session.
+ */
+export function stillUnfinished(then: CutOff[], now: AgentRun[] | undefined, moves: boolean): CutOff[] {
+  return then.filter((c) => {
+    const a = now?.find((x) => x.id === c.id);
+    return !a || a.status === "failed" || (a.status === "running" && moves);
+  });
+}
+
+const unfinishedNote = (agents: CutOff[], names = agents.map((a) => a.name)) =>
   names.length
     ? ` ${names.length === 1 ? "An agent it had started didn't finish" : `${names.length} agents it had started didn't finish`}: ${names.slice(0, 20).map((n) => `"${n}"`).join(", ")}${names.length > 20 ? `, and ${names.length - 20} more` : ""}. Look in the chat above for what they were asked, check what they left behind, then see that their work gets done.`
     : "";
@@ -96,7 +113,7 @@ export class LimitSwitcher {
     return [...this.waitInfo].map(([conversationId, w]) => ({ conversationId, at: new Date(w.at).toISOString(), label: w.label }));
   }
 
-  private agentsCutOff(id: string): string[] {
+  private agentsCutOff(id: string): CutOff[] {
     return cutOff(this.d.status(id)?.agents, this.sentTime.get(id) ?? Date.now() - RECENT_MS);
   }
 
@@ -203,7 +220,7 @@ export class LimitSwitcher {
     return null;
   }
 
-  private async resume(id: string, model: string, label: string, plan: string, mode: string, cwd: string, since: number, chosen: string | undefined, agents: string[]) {
+  private async resume(id: string, model: string, label: string, plan: string, mode: string, cwd: string, since: number, chosen: string | undefined, agents: CutOff[]) {
     this.resumes.delete(id);
     this.waitInfo.delete(id);
     this.d.waiting?.(id, null);
@@ -211,7 +228,8 @@ export class LimitSwitcher {
     const st = this.d.status(id);
     if ((this.sentAt.get(id) ?? 0) !== since || this.d.chosenModel(id) !== chosen || (st && st.state !== "error" && st.state !== "idle")) return;
     this.tried.delete(id);
-    const r = await this.d.send({ id, cwd, model, permissionMode: mode, text: "Carry on.", context: `[Pigeon app: ${plan}'s usage limit has reset, so this chat carries on (${label}). Carry on from where it stopped.${unfinishedNote(agents)}]` });
+    const left = stillUnfinished(agents, st?.agents, !!chosen && companyOfId(chosen) !== companyOfId(model));
+    const r = await this.d.send({ id, cwd, model, permissionMode: mode, text: "Carry on.", context: `[Pigeon app: ${plan}'s usage limit has reset, so this chat carries on (${label}). Carry on from where it stopped.${unfinishedNote(left)}]` });
     if (!r.ok) {
       this.d.toast(`${plan}'s limit has reset, but ${label} couldn't carry on: ${r.err ?? "try again"}`);
       return;

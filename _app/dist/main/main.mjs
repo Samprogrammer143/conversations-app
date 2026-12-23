@@ -6562,9 +6562,15 @@ var LONGEST_WAIT_MS = 24 * 60 * 60 * 1e3;
 var AFTER_RESET_MS = 6e4;
 var RECENT_MS = 30 * 6e4;
 function cutOff(agents, since) {
-  return (agents ?? []).filter((a) => a.status === "running" || a.status === "failed" && (a.endedAt ?? 0) >= since).map((a) => a.description.split("\n")[0].slice(0, 80));
+  return (agents ?? []).filter((a) => a.status === "running" || a.status === "failed" && (a.endedAt ?? 0) >= since).map((a) => ({ id: a.id, name: a.description.split("\n")[0].slice(0, 80) }));
 }
-var unfinishedNote = (names) => names.length ? ` ${names.length === 1 ? "An agent it had started didn't finish" : `${names.length} agents it had started didn't finish`}: ${names.slice(0, 20).map((n) => `"${n}"`).join(", ")}${names.length > 20 ? `, and ${names.length - 20} more` : ""}. Look in the chat above for what they were asked, check what they left behind, then see that their work gets done.` : "";
+function stillUnfinished(then, now, moves) {
+  return then.filter((c) => {
+    const a = now?.find((x) => x.id === c.id);
+    return !a || a.status === "failed" || a.status === "running" && moves;
+  });
+}
+var unfinishedNote = (agents, names = agents.map((a) => a.name)) => names.length ? ` ${names.length === 1 ? "An agent it had started didn't finish" : `${names.length} agents it had started didn't finish`}: ${names.slice(0, 20).map((n) => `"${n}"`).join(", ")}${names.length > 20 ? `, and ${names.length - 20} more` : ""}. Look in the chat above for what they were asked, check what they left behind, then see that their work gets done.` : "";
 var LimitSwitcher = class {
   constructor(d) {
     this.d = d;
@@ -6707,7 +6713,8 @@ var LimitSwitcher = class {
     const st = this.d.status(id);
     if ((this.sentAt.get(id) ?? 0) !== since || this.d.chosenModel(id) !== chosen || st && st.state !== "error" && st.state !== "idle") return;
     this.tried.delete(id);
-    const r = await this.d.send({ id, cwd, model, permissionMode: mode, text: "Carry on.", context: `[Pigeon app: ${plan3}'s usage limit has reset, so this chat carries on (${label}). Carry on from where it stopped.${unfinishedNote(agents)}]` });
+    const left = stillUnfinished(agents, st?.agents, !!chosen && companyOfId(chosen) !== companyOfId(model));
+    const r = await this.d.send({ id, cwd, model, permissionMode: mode, text: "Carry on.", context: `[Pigeon app: ${plan3}'s usage limit has reset, so this chat carries on (${label}). Carry on from where it stopped.${unfinishedNote(left)}]` });
     if (!r.ok) {
       this.d.toast(`${plan3}'s limit has reset, but ${label} couldn't carry on: ${r.err ?? "try again"}`);
       return;
@@ -6773,7 +6780,7 @@ function makeLink(host, depth, root, run5) {
 }
 var hasKey = (key) => links.has(key);
 function registerAgentHost(host) {
-  const root = { id: newKey(), chats: /* @__PURE__ */ new Set(), runs: /* @__PURE__ */ new Map(), listeners: /* @__PURE__ */ new Set() };
+  const root = { id: newKey(), chats: /* @__PURE__ */ new Set(), runs: /* @__PURE__ */ new Map(), listeners: /* @__PURE__ */ new Set(), stops: 0 };
   const link = makeLink(host, 0, root, null);
   return {
     key: link.key,
@@ -6787,6 +6794,7 @@ function registerAgentHost(host) {
       return () => root.listeners.delete(fn);
     },
     stopAll: () => {
+      root.stops++;
       for (const r of root.runs.values()) stopRun(r);
     },
     stop: (id) => {
@@ -6810,6 +6818,7 @@ function registerAgentHost(host) {
       }
     },
     release: () => {
+      root.stops++;
       for (const r of root.runs.values()) {
         stopRun(r);
         void r.done.then(() => runsById.delete(r.id));
@@ -6909,6 +6918,7 @@ async function startAgent(key, args, signal) {
   if (host.mode === "default" && !ok) {
     const who = shortName(model.label);
     const sees = context === "chat" ? `${who} gets this chat and the prompt` : `${who} sees just this prompt, not the chat`;
+    const stops = link.root.stops;
     const decision = await host.confirm(
       {
         toolName: "StartAgent",
@@ -6922,14 +6932,14 @@ async function startAgent(key, args, signal) {
       },
       signal
     ).catch(() => "deny");
-    if (decision === "deny" && !signal.aborted) refusedIn(chatKey).add(model.value);
+    if (decision === "deny" && !signal.aborted && link.root.stops === stops) refusedIn(chatKey).add(model.value);
     if (decision === "deny" || signal.aborted) return refuse(`The user said no to starting ${model.label}. Don't try again for this task unless they ask; carry on without it.`);
-    refusedIn(chatKey).delete(model.value);
     if (decision === "allow-always") allowedIn(chatKey).add(model.value);
   }
   if (full()) return refuse(`This chat already has ${MAX_RUNNING} agents running, the most it can. Wait for one to finish (${RESULT_TOOL}) or ask the user to stop one.`);
   const engine = config.engines[model.company];
   if (!engine) return refuse(`Couldn't start ${model.label}: ${model.company === "OpenAI" ? "Codex" : model.company === "Google" ? "Antigravity" : "Claude Code"} isn't available in Pigeon on this ${PC}.`);
+  refusedIn(chatKey).delete(model.value);
   const run5 = launch(link, host, engine, model, prompt, nameFor(args.name, prompt), wait, context);
   if (!wait) return { text: formatResult({ label: model.label, outcome: "background", ms: 0, id: run5.id, files: [], answer: null }), isError: false };
   const onAbort = () => stopRun(run5);
@@ -7019,7 +7029,7 @@ function carryOnPrompt(run5, from, to, said, children) {
   for (const c of children) {
     const files2 = c.files.length ? ` It had changed: ${c.files.join(", ")}.` : "";
     if (c.stopReason === CUT_OFF) lines.push(`An agent it had started, "${c.name}" (${c.model.label}), was stopped before it finished, so that work is NOT done.${files2} It was asked: ${c.prompt.length > 1500 ? `${c.prompt.slice(0, 1499)}\u2026` : c.prompt}`);
-    else if (c.status === "finished") lines.push(`An agent it had started, "${c.name}" (${c.model.label}), finished: ${RESULT_TOOL} with id ${c.id} gives its answer.${files2}`);
+    else lines.push(`An agent it had started, "${c.name}" (${c.model.label}), finished: ${RESULT_TOOL} with id ${c.id} gives its answer.${files2}`);
   }
   if (last2) lines.push(`The last thing it wrote: ${last2.length > 4e3 ? `${last2.slice(0, 3999)}\u2026` : last2}`);
   return `${lines.join("\n")}]`;
@@ -7122,7 +7132,6 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     },
     line: (text) => {
       if (run5.status !== "running" || mine !== turn) return;
-      announce?.();
       run5.line = text.slice(0, 200);
       touch();
     },
@@ -7132,11 +7141,12 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     }
   });
   const stopChildren = (why2) => {
-    for (const r of root.runs.values()) {
-      if (r === run5 || r.status !== "running" || !isUnder(r, run5)) continue;
+    const mine = [...root.runs.values()].filter((r) => r !== run5 && r.status === "running" && !r.stoppedByUser && isUnder(r, run5));
+    for (const r of mine) {
       r.stopReason = why2;
       stopRun(r);
     }
+    return mine;
   };
   const transcript = context === "chat" ? host.transcript() : null;
   const begin = (engine2, prompt2) => {
@@ -7154,6 +7164,7 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     let o = first;
     let at = null;
     let said = null;
+    let cut3 = [];
     const keep = (o2) => o2.answer?.trim() || !said ? o2 : { ...o2, answer: said.by === run5.model ? said.text : `(Written by ${said.by.label} before its usage limit was reached:)
 ${said.text}` };
     while (o.status === "failed" && !run5.stoppedByUser) {
@@ -7163,10 +7174,13 @@ ${said.text}` };
         run5.movedFrom.push(run5.model);
         for (const s of run5.steps) if (s.pending) Object.assign(s, { pending: false, error: true });
         open2.clear();
-        stopChildren(CUT_OFF);
-      } else if (at && (o.error?.kind === "missing" || !worked)) {
+        cut3 = stopChildren(CUT_OFF);
+      } else if (at && !worked) {
         passed.push(`${run5.model.label} couldn't take over: ${(o.error?.message ?? "it stopped").split("\n")[0].slice(0, 200).replace(/[.\s]+$/, "")}`);
-      } else break;
+      } else {
+        if (at && o.error?.kind === "missing") o = { ...o, error: { kind: "other", message: o.error.message } };
+        break;
+      }
       run5.engine = null;
       turn++;
       worked = false;
@@ -7175,6 +7189,8 @@ ${said.text}` };
       touch();
       const to = await Promise.race([nextModel(model, tried, chatKeyOf(host, root), host.conversationId).catch((e) => e.message), run5.halted]);
       if (to === null || run5.stoppedByUser || !chatHost()) {
+        run5.model = at.model;
+        run5.movedFrom.pop();
         o = { status: "stopped", answer: null };
         break;
       }
@@ -7196,7 +7212,7 @@ ${said.text}` };
       };
       run5.line = "Starting";
       notify(root);
-      o = await begin(config.engines[to.company], carryOnPrompt(run5, from, to, said?.text ?? null, [...root.runs.values()].filter((r) => isUnder(r, run5))));
+      o = await begin(config.engines[to.company], carryOnPrompt(run5, from, to, said?.text ?? null, [...cut3, ...[...root.runs.values()].filter((r) => r.status === "finished" && isUnder(r, run5))]));
       if (o.status === "finished") announce?.();
     }
     return keep(o);
