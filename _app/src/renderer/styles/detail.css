@@ -847,6 +847,58 @@
   font-weight: 500;
   color: var(--label-primary);
 }
+.agent-row:disabled:hover {
+  background: none;
+}
+/* A workflow's stages, each folding its agents away (Figma "Workflows (for review)"). */
+.agent-panel-head.inside .title {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.agent-panel-head.inside {
+  margin-left: -8px;
+}
+.agent-body.workflow {
+  gap: 6px;
+  margin: 0 -4px;
+  overflow-y: auto;
+}
+.stage {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+}
+.stage-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+  text-align: left;
+}
+.stage-head:hover:not(:disabled) {
+  background: var(--fill-quaternary);
+}
+.stage-head .icon {
+  flex: none;
+  color: var(--icon-secondary);
+}
+.stage-head .name {
+  flex: 1 1 0;
+  min-width: 0;
+  font: 600 13px/18px var(--font-ui);
+  color: var(--label-primary);
+}
+.stage-head:disabled .name {
+  color: var(--label-secondary);
+}
+.stage-head .counts {
+  flex: none;
+}
 .agent-divider {
   flex: none;
   height: 1px;

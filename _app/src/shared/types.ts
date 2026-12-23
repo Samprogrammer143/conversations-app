@@ -506,6 +506,31 @@ export interface AgentRun {
   wait?: boolean;
   /** false: it can't be stopped from the app yet (a Codex sub-agent whose turn isn't known). */
   canStop?: boolean;
+  /** Not one agent but a workflow: a script of Claude's that runs many, in stages. */
+  workflow?: Workflow;
+}
+
+export interface Workflow {
+  /** What it does, in Claude's words. */
+  about: string | null;
+  phases: { index: number; title: string }[];
+  /** The ones it has started so far (how many there will be isn't known while it runs). */
+  agents: WorkflowAgent[];
+}
+
+export interface WorkflowAgent {
+  index: number;
+  /** Its log's name (null until it has one). */
+  id: string | null;
+  label: string;
+  phase: number | null;
+  model: string | null;
+  status: "waiting" | "running" | "finished" | "failed" | "stopped";
+  /** Running: what it is doing now. Failed: why. */
+  line: string | null;
+  steps: number;
+  startedAt: number | null;
+  endedAt: number | null;
 }
 
 export interface AgentStep {

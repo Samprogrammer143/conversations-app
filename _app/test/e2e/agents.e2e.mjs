@@ -217,6 +217,9 @@ try {
   await win.waitForTimeout(400);
   await report([later]);
   check("your next message closes it", (await bar()) === null);
+  // The app's own word on the chat (nobody is signed in here) comes later, and would replace what is fed below.
+  await win.waitForSelector("text=isn't signed in", { timeout: 15_000 }).catch(() => {});
+  await win.waitForTimeout(1500);
 
   // A narrow window.
   await report([running]);
@@ -243,6 +246,49 @@ try {
     const b = document.querySelector(".agent-bar-open");
     return !!b && b.scrollWidth <= b.clientWidth + 1;
   }));
+
+  // A workflow (Figma "Workflows (for review)" W1-W3).
+  await win.setViewportSize({ width: 1440, height: 900 });
+  const wfDir = path.join(subs, "workflows", "wf_1");
+  fs.mkdirSync(wfDir, { recursive: true });
+  fs.copyFileSync(goc, path.join(wfDir, "agent-w5.jsonl"));
+  const at = Date.now();
+  const wa = (index, label, phase, status, o = {}) => ({ index, id: `w${index}`, label, phase, model: "claude-opus-5-5", status, line: null, steps: 11, startedAt: at - 48_000, endedAt: status === "running" ? null : at, ...o });
+  const look = ["Cart", "Discount codes", "Payment", "Order emails"].map((l, i) => wa(i + 1, l, 1, "finished"));
+  const flow = { id: "wf", description: "Find bugs in the checkout", type: null, status: "running", line: null, steps: 44, startedAt: at - 192_000, endedAt: null, workflow: { about: "Checks four parts of the checkout, then checks every bug found a second time.", phases: [{ index: 1, title: "Look for bugs" }, { index: 2, title: "Check each one" }, { index: 3, title: "Write the list" }], agents: [...look, wa(5, "Rounding in the cart total", 2, "running", { line: "Reading src/cart/total.ts" }), wa(6, "Code used twice", 2, "running", { line: "Running npm test" }), wa(7, "Email sent before payment", 2, "waiting", { id: null, startedAt: null })] } };
+  await report([flow]);
+  const wb = await bar();
+  check("a workflow running: its stage and how many are done", wb?.name === "Workflow running" && wb.line === "Check each one, 4 done" && /^3:1\d$/.test(wb.when), JSON.stringify(wb));
+  if (!(await panel())) await win.click(".agent-bar-open");
+  await win.waitForTimeout(400);
+  const stages = () => win.locator(".stage-head").evaluateAll((l) => l.map((b) => `${b.querySelector(".name").textContent}: ${b.querySelector(".counts").textContent}${b.getAttribute("aria-expanded") === "true" ? " (open)" : ""}`).join("|"));
+  check("its stages, the busy one open", (await stages()) === "Look for bugs: 4 done|Check each one: 2 running, 1 waiting (open)|Write the list: Not started", await stages());
+  p = await panel();
+  check("...with its agents, and what it is for", p?.rows.join() === "Rounding in the cart total,Code used twice,Email sent before payment" && p.text.includes("Checks four parts") && /4 done, 2 running, 1 waiting/.test(p.stats), JSON.stringify(p));
+  check("one Stop, for all of it", (await win.locator('.agent-panel button:has-text("Stop")').count()) === 1);
+  await shot("workflow-1-running");
+  await win.locator(".stage-head").first().click();
+  check("a finished stage unfolds", (await win.locator(".agent-panel .agent-row").count()) === 7);
+  await win.locator(".agent-row", { hasText: "Rounding" }).click();
+  await win.waitForTimeout(500);
+  p = await panel();
+  check("one of its agents opens, with the steps from its own log", p?.title === "Rounding in the cart total" && p.steps.length === 6 && /^Check each one/.test(p.stats) && p.text.includes("The brief it was given"), JSON.stringify(p));
+  check("...which can't be stopped by itself", (await win.locator('.agent-panel button:has-text("Stop")').count()) === 0);
+  await shot("workflow-2-agent");
+  await win.getByRole("button", { name: "Back to the workflow" }).click();
+  check("back to the stages", (await win.locator(".stage-head").count()) === 3);
+  const ended = { ...flow, status: "finished", endedAt: at + 170_000, workflow: { ...flow.workflow, agents: [...look, wa(5, "Rounding in the cart total", 2, "finished"), wa(6, "Code used twice", 2, "finished"), wa(7, "Email sent before payment", 2, "failed", { line: "usage limit reached" }), wa(8, "The list", 3, "finished")] } };
+  await report([ended]);
+  p = await panel();
+  check("ended with one that failed: said, and in sight", /7 of 8 agents finished/.test(p?.stats ?? "") && p.text.includes("Failed: usage limit reached"), JSON.stringify(p));
+  await shot("workflow-3-ended");
+  await report([ended, running]);
+  p = await panel();
+  check("beside another agent, both are listed", p?.rows.slice(0, 2).join() === "Göcek research,Find bugs in the checkout", JSON.stringify(p?.rows));
+  await shot("workflow-4-both");
+  await win.emulateMedia({ colorScheme: "light" });
+  await report([ended]);
+  await shot("workflow-5-light");
 } catch (e) {
   check("no error", false, e.stack ?? e.message);
 } finally {

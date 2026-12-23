@@ -694,12 +694,12 @@ async function pathCandidates() {
   if (process.platform !== "win32") return onPath();
   const out = [];
   const where = await run("where.exe", ["claude"], 1e4);
-  for (const line of where.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
-    if (line.toLowerCase().endsWith(".exe")) out.push(line);
-    else if (line.toLowerCase().endsWith(".cmd")) {
+  for (const line2 of where.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
+    if (line2.toLowerCase().endsWith(".exe")) out.push(line2);
+    else if (line2.toLowerCase().endsWith(".cmd")) {
       try {
-        const m = fs9.readFileSync(line, "utf8").match(/"%dp0%\\([^"]+\.exe)"/i);
-        if (m) out.push(path9.join(path9.dirname(line), m[1]));
+        const m = fs9.readFileSync(line2, "utf8").match(/"%dp0%\\([^"]+\.exe)"/i);
+        if (m) out.push(path9.join(path9.dirname(line2), m[1]));
       } catch {
       }
     }
@@ -1597,11 +1597,11 @@ var IndexService = class _IndexService extends EventEmitter {
     const allowed3 = [projectsDir(), repoDir()].some((root) => path13.resolve(file4).toLowerCase().startsWith(path13.resolve(root).toLowerCase() + path13.sep));
     if (!allowed3 || !Number.isFinite(offset) || !Number.isFinite(block)) return null;
     try {
-      let line;
+      let line2;
       if (isPackedTranscript(file4)) {
         const buf = await this.unpacked(file4);
         const end = buf.indexOf(10, offset);
-        line = buf.toString("utf8", offset, end === -1 ? void 0 : end);
+        line2 = buf.toString("utf8", offset, end === -1 ? void 0 : end);
       } else {
         const fd = fs13.openSync(file4, "r");
         const chunks = [];
@@ -1619,9 +1619,9 @@ var IndexService = class _IndexService extends EventEmitter {
           pos += n;
         }
         fs13.closeSync(fd);
-        line = Buffer.concat(chunks).toString("utf8");
+        line2 = Buffer.concat(chunks).toString("utf8");
       }
-      const entry = JSON.parse(line);
+      const entry = JSON.parse(line2);
       const outer = entry?.message?.content?.[block] ?? entry?.attachment?.prompt?.[block];
       const b = sub === null ? outer : outer?.type === "tool_result" && Array.isArray(outer.content) ? outer.content[sub] : null;
       if (b?.type !== "image" || b.source?.type !== "base64") return null;
@@ -3283,8 +3283,8 @@ var cache = null;
 var asking = null;
 function toChoices(text) {
   const byId = /* @__PURE__ */ new Map();
-  for (const line of text.split(/\r?\n/)) {
-    const [slug, name] = line.split("	").map((s) => s?.trim() ?? "");
+  for (const line2 of text.split(/\r?\n/)) {
+    const [slug, name] = line2.split("	").map((s) => s?.trim() ?? "");
     if (!slug || !name || !/^gemini/i.test(slug)) continue;
     const m = /^(.*?)-(low|medium|high|xhigh|max)$/i.exec(slug);
     const value = m ? m[1] : slug;
@@ -3340,9 +3340,9 @@ var shQuote = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
 function macTerminalCommand(folder, exe, args) {
   return macTerminalLine(`cd ${shQuote(folder)} && exec ${[exe, ...args].map(shQuote).join(" ")}`);
 }
-function macTerminalLine(line) {
+function macTerminalLine(line2) {
   const script = ["on run argv", 'tell application "Terminal"', "activate", "do script (item 1 of argv)", "end tell", "end run"];
-  return { file: "/usr/bin/osascript", args: [...script.flatMap((l) => ["-e", l]), line] };
+  return { file: "/usr/bin/osascript", args: [...script.flatMap((l) => ["-e", l]), line2] };
 }
 function macFocusCommand(tty) {
   if (!/^ttys\d+$/.test(tty)) return null;
@@ -3720,10 +3720,10 @@ var probeProcess = async (pid) => {
   });
 };
 function processNameFromPs(args) {
-  const line = args.trim();
-  if (!line) return null;
-  const first = line.split(/\s+/)[0];
-  if (/(^|\/)claude$/.test(first) || /\/claude-code\/|\/bin\/claude(\s|$)|\/claude\/versions\/[^/\s]+(\s|$)/.test(line)) return "claude";
+  const line2 = args.trim();
+  if (!line2) return null;
+  const first = line2.split(/\s+/)[0];
+  if (/(^|\/)claude$/.test(first) || /\/claude-code\/|\/bin\/claude(\s|$)|\/claude\/versions\/[^/\s]+(\s|$)/.test(line2)) return "claude";
   return first.split("/").pop() || "?";
 }
 function probePosix(pid) {
@@ -4046,7 +4046,7 @@ var AppServer = class extends EventEmitter4 {
     super();
     this.child = spawn10(exe, args, { env, cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     const rl = readline.createInterface({ input: this.child.stdout });
-    rl.on("line", (line) => this.onLine(line));
+    rl.on("line", (line2) => this.onLine(line2));
     this.child.stderr.on("data", (d) => {
       const s = String(d).replace(/\x1b\[[0-9;]*m/g, "").trim();
       if (s) log("codex", s.slice(0, 400));
@@ -4107,10 +4107,10 @@ var AppServer = class extends EventEmitter4 {
     if (p.timer) clearTimeout(p.timer);
     p.reject(e);
   }
-  onLine(line) {
+  onLine(line2) {
     let m;
     try {
-      m = JSON.parse(line);
+      m = JSON.parse(line2);
     } catch {
       return;
     }
@@ -5239,10 +5239,10 @@ function readEntries(file4, wholeMax = READ_WHOLE_MAX, ends = READ_ENDS) {
     return [];
   }
   const out = [];
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
+  for (const line2 of text.split("\n")) {
+    if (!line2.trim()) continue;
     try {
-      out.push(JSON.parse(line));
+      out.push(JSON.parse(line2));
     } catch {
     }
   }
@@ -5371,10 +5371,10 @@ function tailEntries(file4, max) {
     const lines = buf.toString("utf8").split("\n");
     if (len < size) lines.shift();
     const out = [];
-    for (const line of lines) {
-      if (!line.trim()) continue;
+    for (const line2 of lines) {
+      if (!line2.trim()) continue;
       try {
-        out.push(JSON.parse(line));
+        out.push(JSON.parse(line2));
       } catch {
       }
     }
@@ -5565,17 +5565,17 @@ function withinBudget(images, budget) {
 function patchFromDiff(diff) {
   const hunks = [];
   let cur = null;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("@@")) {
+  for (const line2 of diff.split("\n")) {
+    if (line2.startsWith("@@")) {
       cur = { lines: [] };
       hunks.push(cur);
-    } else if (line.startsWith("---") || line.startsWith("+++") || line.startsWith("diff ") || line.startsWith("index ")) continue;
-    else if (/^[+\- ]/.test(line)) {
+    } else if (line2.startsWith("---") || line2.startsWith("+++") || line2.startsWith("diff ") || line2.startsWith("index ")) continue;
+    else if (/^[+\- ]/.test(line2)) {
       if (!cur) {
         cur = { lines: [] };
         hunks.push(cur);
       }
-      cur.lines.push(line);
+      cur.lines.push(line2);
     }
   }
   return hunks;
@@ -5667,7 +5667,7 @@ async function* linesOf(stream) {
     rl.close();
   });
   try {
-    for await (const line of rl) yield line;
+    for await (const line2 of rl) yield line2;
     if (failed) throw failed;
   } finally {
     rl.close();
@@ -5680,8 +5680,8 @@ async function* headLines(file4, maxBytes = 4 * 1024 * 1024) {
 var claudeProjects = (claudeDir2 = path33.join(os18.homedir(), ".claude")) => path33.join(claudeDir2, "projects");
 async function cwdOf(file4) {
   try {
-    for await (const line of headLines(file4, 256 * 1024)) {
-      const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(line);
+    for await (const line2 of headLines(file4, 256 * 1024)) {
+      const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(line2);
       if (m) return JSON.parse(`"${m[1]}"`);
     }
   } catch {
@@ -5815,9 +5815,9 @@ async function typedAnywhere(file4, st) {
   const stamp = `${st.size}:${st.mtimeMs}`;
   const known = typedSeen.get(file4);
   if (known?.stamp === stamp) return known.typed;
-  for await (const line of linesOf(textOf(file4))) {
-    if (!line.includes('"role":"user"') || !line.includes('"type":"response_item"')) continue;
-    for (const m of line.matchAll(TYPED)) {
+  for await (const line2 of linesOf(textOf(file4))) {
+    if (!line2.includes('"role":"user"') || !line2.includes('"type":"response_item"')) continue;
+    for (const m of line2.matchAll(TYPED)) {
       let text = "";
       try {
         text = JSON.parse(`"${m[1] ?? m[2]}"`);
@@ -5858,11 +5858,11 @@ async function codexChats(root) {
       if (!st.size) continue;
       let meta = null;
       let typed = false;
-      for await (const line of headLines(file4)) {
-        if (!line.trim()) continue;
+      for await (const line2 of headLines(file4)) {
+        if (!line2.trim()) continue;
         let j;
         try {
-          j = JSON.parse(line);
+          j = JSON.parse(line2);
         } catch {
           continue;
         }
@@ -5918,10 +5918,10 @@ async function* codexEntries(file4, sessionId, version) {
   let cwd = os18.homedir();
   let model = "codex";
   let n = 0;
-  for await (const line of headLines(file4)) {
+  for await (const line2 of headLines(file4)) {
     if (++n > 50) break;
     try {
-      const j = JSON.parse(line);
+      const j = JSON.parse(line2);
       if (j.type === "session_meta" && typeof j.payload?.cwd === "string") cwd = j.payload.cwd;
       if (j.type === "turn_context" && typeof j.payload?.model === "string") {
         model = j.payload.model;
@@ -5937,11 +5937,11 @@ async function* codexEntries(file4, sessionId, version) {
     open2.clear();
     return stopped;
   };
-  for await (const line of linesOf(textOf(file4))) {
-    if (!line.trim()) continue;
+  for await (const line2 of linesOf(textOf(file4))) {
+    if (!line2.trim()) continue;
     let j;
     try {
-      j = JSON.parse(line);
+      j = JSON.parse(line2);
     } catch {
       continue;
     }
@@ -6169,7 +6169,7 @@ var AcpProcess = class extends EventEmitter6 {
     super();
     this.child = spawn12(exe, args, { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     const rl = readline3.createInterface({ input: this.child.stdout });
-    rl.on("line", (line) => this.onLine(line));
+    rl.on("line", (line2) => this.onLine(line2));
     this.child.stderr.on("data", (d) => {
       this.stderrTail = (this.stderrTail + String(d)).slice(-2e3);
     });
@@ -6221,8 +6221,8 @@ var AcpProcess = class extends EventEmitter6 {
       this.end(e.message);
     }
   }
-  onLine(line) {
-    const t = line.trim();
+  onLine(line2) {
+    const t = line2.trim();
     if (!t) return;
     let m;
     try {
@@ -6965,9 +6965,9 @@ function serverName(tool) {
   if (/linear/i.test(s)) return "Linear";
   return s.replace(/^claude_ai_/, "").replace(/[-_]+/g, " ");
 }
-function splitCommands(line) {
+function splitCommands(line2) {
   const out = [];
-  const chars = [...line];
+  const chars = [...line2];
   let words = [];
   let word = "";
   let inWord = false;
@@ -8459,10 +8459,10 @@ var CodexSubAgents = class {
     if (patch.description && s.run.description === "Codex agent") s.run = { ...s.run, description: clip(firstLine(patch.description), 120) };
     return s;
   }
-  setStatus(s, status, line = null) {
+  setStatus(s, status, line2 = null) {
     if (s.run.status === status) return false;
     const ended = status !== "running";
-    s.run = { ...s.run, status, line: ended ? line : s.run.line, endedAt: ended ? Date.now() : null };
+    s.run = { ...s.run, status, line: ended ? line2 : s.run.line, endedAt: ended ? Date.now() : null };
     if (ended) for (const st of s.steps) st.pending = false;
     return true;
   }
@@ -8614,14 +8614,14 @@ function readInstructions(file4, home) {
   } catch {
     return "";
   }
-  return text.split("\n").map((line) => {
-    const m = /^@(\S+)\s*$/.exec(line.trim());
-    if (!m) return line;
+  return text.split("\n").map((line2) => {
+    const m = /^@(\S+)\s*$/.exec(line2.trim());
+    if (!m) return line2;
     const target = m[1].startsWith("~") ? path40.join(home, m[1].slice(1)) : path40.resolve(path40.dirname(file4), m[1]);
     try {
       return fs39.readFileSync(target, "utf8").trim().slice(0, 2e4);
     } catch {
-      return line;
+      return line2;
     }
   }).join("\n");
 }
@@ -11185,7 +11185,7 @@ function toolKind(name) {
   }
 }
 function describeCall(name, input) {
-  const str4 = (k) => typeof input[k] === "string" ? input[k] : "";
+  const str5 = (k) => typeof input[k] === "string" ? input[k] : "";
   if (name.startsWith("mcp__")) {
     const [, server = "", tool = ""] = name.split("__");
     const label = serverLabel(server);
@@ -11198,28 +11198,88 @@ function describeCall(name, input) {
     case "MultiEdit":
     case "NotebookEdit":
     case "NotebookRead":
-      return { label: baseName2(str4("file_path") || str4("notebook_path")), detail: str4("file_path") || str4("notebook_path") || null };
+      return { label: baseName2(str5("file_path") || str5("notebook_path")), detail: str5("file_path") || str5("notebook_path") || null };
     case "Grep":
-      return { label: str4("pattern"), detail: [str4("pattern"), str4("path") && `in ${baseName2(str4("path"))}`].filter(Boolean).join(" ") || null };
+      return { label: str5("pattern"), detail: [str5("pattern"), str5("path") && `in ${baseName2(str5("path"))}`].filter(Boolean).join(" ") || null };
     case "Glob":
-      return { label: str4("pattern"), detail: str4("pattern") || null };
+      return { label: str5("pattern"), detail: str5("pattern") || null };
     case "Bash":
     case "PowerShell":
-      return { label: str4("command").split("\n")[0], detail: str4("command") || null };
+      return { label: str5("command").split("\n")[0], detail: str5("command") || null };
     case "WebFetch":
-      return { label: str4("url").replace(/^https?:\/\//, "").split("/")[0], detail: str4("url") || null };
+      return { label: str5("url").replace(/^https?:\/\//, "").split("/")[0], detail: str5("url") || null };
     case "WebSearch":
-      return { label: str4("query"), detail: str4("query") || null };
+      return { label: str5("query"), detail: str5("query") || null };
     case "Agent":
     case "Task":
-      return { label: str4("description") || "an agent", detail: str4("description") || str4("prompt").slice(0, 200) || null };
+      return { label: str5("description") || "an agent", detail: str5("description") || str5("prompt").slice(0, 200) || null };
     case "Skill":
-      return { label: str4("skill"), detail: str4("skill") || null };
+      return { label: str5("skill"), detail: str5("skill") || null };
     case GENERATE_IMAGE:
-      return { label: "an image", detail: str4("prompt") || null };
+      return { label: "an image", detail: str5("prompt") || null };
     default:
       return { label: name, detail: null };
   }
+}
+
+// src/main/chat/workflow.ts
+var str2 = (v) => typeof v === "string" ? v : "";
+var num = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
+var line = (s, n = 160) => {
+  const l = s.trim().split("\n")[0].trim();
+  return l.length > n ? `${l.slice(0, n - 1)}\u2026` : l;
+};
+function workflowTitle(name) {
+  const t = line(name.replace(/[-_]+/g, " ").replace(/\s+/g, " "), 80);
+  return t ? t[0].toUpperCase() + t.slice(1) : "";
+}
+var NOW = { read: "Reading", search: "Searching", edit: "Editing", write: "Writing", command: "Running" };
+function doing(w) {
+  const name = str2(w.lastToolName);
+  if (!name) return null;
+  const what = line(str2(w.lastToolSummary));
+  return `${NOW[toolKind(name)] ?? name} ${what}`.trim();
+}
+function agentOf(w) {
+  const index2 = num(w.index);
+  if (index2 === null) return null;
+  const startedAt2 = num(w.startedAt);
+  const state = str2(w.state);
+  const status = state === "done" ? "finished" : state === "error" ? "failed" : startedAt2 === null ? "waiting" : "running";
+  const took2 = num(w.durationMs);
+  const over = status === "finished" || status === "failed";
+  return {
+    index: index2,
+    id: /^[A-Za-z0-9_-]{1,80}$/.test(str2(w.agentId)) ? str2(w.agentId) : null,
+    label: line(str2(w.label), 120) || `Agent ${index2}`,
+    phase: num(w.phaseIndex),
+    model: str2(w.model) || null,
+    status,
+    line: status === "failed" ? line(str2(w.error)) || null : status === "running" ? doing(w) : null,
+    steps: num(w.toolCalls) ?? 0,
+    startedAt: startedAt2,
+    endedAt: over ? startedAt2 !== null && took2 !== null ? startedAt2 + took2 : num(w.lastProgressAt) ?? startedAt2 : null
+  };
+}
+function withProgress(was, progress) {
+  if (!Array.isArray(progress)) return was;
+  const phases = [];
+  const agents = [];
+  for (const w of progress) {
+    if (!w || typeof w !== "object") continue;
+    const index2 = num(w.index);
+    if (w.type === "workflow_phase" && index2 !== null) phases.push({ index: index2, title: line(str2(w.title), 80) || `Stage ${index2}` });
+    else if (w.type === "workflow_agent") {
+      const a = agentOf(w);
+      if (!a) continue;
+      agents.push(a);
+      if (a.phase !== null && str2(w.phaseTitle) && !phases.some((p) => p.index === a.phase)) phases.push({ index: a.phase, title: line(str2(w.phaseTitle), 80) });
+    }
+  }
+  return { ...was, phases: phases.sort((x, y) => x.index - y.index), agents: agents.sort((x, y) => x.index - y.index) };
+}
+function endedWith(w, at) {
+  return { ...w, agents: w.agents.map((a) => a.status === "running" || a.status === "waiting" ? { ...a, status: "stopped", line: null, endedAt: a.startedAt === null ? null : at } : a) };
 }
 
 // src/main/chat/agents.ts
@@ -11231,16 +11291,16 @@ var CACHED_LOGS = 8;
 var HANDBACK = "SubagentHandback";
 var clip2 = (s, n) => s.length > n ? `${s.slice(0, n - 1)}\u2026` : s;
 var firstLine2 = (s) => s.trim().split("\n")[0].trim();
-var str2 = (v) => typeof v === "string" ? v : "";
+var str3 = (v) => typeof v === "string" ? v : "";
 var isAgentId = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(v);
-var isAgent = (m) => !m.ambient && !m.skip_transcript && m.subagent_type !== "main-session" && (m.task_type === "local_agent" || !m.task_type && !!m.subagent_type);
+var isAgent = (m) => !m.ambient && !m.skip_transcript && m.subagent_type !== "main-session" && (m.task_type === "local_agent" || m.task_type === "local_workflow" || !m.task_type && !!m.subagent_type);
 var usageOf = (m) => m.usage && typeof m.usage === "object" ? m.usage : {};
 var WITHHELD = "Claude Code's safety check held this agent's report back, so it isn't shown.";
 function reportOf(m, status) {
   if (m.handback === "withheld") return { text: WITHHELD, overrides: true };
   const h = m.handback_report && typeof m.handback_report === "object" ? m.handback_report : null;
-  if (str2(h?.text)) return { text: [str2(h?.warning), str2(h?.text)].filter(Boolean).join("\n\n"), overrides: !!str2(h?.warning) || m.handback === "flagged" };
-  return status === "finished" && str2(m.summary) ? { text: str2(m.summary), overrides: false } : null;
+  if (str3(h?.text)) return { text: [str3(h?.warning), str3(h?.text)].filter(Boolean).join("\n\n"), overrides: !!str3(h?.warning) || m.handback === "flagged" };
+  return status === "finished" && str3(m.summary) ? { text: str3(m.summary), overrides: false } : null;
 }
 var AgentTracker = class {
   runs = /* @__PURE__ */ new Map();
@@ -11252,19 +11312,20 @@ var AgentTracker = class {
   background = /* @__PURE__ */ new Map();
   /** One message from Claude Code; true when the agents changed. */
   handle(m) {
-    const id = str2(m.task_id);
+    const id = str3(m.task_id);
     switch (m.subtype) {
       case "task_started":
         if (!id || !isAgent(m)) return false;
         this.add(id, m);
         if (typeof m.is_backgrounded === "boolean") this.background.set(id, m.is_backgrounded);
-        if (str2(m.parent_task_id) || typeof m.spawn_depth === "number" && m.spawn_depth > 1 || m.owned_by_subagent === true) this.nested.add(id);
+        if (str3(m.parent_task_id) || typeof m.spawn_depth === "number" && m.spawn_depth > 1 || m.owned_by_subagent === true) this.nested.add(id);
         return true;
       case "task_progress": {
         const r = this.runs.get(id);
+        if (r?.workflow) return this.progress(r, r.workflow, m);
         if (!r || r.status !== "running") return false;
         const steps = usageOf(m).tool_uses;
-        this.runs.set(id, { ...r, line: firstLine2(str2(m.summary) || str2(m.description)) || r.line, steps: typeof steps === "number" ? steps : r.steps });
+        this.runs.set(id, { ...r, line: firstLine2(str3(m.summary) || str3(m.description)) || r.line, steps: typeof steps === "number" ? steps : r.steps });
         return true;
       }
       case "task_updated": {
@@ -11272,16 +11333,16 @@ var AgentTracker = class {
         if (patch.is_backgrounded === true && this.runs.has(id)) this.background.set(id, true);
         const status = patch.status === "completed" ? "finished" : patch.status === "failed" ? "failed" : patch.status === "killed" ? "stopped" : null;
         if (!status) return false;
-        return this.end(id, status, firstLine2(str2(patch.error)) || null, typeof patch.end_time === "number" ? patch.end_time : Date.now());
+        return this.end(id, status, firstLine2(str3(patch.error)) || null, typeof patch.end_time === "number" ? patch.end_time : Date.now());
       }
       case "task_notification": {
         const r = this.runs.get(id);
         if (!r) return false;
         const status = m.status === "completed" ? "finished" : m.status === "failed" ? "failed" : "stopped";
-        const report = reportOf(m, status);
+        const report = r.workflow ? null : reportOf(m, status);
         if (report) this.results.set(id, report);
         const steps = usageOf(m).tool_uses;
-        const ended = this.end(id, status, status === "failed" ? firstLine2(str2(m.summary)) || null : null, Date.now());
+        const ended = this.end(id, status, status === "failed" ? firstLine2(str3(m.summary)) || null : null, Date.now());
         if (typeof steps === "number" && steps !== this.runs.get(id).steps) {
           this.runs.set(id, { ...this.runs.get(id), steps });
           return true;
@@ -11290,10 +11351,10 @@ var AgentTracker = class {
       }
       case "background_tasks_changed": {
         const tasks = Array.isArray(m.tasks) ? m.tasks : [];
-        const live2 = new Set(tasks.map((t) => str2(t.task_id)));
+        const live2 = new Set(tasks.map((t) => str3(t.task_id)));
         let changed = false;
         for (const t of tasks) {
-          const tid = str2(t.task_id);
+          const tid = str3(t.task_id);
           if (!tid || !isAgent(t)) continue;
           if (!this.runs.has(tid)) {
             this.add(tid, t);
@@ -11336,7 +11397,16 @@ var AgentTracker = class {
       }
     return changed;
   }
+  /** How far a workflow is. (The last word on its agents can come just after the word that it ended.) */
+  progress(r, was, m) {
+    if (!Array.isArray(m.workflow_progress)) return false;
+    const now = withProgress(was, m.workflow_progress);
+    this.runs.set(r.id, { ...r, workflow: r.status === "running" ? now : endedWith(now, r.endedAt ?? Date.now()), steps: now.agents.reduce((n, a) => n + a.steps, 0) });
+    for (const w of m.workflow_progress) if (isAgentId(w?.agentId) && str3(w.resultPreview)) this.results.set(w.agentId, { text: str3(w.resultPreview), overrides: false });
+    return true;
+  }
   forget(id) {
+    for (const a of this.runs.get(id)?.workflow?.agents ?? []) if (a.id) this.results.delete(a.id);
     this.runs.delete(id);
     this.results.delete(id);
     this.background.delete(id);
@@ -11344,20 +11414,24 @@ var AgentTracker = class {
   }
   add(id, m) {
     this.forget(id);
-    this.runs.set(id, { id, description: clip2(firstLine2(str2(m.description)) || "An agent", 120), type: str2(m.subagent_type) || null, status: "running", line: null, steps: 0, startedAt: Date.now(), endedAt: null });
+    const about = clip2(str3(m.description).trim(), 400);
+    const workflow = m.task_type === "local_workflow" ? { about: about || null, phases: [], agents: [] } : void 0;
+    const name = workflow ? workflowTitle(str3(m.workflow_name)) || clip2(firstLine2(about), 120) || "A workflow" : clip2(firstLine2(str3(m.description)) || "An agent", 120);
+    if (workflow?.about === name) workflow.about = null;
+    this.runs.set(id, { id, description: name, ...workflow ? { workflow } : {}, type: str3(m.subagent_type) || null, status: "running", line: null, steps: 0, startedAt: Date.now(), endedAt: null });
     const ended = [...this.runs.values()].filter((r) => r.status !== "running");
     for (const r of ended.slice(0, Math.max(0, ended.length - KEEP_ENDED3))) this.forget(r.id);
   }
-  end(id, status, line, at) {
+  end(id, status, line2, at) {
     const r = this.runs.get(id);
     if (!r) return false;
     if (r.status !== "running") {
-      const next = { ...r, status, line: r.line ?? line };
+      const next = { ...r, status, line: r.line ?? line2 };
       if (next.status === r.status && next.line === r.line) return false;
       this.runs.set(id, next);
       return true;
     }
-    this.runs.set(id, { ...r, status, line: status === "finished" ? null : line, endedAt: at });
+    this.runs.set(id, { ...r, status, line: status === "finished" ? null : line2, endedAt: at, ...r.workflow ? { workflow: endedWith(r.workflow, at) } : {} });
     return true;
   }
   list() {
@@ -11402,13 +11476,13 @@ function apply(st, buf) {
       const blocks = blocksOf(e.message?.content);
       if (!st.started) {
         st.started = true;
-        if (!blocks.some((b) => b.type === "tool_result")) st.brief = clip2(blocks.map((b) => str2(b.text)).join("\n").trim(), 2e4) || null;
+        if (!blocks.some((b) => b.type === "tool_result")) st.brief = clip2(blocks.map((b) => str3(b.text)).join("\n").trim(), 2e4) || null;
       }
       for (const b of blocks) {
         if (b.type !== "tool_result") continue;
-        const o = st.open.get(str2(b.tool_use_id));
+        const o = st.open.get(str3(b.tool_use_id));
         if (!o) continue;
-        st.open.delete(str2(b.tool_use_id));
+        st.open.delete(str3(b.tool_use_id));
         o.step.pending = false;
         o.step.error = b.is_error === true;
         if (o.at !== null && !Number.isNaN(at)) o.step.seconds = Math.max(0, Math.round((at - o.at) / 1e3));
@@ -11417,15 +11491,15 @@ function apply(st, buf) {
     } else if (e.type === "assistant") {
       st.started = true;
       for (const b of blocksOf(e.message?.content)) {
-        if (b.type === "text" && str2(b.text).trim()) {
-          if (!st.handedBack) st.report = clip2(str2(b.text), 2e5);
+        if (b.type === "text" && str3(b.text).trim()) {
+          if (!st.handedBack) st.report = clip2(str3(b.text), 2e5);
           continue;
         }
         if (b.type !== "tool_use") continue;
-        const name = str2(b.name);
+        const name = str3(b.name);
         const input = b.input && typeof b.input === "object" ? b.input : {};
         if (name === HANDBACK) {
-          st.report = clip2(str2(input.message), 2e5) || st.report;
+          st.report = clip2(str3(input.message), 2e5) || st.report;
           st.handedBack = true;
           continue;
         }
@@ -11434,8 +11508,8 @@ function apply(st, buf) {
         const kind = toolKind(name);
         const call = describeCall(name, input);
         const [verb, verbNow] = verbsFor(name, kind, call.server);
-        const what = name === "WebFetch" ? str2(input.url).replace(/^https?:\/\//, "") : kind === "mcp" ? call.detail ?? "" : name === call.label ? "" : call.label;
-        const step = { id: str2(b.id) || `s${st.total}`, kind, verb, verbNow, what: clip2(firstLine2(what), 240), pending: true, error: false, seconds: null };
+        const what = name === "WebFetch" ? str3(input.url).replace(/^https?:\/\//, "") : kind === "mcp" ? call.detail ?? "" : name === call.label ? "" : call.label;
+        const step = { id: str3(b.id) || `s${st.total}`, kind, verb, verbNow, what: clip2(firstLine2(what), 240), pending: true, error: false, seconds: null };
         st.steps.push(step);
         st.total++;
         st.open.set(step.id, { step, at: Number.isNaN(at) ? null : at });
@@ -11451,6 +11525,15 @@ function mergeAgentLogs(parts) {
   return { brief: parts.find((p) => p.brief)?.brief ?? null, report: [...parts].reverse().find((p) => p.report)?.report ?? null, total: parts.reduce((n, p) => n + p.total, 0), steps: steps.slice(-MAX_STEPS3) };
 }
 var agentLogFile = (transcript, agentId) => path47.join(path47.dirname(transcript), path47.basename(transcript, ".jsonl"), "subagents", `agent-${agentId}.jsonl`);
+async function workflowLogFile(transcript, agentId) {
+  const dir = path47.join(path47.dirname(transcript), path47.basename(transcript, ".jsonl"), "subagents", "workflows");
+  const runs = await fs45.promises.readdir(dir).catch(() => []);
+  for (const run5 of runs) {
+    const f = path47.join(dir, run5, `agent-${agentId}.jsonl`);
+    if (await fs45.promises.stat(f).then((s) => s.isFile(), () => false)) return f;
+  }
+  return null;
+}
 var logs = /* @__PURE__ */ new Map();
 function applyLines(st, buf) {
   const end = buf.lastIndexOf(10);
@@ -11700,14 +11783,14 @@ function systemPrompt(resuming) {
 }
 var SIGN_IN_WAIT_MS = 10 * 60 * 1e3;
 function readQuestions(input) {
-  const str4 = (v, max) => typeof v === "string" ? v.trim().slice(0, max) : "";
+  const str5 = (v, max) => typeof v === "string" ? v.trim().slice(0, max) : "";
   const list = Array.isArray(input.questions) ? input.questions : [];
   const out = [];
   for (const q of list.slice(0, 4)) {
     const question = typeof q?.question === "string" && q.question.trim() && q.question.length <= 8e3 ? q.question : "";
     if (!question || out.some((x) => x.question === question)) continue;
-    const options = (Array.isArray(q.options) ? q.options : []).slice(0, 8).map((o) => ({ label: str4(o?.label, 200), description: str4(o?.description, 600), preview: str4(o?.preview, 4e3) || null })).filter((o) => o.label);
-    out.push({ question, header: str4(q.header, 40), multiSelect: q.multiSelect === true, options });
+    const options = (Array.isArray(q.options) ? q.options : []).slice(0, 8).map((o) => ({ label: str5(o?.label, 200), description: str5(o?.description, 600), preview: str5(o?.preview, 4e3) || null })).filter((o) => o.label);
+    out.push({ question, header: str5(q.header, 40), multiSelect: q.multiSelect === true, options });
   }
   return out.length ? out : null;
 }
@@ -13052,8 +13135,8 @@ var ChatManager = class extends EventEmitter11 {
       return { ok: true, servers: await s.mcpStatus() };
     } catch (e) {
       const why2 = e.message.replace(/\s+/g, " ").trim().slice(0, 300);
-      const doing = { reconnect: "reconnect", enable: "turn on", disable: "turn off", signin: "sign in to", callback: "finish signing in to", signout: "sign out of" };
-      return { ok: false, err: why2 || `Couldn't ${doing[action]} ${name}`, servers: await s.mcpStatus().catch(() => void 0) };
+      const doing2 = { reconnect: "reconnect", enable: "turn on", disable: "turn off", signin: "sign in to", callback: "finish signing in to", signout: "sign out of" };
+      return { ok: false, err: why2 || `Couldn't ${doing2[action]} ${name}`, servers: await s.mcpStatus().catch(() => void 0) };
     }
   }
   /** A server signed in to (or out of) through the app's hub: every open chat connects to it again. */
@@ -13420,7 +13503,11 @@ var ChatManager = class extends EventEmitter11 {
     const parts = [];
     for (const x of [...s?.pastIds ?? [], id]) {
       for (const t of [this.deps.localTranscript(x), s ? path51.join(projectsDir(), encodeCwd(s.cwd), `${x}.jsonl`) : null]) {
-        const d2 = t ? await readAgentLog(agentLogFile(t, agentId)) : null;
+        const inWorkflow = async () => {
+          const f = await workflowLogFile(t, agentId);
+          return f ? readAgentLog(f) : null;
+        };
+        const d2 = t ? await readAgentLog(agentLogFile(t, agentId)) ?? await inWorkflow() : null;
         if (d2) {
           parts.push(d2);
           break;
@@ -17444,15 +17531,15 @@ function secretHint(value) {
 }
 var sleep3 = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 var isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-var str3 = (v, max = 1e5) => typeof v === "string" && v.length <= max;
+var str4 = (v, max = 1e5) => typeof v === "string" && v.length <= max;
 var idOk = (s) => typeof s === "string" && /^[A-Za-z0-9_-]{6,80}$/.test(s);
 var newId2 = () => randomUUID12().replace(/-/g, "").slice(0, 24);
 var fresh = (at, windowMs = JOIN_VALID_MS) => {
-  if (!str3(at, 40)) return false;
+  if (!str4(at, 40)) return false;
   const t = Date.parse(at);
   return Number.isFinite(t) && t <= Date.now() + SKEW_MS && Date.now() - t <= windowMs;
 };
-var nameOf = (v) => (str3(v, 200) ? v.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮]/g, "").trim().slice(0, 40) : "") || "Another PC";
+var nameOf = (v) => (str4(v, 200) ? v.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮]/g, "").trim().slice(0, 40) : "") || "Another PC";
 var eq = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 function pairingCode(askerPub, answerPub, askerNonce, answerNonce) {
   const h = createHash7("sha256").update(`conversations pairing words|${askerPub}|${answerPub}|${askerNonce}|${answerNonce}`).digest();
@@ -17587,7 +17674,7 @@ var Vault = class {
     return createHmac("sha256", this.macKey(L)).update(parts.join("\0")).digest("base64");
   }
   signed(L, mac, ...parts) {
-    return str3(mac, 100) && eq(mac, this.sign(L, ...parts));
+    return str4(mac, 100) && eq(mac, this.sign(L, ...parts));
   }
   meta(L, login2) {
     try {
@@ -18048,7 +18135,7 @@ var Vault = class {
   merge(files2, pcName) {
     const f = this.vault();
     const changes = [];
-    const recovery = isObj(files2["recovery.json"]) && str3(files2["recovery.json"].set, 40) ? files2["recovery.json"].set : null;
+    const recovery = isObj(files2["recovery.json"]) && str4(files2["recovery.json"].set, 40) ? files2["recovery.json"].set : null;
     const pcs = Object.entries(files2).filter(([p, v]) => p.startsWith("pcs/") && isObj(v)).map(([, v]) => nameOf(v.name));
     const shared = files2["keys.json"];
     const status = (s) => ({ joined: false, othersHave: false, pcs, requests: [], recovery, waiting: 0, ...s });
@@ -18062,7 +18149,7 @@ var Vault = class {
     else if (!f.shared) f.shared = true;
     for (const [p, v] of Object.entries(files2)) {
       const m = /^removed\/(.+)\.json$/.exec(p);
-      if (!m || !isObj(v) || !idOk(m[1]) || v.id !== m[1] || !str3(v.at, 40) || !this.signed(L, v.mac, "removed", m[1], v.at)) continue;
+      if (!m || !isObj(v) || !idOk(m[1]) || v.id !== m[1] || !str4(v.at, 40) || !this.signed(L, v.mac, "removed", m[1], v.at)) continue;
       const mine = f.logins[m[1]] ?? f.secrets?.[m[1]];
       if (mine && mine.updated > v.at) continue;
       delete f.logins[m[1]];
@@ -18072,7 +18159,7 @@ var Vault = class {
     f.secrets ??= {};
     for (const [p, v] of Object.entries(files2)) {
       const m = /^secrets\/(.+)\.json$/.exec(p);
-      if (!m || !isObj(v) || !idOk(v.id) || v.id !== m[1] || !str3(v.meta, 4e3) || !str3(v.value, 4e4) || !str3(v.updated, 40)) continue;
+      if (!m || !isObj(v) || !idOk(v.id) || v.id !== m[1] || !str4(v.meta, 4e3) || !str4(v.value, 4e4) || !str4(v.updated, 40)) continue;
       if (!this.signed(L, v.mac, "secret", v.id, v.meta, v.value, v.updated)) continue;
       const removed = f.removed[v.id];
       if (removed && removed.at >= v.updated) {
@@ -18090,7 +18177,7 @@ var Vault = class {
     }
     for (const [p, v] of Object.entries(files2)) {
       const m = /^logins\/(.+)\.json$/.exec(p);
-      if (!m || !isObj(v) || !idOk(v.id) || v.id !== m[1] || !str3(v.meta) || !str3(v.secret) || !str3(v.updated, 40)) continue;
+      if (!m || !isObj(v) || !idOk(v.id) || v.id !== m[1] || !str4(v.meta) || !str4(v.secret) || !str4(v.updated, 40)) continue;
       if (!this.signed(L, v.mac, "login", v.id, v.meta, v.secret, v.updated)) continue;
       const removed = f.removed[v.id];
       if (removed && removed.at >= v.updated) {
@@ -18113,7 +18200,7 @@ var Vault = class {
     }
     for (const [p, v] of Object.entries(files2)) {
       const m = /^never\/(.+)\.json$/.exec(p);
-      if (!m || !idOk(m[1]) || !isObj(v) || !str3(v.meta, 2e3) || typeof v.on !== "boolean" || !str3(v.updated, 40)) continue;
+      if (!m || !idOk(m[1]) || !isObj(v) || !str4(v.meta, 2e3) || typeof v.on !== "boolean" || !str4(v.updated, 40)) continue;
       if (!this.signed(L, v.mac, "never", m[1], v.meta, String(v.on), v.updated)) continue;
       const mine = f.never[m[1]];
       if (!mine || v.updated > mine.updated) f.never[m[1]] = { meta: v.meta, on: v.on, updated: v.updated, mac: v.mac };
@@ -18131,7 +18218,7 @@ var Vault = class {
     const requests = [];
     for (const [p, v] of Object.entries(files2)) {
       const m = /^requests\/(.+)\.json$/.exec(p);
-      if (!m || !idOk(m[1]) || m[1] === f.pcId || !isObj(v) || !str3(v.pub, 200) || !str3(v.commit, 100) || !fresh(v.at)) continue;
+      if (!m || !idOk(m[1]) || m[1] === f.pcId || !isObj(v) || !str4(v.pub, 200) || !str4(v.commit, 100) || !fresh(v.at)) continue;
       const answer = files2[`answers/${m[1]}.json`];
       const current2 = isObj(answer) && answer.for === v.pub;
       const mine = (f.answering ?? {})[m[1]];
@@ -18197,7 +18284,7 @@ var Vault = class {
     if (!f || !a) return { changes: [], state: null, joined: false };
     const changes = [];
     const answer = files2[`answers/${f.pcId}.json`];
-    if (!a.answer && isObj(answer) && str3(answer.pub, 200) && str3(answer.nonce, 100) && fresh(answer.at) && str3(answer.for, 200) && answer.for === a.pub) {
+    if (!a.answer && isObj(answer) && str4(answer.pub, 200) && str4(answer.nonce, 100) && fresh(answer.at) && str4(answer.for, 200) && answer.for === a.pub) {
       a.answer = { by: nameOf(answer.name), pub: answer.pub, nonce: answer.nonce };
       this.write(f);
     }
@@ -18206,7 +18293,7 @@ var Vault = class {
     if (a.answer && fresh(a.created) && !files2[`grants/${f.pcId}.json`] && (!isObj(rev) || rev.nonce !== nonce || rev.for !== a.pub))
       changes.push({ path: `reveals/${f.pcId}.json`, value: { nonce, for: a.pub, at: (/* @__PURE__ */ new Date()).toISOString() } });
     const grant = files2[`grants/${f.pcId}.json`];
-    if (a.answer && a.confirmed && isObj(grant) && str3(grant.box)) {
+    if (a.answer && a.confirmed && isObj(grant) && str4(grant.box)) {
       const got = this.openGrant(f, a, grant.box);
       if (got) {
         const done = await this.adopt(f, got.W, got.L, files2, preferHello);
@@ -18246,7 +18333,7 @@ var Vault = class {
   answer(pcId, files2, byName) {
     const f = this.vault();
     const req = files2[`requests/${pcId}.json`];
-    if (!f || !this.sameKeys(f, files2["keys.json"]) || !idOk(pcId) || !isObj(req) || !str3(req.pub, 200) || !str3(req.commit, 100) || !fresh(req.at)) return [];
+    if (!f || !this.sameKeys(f, files2["keys.json"]) || !idOk(pcId) || !isObj(req) || !str4(req.pub, 200) || !str4(req.commit, 100) || !fresh(req.at)) return [];
     const existing = files2[`answers/${pcId}.json`];
     if (isObj(existing) && existing.for === req.pub) return [];
     const seen = f.answered;
@@ -18268,7 +18355,7 @@ var Vault = class {
    */
   answerCode(pcId, files2, mine) {
     const rev = files2[`reveals/${pcId}.json`];
-    if (!isObj(rev) || !str3(rev.nonce, 100) || rev.for !== mine.reqPub) return null;
+    if (!isObj(rev) || !str4(rev.nonce, 100) || rev.for !== mine.reqPub) return null;
     if (!eq(commitment(mine.reqPub, rev.nonce), mine.reqCommit)) return null;
     return pairingCode(mine.reqPub, mine.pub, rev.nonce, mine.nonce);
   }
@@ -18314,7 +18401,7 @@ var Vault = class {
    */
   async adopt(f, W, L, files2, preferHello) {
     const shared = files2["keys.json"];
-    if (!isObj(shared) || !str3(shared.id, 80) || !str3(shared.pub) || !str3(shared.priv) || !str3(shared.list) || !str3(shared.created, 40)) throw new VaultUnavailable("The workspace's passwords aren't in its repository yet.");
+    if (!isObj(shared) || !str4(shared.id, 80) || !str4(shared.pub) || !str4(shared.priv) || !str4(shared.list) || !str4(shared.created, 40)) throw new VaultUnavailable("The workspace's passwords aren't in its repository yet.");
     try {
       const priv = openAes(W, shared.priv);
       if (!openAes(W, shared.list).equals(L)) throw new Error("list key");
@@ -18376,7 +18463,7 @@ var Vault = class {
     const f = this.vault();
     const rec = files2["recovery.json"];
     if (!f || !isObj(rec)) return null;
-    return str3(rec.salt, 100) && str3(rec.wrapped) && str3(rec.keys, 80) && str3(rec.set, 40) && this.signed(this.listKey(f), rec.mac, "recovery", rec.salt, rec.wrapped, rec.keys, rec.set);
+    return str4(rec.salt, 100) && str4(rec.wrapped) && str4(rec.keys, 80) && str4(rec.set, 40) && this.signed(this.listKey(f), rec.mac, "recovery", rec.salt, rec.wrapped, rec.keys, rec.set);
   }
   /**
    * After someone replaced the workspace's keys in the repository (`tampered`): this PC's own go
@@ -18394,7 +18481,7 @@ var Vault = class {
     const tries = f.tries;
     if (tries && tries.count >= MAX_TRIES && Date.now() - Date.parse(tries.since) < 60 * 6e4) throw new VaultLocked("Five wrong tries in a row: try again in an hour.");
     const rec = files2["recovery.json"];
-    if (!isObj(rec) || !str3(rec.salt, 100) || !str3(rec.wrapped)) throw new VaultUnavailable("No recovery phrase has been set for this workspace.");
+    if (!isObj(rec) || !str4(rec.salt, 100) || !str4(rec.wrapped)) throw new VaultUnavailable("No recovery phrase has been set for this workspace.");
     const words = readPhrase(text);
     if (!words) throw new Error("One of the words isn't a recovery phrase word: check the spelling, and that there are 12.");
     let got;

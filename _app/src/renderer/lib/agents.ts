@@ -1,6 +1,8 @@
 // What the agents bar and panel say about a chat's agents.
 
 import type { AgentRun } from "../../shared/types";
+import { clock } from "../../shared/agent-call";
+import { wentWrong, workflowLine } from "./workflow";
 
 /** "27 min", "1 h 5 min"; under a minute, "Under a minute" would be too long for the bar. */
 export function agentTime(ms: number): string {
@@ -35,10 +37,12 @@ export const endedWord = (a: AgentRun) => (a.status === "failed" ? `Failed${a.li
 /** The bar: agents running, or ended and not yet looked at. Null when there's nothing to say. */
 export function agentBarText(agents: AgentRun[], seen: Record<string, true>, now: number): AgentBarText | null {
   const running = agents.filter((a) => a.status === "running");
+  if (running.length === 1 && running[0].workflow) return { kind: "running", title: "Workflow running", line: workflowLine(running[0]), time: clock(took(running[0], now)) };
   if (running.length === 1) return { kind: "running", title: running[0].description, line: running[0].line ?? "Starting", time: agentTime(took(running[0], now)) };
   if (running.length > 1) return { kind: "running", title: `${running.length} agents running`, line: names(running), time: agentTime(Math.max(...running.map((a) => took(a, now)))) };
   const ended = agents.filter((a) => !seen[agentKey(a)]);
   if (!ended.length) return null;
+  if (ended.length === 1 && ended[0].workflow) return { kind: wentWrong(ended[0]) ? "stopped" : "finished", title: `Workflow ${ended[0].status}`, line: workflowLine(ended[0]), time: agentTime(took(ended[0], now)) };
   const bad = ended.filter((a) => a.status !== "finished");
   if (ended.length === 1) return { kind: bad.length ? "stopped" : "finished", title: ended[0].description, line: endedWord(ended[0]), time: agentTime(took(ended[0], now)) };
   return { kind: bad.length ? "stopped" : "finished", title: bad.length ? `${ended.length} agents ended, ${bad.length} didn't finish` : `${ended.length} agents finished`, line: names(ended), time: "" };

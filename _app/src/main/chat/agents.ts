@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentDetail, AgentRun, AgentStep, ToolKind } from "../../shared/types";
+import { endedWith, withProgress, workflowTitle } from "./workflow";
 import { HIDDEN_TOOLS, blocksOf, describeCall, parseEntries, textFromToolResult, toolKind } from "../index/parse";
 
 /** How many ended agents a chat remembers: a long chat can run dozens. */
@@ -28,7 +29,7 @@ export const isAgentId = (v: unknown): v is string => typeof v === "string" && /
 type TaskMessage = { subtype?: string; [k: string]: unknown };
 
 /** An agent someone would want to see: not a background command, a housekeeping task or Claude itself. */
-const isAgent = (m: TaskMessage) => !m.ambient && !m.skip_transcript && m.subagent_type !== "main-session" && (m.task_type === "local_agent" || (!m.task_type && !!m.subagent_type));
+const isAgent = (m: TaskMessage) => !m.ambient && !m.skip_transcript && m.subagent_type !== "main-session" && (m.task_type === "local_agent" || m.task_type === "local_workflow" || (!m.task_type && !!m.subagent_type));
 
 const usageOf = (m: TaskMessage) => (m.usage && typeof m.usage === "object" ? (m.usage as { tool_uses?: unknown }) : {});
 
@@ -69,6 +70,7 @@ export class AgentTracker {
         return true;
       case "task_progress": {
         const r = this.runs.get(id);
+        if (r?.workflow) return this.progress(r, r.workflow, m);
         if (!r || r.status !== "running") return false;
         // A progress event's description is what the agent is doing now, not its task.
         const steps = usageOf(m).tool_uses;
@@ -86,7 +88,7 @@ export class AgentTracker {
         const r = this.runs.get(id);
         if (!r) return false;
         const status = m.status === "completed" ? "finished" : m.status === "failed" ? "failed" : "stopped";
-        const report = reportOf(m, status);
+        const report = r.workflow ? null : reportOf(m, status);
         if (report) this.results.set(id, report);
         const steps = usageOf(m).tool_uses;
         const ended = this.end(id, status, status === "failed" ? firstLine(str(m.summary)) || null : null, Date.now());
@@ -151,7 +153,18 @@ export class AgentTracker {
     return changed;
   }
 
+  /** How far a workflow is. (The last word on its agents can come just after the word that it ended.) */
+  private progress(r: AgentRun, was: NonNullable<AgentRun["workflow"]>, m: TaskMessage): boolean {
+    if (!Array.isArray(m.workflow_progress)) return false;
+    const now = withProgress(was, m.workflow_progress);
+    this.runs.set(r.id, { ...r, workflow: r.status === "running" ? now : endedWith(now, r.endedAt ?? Date.now()), steps: now.agents.reduce((n, a) => n + a.steps, 0) });
+    // For when an agent's log can't be read.
+    for (const w of m.workflow_progress as Record<string, unknown>[]) if (isAgentId(w?.agentId) && str(w.resultPreview)) this.results.set(w.agentId, { text: str(w.resultPreview), overrides: false });
+    return true;
+  }
+
   private forget(id: string) {
+    for (const a of this.runs.get(id)?.workflow?.agents ?? []) if (a.id) this.results.delete(a.id);
     this.runs.delete(id);
     this.results.delete(id);
     this.background.delete(id);
@@ -160,7 +173,12 @@ export class AgentTracker {
 
   private add(id: string, m: TaskMessage) {
     this.forget(id); // a resumed agent starts again, at the end of the list
-    this.runs.set(id, { id, description: clip(firstLine(str(m.description)) || "An agent", 120), type: str(m.subagent_type) || null, status: "running", line: null, steps: 0, startedAt: Date.now(), endedAt: null });
+    const about = clip(str(m.description).trim(), 400);
+    const workflow = m.task_type === "local_workflow" ? { about: about || null, phases: [], agents: [] } : undefined;
+    const name = workflow ? workflowTitle(str(m.workflow_name)) || clip(firstLine(about), 120) || "A workflow" : clip(firstLine(str(m.description)) || "An agent", 120);
+    // (Its description is its name then: not said twice.)
+    if (workflow?.about === name) workflow.about = null;
+    this.runs.set(id, { id, description: name, ...(workflow ? { workflow } : {}), type: str(m.subagent_type) || null, status: "running", line: null, steps: 0, startedAt: Date.now(), endedAt: null });
     const ended = [...this.runs.values()].filter((r) => r.status !== "running");
     for (const r of ended.slice(0, Math.max(0, ended.length - KEEP_ENDED))) this.forget(r.id);
   }
@@ -176,7 +194,7 @@ export class AgentTracker {
       this.runs.set(id, next);
       return true;
     }
-    this.runs.set(id, { ...r, status, line: status === "finished" ? null : line, endedAt: at });
+    this.runs.set(id, { ...r, status, line: status === "finished" ? null : line, endedAt: at, ...(r.workflow ? { workflow: endedWith(r.workflow, at) } : {}) });
     return true;
   }
 
@@ -304,6 +322,17 @@ export function mergeAgentLogs(parts: AgentDetail[]): AgentDetail | null {
 
 /** Where a conversation's agent keeps its log. */
 export const agentLogFile = (transcript: string, agentId: string) => path.join(path.dirname(transcript), path.basename(transcript, ".jsonl"), "subagents", `agent-${agentId}.jsonl`);
+
+/** A workflow's agents keep theirs in a folder per workflow, whose name isn't told: looked for. */
+export async function workflowLogFile(transcript: string, agentId: string): Promise<string | null> {
+  const dir = path.join(path.dirname(transcript), path.basename(transcript, ".jsonl"), "subagents", "workflows");
+  const runs = await fs.promises.readdir(dir).catch(() => [] as string[]);
+  for (const run of runs) {
+    const f = path.join(dir, run, `agent-${agentId}.jsonl`);
+    if (await fs.promises.stat(f).then((s) => s.isFile(), () => false)) return f;
+  }
+  return null;
+}
 
 const logs = new Map<string, { size: number; mtimeMs: number; offset: number; state: LogState }>();
 

@@ -20,7 +20,7 @@ import { runShell, shellMessages, type RunningShell } from "./shell";
 import { log } from "../log";
 import { projectsDir } from "../paths";
 import { encodeCwd } from "../resume-folder";
-import { agentLogFile, mergeAgentLogs, readAgentLog, type AgentResult } from "./agents";
+import { agentLogFile, mergeAgentLogs, readAgentLog, workflowLogFile, type AgentResult } from "./agents";
 import { PC } from "../words";
 import { CodexChatSession } from "../codex/session";
 import { appendEntries, claudeHandover, handoffEntries, lastBoundary, lastReplyIsCodex, lastReplyModel, readForHandover } from "../codex/history";
@@ -898,7 +898,11 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     const parts: AgentDetail[] = [];
     for (const x of [...(s?.pastIds ?? []), id]) {
       for (const t of [this.deps.localTranscript(x), s ? path.join(projectsDir(), encodeCwd(s.cwd), `${x}.jsonl`) : null]) {
-        const d = t ? await readAgentLog(agentLogFile(t, agentId)) : null;
+        const inWorkflow = async () => {
+          const f = await workflowLogFile(t!, agentId);
+          return f ? readAgentLog(f) : null;
+        };
+        const d = t ? ((await readAgentLog(agentLogFile(t, agentId))) ?? (await inWorkflow())) : null;
         if (d) {
           parts.push(d);
           break;

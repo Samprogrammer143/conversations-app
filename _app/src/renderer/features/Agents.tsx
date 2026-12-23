@@ -2,16 +2,17 @@
 // and the panel it opens beside the chat, with what each one is doing and what it found.
 
 import { useEffect, useRef, useState } from "react";
-import type { AgentDetail, AgentRun, AgentStep } from "../../shared/types";
+import type { AgentDetail, AgentRun, Workflow, WorkflowAgent } from "../../shared/types";
 import { Icon, ToolIcon } from "../components/Icon";
 import { Button, IconButton, Spinner } from "../components/controls";
 import { Markdown } from "../components/Markdown";
 import { agentBarText, agentCounts, agentTime, endedWord, orderAgents } from "../lib/agents";
 import { api } from "../lib/api";
-import { SEP, plural } from "../lib/format";
+import { SEP, modelLabel, plural } from "../lib/format";
 import { useStore } from "../lib/store";
 import { ENGINE_OF, ModelMark, StepRow, companyFor, type Company } from "./AgentCall";
 import { clock } from "../../shared/agent-call";
+import { stagesOf, wentWrong, workflowLine, workflowStats } from "../lib/workflow";
 
 /** The steps shown until you ask for the earlier ones. */
 const RECENT_STEPS = 15;
@@ -62,7 +63,32 @@ const markOf = (a: AgentRun, chat: Company): Company => (a.company ?? (a.model ?
 /** How long an agent has been at it: a timer while it runs (Figma F2), minutes once it ended. */
 const timeOf = (a: AgentRun) => (a.status === "running" && a.company ? clock(Date.now() - a.startedAt) : agentTime((a.endedAt ?? Date.now()) - a.startedAt));
 
-function AgentView({ conversationId, a, onClose, chat }: { conversationId: string; a: AgentRun; onClose?: () => void; chat: Company }) {
+/** Stop, for an agent or a whole workflow. */
+function StopButton({ conversationId, id, what }: { conversationId: string; id: string; what: string }) {
+  const toast = useStore((s) => s.toast);
+  const [stopping, setStopping] = useState(false);
+  // A stop that never lands gives the button back.
+  useEffect(() => {
+    if (!stopping) return;
+    const t = setTimeout(() => setStopping(false), 20_000);
+    return () => clearTimeout(t);
+  }, [stopping]);
+  const stop = async () => {
+    setStopping(true);
+    const ok = await api.chat.stopAgent(conversationId, id).catch(() => false);
+    if (!ok) {
+      setStopping(false);
+      toast({ text: `That ${what} couldn't be stopped`, icon: "alert" });
+    }
+  };
+  return (
+    <Button icon="circle-stop" disabled={stopping} onClick={() => void stop()}>
+      {stopping ? "Stopping…" : "Stop"}
+    </Button>
+  );
+}
+
+function AgentView({ conversationId, a, onClose, chat, stage }: { conversationId: string; a: AgentRun; onClose?: () => void; chat: Company; /** One of a workflow's: the stage it is in. */ stage?: string }) {
   const toast = useStore((s) => s.toast);
   const running = a.status === "running";
   const [data, setData] = useState<AgentDetail | null>(null);
@@ -70,7 +96,6 @@ function AgentView({ conversationId, a, onClose, chat }: { conversationId: strin
   const [briefOpen, setBriefOpen] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
   const [allSteps, setAllSteps] = useState(false);
-  const [stopping, setStopping] = useState(false);
   const body = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   useTicking(running);
@@ -106,22 +131,6 @@ function AgentView({ conversationId, a, onClose, chat }: { conversationId: strin
     if (el && running && following.current) el.scrollTop = el.scrollHeight;
   }, [data, running]);
 
-  // A stop that never lands gives the button back.
-  useEffect(() => {
-    if (!stopping) return;
-    const t = setTimeout(() => setStopping(false), 20_000);
-    return () => clearTimeout(t);
-  }, [stopping]);
-
-  const stop = async () => {
-    setStopping(true);
-    const ok = await api.chat.stopAgent(conversationId, a.id).catch(() => false);
-    if (!ok) {
-      setStopping(false);
-      toast({ text: "That agent couldn't be stopped", icon: "alert" });
-    }
-  };
-
   const report = running ? null : (data?.report ?? null);
   const steps = data?.steps ?? [];
   const shown = allSteps || (!running && stepsOpen) ? steps : steps.slice(-RECENT_STEPS);
@@ -129,7 +138,7 @@ function AgentView({ conversationId, a, onClose, chat }: { conversationId: strin
   const total = data ? data.total : a.steps;
   const earlier = (data?.total ?? 0) - shown.length;
   const showSteps = running || stepsOpen;
-  const stats = [a.modelLabel ?? null, running ? null : endedWord(a).split(":")[0], total ? plural(total, "step") : null, timeOf(a)].filter(Boolean).join(SEP);
+  const stats = [stage, a.modelLabel ?? null, running ? null : endedWord(a).split(":")[0], total ? plural(total, "step") : null, timeOf(a)].filter(Boolean).join(SEP);
   const caller = ENGINE_OF[chat];
   const line = running ? a.line : a.status === "failed" ? a.line : null;
 
@@ -141,11 +150,7 @@ function AgentView({ conversationId, a, onClose, chat }: { conversationId: strin
           <div className="name">{a.description}</div>
           <div className="stats">{stats}</div>
         </div>
-        {running && a.canStop !== false && (
-          <Button icon="circle-stop" disabled={stopping} onClick={() => void stop()}>
-            {stopping ? "Stopping…" : "Stop"}
-          </Button>
-        )}
+        {running && a.canStop !== false && <StopButton conversationId={conversationId} id={a.id} what="agent" />}
         {report && (
           <IconButton
             icon="copy"
@@ -178,7 +183,7 @@ function AgentView({ conversationId, a, onClose, chat }: { conversationId: strin
           {data?.brief && (
             <button type="button" className="chip" aria-expanded={briefOpen} onClick={() => setBriefOpen(!briefOpen)}>
               <Icon name="file-text" size={14} />
-              {`The brief ${caller} gave it`}
+              {stage !== undefined ? "The brief it was given" : `The brief ${caller} gave it`}
               <Icon name={briefOpen ? "chevron-up" : "chevron-down"} size={12} />
             </button>
           )}
@@ -221,10 +226,88 @@ function AgentView({ conversationId, a, onClose, chat }: { conversationId: strin
   );
 }
 
+/** One of a workflow's agents, as the panel shows any agent (it can't be stopped by itself). */
+const asRun = (w: WorkflowAgent): AgentRun => ({
+  id: w.id ?? "",
+  description: w.label,
+  type: null,
+  status: w.status === "waiting" ? "running" : w.status,
+  line: w.line,
+  steps: w.steps,
+  startedAt: w.startedAt ?? Date.now(),
+  endedAt: w.endedAt,
+  model: w.model,
+  modelLabel: modelLabel(w.model),
+  company: "Anthropic",
+  canStop: false,
+});
+
+function WorkflowRow({ w, onOpen }: { w: WorkflowAgent; onOpen: () => void }) {
+  const a = asRun(w);
+  const now = w.status === "waiting" ? "Waiting" : w.status === "running" ? (w.line ?? "Starting") : w.status === "finished" ? (w.steps ? plural(w.steps, "step") : "Finished") : endedWord(a);
+  return (
+    <button type="button" className="agent-row" disabled={!w.id} onClick={onOpen}>
+      <ModelMark company="Anthropic" size={16} />
+      <span className="text">
+        <span className="name ellipsis">{w.label}</span>
+        <span className="sub ellipsis">{[a.modelLabel, now].filter(Boolean).join(SEP)}</span>
+      </span>
+      {w.status !== "waiting" && <Glyph status={a.status} size={16} />}
+      {w.startedAt !== null && <span className="when">{timeOf(a)}</span>}
+    </button>
+  );
+}
+
+/** A workflow: its stages, each with its agents (Figma W1, W3). */
+function WorkflowView({ conversationId, a, w, onOpen }: { conversationId: string; a: AgentRun; w: Workflow; onOpen: (index: number) => void }) {
+  const running = a.status === "running";
+  // Stages you folded or unfolded yourself; the others follow what goes on in them.
+  const [mine, setMine] = useState<Record<string, boolean>>({});
+  return (
+    <>
+      <div className="agent-head">
+        <div className="agent-names">
+          <div className="name">{a.description}</div>
+          <div className="stats">{[workflowStats(a), running ? clock(Date.now() - a.startedAt) : timeOf(a)].filter(Boolean).join(SEP)}</div>
+        </div>
+        {running && a.canStop !== false && <StopButton conversationId={conversationId} id={a.id} what="workflow" />}
+      </div>
+      {w.about && <div className="agent-line selectable">{w.about}</div>}
+      {a.status === "failed" && a.line && <div className="agent-line selectable">{a.line}</div>}
+      <div className="agent-divider" />
+      <div className="agent-body workflow scroll">
+        {stagesOf(w, running).map((s) => {
+          const key = String(s.index);
+          const open = s.agents.length > 0 && (mine[key] ?? s.open);
+          return (
+            <div key={key} className="stage">
+              <button type="button" className="stage-head" aria-expanded={open} disabled={!s.agents.length} onClick={() => setMine({ ...mine, [key]: !open })}>
+                <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
+                <span className="name ellipsis">{s.title}</span>
+                <span className="counts">{s.counts}</span>
+              </button>
+              {open && s.agents.map((x) => <WorkflowRow key={x.index} w={x} onOpen={() => onOpen(x.index)} />)}
+            </div>
+          );
+        })}
+        {running && !w.agents.length && !w.phases.length && <div className="agent-line quiet">Starting…</div>}
+      </div>
+    </>
+  );
+}
+
 export function AgentPanel({ conversationId, agents, selected, onSelect, onClose, chat = "Anthropic" }: { conversationId: string; agents: AgentRun[]; selected: string | null; onSelect: (id: string) => void; onClose: () => void; chat?: Company }) {
   const list = orderAgents(agents);
   const current = list.find((a) => a.id === selected) ?? list[0] ?? null;
   const root = useRef<HTMLElement>(null);
+  // One of a workflow's agents, opened over its stages (W2).
+  const [opened, setOpened] = useState<{ workflow: string; index: number } | null>(null);
+  const w = current?.workflow;
+  const inside = w && opened?.workflow === current.id ? (w.agents.find((x) => x.index === opened.index) ?? null) : null;
+  const back = () => {
+    setOpened(null);
+    root.current?.focus();
+  };
   useTicking(agents.some((a) => a.status === "running"));
   // Esc closes it from here; in the message box, Esc still belongs to Claude.
   useEffect(() => {
@@ -243,7 +326,24 @@ export function AgentPanel({ conversationId, agents, selected, onSelect, onClose
         }
       }}
     >
-      {list.length > 1 && (
+      {inside && (
+        <>
+          <div className="agent-panel-head inside">
+            <IconButton icon="chevron-left" label="Back to the workflow" onClick={back} />
+            <span className="title ellipsis">{current!.description}</span>
+            <IconButton icon="x" label="Close (Esc)" onClick={onClose} />
+          </div>
+          <AgentView key={inside.id ?? inside.index} conversationId={conversationId} a={asRun(inside)} chat={chat} stage={w!.phases.find((p) => p.index === inside.phase)?.title ?? ""} />
+        </>
+      )}
+      {!inside && w && list.length === 1 && (
+        <div className="agent-panel-head">
+          <span className="title">Workflow</span>
+          <span className="counts ellipsis">{current.status[0].toUpperCase() + current.status.slice(1)}</span>
+          <IconButton icon="x" label="Close (Esc)" onClick={onClose} />
+        </div>
+      )}
+      {!inside && list.length > 1 && (
         <>
           <div className="agent-panel-head">
             <span className="title">Agents</span>
@@ -257,9 +357,9 @@ export function AgentPanel({ conversationId, agents, selected, onSelect, onClose
                 <ModelMark company={markOf(a, chat)} size={16} />
                 <span className="text">
                   <span className="name ellipsis">{a.description}</span>
-                  <span className="sub ellipsis">{[a.modelLabel, a.status === "running" ? (a.line ?? "Starting") : endedWord(a)].filter(Boolean).join(SEP)}</span>
+                  <span className="sub ellipsis">{a.workflow ? `Workflow${SEP}${workflowLine(a)}` : [a.modelLabel, a.status === "running" ? (a.line ?? "Starting") : endedWord(a)].filter(Boolean).join(SEP)}</span>
                 </span>
-                <Glyph status={a.status} size={16} />
+                <Glyph status={a.workflow && a.status === "finished" && wentWrong(a) ? "failed" : a.status} size={16} />
                 <span className="when">{timeOf(a)}</span>
               </button>
             ))}
@@ -267,7 +367,8 @@ export function AgentPanel({ conversationId, agents, selected, onSelect, onClose
           <div className="agent-divider" />
         </>
       )}
-      {current && <AgentView key={current.id} conversationId={conversationId} a={current} chat={chat} onClose={list.length > 1 ? undefined : onClose} />}
+      {current && w && !inside && <WorkflowView key={current.id} conversationId={conversationId} a={current} w={w} onOpen={(index) => setOpened({ workflow: current.id, index })} />}
+      {current && !w && <AgentView key={current.id} conversationId={conversationId} a={current} chat={chat} onClose={list.length > 1 ? undefined : onClose} />}
     </aside>
   );
 }

@@ -61,9 +61,12 @@ try {
   await win.keyboard.press("Enter");
   await win.keyboard.type("E2E Client work", { delay: 20 });
   await win.keyboard.press("Enter");
-  await win.waitForTimeout(800);
+  const t0 = Date.now();
+  const ticked = () => win.locator('.tag-option[aria-selected="true"]').count();
+  while ((await ticked()) < 2 && Date.now() - t0 < 8000) await win.waitForTimeout(50);
+  console.log(`ticked after ${Date.now() - t0} ms`);
   await shot("2-picker-after-create");
-  check("both tags are ticked in the picker", (await win.locator('.tag-option[aria-selected="true"]').count()) === 2);
+  check("both tags are ticked in the picker", (await ticked()) === 2);
   await win.keyboard.press("Escape");
   await win.waitForTimeout(200);
 
