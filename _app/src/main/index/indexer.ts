@@ -163,6 +163,8 @@ export class Indexer {
       list.push(s);
       byId.set(s.id, list);
     }
+    // First: it says which chats are the app's own, and those are kept where a script's would be left out.
+    this.syncEdits();
     const known = new Map((this.db.prepare("SELECT id, sig FROM conversations").all() as { id: string; sig: string }[]).map((r) => [r.id, r.sig]));
     const changed: string[] = [];
     for (const [id, list] of byId) {
@@ -183,7 +185,6 @@ export class Indexer {
         removed.push(id);
       }
     }
-    this.syncEdits();
     return { changed, removed, total: byId.size, ms: Date.now() - t0 };
   }
 
@@ -340,7 +341,7 @@ export class Indexer {
         ins.run(id, e.pinned === undefined ? null : e.pinned ? 1 : 0, e.title ?? null, e.archived === undefined ? null : e.archived ? 1 : 0, e.deleted ? 1 : 0, e.app ? 1 : 0, e.tags?.length ? JSON.stringify(e.tags) : null);
       }
       // A chat another PC's app marked as its own after this PC left it out:
-      // forget the "left out" record so the next scan reads it again.
+      // forget the "left out" record so this scan reads it again.
       this.db.exec("DELETE FROM conversations WHERE item_count = -1 AND id IN (SELECT conversation_id FROM edits WHERE app = 1)");
     });
   }

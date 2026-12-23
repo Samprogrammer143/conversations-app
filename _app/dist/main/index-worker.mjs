@@ -1582,6 +1582,7 @@ var Indexer = class {
       list.push(s);
       byId.set(s.id, list);
     }
+    this.syncEdits();
     const known = new Map(this.db.prepare("SELECT id, sig FROM conversations").all().map((r) => [r.id, r.sig]));
     const changed = [];
     for (const [id, list] of byId) {
@@ -1602,7 +1603,6 @@ var Indexer = class {
         removed.push(id);
       }
     }
-    this.syncEdits();
     return { changed, removed, total: byId.size, ms: Date.now() - t0 };
   }
   lastTimestamp(file, gz) {

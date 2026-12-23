@@ -35,7 +35,8 @@ import { agySignOut, cancelAgySignIn, installAgy, startAgySignIn } from "./antig
 import { createFlyout, createMainWindow, createSettingsWindow, createWelcomeWindow, placeFlyout, setBrowserCaption, setTitleBarColors, themeColors, type WindowFiles } from "./windows";
 import { chooseFolder, isGenericFolder, launchInTerminal, newChatInCli, openInCli, pullConversation } from "./cli";
 import { ChatManager, type McpAction, type ResumePrep } from "./chat/manager";
-import { knownModels } from "./chat/models";
+import { knownModels, refresh as refreshModels } from "./chat/models";
+import { ToolUpdater, updatesOff } from "./tool-updates";
 import { prepareRefs } from "./chat/refs";
 import { lastUsage, refreshUsage } from "./chat/usage";
 import { ComposerStore, isComposerKey } from "./composer-state";
@@ -61,8 +62,9 @@ import { startAgentServer } from "./agents/server";
 import { claudeEngine } from "./agents/claude-agent";
 import { codexEngine } from "./agents/codex-agent";
 import { codexHomeFor } from "./codex/locate";
-import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, closeWorkspaceCodexes, workspaceSignInWaiting, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
+import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, closeWorkspaceCodexes, workspaceSignInWaiting, chatGptSignOut, codexAccount, codexUsage, codexInstalling, installCodex, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
 import { forgetCodexModels, isCodexModel } from "./codex/models";
+import { forgetAgyModels } from "./antigravity/models";
 import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
 import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy, discardCopy, mergeCopy, openCopy, readCopies, removeCopy, saveCopy, tidyCopies, type OwnCopy } from "./chat/own-copy";
@@ -378,6 +380,7 @@ const limits = new LimitSwitcher({
     // Held like a message of yours: a merge waits for it.
     copySending.add(a.id);
     try {
+      await toolUpdater.settled();
       return await chat.send({ ...a, permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default" });
     } finally {
       copySending.delete(a.id);
@@ -969,6 +972,7 @@ async function startAutomation(a: Automation): Promise<{ ok: boolean; conversati
       return { ok: false, err: (e as Error).message };
     }
   }
+  await toolUpdater.settled();
   const r = await chat.send({
     id: null,
     text: a.prompt,
@@ -1284,6 +1288,51 @@ const autoUpdates = () => !fs.existsSync(manualUpdatesFile());
 // (not while developing or testing, nor on a PC still on the old layout).
 const updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs.existsSync(path.join(appRepoDir(), ".git"));
 const updatesState = () => ({ on: autoUpdates(), available: updatesHere() });
+/** Claude Code, Codex and Antigravity: their newest models come only with their newest versions. */
+const toolUpdater = new ToolUpdater({
+  stateFile: sharedDataFile("tool-updates.json"),
+  env: () => baseEnv() as NodeJS.ProcessEnv,
+  off: (id) => updatesOff(id, baseEnv() as NodeJS.ProcessEnv),
+  log: (text) => log("tools", text),
+  tools: [
+    {
+      id: "claude",
+      pkg: "@anthropic-ai/claude-code",
+      find: () => claudeInstall().path,
+      release: () => !chat.workingIds().size,
+      resume: () => {},
+      updated: async () => {
+        const c = await refreshClaude(true);
+        if (c.path) await refreshModels(c.path);
+      },
+    },
+    { id: "agy", pkg: null, find: () => agyInstall(true).path, release: () => true, resume: () => {}, updated: () => (agyInstall(true), forgetAgyModels()) },
+    {
+      id: "codex",
+      pkg: "@openai/codex",
+      find: () => codexInstall(true).path,
+      release: () => {
+        if (codexHub.openThreads > 0 || codexInstalling()) return false;
+        codexHub.stop();
+        codexHub.installing = true;
+        return true;
+      },
+      resume: () => (codexHub.installing = codexInstalling()),
+      updated: () => {
+        codexInstall(true);
+        // A running one is still the old version: the next chat starts the new.
+        if (codexHub.openThreads === 0) codexHub.stop();
+        forgetCodexModels();
+      },
+    },
+  ],
+});
+/** Only where the app keeps itself current too (not while developing or testing, nor with automatic updates off). */
+async function updateTools(minAgeMs?: number) {
+  if (!updatesHere() || !autoUpdates() || quitting) return;
+  // One in use now (a chat, a terminal): again in a while.
+  if (!(await toolUpdater.check(minAgeMs))) setTimeout(() => void updateTools(0), 10 * 60_000).unref();
+}
 type UpdateCheck = { ready: string | null; current: string; error?: string };
 let checking: Promise<UpdateCheck> | null = null;
 /** Brings the app's code up to date now, whatever the setting, and says what happened. */
@@ -2197,6 +2246,8 @@ function registerIpc() {
     const mode = isPermissionMode(askedMode) ? askedMode : settings.get().defaultPermissionMode;
     const model = isModelName(askedModel) ? askedModel : settings.get().defaultModel;
     const effort = isEffort(opts?.effort) ? opts.effort : null;
+    // Claude Code or Codex being replaced by its newer version: the few seconds that takes.
+    await toolUpdater.settled();
     // "!" in the composer: the text is a shell command to run in the conversation's folder.
     if (opts?.shell === true) {
       if (!value) return { ok: false, err: "Type a command after the !" };
@@ -2826,6 +2877,8 @@ void app.whenReady().then(async () => {
   scheduler.on("status", () => phoneLink?.refresh());
   // The model menu's list, fetched quietly once the app has settled.
   setTimeout(() => knownModels(claudeInstall().path), 20_000).unref();
+  setTimeout(() => void updateTools(), 4_000).unref();
+  setInterval(() => void updateTools(3 * 60 * 60_000), 60 * 60_000).unref();
   setTimeout(checkForUpdate, 15_000).unref();
   setInterval(checkForUpdate, 2 * 60_000).unref();
   // In another workspace, the first one still syncs now and then: it brings the

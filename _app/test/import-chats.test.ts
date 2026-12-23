@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { zstdCompressSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { cleanTitle, convertCodexSession, importChats, importPlan } from "../src/main/import-chats";
@@ -59,6 +60,7 @@ const written = (to: string, id: string) => {
   const hit = fs.readdirSync(path.join(to, "projects"), { recursive: true }).map(String).find((f) => f.endsWith(`${id}.jsonl`));
   return hit ? path.join(to, "projects", hit) : path.join(to, "projects", "(none)", `${id}.jsonl`);
 };
+const packedFile = (sessions: string, id: string) => path.join(sessions, fs.readdirSync(sessions, { recursive: true }).map(String).find((f) => f.endsWith(`${id}.jsonl.zst`))!);
 const titleOf = (file: string) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.type === "ai-title")?.aiTitle;
 
 describe("importing earlier chats", () => {
@@ -167,6 +169,46 @@ describe("importing earlier chats", () => {
     expect(JSON.stringify(rows.at(-1))).toContain("Reply 2999");
     // No leftovers from writing it.
     expect(fs.readdirSync(path.dirname(out)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("reads the chats Codex keeps compressed like any other, each once, whichever name its list has for the file", async () => {
+    const root = tmp();
+    const home = path.join(root, "codex");
+    const sessions = path.join(home, "sessions");
+    const pack = (file: string, keep = false) => {
+      // (In two pieces, as a file that was added to is.)
+      const b = fs.readFileSync(file);
+      fs.writeFileSync(`${file}.zst`, Buffer.concat([zstdCompressSync(b.subarray(0, 700)), zstdCompressSync(b.subarray(700))]));
+      if (!keep) fs.rmSync(file);
+    };
+    const plain = codexSession(path.join(root, "plain"), ID1);
+    pack(codexSession(sessions, ID1));
+    pack(codexSession(sessions, ID2), true); // being compressed right now: both are there
+    codexSession(sessions, ID3);
+    const old = codexSession(path.join(root, "elsewhere"), ID4);
+    pack(old);
+    // Nothing typed until after a picture larger than the part of a file that is read first.
+    const late = codexSession(sessions, ID5, { typed: false });
+    fs.appendFileSync(late, ["A".repeat(6 * 1024 * 1024), ""].map((data) => line({ type: "response_item", payload: { type: "message", role: "user", content: data ? [{ type: "input_image", image_url: data }] : [{ type: "input_text", text: "What is this?" }] } })).join("\n") + "\n");
+    pack(late);
+    // One that is damaged: left out, and the rest come over.
+    const bad = codexSession(sessions, ID6);
+    pack(bad);
+    const b = fs.readFileSync(`${bad}.zst`);
+    fs.writeFileSync(`${bad}.zst`, b.subarray(0, b.length - 60));
+    codexList(home, [{ id: ID1, file: path.join(sessions, "gone.jsonl"), name: "Packed" }, { id: ID4, file: old, name: "Elsewhere" }]);
+    const from = { codexSessions: sessions, claudeProjects: path.join(root, "none") };
+    const to = path.join(root, "to");
+    const done = await importChats({ toClaudeDir: to, claude: false, codex: true, folders: null, version: "test", from });
+    expect(done).toMatchObject({ codex: 5 });
+    expect(fs.existsSync(written(to, ID6))).toBe(false);
+    expect(titleOf(written(to, ID1))).toBe("Packed");
+    expect(titleOf(written(to, ID4))).toBe("Elsewhere");
+    expect(fs.readFileSync(written(to, ID5), "utf8")).toContain("What is this?");
+    // Word for word what the same chat gives uncompressed (but for the entries' own ids).
+    const said = (e: { type?: string; message?: unknown }) => [e.type, (e.message as { content?: unknown })?.content ?? null].map((x) => JSON.stringify(x).replace(/toolu_\w+|"(id|tool_use_id)":"[^"]*"/g, ""));
+    expect((await convertCodexSession(packedFile(sessions, ID1), ID1, "t")).map(said)).toEqual((await convertCodexSession(plain, ID1, "t")).map(said));
+    expect(fs.readdirSync(path.dirname(written(to, ID1))).filter((f) => !f.endsWith(".jsonl"))).toEqual([]);
   });
 
   it("counts a chat once when Codex's list names its file another way (Windows' short and long names)", async () => {

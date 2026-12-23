@@ -15,6 +15,8 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { Readable } from "node:stream";
+import { createZstdDecompress } from "node:zlib";
 import { EntryWriter, type Entry } from "./codex/history";
 import { encodeCwd } from "./resume-folder";
 import { log } from "./log";
@@ -36,16 +38,51 @@ export interface ImportPlan {
 // No size limit: a Claude Code chat is copied file to file, and a Codex one is read and written a
 // line at a time with its pictures left out, so a chat of any size comes over.
 
-/** The first lines of a file, read as a stream (never the whole of a large one). */
-async function* headLines(file: string, maxBytes = 4 * 1024 * 1024): AsyncGenerator<string> {
-  const stream = fs.createReadStream(file, { encoding: "utf8", end: maxBytes - 1 });
+/** Codex keeps an older session compressed (rollout-….jsonl.zst). */
+const PACKED = /\.zst$/i;
+const ROLLOUT = /^rollout-.*\.jsonl(\.zst)?$/;
+
+/** A file's text as a stream, unpacked when it is compressed; at most `maxBytes` of the text. */
+function textOf(file: string, maxBytes = Infinity): Readable {
+  if (!PACKED.test(file)) return fs.createReadStream(file, { encoding: "utf8", ...(maxBytes < Infinity ? { end: maxBytes - 1 } : {}) });
+  const chunks = async function* () {
+    const raw = fs.createReadStream(file);
+    const text = createZstdDecompress();
+    raw.on("error", (e) => text.destroy(e));
+    let left = maxBytes;
+    try {
+      for await (const c of raw.pipe(text)) {
+        yield (c as Buffer).subarray(0, left);
+        if ((left -= (c as Buffer).length) <= 0) return;
+      }
+    } finally {
+      raw.destroy();
+      text.destroy();
+    }
+  };
+  return Readable.from(chunks(), { objectMode: false }).setEncoding("utf8");
+}
+
+/** A stream's lines. One that can't be read to its end (a damaged file) is an error, never a short chat. */
+async function* linesOf(stream: Readable): AsyncGenerator<string> {
+  let failed: Error | null = null;
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  stream.on("error", (e) => {
+    failed = e;
+    rl.close();
+  });
   try {
     for await (const line of rl) yield line;
+    if (failed) throw failed;
   } finally {
     rl.close();
     stream.destroy();
   }
+}
+
+/** The first lines of a file, read as a stream (never the whole of a large one). */
+async function* headLines(file: string, maxBytes = 4 * 1024 * 1024): AsyncGenerator<string> {
+  yield* linesOf(textOf(file, maxBytes));
 }
 
 // ------------------------------------------------------------ Claude Code
@@ -154,7 +191,7 @@ function codexThreads(codexHome: string): Map<string, CodexThread> {
       const file = typeof r.rollout_path === "string" ? r.rollout_path : "";
       out.set(r.id.toLowerCase(), {
         // Only a Codex session file on this PC (never a network path, never another kind of file).
-        file: path.isAbsolute(file) && !/^[\\/]{2}/.test(file) && /^rollout-.*\.jsonl$/.test(path.basename(file)) ? file : null,
+        file: path.isAbsolute(file) && !/^[\\/]{2}/.test(file) && ROLLOUT.test(path.basename(file)) ? file : null,
         title: cleanTitle(r.name) || cleanTitle(r.title),
         archived: !!r.archived,
         helper: /subagent|guardian/i.test(source),
@@ -210,7 +247,7 @@ async function rollouts(root: string): Promise<string[]> {
     for (const e of entries) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) await walk(p, depth + 1);
-      else if (e.isFile() && /^rollout-.*\.jsonl$/.test(e.name)) out.push(p);
+      else if (e.isFile() && ROLLOUT.test(e.name)) out.push(p);
     }
   };
   await walk(root, 0);
@@ -247,30 +284,23 @@ async function typedAnywhere(file: string, st: fs.Stats): Promise<boolean> {
   const stamp = `${st.size}:${st.mtimeMs}`;
   const known = typedSeen.get(file);
   if (known?.stamp === stamp) return known.typed;
-  const stream = fs.createReadStream(file, { encoding: "utf8" });
-  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
-  try {
-    for await (const line of lines) {
-      if (!line.includes('"role":"user"') || !line.includes('"type":"response_item"')) continue;
-      for (const m of line.matchAll(TYPED)) {
-        let text = "";
-        try {
-          text = JSON.parse(`"${m[1] ?? m[2]}"`) as string;
-        } catch {
-          continue;
-        }
-        if (userText([{ type: "input_text", text }])) {
-          typedSeen.set(file, { stamp, typed: true });
-          return true;
-        }
+  for await (const line of linesOf(textOf(file))) {
+    if (!line.includes('"role":"user"') || !line.includes('"type":"response_item"')) continue;
+    for (const m of line.matchAll(TYPED)) {
+      let text = "";
+      try {
+        text = JSON.parse(`"${m[1] ?? m[2]}"`) as string;
+      } catch {
+        continue;
+      }
+      if (userText([{ type: "input_text", text }])) {
+        typedSeen.set(file, { stamp, typed: true });
+        return true;
       }
     }
-    typedSeen.set(file, { stamp, typed: false });
-    return false;
-  } finally {
-    lines.close();
-    stream.destroy();
   }
+  typedSeen.set(file, { stamp, typed: false });
+  return false;
 }
 
 /**
@@ -296,7 +326,11 @@ async function codexChats(root: string): Promise<CodexChat[]> {
   };
   const seen = new Set(files.map(real));
   // A chat Codex lists whose file is kept somewhere else is read from there.
-  for (const t of threads.values()) if (t.file && fs.existsSync(t.file) && !seen.has(real(t.file))) files.push(t.file);
+  // (Its list can still name the file as it was before it was compressed.)
+  for (const t of threads.values()) {
+    const at = t.file && [t.file, `${t.file}.zst`].find((f) => fs.existsSync(f));
+    if (at && !seen.has(real(at))) files.push(at);
+  }
   // And a chat counts once, however its file was found.
   const counted = new Set<string>();
   for (const file of files) {
@@ -397,8 +431,7 @@ export async function* codexEntries(file: string, sessionId: string, version: st
     return stopped;
   };
   // Read a line at a time: a long session never sits in memory whole.
-  const lines = readline.createInterface({ input: fs.createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
-  for await (const line of lines) {
+  for await (const line of linesOf(textOf(file))) {
     if (!line.trim()) continue;
     let j: { type?: string; timestamp?: string; payload?: Record<string, unknown> };
     try {
