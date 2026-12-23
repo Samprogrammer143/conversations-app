@@ -1466,9 +1466,14 @@ var IndexService = class _IndexService extends EventEmitter {
   own(id, cwd) {
     this.worker.postMessage({ type: "own", id, cwd });
   }
+  /** Folders to watch that aren't there yet (a new computer has no Claude Code chats): looked for again with the live check. */
+  unwatched = [];
   watch() {
     const add = (dir, toId) => {
-      if (!fs13.existsSync(dir)) return;
+      const start = () => fs13.existsSync(dir) && (open2(dir, toId), true);
+      if (!start()) this.unwatched.push(start);
+    };
+    const open2 = (dir, toId) => {
       try {
         const w = fs13.watch(dir, { recursive: true }, (_ev, file4) => {
           if (!file4) return this.scan("watch");
@@ -1519,6 +1524,9 @@ var IndexService = class _IndexService extends EventEmitter {
   /** One look at the live conversations' transcripts; a size or time change marks them for the worker. */
   pollLive(ids) {
     if (!this.ready) return;
+    const missing = this.unwatched.length;
+    this.unwatched = this.unwatched.filter((start) => !start());
+    if (this.unwatched.length < missing) this.scan("watch");
     const now = /* @__PURE__ */ new Set();
     let any = false;
     for (const id of ids) {
@@ -1536,7 +1544,7 @@ var IndexService = class _IndexService extends EventEmitter {
       }
       const before = this.hotSeen.get(id);
       this.hotSeen.set(id, sig);
-      if (before !== void 0 && before !== sig) {
+      if (before !== sig) {
         this.dirty.add(id);
         any = true;
       }
@@ -12233,6 +12241,8 @@ var ChatSession = class extends EventEmitter10 {
   /** How Claude's last message ended ("end_turn": it had finished), and whether the last one was an error instead. */
   lastStop = null;
   lastWasError = false;
+  /** The last turn's finished reply came marked as an error: the SDK repeats it as one if Claude Code then exits. */
+  falseError = false;
   /** This chat's key with the built-in browser (its tab, its tool server address). */
   browserLink = null;
   /** Agents this chat started on other models (start_agent). */
@@ -12489,6 +12499,10 @@ var ChatSession = class extends EventEmitter10 {
   finish(err) {
     if (this.ended) return;
     this.ended = true;
+    if (err && this.falseError && this.status.state === "idle" && err.message.startsWith("Claude Code returned an error result:")) {
+      log("chat", `session ${this.id}: Claude Code exited after a finished reply marked as an error`);
+      err = null;
+    }
     if (err && !this.started && !this.stopping) void doubtClaude(this.opts.claudePath, claudeInstall().own?.path ?? null);
     this.browserLink?.release();
     this.clearStream();
@@ -12556,7 +12570,7 @@ var ChatSession = class extends EventEmitter10 {
           this.queueStreamEmit();
         } else if (ev.type === "message_start") {
           this.clearStream();
-          this.lastStop = null;
+          if (!m.parent_tool_use_id) this.lastStop = null;
           this.turnDone += this.msgTokens;
           this.msgTokens = 0;
         } else if (ev.type === "message_delta") {
@@ -12600,7 +12614,8 @@ var ChatSession = class extends EventEmitter10 {
         this.clearStream();
         const end = m;
         const finished = !this.planLimit && endedNormally(end, this.lastWasError, this.lastStop);
-        if (finished && end.is_error) log("chat", `session ${this.id}: a finished reply was marked as an error (${end.terminal_reason ?? "no reason given"}); shown as finished`);
+        this.falseError = finished && end.is_error === true;
+        if (end.subtype === "success" && end.is_error) log("chat", `session ${this.id}: a turn marked as an error, shown as ${finished ? "finished" : "stopped"} (stop ${end.stop_reason ?? "none"}, streamed ${this.lastStop ?? "none"}, reason ${end.terminal_reason ?? "none"}, status ${end.api_error_status ?? "none"}, error message ${this.lastWasError ? "yes" : "no"}, limit ${this.planLimit ? "yes" : "no"})`);
         this.lastStop = null;
         this.lastWasError = false;
         const failedTurn = !finished && (end.subtype !== "success" || end.is_error === true);
@@ -13030,7 +13045,7 @@ var isAuthError2 = (msg) => (
 function endedNormally(r, lastWasError, streamedStop = null) {
   return r.subtype === "success" && (r.stop_reason ?? streamedStop) === "end_turn" && !lastWasError && !r.api_error_status && !/error|limit|too_long|exhausted|failed|breaker/.test(r.terminal_reason ?? "");
 }
-var isLimitError = (msg) => /usage limit reached|hit your (?:[\w.-]+ ){0,2}limit|out of extra usage|usage limit will reset|limit will reset at/i.test(msg);
+var isLimitError = (msg) => /usage limit reached|(?:hit|reached) your (?:(?:usage|session|weekly|monthly spend|(?:claude )?(?:opus|sonnet|haiku|fable)(?: [\d.]+)?) )?limit|out of usage credits|out of extra usage|usage limit will reset|limit will reset at/i.test(msg);
 function limitCard(resetsAt) {
   const at = resetsAt ? new Date(resetsAt * 1e3) : null;
   const when = at ? ` It resets at ${at.toLocaleTimeString(void 0, { hour: "2-digit", minute: "2-digit", hour12: false })}${at.toDateString() === (/* @__PURE__ */ new Date()).toDateString() ? "" : ` on ${at.toLocaleDateString(void 0, { weekday: "short", day: "numeric", month: "short" })}`}.` : "";
@@ -15049,7 +15064,7 @@ function claudeEngine(deps) {
           if (t === "assistant") {
             const am = m;
             if (!am.parent_tool_use_id) lastWasError = !!am.error;
-            if (am.error === "rate_limit") planLimit = true;
+            if (am.error === "rate_limit" && !am.parent_tool_use_id) planLimit = true;
             if (am.error === "authentication_failed") authFailed = true;
             for (const b of am.message?.content ?? []) {
               if (b.type === "text" && b.text?.trim() && !am.error) answer = b.text;

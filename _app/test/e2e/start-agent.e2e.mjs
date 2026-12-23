@@ -185,6 +185,10 @@ try {
   // (The transcript is read again every few seconds: waited for, not timed.)
   p = await until(async () => ((await pills()).length ? await pills() : null), 15_000, "the Codex chat's pill").catch(() => []);
   console.log(`      the pill came ${Date.now() - ended} ms after the reply`);
+  if (!p.length) {
+    await shot("no-pill");
+    console.log("      shown instead:", await win.evaluate(() => `${document.querySelector(".detail, main")?.innerText.slice(0, 900)}`), "| status:", JSON.stringify(await status(codexChat)).slice(0, 500));
+  }
   check("the Codex chat's pill: 'Opus 5.5 made notes.md'", p.some((t) => /^Opus 5\.5 made notes\.md/.test(t)), p.join(" | "));
   const cs = await status(codexChat);
   check("the Codex chat's agents list the Claude agent", cs.agents?.some((a) => a.company === "Anthropic" && a.status === "finished"), JSON.stringify(cs.agents));

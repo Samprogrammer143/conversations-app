@@ -281,8 +281,22 @@ describe("Claude's plan limit", () => {
   });
 
   it("Claude Code's words for each limit are known, and ordinary ones aren't taken for it", () => {
-    for (const t of ["You've hit your session limit · resets 11:10pm (Europe/London)", "You've hit your weekly limit", "You've hit your limit", "You've hit your Opus 5.6 limit"]) expect(isLimitError(t)).toBe(true);
-    expect(isLimitError("Request timed out")).toBe(false);
+    for (const t of ["You've hit your session limit · resets 11:10pm (Europe/London)", "You've hit your weekly limit", "You've hit your limit", "You've hit your Opus 5.6 limit", "You've reached your Fable limit.", "You're out of usage credits.", "You've hit your monthly spend limit"]) expect(isLimitError(t)).toBe(true);
+    for (const t of ["Request timed out", "You've hit your rate limit", "hit your output token limit"]) expect(isLimitError(t)).toBe(false);
+  });
+
+  it("Claude Code going after such a reply doesn't bring the card back, quoting the reply; another crash still says so", () => {
+    const said = "Claude Code returned an error result: Fixed what you see when you hit your session limit.";
+    const run = (is_error: boolean, err: string) => {
+      const { s, x } = session();
+      s.send("hi");
+      x.handle({ type: "result", subtype: "success", is_error, stop_reason: "end_turn", result: "Fixed." });
+      (x as unknown as { finish(e: Error | null): void }).finish(new Error(err));
+      return s.status;
+    };
+    expect(run(true, said)).toMatchObject({ state: "idle", error: null });
+    expect(run(true, "spawn EPERM").state).toBe("error");
+    expect(run(false, "Claude Code process exited with code 1").state).toBe("error");
   });
 
   it("a plain 429 with extra usage to fall back on isn't the plan's limit", () => {

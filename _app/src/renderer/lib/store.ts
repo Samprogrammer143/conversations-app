@@ -317,9 +317,16 @@ export const useStore = create<State>((set, get) => ({
     const list = await api.list.conversations({ scope: get().scope, filter: get().filter });
     set({ list });
     if (list.rows[0] && !get().selectedId) void get().select(list.rows[0].id);
+    // Changes that come close together are read together: none of the chats is left out.
+    let changedIds: string[] = [];
     api.on("index-changed", (ids) => {
+      changedIds.push(...ids);
       window.clearTimeout(refreshTimer);
-      refreshTimer = window.setTimeout(() => void get().refresh(ids), 60);
+      refreshTimer = window.setTimeout(() => {
+        const all = changedIds;
+        changedIds = [];
+        void get().refresh(all);
+      }, 60);
     });
     api.on("sync-status", (s) => set({ sync: s }));
     api.on("chat-returned", (r) => get().takeBack(r.conversationId, r.items));

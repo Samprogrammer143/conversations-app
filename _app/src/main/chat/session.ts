@@ -270,6 +270,8 @@ export class ChatSession extends EventEmitter {
   /** How Claude's last message ended ("end_turn": it had finished), and whether the last one was an error instead. */
   private lastStop: string | null = null;
   private lastWasError = false;
+  /** The last turn's finished reply came marked as an error: the SDK repeats it as one if Claude Code then exits. */
+  private falseError = false;
   /** This chat's key with the built-in browser (its tab, its tool server address). */
   private browserLink: ReturnType<typeof registerChat> | null = null;
   /** Agents this chat started on other models (start_agent). */
@@ -570,6 +572,11 @@ export class ChatSession extends EventEmitter {
   private finish(err: Error | null) {
     if (this.ended) return;
     this.ended = true;
+    // The SDK's words for an exit are the last marked turn's result: here a reply that had finished.
+    if (err && this.falseError && this.status.state === "idle" && err.message.startsWith("Claude Code returned an error result:")) {
+      log("chat", `session ${this.id}: Claude Code exited after a finished reply marked as an error`);
+      err = null;
+    }
     if (err && !this.started && !this.stopping) void doubtClaude(this.opts.claudePath, claudeInstall().own?.path ?? null);
     this.browserLink?.release();
     this.clearStream();
@@ -640,7 +647,7 @@ export class ChatSession extends EventEmitter {
           this.queueStreamEmit();
         } else if (ev.type === "message_start") {
           this.clearStream();
-          this.lastStop = null;
+          if (!(m as { parent_tool_use_id?: string | null }).parent_tool_use_id) this.lastStop = null;
           // Each API call in a turn starts its own count; the turn's total adds them up.
           this.turnDone += this.msgTokens;
           this.msgTokens = 0;
@@ -695,7 +702,9 @@ export class ChatSession extends EventEmitter {
         const end = m as { subtype: string; is_error?: boolean; result?: unknown; errors?: unknown; stop_reason?: string | null; api_error_status?: number | null; terminal_reason?: string };
         // Marked as an error although Claude had finished its reply: it isn't one (its words may well speak of errors or limits).
         const finished = !this.planLimit && endedNormally(end, this.lastWasError, this.lastStop);
-        if (finished && end.is_error) log("chat", `session ${this.id}: a finished reply was marked as an error (${(end as { terminal_reason?: string }).terminal_reason ?? "no reason given"}); shown as finished`);
+        this.falseError = finished && end.is_error === true;
+        // (Which one it was is kept in the log, without the reply's words: a wrong card can then be explained.)
+        if (end.subtype === "success" && end.is_error) log("chat", `session ${this.id}: a turn marked as an error, shown as ${finished ? "finished" : "stopped"} (stop ${end.stop_reason ?? "none"}, streamed ${this.lastStop ?? "none"}, reason ${end.terminal_reason ?? "none"}, status ${end.api_error_status ?? "none"}, error message ${this.lastWasError ? "yes" : "no"}, limit ${this.planLimit ? "yes" : "no"})`);
         this.lastStop = null;
         this.lastWasError = false;
         const failedTurn = !finished && (end.subtype !== "success" || end.is_error === true);
@@ -1196,7 +1205,7 @@ export function endedNormally(r: { subtype?: string; stop_reason?: string | null
 
 /** A turn that ended badly, as the card shows it. */
 /** Claude's plan has reached a usage limit (its session or weekly window): Claude Code's own wording only. */
-export const isLimitError = (msg: string) => /usage limit reached|hit your (?:[\w.-]+ ){0,2}limit|out of extra usage|usage limit will reset|limit will reset at/i.test(msg);
+export const isLimitError = (msg: string) => /usage limit reached|(?:hit|reached) your (?:(?:usage|session|weekly|monthly spend|(?:claude )?(?:opus|sonnet|haiku|fable)(?: [\d.]+)?) )?limit|out of usage credits|out of extra usage|usage limit will reset|limit will reset at/i.test(msg);
 
 /** The card for Claude's plan limit, with when it comes back (seconds since 1970). */
 function limitCard(resetsAt: number | null): { title: string; body: string; kind: "limit" } {

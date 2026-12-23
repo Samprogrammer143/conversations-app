@@ -144,9 +144,15 @@ export class IndexService extends EventEmitter {
     this.worker.postMessage({ type: "own", id, cwd });
   }
 
+  /** Folders to watch that aren't there yet (a new computer has no Claude Code chats): looked for again with the live check. */
+  private unwatched: (() => boolean)[] = [];
+
   private watch() {
     const add = (dir: string, toId: (rel: string) => string | null) => {
-      if (!fs.existsSync(dir)) return;
+      const start = () => fs.existsSync(dir) && (open(dir, toId), true);
+      if (!start()) this.unwatched.push(start);
+    };
+    const open = (dir: string, toId: (rel: string) => string | null) => {
       try {
         const w = fs.watch(dir, { recursive: true }, (_ev, file) => {
           if (!file) return this.scan("watch");
@@ -201,6 +207,10 @@ export class IndexService extends EventEmitter {
   /** One look at the live conversations' transcripts; a size or time change marks them for the worker. */
   pollLive(ids: Iterable<string>) {
     if (!this.ready) return;
+    const missing = this.unwatched.length;
+    this.unwatched = this.unwatched.filter((start) => !start());
+    // What was written before the watching began.
+    if (this.unwatched.length < missing) this.scan("watch");
     const now = new Set<string>();
     let any = false;
     for (const id of ids) {
@@ -218,8 +228,9 @@ export class IndexService extends EventEmitter {
       }
       const before = this.hotSeen.get(id);
       this.hotSeen.set(id, sig);
-      // The first look only records it: the worker already compares it with what it indexed.
-      if (before !== undefined && before !== sig) {
+      // The first look counts too: a chat found late may have been written to since it was indexed
+      // (the worker reads it again only if it differs from what it indexed).
+      if (before !== sig) {
         this.dirty.add(id);
         any = true;
       }

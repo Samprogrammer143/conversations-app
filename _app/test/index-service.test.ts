@@ -69,6 +69,33 @@ describe("the index worker", () => {
     await sleep(100);
   }, 10_000);
 
+  it("on a computer with no chats folder yet: watches it once it is there, and the first look at a chat counts", async () => {
+    const svc = new IndexService();
+    fs.writeFileSync(`${svc.dbPath}.mode`, "fine");
+    const projects = path.join(base, "claude", "projects");
+    expect(fs.existsSync(projects)).toBe(false);
+    await svc.start(workerFile);
+    const s = svc as unknown as { watchers: unknown[]; dirty: Set<string>; dirtyAll: boolean; hotPaths: Map<string, unknown> };
+    const before = s.watchers.length;
+    const id = "11111111-2222-4333-8444-555555555555";
+    svc.pollLive([id]);
+    expect(s.watchers.length).toBe(before);
+    fs.mkdirSync(path.join(projects, "p"), { recursive: true });
+    fs.writeFileSync(path.join(projects, "p", `${id}.jsonl`), "{}\n");
+    s.hotPaths.clear(); // (it looks for the file again after 10 s)
+    svc.pollLive([id]);
+    expect(s.watchers.length).toBe(before + 1);
+    expect(s.dirtyAll).toBe(true);
+    expect(s.dirty.has(id)).toBe(true);
+    // Nothing new: nothing to do, and no second watcher.
+    await sleep(300);
+    svc.pollLive([id]);
+    expect(s.watchers.length).toBe(before + 1);
+    expect(s.dirty.has(id)).toBe(false);
+    svc.stop();
+    await sleep(100);
+  }, 10_000);
+
   it("gives up after a few restarts and says so, rather than looping", async () => {
     const svc = new IndexService();
     fs.writeFileSync(`${svc.dbPath}.mode`, "die-on-scan");

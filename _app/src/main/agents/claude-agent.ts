@@ -89,7 +89,7 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
           if (t === "assistant") {
             const am = m as Extract<SDKMessage, { type: "assistant" }>;
             if (!am.parent_tool_use_id) lastWasError = !!am.error;
-            if (am.error === "rate_limit") planLimit = true;
+            if (am.error === "rate_limit" && !am.parent_tool_use_id) planLimit = true;
             if (am.error === "authentication_failed") authFailed = true;
             for (const b of (am.message?.content ?? []) as { type: string; id?: string; name?: string; text?: string; input?: Record<string, unknown> }[]) {
               // Claude Code's own word on a limit or a sign-in isn't something the agent wrote.
