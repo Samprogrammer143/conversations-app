@@ -1,0 +1,196 @@
+// The Store version's first screens (Figma: Store first run): the website's version found on the
+// PC, the tools Pigeon needs, and whether to sync. Then the usual welcome.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { SetupState, SetupTool, SetupToolId } from "../../shared/types";
+import { isStore } from "../../shared/dirs";
+import { log } from "../log";
+import { baseEngine, baseEnv, baseRepoDir, mainRemote } from "../workspace";
+import { isRemote, runTool, setupError } from "../workspace-actions";
+import { makeRepository } from "./github";
+import { moveFromOther, openOther, otherHere } from "./move";
+import { ensureParts, partsHere } from "./parts";
+import { findTool, installTool, TOOLS } from "./tools";
+
+export interface FirstRunHost {
+  isDone(): boolean;
+  setDone(): void;
+  changed(s: SetupState): void;
+  /** Starts the app again (from the folders and PATH as they are now). */
+  restart(): void;
+  quit(): void;
+  /** The tools or parts have changed: Claude Code and its SDK are looked for again. */
+  refresh(): Promise<unknown>;
+  github?: { api?: string; manager?: string };
+}
+
+export class FirstRun {
+  private s: SetupState;
+  private stop: AbortController | null = null;
+  private made: string | null = null;
+
+  constructor(private host: FirstRunHost) {
+    this.s = { screen: "done", tools: [], busy: null, error: null, progress: null, later: false };
+    if (!isStore() || host.isDone()) return;
+    if (otherHere()) this.s.screen = "other";
+    else this.toTools();
+  }
+
+  state = () => this.s;
+  /** The first screens still have to be gone through. */
+  pending = () => this.s.screen !== "done" && !this.s.later;
+
+  private set(p: Partial<SetupState>) {
+    this.s = { ...this.s, ...p };
+    this.host.changed(this.s);
+  }
+  private tool(id: SetupTool["id"], p: Partial<SetupTool>) {
+    this.set({ tools: this.s.tools.map((t) => (t.id === id ? { ...t, ...p } : t)) });
+  }
+  private look(): SetupTool[] {
+    return TOOLS.map((id) => ({ id, state: findTool(id) ? "here" : "missing" }));
+  }
+
+  private toTools() {
+    const tools = this.look();
+    const missing = tools.some((t) => t.state === "missing");
+    this.s = { ...this.s, screen: missing || !partsHere() ? "tools" : "sync", tools, error: null, busy: null };
+    // Nothing for you to choose: only Pigeon's own parts have to come.
+    if (!missing && !partsHere()) void this.install();
+  }
+
+  /** "Install 2 tools", and "Try again" for the one that didn't. */
+  async install(only?: SetupTool["id"]): Promise<void> {
+    if (this.stop) return;
+    const stop = (this.stop = new AbortController());
+    const list = this.s.tools.filter((t) => t.id !== "parts");
+    const parts: SetupTool = this.s.tools.find((t) => t.id === "parts") ?? { id: "parts", state: partsHere() ? "here" : "missing" };
+    const due = (t: SetupTool) => t.state === "missing" || (t.state === "failed" && (!only || only === t.id || t.id === "parts"));
+    this.set({ screen: "installing", error: null, tools: [...list, parts].map((t) => (due(t) ? { id: t.id, state: "waiting" } : t)) });
+    try {
+      // One at a time, each with Windows' own prompt.
+      for (const t of this.s.tools.filter((x) => x.state === "waiting")) {
+        if (stop.signal.aborted) break;
+        if (t.id === "parts" && !findTool("git")) {
+          this.tool("parts", { state: "failed", why: "They need Git first." });
+          continue;
+        }
+        this.tool(t.id, { state: "installing" });
+        const r = t.id === "parts" ? await ensureParts() : await installTool(t.id as SetupToolId, stop.signal);
+        if (r.ok) this.tool(t.id, { state: "installed" });
+        else if (!stop.signal.aborted) this.tool(t.id, { state: "failed", why: r.err });
+      }
+    } catch (e) {
+      log("setup", `installing stopped: ${(e as Error).stack}`);
+      this.set({ tools: this.s.tools.map((t) => (t.state === "installing" || t.state === "waiting" ? { ...t, state: "failed", why: "Something went wrong. Try again." } : t)) });
+    } finally {
+      this.stop = null;
+    }
+    await this.host.refresh();
+    if (stop.signal.aborted) return this.set({ screen: "tools", tools: this.look() });
+    this.set({ screen: this.s.tools.some((t) => t.state === "failed") ? "failed" : "installing" });
+  }
+
+  /** Stops after the one being installed. */
+  cancel() {
+    this.stop?.abort();
+    if (this.stop) this.set({ busy: "stopping" });
+    if (this.s.busy === "stopping" && !this.stop) this.set({ busy: null });
+  }
+
+  /** "Continue", "Continue without it", "I'll do it myself". */
+  next() {
+    if (this.stop) return;
+    // Sync is git's work: without it there's nothing to choose yet.
+    if (!findTool("git") || mainRemote()) return this.finish();
+    this.set({ screen: "sync", busy: null, error: null });
+  }
+
+  /** Later, from Settings. */
+  openSync(): boolean {
+    if (!isStore() || mainRemote()) return false;
+    this.set({ screen: findTool("git") ? "sync" : "tools", tools: this.look(), later: true, busy: null, error: null });
+    return true;
+  }
+
+  async makeRepo() {
+    if (this.s.busy) return;
+    this.set({ busy: "make", error: null });
+    // (Made already, but connecting to it didn't work: the same one again, not a second.)
+    if (!this.made) {
+      const r = await makeRepository(this.host.github);
+      if (!r.ok || !r.remote) return this.set({ busy: null, error: r.err ?? "GitHub couldn't make the repository." });
+      this.made = r.remote;
+    }
+    await this.connectTo(this.made);
+  }
+
+  async connect(remote: unknown) {
+    if (this.s.busy) return;
+    const at = String(remote ?? "").trim();
+    if (!isRemote(at)) return this.set({ error: "That doesn't look like a repository address (https://github.com/you/repo)." });
+    this.set({ busy: "connect", error: null });
+    await this.connectTo(at);
+  }
+
+  private async connectTo(remote: string) {
+    const claude = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+    if (inOneDrive(claude)) return this.set({ busy: null, error: "Claude Code's folder is inside OneDrive, which would copy every PC's chats over each other. Move it out of OneDrive first." });
+    const parts = await ensureParts();
+    if (!partsHere()) return this.set({ busy: null, error: parts.err ?? "Pigeon's own parts couldn't be downloaded." });
+    const repo = baseRepoDir();
+    const fresh = !fs.existsSync(repo);
+    // The chats already here go up in the background afterwards, not while you wait.
+    const r = await runTool([path.join(path.dirname(baseEngine()), "install.mjs"), "--remote", remote, "--machine", os.hostname(), "--upload-later"], baseEnv(), 2 * 60 * 60_000);
+    if (r.code !== 0) {
+      log("setup", `connecting the repository didn't work: ${r.out.trim().slice(-600)}`);
+      // What this try downloaded, or the next one couldn't take another repository.
+      if (fresh && !mainRemote()) fs.rmSync(repo, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+      return this.set({ busy: null, error: setupError(r.out) });
+    }
+    log("setup", "sync is set up");
+    this.host.setDone();
+    this.host.restart();
+  }
+
+  skipSync() {
+    if (this.s.busy) return;
+    this.finish();
+  }
+
+  async move() {
+    if (this.s.busy || this.s.screen !== "other") return;
+    this.set({ busy: "move", error: null, progress: 0 });
+    let shown = 0;
+    const r = await moveFromOther((share) => {
+      const p = Math.floor(share * 100);
+      if (p > shown) this.set({ progress: (shown = p) });
+    });
+    if (!r.ok) return this.set({ busy: null, progress: null, error: r.err ?? null });
+    this.host.restart();
+  }
+
+  keepOther() {
+    if (this.s.busy) return;
+    openOther();
+    this.host.quit();
+  }
+
+  private finish() {
+    this.host.setDone();
+    this.set({ screen: "done", busy: null, error: null });
+  }
+}
+
+function inOneDrive(dir: string): boolean {
+  const one = process.env.OneDrive;
+  if (!one) return false;
+  let real = dir;
+  try {
+    real = fs.realpathSync.native(dir);
+  } catch {}
+  const rel = path.relative(one, real);
+  return !rel.startsWith("..") && !path.isAbsolute(rel);
+}

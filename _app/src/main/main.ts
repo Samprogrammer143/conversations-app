@@ -3,7 +3,9 @@
 // One process: a tray agent that starts at login and keeps everything current,
 // and a window that is a view over the local index (so it opens instantly).
 
-// First: the workspace this app runs in decides every folder the rest of it reads.
+// Before anything: a move from the website's version puts its folders in place.
+import "./first-run/finish-move";
+// Then: the workspace this app runs in decides every folder the rest of it reads.
 import { askedFor, baseEngine, baseEnv, baseRepoDir, currentWorkspace, engineOverridden, folders as workspaceFolders, isWorkspaceId, listWorkspaces, markRelaunch, prepareSwitch, registryPath, renameWorkspace, setDisconnected, sharedDataFile } from "./workspace";
 import { dpapiWrap, safeStorageWrap, sharedProtector } from "./shared-lock";
 import { dropMark, leftOpen, MARK_EVERY_MS, markOpen, openElsewhere, openNow, startArgs, unmarkOpen } from "./open-windows";
@@ -15,7 +17,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
-import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, screen, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import type { EditField, EditValue } from "../shared/api";
 import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings } from "../shared/types";
 import { IndexService } from "./index/service";
@@ -26,6 +28,9 @@ import { detectEngineVersion, runEngine, runEngineSerial } from "./sync/engine-b
 import { keepTaskbarShortcut } from "./taskbar-shortcut";
 import { isStore } from "../shared/dirs";
 import { startedAgainstYourWish } from "./store";
+import { FirstRun } from "./first-run";
+import { ensureParts, partsHere } from "./first-run/parts";
+import { findTool, useStandIn } from "./first-run/tools";
 import { claudeProjects, codexSessions, importChats, importPlan } from "./import-chats";
 import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
@@ -1114,7 +1119,31 @@ let welcomeWin: BrowserWindow | null = null;
  * way into the app (the tray, the flyout, Settings, a start at login, a restart) leads to
  * the welcome window instead.
  */
-const needsWelcome = () => !settings.get().welcomed;
+const needsWelcome = () => !settings.get().welcomed || !!firstRun?.pending();
+
+/** The Store version's first screens, in the welcome's window (made once the settings are read). */
+let firstRun: FirstRun | null = null;
+function startFirstRun() {
+  // Tests of the window: stand-ins for the installers and for GitHub, never in the installed app.
+  const test = app.isPackaged ? undefined : process.env.PIGEON_TEST_SETUP;
+  if (test) useStandIn(test);
+  firstRun = new FirstRun({
+    isDone: () => settings.get().storeSetupDone,
+    setDone: () => void settings.set({ storeSetupDone: true }),
+    changed: (s) => {
+      broadcast("setup", s);
+      // Opened from Settings, or nothing left to accept: the window has done its work.
+      if (s.screen === "done" && settings.get().welcomed && welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.close();
+    },
+    restart: () => restart({ others: false }),
+    quit: () => userQuit(),
+    refresh: async () => {
+      sdkTriedAt = 0;
+      await Promise.all([refreshClaude(true), retrySdk()]);
+    },
+    github: test ? { api: process.env.PIGEON_TEST_GITHUB, manager: process.env.PIGEON_TEST_MANAGER } : undefined,
+  });
+}
 
 /** First run: the welcome window alone; the main window opens when it closes. */
 function showWelcome() {
@@ -1141,7 +1170,7 @@ function ensureMain(show: boolean): BrowserWindow {
 }
 
 function showMain() {
-  if (needsWelcome() || (welcomeWin && !welcomeWin.isDestroyed())) return showWelcome();
+  if (needsWelcome() || (welcomeWin && !welcomeWin.isDestroyed() && !firstRun?.state().later)) return showWelcome();
   const w = ensureMain(true);
   if (w.isMinimized()) w.restore();
   w.show();
@@ -1329,6 +1358,8 @@ function checkNow(): Promise<UpdateCheck> {
   return checking;
 }
 function refreshAppRepo() {
+  // The Store's version brings its own copy, as soon as this PC has git (after "I'll do it myself", say).
+  if (isStore() && !partsHere() && !engineOverridden() && !needsWelcome() && findTool("git")) return void ensureParts().then(() => retrySdk());
   if (!autoUpdates()) return;
   // (A workspace sets CONVERSATIONS_ENGINE for everything it starts: what counts is how the app was started.)
   if (engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) return;
@@ -2045,6 +2076,21 @@ function registerIpc() {
     if (welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.close();
   });
 
+  handle("setup:state", () => (isStore() ? (firstRun?.state() ?? null) : null));
+  handle("setup:install", (only: unknown) => firstRun?.install(only === "git" || only === "node" || only === "claude" || only === "parts" ? only : undefined));
+  handle("setup:cancel", () => firstRun?.cancel());
+  handle("setup:next", () => firstRun?.next());
+  handle("setup:makeRepo", () => firstRun?.makeRepo());
+  handle("setup:connect", (remote: unknown) => firstRun?.connect(remote));
+  handle("setup:skipSync", () => firstRun?.skipSync());
+  handle("setup:move", () => firstRun?.move());
+  handle("setup:keepOther", () => firstRun?.keepOther());
+  handle("setup:openSync", () => {
+    if (!firstRun?.openSync()) return false;
+    showWelcome();
+    return true;
+  });
+
   handle("list:sidebar", () => (index.ready ? { ...sidebarData(index.db, ctx(), readDevices(repoDir()), folders()), pcCount: devices().length } : null));
   handle("list:conversations", (q: ListQuery) => {
     if (!index.ready || !q || typeof q !== "object") return { rows: [], counts: { all: 0, updated: 0, live: 0 } };
@@ -2454,6 +2500,14 @@ function registerIpc() {
   ipcMain.on("window:flyoutHeight", (_e, height: number) => {
     if (flyout && tray && Number.isFinite(height)) placeFlyout(flyout, tray.getBounds(), Math.max(160, Math.min(640, Math.round(height))));
   });
+  ipcMain.on("window:welcomeHeight", (_e, height: unknown) => {
+    if (!welcomeWin || welcomeWin.isDestroyed() || typeof height !== "number" || !Number.isFinite(height)) return;
+    // Its middle stays where it is.
+    const b = welcomeWin.getContentBounds();
+    const area = screen.getDisplayMatching(b).workArea;
+    const h = Math.max(320, Math.min(area.height, Math.round(height)));
+    if (h !== b.height) welcomeWin.setContentBounds({ ...b, y: Math.max(area.y, Math.round(b.y + (b.height - h) / 2)), height: h });
+  });
   ipcMain.on("window:browserCaption", (e, open: unknown) => {
     const w = BrowserWindow.fromWebContents(e.sender);
     if (w) setBrowserCaption(w, open === true);
@@ -2749,6 +2803,7 @@ void app.whenReady().then(async () => {
   const loginChoice = sharedStartAtLogin();
   if (loginChoice !== null && loginChoice !== s.startAtLogin) settings.set({ startAtLogin: loginChoice });
   shareWithCodex(settings.get());
+  startFirstRun();
   if (isStore() && startedAgainstYourWish(process.argv, settings.get().startAtLogin && !needsWelcome())) return app.exit(0);
   if (process.platform === "win32" && app.isPackaged && !isStore()) tidyShortcuts();
   // Copies merged or discarded while their folder was in use: removed now.
@@ -2929,6 +2984,11 @@ void app.whenReady().then(async () => {
   // The welcome shows even on a start out of sight: nothing else opens until it's finished.
   if (needsWelcome()) showWelcome();
   else ensureMain(!hidden);
+  // Moved here from the website's version: where Windows lets you remove that one.
+  if (settings.get().removeOther) {
+    settings.set({ removeOther: false });
+    void shell.openExternal("ms-settings:appsfeatures");
+  }
   // A plain start (the Start menu, at login) also opens again the workspaces whose windows
   // were still open when the app last stopped.
   if (!askedFor(process.argv)) {

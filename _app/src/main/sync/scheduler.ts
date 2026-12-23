@@ -18,6 +18,7 @@ import { stripUrlCredentials } from "../remote-display";
 import { detectEngineVersion, runEngine, runEngineSerial } from "./engine-bridge";
 import { HeadStore, RETRY_SKIPPED_MS, shouldPull } from "./pull-decision";
 import { PC } from "../words";
+import { isStore } from "../../shared/dirs";
 
 /** The repository's size on disk, from `git count-objects -v`, without blocking the app. */
 export function repoSizeBytes(dir: string): Promise<number | null> {
@@ -365,7 +366,7 @@ export class SyncScheduler extends EventEmitter {
     const time = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null);
     if (this.phase === "not-set-up") {
       headline = "Sync is not set up";
-      detail = `Run the installer on this ${PC}`;
+      detail = isStore() ? "Set it up in Settings" : `Run the installer on this ${PC}`;
     } else if (paused) {
       headline = "Sync paused";
       detail = lastSync ? `Last synced ${time(lastSync)}` : "Resume in the sync menu";

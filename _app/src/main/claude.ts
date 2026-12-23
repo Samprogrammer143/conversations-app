@@ -118,7 +118,9 @@ function signedInNow(): boolean | null {
     const record = process.env.CLAUDE_CONFIG_DIR ? path.join(claudeDir(), ".claude.json") : path.join(os.homedir(), ".claude.json");
     const cfg = JSON.parse(fs.readFileSync(record, "utf8"));
     return !!cfg?.oauthAccount;
-  } catch {
+  } catch (e) {
+    // (No record at all: Claude Code has never run here.)
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
     return null;
   }
 }

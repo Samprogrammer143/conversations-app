@@ -28,6 +28,8 @@ import type {
   McpServerInfo,
   SearchResult,
   Settings,
+  SetupState,
+  SetupToolId,
   SidebarData,
   SyncStatus,
 } from "./types";
@@ -67,7 +69,23 @@ export interface ConversationsApi {
     /** The operating system ("win32", "darwin"), known before the first paint. */
     platform(): string;
   };
+  /** The Microsoft Store version's first screens (null from state: another version). */
+  setup: {
+    state(): Promise<SetupState | null>;
+    install(only?: SetupToolId | "parts"): Promise<void>;
+    cancel(): Promise<void>;
+    next(): Promise<void>;
+    makeRepo(): Promise<void>;
+    connect(remote: string): Promise<void>;
+    skipSync(): Promise<void>;
+    move(): Promise<void>;
+    keepOther(): Promise<void>;
+    /** Shows the sync screen again, from Settings. */
+    openSync(): Promise<boolean>;
+  };
   window: {
+    /** The first-run window fits the screen it shows. */
+    setWelcomeHeight(height: number): void;
     minimize(): void;
     toggleMaximize(): void;
     close(): void;
@@ -316,6 +334,7 @@ export interface ConversationsApi {
   on(event: "model-switched", cb: (r: { conversationId: string; model: string }) => void): () => void;
   /** A sign-in ended in the browser, without a code from the window. */
   on(event: "signin-finished", cb: (r: { id: string; ok: boolean; email?: string | null; err?: string | null }) => void): () => void;
+  on(event: "setup", cb: (s: SetupState) => void): () => void;
   on(event: "chat-status", cb: (s: ChatStatus) => void): () => void;
   /** Messages Claude never read (Stop called them off, or its session ended): for the chat's message box. */
   on(event: "chat-returned", cb: (r: { conversationId: string; items: { text: string; attachments: Attachment[] }[] }) => void): () => void;
@@ -345,6 +364,16 @@ export const CHANNELS = [
   "app:copyText",
   "app:checkClaude",
   "app:finishWelcome",
+  "setup:state",
+  "setup:install",
+  "setup:cancel",
+  "setup:next",
+  "setup:makeRepo",
+  "setup:connect",
+  "setup:skipSync",
+  "setup:move",
+  "setup:keepOther",
+  "setup:openSync",
   "list:sidebar",
   "list:conversations",
   "list:detail",
@@ -469,7 +498,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut", "setup"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;

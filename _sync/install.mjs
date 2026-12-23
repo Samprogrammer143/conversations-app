@@ -51,6 +51,13 @@ const MARK = "conversation-sync";
     }
   }
   const named = process.env.CLAUDE_SYNC_HOME ? path.resolve(process.env.CLAUDE_SYNC_HOME).toLowerCase() : null;
+  // The app moved on this PC (--moved-from <the old sync folder>): hooks that name the old folder
+  // are this workspace's own, and name the new one from now on.
+  const at = process.argv.indexOf("--moved-from");
+  if (at > 0 && named && process.argv[at + 1]) {
+    const old = path.resolve(process.argv[at + 1]).toLowerCase();
+    if (homes.delete(old)) homes.add(named);
+  }
   if (homes.size > 1 || (named && homes.size === 1 && !homes.has(named))) {
     console.error(`${SETTINGS} syncs with ${[...homes].join(", ")}${named ? `, not ${process.env.CLAUDE_SYNC_HOME}` : ""}. Set CLAUDE_SYNC_HOME to the right one and run again.`);
     process.exit(1);
@@ -65,7 +72,7 @@ const MARK = "conversation-sync";
   }
 }
 
-/** The Microsoft Store's version keeps everything in ~/.pigeon (the same rule as engine.mjs, which this never loads). */
+/** The Microsoft Store's version keeps everything in ~/.pigeon (the same rule as engine.mjs, which may not load). */
 function storeBase() {
   const app = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   const base = path.dirname(app);
@@ -95,6 +102,10 @@ const machineArg = args.includes("--machine") ? args[args.indexOf("--machine") +
 // with its own sync folder in CLAUDE_SYNC_HOME).
 const remoteArg = args.includes("--remote") ? args[args.indexOf("--remote") + 1] : null;
 const uploadExistingArg = !args.includes("--no-upload-existing");
+// Leaves that upload to the next sync (the app sets up a PC in its own window: nobody waits for it there).
+const uploadLater = args.includes("--upload-later");
+// The app moved on this PC: the folder its sync was in before (kept as it is).
+const movedFrom = args.includes("--moved-from") ? args[args.indexOf("--moved-from") + 1] : null;
 const say = (m) => console.log(m);
 function die(msg) {
   console.error(msg);
@@ -408,6 +419,13 @@ if (JSON.stringify(settings) !== before) {
   const globalRules = path.join(CLAUDE_DIR, "CLAUDE.md");
   let current = "";
   try { current = fs.readFileSync(globalRules, "utf8"); } catch {}
+  if (movedFrom) {
+    // The import that names the old folder names the new one, wherever it stands in the file.
+    const oldAbs = path.join(movedFrom, "repo", "_shared", "CLAUDE.md");
+    const lines = [`@~/${fwd(path.relative(HOME, oldAbs))}`, `@${fwd(oldAbs)}`].map((l) => l.toLowerCase());
+    const next = current.split("\n").map((l) => (lines.includes(l.trim().toLowerCase()) ? importLine + (l.endsWith("\r") ? "\r" : "") : l)).join("\n");
+    if (next !== current) fs.writeFileSync(globalRules, (current = next));
+  }
   if (!current.includes("_shared/CLAUDE.md")) {
     const block = `${current && !current.endsWith("\n") ? "\n" : ""}${current ? "\n" : ""}# Rules shared with my other PCs (synced through the conversation repository; edit the imported file)\n${importLine}\n`;
     fs.mkdirSync(CLAUDE_DIR, { recursive: true });
@@ -423,7 +441,7 @@ if (JSON.stringify(settings) !== before) {
 // 7. Set up for the first time, the chats Claude Code already has here go up now, not only
 // when each is next carried on: Claude Code's clean-up (chats unused for 30 days, by default)
 // could delete them first. (Set-up's "Keep them out" gives a new Claude folder, with none.)
-if (config.uploadExistingDue) {
+if (config.uploadExistingDue && !uploadLater) {
   const up = spawnSync(process.execPath, [path.join(HERE, "sync.mjs"), "upload-existing"], { stdio: "inherit", env: process.env });
   if (up.status !== 0) say("      Uploading the earlier chats didn't finish (see above). Conversations uploads the rest by itself later.");
 }

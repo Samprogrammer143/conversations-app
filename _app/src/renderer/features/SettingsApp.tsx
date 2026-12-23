@@ -1804,6 +1804,9 @@ export function SettingsApp() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [sync, setSync] = useState<SyncStatus | null>(null);
+  // The Microsoft Store's version sets up sync in a window of its own.
+  const [store, setStore] = useState(false);
+  useEffect(() => void api.setup.state().then((s) => setStore(!!s)), []);
   const [sidebar, setSidebar] = useState<SidebarData | null>(null);
   // The workspace the Workspace group is for: this window's at first, any other from the switcher.
   const [workspaces, setWorkspaces] = useState<{ list: WorkspaceInfo[]; current: string } | null>(null);
@@ -1972,6 +1975,13 @@ export function SettingsApp() {
                 </Row>
               </Group>
               <Group title="Repository">
+                {sync?.phase === "not-set-up" && store && (
+                  <Row label="Sync isn’t set up" detail="Your chats are only on this PC.">
+                    <Button kind="primary" onClick={() => void api.setup.openSync()}>
+                      Set up sync…
+                    </Button>
+                  </Row>
+                )}
                 <button type="button" className="s-row s-link" title={sync?.repoWebUrl ?? undefined} onClick={() => sync?.repoWebUrl && void api.app.openExternal(sync.repoWebUrl)}>
                   <div className="s-text">
                     <div className="s-label">GitHub repository</div>

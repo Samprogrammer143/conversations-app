@@ -223,6 +223,7 @@ export function runtimeDirFor(appDir = APP_DIR) {
 /**
  * npm, run directly (Node's own npm-cli.js beside node.exe on Windows) rather than
  * through a shell, so a timeout stops npm itself and not just the shell around it.
+ * Null on a Windows PC without it (the Microsoft Store's version works without Node).
  */
 function npmCommand() {
   if (process.platform === "win32") {
@@ -230,11 +231,18 @@ function npmCommand() {
       const cli = path.join(dir, "node_modules", "npm", "bin", "npm-cli.js");
       const node = path.join(dir, "node.exe");
       if (fs.existsSync(cli) && fs.existsSync(node)) return { cmd: node, pre: [cli], shell: false };
+      if (fs.existsSync(path.join(dir, "npm.cmd"))) return { cmd: "npm", pre: [], shell: true };
     }
-    return { cmd: "npm", pre: [], shell: true };
+    return null;
   }
   return { cmd: "npm", pre: [], shell: false };
 }
+
+/** Windows' own curl and tar, not Git's (its tar takes "C:" for another computer's name). */
+const systemTool = (name) => {
+  const own = path.join(process.env.SystemRoot || "C:\\Windows", "System32", `${name}.exe`);
+  return process.platform === "win32" && fs.existsSync(own) ? own : name;
+};
 
 /**
  * What `npm ci` above does, without npm: each package the lock file needs (not the dev,
@@ -242,7 +250,7 @@ function npmCommand() {
  * lock records, checked against the hash it records, and unpacked into node_modules.
  * curl and tar come with macOS and Windows. Answers in spawnSync's shape.
  */
-export function installWithoutNpm(dir, { fetch = (url, file) => spawnSync("curl", ["-fsSL", "--retry", "2", "-o", file, url], { encoding: "utf8", windowsHide: true, timeout: 5 * 60_000 }) } = {}) {
+export function installWithoutNpm(dir, { fetch = (url, file) => spawnSync(systemTool("curl"), ["-fsSL", "--retry", "2", "-o", file, url], { encoding: "utf8", windowsHide: true, timeout: 5 * 60_000 }) } = {}) {
   const fail = (stderr) => ({ status: 1, stderr });
   let lock;
   try {
@@ -265,7 +273,7 @@ export function installWithoutNpm(dir, { fetch = (url, file) => spawnSync("curl"
     const dest = path.join(dir, ...key.split("/"));
     fs.mkdirSync(dest, { recursive: true });
     // npm's tarballs keep everything in a "package" folder.
-    const x = spawnSync("tar", ["-xzf", file, "-C", dest, "--strip-components=1"], { encoding: "utf8", windowsHide: true, timeout: 2 * 60_000 });
+    const x = spawnSync(systemTool("tar"), ["-xzf", file, "-C", dest, "--strip-components=1"], { encoding: "utf8", windowsHide: true, timeout: 2 * 60_000 });
     fs.rmSync(file, { force: true });
     if (x.status !== 0) return fail(`could not unpack ${key}: ${String(x.stderr || x.error?.message || "").trim()}`);
   }
@@ -291,7 +299,7 @@ export function ensureRuntime() {
   // Exactly the locked versions, no install scripts, and no optional platform builds of
   // Claude Code: the app always runs the claude this PC already has.
   const npm = npmCommand();
-  let r = spawnSync(npm.cmd, [...npm.pre, "ci", "--omit=dev", "--omit=optional", "--legacy-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: tmp, encoding: "utf8", windowsHide: true, shell: npm.shell, env: { ...process.env, npm_config_update_notifier: "false" }, timeout: 10 * 60_000 });
+  let r = !npm ? installWithoutNpm(tmp) : spawnSync(npm.cmd, [...npm.pre, "ci", "--omit=dev", "--omit=optional", "--legacy-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: tmp, encoding: "utf8", windowsHide: true, shell: npm.shell, env: { ...process.env, npm_config_update_notifier: "false" }, timeout: 10 * 60_000 });
   // No npm on this Mac (it needs no Node: the app runs this engine itself). (Windows' set-up installs Node.)
   if (r.error?.code === "ENOENT" && process.platform !== "win32") r = installWithoutNpm(tmp);
   if (r.status !== 0) {

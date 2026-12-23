@@ -117,6 +117,8 @@ export function SignInSheet() {
     [target, id, step],
   );
   if (!target) return null;
+  // The first workspace, never given a name: there's only one account to speak of.
+  const alone = target.id === "main" && (name === "Main" || name === "");
   const close = () => {
     if (id && step !== "done") void api.workspace.signInCancel(id);
     useStore.setState({ signingIn: null });
@@ -140,7 +142,7 @@ export function SignInSheet() {
     <div className="scrim">
       <div className="sheet ws-sheet ws-rename" role="dialog" aria-modal="true" aria-labelledby="ws-signin-title">
         {step !== "checking" && <IconButton icon="x" label="Close" className="close" onClick={close} />}
-        <h1 id="ws-signin-title">{step === "done" ? `${name} is signed in` : `Sign in to ${name}'s Claude account`}</h1>
+        <h1 id="ws-signin-title">{step === "done" ? `${alone ? "Claude" : name} is signed in` : alone ? "Sign in to your Claude account" : `Sign in to ${name}'s Claude account`}</h1>
         {step === "starting" && (
           <p className="foot">
             <Spinner size={12} /> Opening Claude's sign-in in your browser…
@@ -148,7 +150,7 @@ export function SignInSheet() {
         )}
         {(step === "code" || step === "checking") && (
           <>
-            <p className="lede">Sign in in your browser with the account for {name}. This finishes by itself; if Claude shows a code instead, paste it here.</p>
+            <p className="lede">Sign in in your browser {alone ? "with your Claude account" : `with the account for ${name}`}. This finishes by itself; if Claude shows a code instead, paste it here.</p>
             <div className="ws-form">
               <label>
                 <span>Code</span>

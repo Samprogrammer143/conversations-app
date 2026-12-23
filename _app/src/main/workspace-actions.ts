@@ -67,6 +67,13 @@ export async function shareWorkspace(w: { id: string; name: string; remote: stri
 }
 
 /** Runs a script of the first workspace's tools with this app's Node, and its output. */
+export const runTool = run;
+/** Why the installer stopped, in words for the window. */
+export function setupError(out: string): string {
+  if (/could not read (from remote|username|password)|authentication failed|permission denied|repository not found|returned error: 40[134]/i.test(out)) return `GitHub didn't let this ${PC} into that repository. Check the address, and that you can open it on github.com while signed in.`;
+  if (/could not resolve host|failed to connect|timed out|connection was reset/i.test(out)) return "GitHub couldn't be reached. Check the internet connection, then try again.";
+  return out.trim().split(/\r?\n/).filter(Boolean).pop() ?? "The set-up stopped";
+}
 function run(argv: string[], env: Record<string, string | undefined>, timeoutMs: number): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
     // Its own process group off Windows, so stopping it stops what it started too.
