@@ -82,6 +82,18 @@ export function projectLabel(projectId: string): string {
   return projectId.split("/").pop() || projectId;
 }
 
+/** The folder (and its key) a conversation filed under "_root" was had in: rootFolderOf in the engine. */
+function rootFolderOf(meta: RemoteSession): { key: string; name: string } | null {
+  for (const v of Object.values(meta.machines || {})) {
+    const name = String(v?.cwd ?? "").split(/[\\/]+/).filter(Boolean).pop() ?? "";
+    const key = folderKeyOf(name);
+    if (isNameKey(key) && key !== name.toLowerCase()) return { key, name };
+  }
+  return null;
+}
+/** A key that stands for a name instead of spelling it (folderKeyOf). */
+export const isNameKey = (key: string) => /^x-[0-9a-f]{10}$/.test(key);
+
 function readJson<T>(p: string): T | null {
   try {
     return JSON.parse(fs.readFileSync(p, "utf8")) as T;
@@ -136,6 +148,11 @@ export function listRemoteSessions(repoDir: string): RemoteSession[] {
     const inherited = placesOf(s).map((p) => placeRemote.get(p)?.remote).filter((r): r is string => !!r).sort()[0];
     s.projectId = normaliseRemote(s.gitRemote) ?? inherited ?? `folder:${s.key}`;
     s.projectLabel = projectLabel(s.projectId);
+    const named = s.projectId === "folder:_root" || s.projectId.startsWith("folder:x-") ? rootFolderOf(s) : null;
+    if (named && (s.projectId === "folder:_root" || s.projectId === `folder:${named.key}`)) {
+      s.projectId = `folder:${named.key}`;
+      s.projectLabel = named.name;
+    }
   }
   return out;
 }

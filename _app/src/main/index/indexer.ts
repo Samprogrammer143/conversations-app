@@ -8,7 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { parseTranscript } from "./parse";
 import { tx } from "./db";
 import { readLeftOut } from "../left-out";
-import { PARTS_FILE, REPO_TRANSCRIPT_NAMES, folderKeyOf, isPackedTranscript, lastPartFile, listRemoteSessions, normaliseRemote, projectIdForCwd, projectLabel, readEdits, readRepoTranscript, type RemoteSession } from "../sync/repo-read";
+import { PARTS_FILE, REPO_TRANSCRIPT_NAMES, folderKeyOf, isNameKey, isPackedTranscript, lastPartFile, listRemoteSessions, normaliseRemote, projectIdForCwd, projectLabel, readEdits, readRepoTranscript, type RemoteSession } from "../sync/repo-read";
 
 export interface IndexerOptions {
   projectsDir: string;
@@ -172,6 +172,11 @@ export class Indexer {
     }
     // First: it says which chats are the app's own, and those are kept where a script's would be left out.
     this.syncEdits();
+    // Once: folders with names like "日本語" shared one project, and each has its own now.
+    if (!this.db.prepare("SELECT 1 FROM meta WHERE key = 'named-folders'").get()) {
+      this.db.prepare("UPDATE conversations SET sig = '' WHERE project_id = 'folder:_root'").run();
+      this.db.prepare("INSERT INTO meta (key, value) VALUES ('named-folders', '1')").run();
+    }
     const known = new Map((this.db.prepare("SELECT id, sig FROM conversations").all() as { id: string; sig: string }[]).map((r) => [r.id, r.sig]));
     const changed: string[] = [];
     for (const [id, list] of byId) {
@@ -252,6 +257,11 @@ export class Indexer {
         projectId = this.keyRemote.get(key) ?? `folder:${key}`;
       }
     }
+    // (Filed under "_root" by an older engine, but its folder has a name.)
+    if (folderKey === "_root" && projectId.startsWith("folder:x-")) folderKey = projectId.slice("folder:".length);
+    let label = meta && projectId === meta.projectId ? meta.projectLabel : projectLabel(projectId);
+    const base = path.basename(parsed.info.cwd ?? "");
+    if (!meta && isNameKey(folderKey ?? "") && folderKeyOf(base) === folderKey) label = base;
     if (projectId.startsWith("folder:") && folderKey && this.keyRemote.has(folderKey)) projectId = this.keyRemote.get(folderKey)!;
 
     const lastPc = parsed.info.lastPc ?? meta?.lastPushedFrom ?? null;
@@ -286,7 +296,7 @@ export class Indexer {
           repo?.meta?.dir ?? null,
           folderKey,
           projectId,
-          projectLabel(projectId),
+          projectId === `folder:${folderKey}` ? label : projectLabel(projectId),
           parsed.info.title,
           parsed.info.firstPrompt,
           parsed.info.lastPrompt,

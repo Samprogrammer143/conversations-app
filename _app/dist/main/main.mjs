@@ -1193,19 +1193,26 @@ import path11 from "node:path";
 var LEFT_OUT = "left-out.json";
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function readLeftOut(file4) {
-  try {
-    const { ids } = JSON.parse(fs11.readFileSync(file4, "utf8"));
-    return new Set(Array.isArray(ids) ? ids.filter((x) => typeof x === "string" && UUID.test(x)) : []);
-  } catch {
-    return null;
+  if (!fs11.existsSync(file4)) return null;
+  for (const f of [file4, `${file4}.bak`]) {
+    try {
+      const { ids } = JSON.parse(fs11.readFileSync(f, "utf8"));
+      if (Array.isArray(ids)) return new Set(ids.filter((x) => typeof x === "string" && UUID.test(x)));
+    } catch {
+    }
   }
+  return null;
 }
 function writeLeftOut(file4, ids) {
   fs11.mkdirSync(path11.dirname(file4), { recursive: true });
+  const all = [...new Set(ids)];
+  for (const f of [`${file4}.bak`, file4]) writeOne(f, all);
+}
+function writeOne(file4, ids) {
   const tmp = `${file4}.${process.pid}.tmp`;
   const fd = fs11.openSync(tmp, "w");
   try {
-    fs11.writeSync(fd, JSON.stringify({ ids: [...new Set(ids)] }, null, 2) + "\n");
+    fs11.writeSync(fd, JSON.stringify({ ids }, null, 2) + "\n");
     fs11.fsyncSync(fd);
   } finally {
     fs11.closeSync(fd);
@@ -24043,6 +24050,13 @@ async function updateUsage(minGapMs = 6e4) {
 var welcomeWin = null;
 var needsWelcome = () => !settings.get().welcomed || !!firstRun?.pending();
 var holdFile = () => path64.join(folders("main").syncHome, "hold");
+var releaseHold = () => {
+  try {
+    fs65.rmSync(holdFile(), { force: true });
+  } catch (e) {
+    log("sync", `the hold on the sync couldn't be removed yet: ${e.message}`);
+  }
+};
 var firstRun = null;
 function startFirstRun() {
   const test = app5.isPackaged ? void 0 : process.env.PIGEON_TEST_SETUP;
@@ -24051,7 +24065,9 @@ function startFirstRun() {
     isDone: () => settings.get().storeSetupDone,
     setDone: () => void settings.set({ storeSetupDone: true }),
     hold: () => {
-      if (!settings.get().welcomed) fs65.writeFileSync(holdFile(), "");
+      if (settings.get().welcomed) return;
+      fs65.mkdirSync(path64.dirname(holdFile()), { recursive: true });
+      fs65.writeFileSync(holdFile(), "");
     },
     changed: (s) => {
       broadcast("setup", s);
@@ -24953,6 +24969,7 @@ function registerIpc() {
   handle("app:finishWelcome", (acceptedTerms) => {
     if (acceptedTerms !== true) return;
     settings.set({ welcomed: true, termsAcceptedAt: (/* @__PURE__ */ new Date()).toISOString() });
+    if (!needsWelcome()) releaseHold();
     if (app5.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin);
     if (welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.close();
   });
@@ -25620,7 +25637,7 @@ void app5.whenReady().then(async () => {
     skipIds: () => [...chat.openIds()],
     ready: () => {
       if (needsWelcome()) return false;
-      fs65.rmSync(holdFile(), { force: true });
+      releaseHold();
       return true;
     }
   });

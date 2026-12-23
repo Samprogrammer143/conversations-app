@@ -90,7 +90,8 @@ export const STATE_PATH = path.join(SYNC_DIR, "state.json");
 const LEFT_OUT_PATH = path.join(SYNC_DIR, "left-out.json");
 function leftOut() {
   if (!fs.existsSync(LEFT_OUT_PATH)) return new Set();
-  const ids = readJson(LEFT_OUT_PATH, null)?.ids;
+  // (A damaged one has a second copy beside it.)
+  const ids = readJson(LEFT_OUT_PATH, null)?.ids ?? readJson(`${LEFT_OUT_PATH}.bak`, null)?.ids;
   // null: the list is there and can't be read, so nobody can say which chats are meant.
   return Array.isArray(ids) ? new Set(ids.map((x) => String(x).toLowerCase())) : null;
 }
@@ -1168,6 +1169,19 @@ export function projectIdOf(remote, key) {
   return normaliseRemote(remote) ?? `folder:${key}`;
 }
 
+/**
+ * The project of a conversation filed under "_root". Older engines put every folder whose name has
+ * no a-z or 0-9 there; the folder it was had in, on any PC, says which one it is.
+ */
+function rootFolderOf(meta) {
+  for (const v of Object.values(meta.machines || {})) {
+    const name = String(v?.cwd ?? "").split(/[\\/]+/).filter(Boolean).pop() ?? "";
+    const key = keyOfName(name);
+    if (/^x-[0-9a-f]{10}$/.test(key) && key !== name.toLowerCase()) return { key, name };
+  }
+  return null;
+}
+
 /** Display name for a project id: the repository name, "Home folder", or the folder name. */
 export function projectLabel(projectId) {
   if (projectId === "folder:_home") return "Home folder";
@@ -1177,7 +1191,11 @@ export function projectLabel(projectId) {
 
 export function folderKey(top) {
   if (samePath(top, HOME)) return "_home";
-  const name = path.basename(top).toLowerCase();
+  return keyOfName(path.basename(top));
+}
+
+function keyOfName(base) {
+  const name = base.toLowerCase();
   const key = name.replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
   if (key || !name) return key || "_root";
   // A name with no letter or digit of those (Japanese, Greek ...): a key of its own, or all such
@@ -2186,6 +2204,11 @@ export function listRemoteSessions() {
   for (const s of out) {
     s.projectId = normaliseRemote(s.gitRemote) ?? placesOf(s).map((p) => placeRemote.get(p)?.remote).filter(Boolean).sort()[0] ?? `folder:${s.key}`;
     s.projectLabel = projectLabel(s.projectId);
+    const named = s.projectId === "folder:_root" || s.projectId.startsWith("folder:x-") ? rootFolderOf(s) : null;
+    if (named && (s.projectId === "folder:_root" || s.projectId === `folder:${named.key}`)) {
+      s.projectId = `folder:${named.key}`;
+      s.projectLabel = named.name;
+    }
   }
   return out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
 }
@@ -2767,7 +2790,7 @@ export function pushSession(args, { hold = false } = {}) {
     if (!dryRun) markPending(id, { transcript, cwd, reason: "failed" });
     throw new Error(LEFT_OUT_UNREADABLE);
   }
-  if (!auto && !dryRun && left?.has(id.toLowerCase())) writeJson(LEFT_OUT_PATH, { ids: [...left].filter((x) => x !== id.toLowerCase()) });
+  if (!auto && !dryRun && left?.has(id.toLowerCase())) for (const p of [LEFT_OUT_PATH, `${LEFT_OUT_PATH}.bak`]) writeJson(p, { ids: [...left].filter((x) => x !== id.toLowerCase()) });
 
   sleep(Number(args.after) || 0); // trailing debounce: upload whatever the conversation looks like by then
 

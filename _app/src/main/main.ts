@@ -1135,6 +1135,14 @@ let welcomeWin: BrowserWindow | null = null;
 const needsWelcome = () => !settings.get().welcomed || !!firstRun?.pending();
 /** There until then: Claude Code in a terminal uploads nothing meanwhile (onHold in _sync/engine.mjs). */
 const holdFile = () => path.join(workspaceFolders("main").syncHome, "hold");
+/** (One that can't be removed now is at the next look at the sync.) */
+const releaseHold = () => {
+  try {
+    fs.rmSync(holdFile(), { force: true });
+  } catch (e) {
+    log("sync", `the hold on the sync couldn't be removed yet: ${(e as Error).message}`);
+  }
+};
 
 /** The Store version's first screens, in the welcome's window (made once the settings are read). */
 let firstRun: FirstRun | null = null;
@@ -1146,7 +1154,9 @@ function startFirstRun() {
     isDone: () => settings.get().storeSetupDone,
     setDone: () => void settings.set({ storeSetupDone: true }),
     hold: () => {
-      if (!settings.get().welcomed) fs.writeFileSync(holdFile(), "");
+      if (settings.get().welcomed) return;
+      fs.mkdirSync(path.dirname(holdFile()), { recursive: true });
+      fs.writeFileSync(holdFile(), "");
     },
     changed: (s) => {
       broadcast("setup", s);
@@ -2213,6 +2223,7 @@ function registerIpc() {
     // Only with the box ticked: the welcome can't be finished without accepting.
     if (acceptedTerms !== true) return;
     settings.set({ welcomed: true, termsAcceptedAt: new Date().toISOString() });
+    if (!needsWelcome()) releaseHold();
     // Only now does the app start at login (when that's chosen).
     if (app.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin);
     if (welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.close();
@@ -3010,7 +3021,7 @@ void app.whenReady().then(async () => {
     skipIds: () => [...chat.openIds()],
     ready: () => {
       if (needsWelcome()) return false;
-      fs.rmSync(holdFile(), { force: true });
+      releaseHold();
       return true;
     },
   });

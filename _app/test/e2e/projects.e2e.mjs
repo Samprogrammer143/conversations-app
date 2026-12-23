@@ -116,7 +116,7 @@ try {
   check("one that has chats shows them, with a new chat ready", (await win.locator(".row").count()) === 2 && (await title()) === "New chat in Yacht Contract", await title());
 
   await row("Summer charters").click();
-  await win.waitForTimeout(400);
+  await win.waitForFunction(() => document.querySelector(".detail .empty .title")?.textContent === "Summer charters is ready", null, { timeout: 8000 }).catch(() => {});
   check("clicking an empty project gets its new chat ready", (await title()) === "Summer charters is ready");
 
   await row("Yacht Contract").click({ button: "right" });

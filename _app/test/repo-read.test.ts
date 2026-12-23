@@ -8,7 +8,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { listRemoteSessions, normaliseRemote, readDevices, readEdits } from "../src/main/sync/repo-read";
+import { listRemoteSessions, normaliseRemote, projectIdForCwd, readDevices, readEdits } from "../src/main/sync/repo-read";
 
 const engineDir = path.resolve(__dirname, "..", "..", "_sync");
 const engine = path.join(engineDir, "sync.mjs");
@@ -67,6 +67,11 @@ meta("gl", 8, { gitRemote: "https://gitlab.com/group/sub/repo", machines: {} });
 meta("az", 9, { gitRemote: "https://org.visualstudio.com/DefaultCollection/proj/_git/repo", machines: {} });
 meta("az", 10, { gitRemote: "git@ssh.dev.azure.com:v3/org/proj/repo", machines: {} });
 meta("_home", 11, { gitRemote: null, machines: {} });
+// Folders with names of no a-z or 0-9: older engines put them all in "_root"; a drive's own top stays there.
+meta("_root", 14, { gitRemote: null, machines: { "Home PC": { cwd: "C:\\work\\日本語" } } });
+meta("_root", 15, { gitRemote: null, machines: { Mac: { cwd: "/Users/sam/中文" } } });
+meta("_root", 16, { gitRemote: null, machines: { "Home PC": { cwd: "D:\\" } } });
+meta(projectIdForCwd(path.join(root, "日本語"), root).folderKey, 17, { gitRemote: null, machines: { Laptop: { cwd: "D:\\日本語" } } });
 // Not conversations: a folder that is not a UUID, and a meta.json naming another id.
 fs.mkdirSync(path.join(repo, "site", "not-a-uuid"), { recursive: true });
 fs.writeFileSync(path.join(repo, "site", "not-a-uuid", "meta.json"), JSON.stringify({ sessionId: "not-a-uuid" }));
@@ -106,6 +111,10 @@ describe("repo-read matches the engine on a repository that covers every rule", 
     expect(p.get(id(7))).toBe(p.get(id(8)));
     expect(p.get(id(9))).toBe("dev.azure.com/org/proj/repo");
     expect(p.get(id(10))).toBe("dev.azure.com/org/proj/repo");
+    const named = new Map(listRemoteSessions(repo).map((s) => [s.sessionId, `${s.projectId === "folder:_root" ? "root" : "own"} ${s.projectLabel}`]));
+    expect([14, 15, 16, 17].map((n) => named.get(id(n)))).toEqual(["own 日本語", "own 中文", "root _root", "own 日本語"]);
+    expect(p.get(id(14))).toBe(p.get(id(17)));
+    expect(p.get(id(14))).not.toBe(p.get(id(15)));
     expect(p.has("not-a-uuid")).toBe(false);
     expect(p.has(id(12))).toBe(false);
   });

@@ -11,21 +11,29 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The ids in the file; null when nothing was ever chosen. */
 export function readLeftOut(file: string): Set<string> | null {
-  try {
-    const { ids } = JSON.parse(fs.readFileSync(file, "utf8")) as { ids?: unknown };
-    return new Set(Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string" && UUID.test(x)) : []);
-  } catch {
-    return null;
+  if (!fs.existsSync(file)) return null;
+  // (A damaged one has a second copy beside it.)
+  for (const f of [file, `${file}.bak`]) {
+    try {
+      const { ids } = JSON.parse(fs.readFileSync(f, "utf8")) as { ids?: unknown };
+      if (Array.isArray(ids)) return new Set(ids.filter((x): x is string => typeof x === "string" && UUID.test(x)));
+    } catch {}
   }
+  return null;
 }
 
 export function writeLeftOut(file: string, ids: Iterable<string>) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  const all = [...new Set(ids)];
+  for (const f of [`${file}.bak`, file]) writeOne(f, all);
+}
+
+function writeOne(file: string, ids: string[]) {
   const tmp = `${file}.${process.pid}.tmp`;
   // On the disk before it takes the old one's place: after a power cut it must still say which chats.
   const fd = fs.openSync(tmp, "w");
   try {
-    fs.writeSync(fd, JSON.stringify({ ids: [...new Set(ids)] }, null, 2) + "\n");
+    fs.writeSync(fd, JSON.stringify({ ids }, null, 2) + "\n");
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);

@@ -60,6 +60,12 @@ describe("Earlier chats", () => {
     expect(readLeftOut(file())!.size).toBe(0);
   });
 
+  it("are still known when the list is damaged", async () => {
+    await make().e.choose([site]);
+    fs.writeFileSync(file(), "\0\0\0");
+    expect([...readLeftOut(file())!]).toEqual([C]);
+  });
+
   it("that GitHub has are listed with what is new here", async () => {
     await make().e.choose([site]);
     const said = (text: string, k: number) => JSON.stringify({ type: "user", uuid: `${k}1111111-2222-4333-8444-00000000000c`, parentUuid: null, timestamp: `2026-12-0${k}T10:00:00.000Z`, isSidechain: false, userType: "external", entrypoint: "cli", promptSource: "typed", cwd: old, sessionId: C, message: { role: "user", content: text } }) + "\n";

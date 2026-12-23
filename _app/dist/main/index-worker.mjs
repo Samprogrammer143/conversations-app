@@ -1240,12 +1240,15 @@ function parseTranscript(buf, ctx) {
 import fs from "node:fs";
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function readLeftOut(file) {
-  try {
-    const { ids } = JSON.parse(fs.readFileSync(file, "utf8"));
-    return new Set(Array.isArray(ids) ? ids.filter((x) => typeof x === "string" && UUID.test(x)) : []);
-  } catch {
-    return null;
+  if (!fs.existsSync(file)) return null;
+  for (const f of [file, `${file}.bak`]) {
+    try {
+      const { ids } = JSON.parse(fs.readFileSync(f, "utf8"));
+      if (Array.isArray(ids)) return new Set(ids.filter((x) => typeof x === "string" && UUID.test(x)));
+    } catch {
+    }
   }
+  return null;
 }
 
 // src/main/sync/repo-read.ts
@@ -1298,6 +1301,15 @@ function projectLabel(projectId) {
   if (projectId.startsWith("folder:")) return projectId.slice("folder:".length);
   return projectId.split("/").pop() || projectId;
 }
+function rootFolderOf(meta) {
+  for (const v of Object.values(meta.machines || {})) {
+    const name = String(v?.cwd ?? "").split(/[\\/]+/).filter(Boolean).pop() ?? "";
+    const key = folderKeyOf(name);
+    if (isNameKey(key) && key !== name.toLowerCase()) return { key, name };
+  }
+  return null;
+}
+var isNameKey = (key) => /^x-[0-9a-f]{10}$/.test(key);
 function readJson(p) {
   try {
     return JSON.parse(fs2.readFileSync(p, "utf8"));
@@ -1343,6 +1355,11 @@ function listRemoteSessions(repoDir) {
     const inherited = placesOf(s).map((p) => placeRemote.get(p)?.remote).filter((r) => !!r).sort()[0];
     s.projectId = normaliseRemote(s.gitRemote) ?? inherited ?? `folder:${s.key}`;
     s.projectLabel = projectLabel(s.projectId);
+    const named = s.projectId === "folder:_root" || s.projectId.startsWith("folder:x-") ? rootFolderOf(s) : null;
+    if (named && (s.projectId === "folder:_root" || s.projectId === `folder:${named.key}`)) {
+      s.projectId = `folder:${named.key}`;
+      s.projectLabel = named.name;
+    }
   }
   return out;
 }
@@ -1605,6 +1622,10 @@ var Indexer = class {
       byId.set(s.id, list);
     }
     this.syncEdits();
+    if (!this.db.prepare("SELECT 1 FROM meta WHERE key = 'named-folders'").get()) {
+      this.db.prepare("UPDATE conversations SET sig = '' WHERE project_id = 'folder:_root'").run();
+      this.db.prepare("INSERT INTO meta (key, value) VALUES ('named-folders', '1')").run();
+    }
     const known = new Map(this.db.prepare("SELECT id, sig FROM conversations").all().map((r) => [r.id, r.sig]));
     const changed = [];
     for (const [id, list] of byId) {
@@ -1676,6 +1697,10 @@ var Indexer = class {
         projectId = this.keyRemote.get(key) ?? `folder:${key}`;
       }
     }
+    if (folderKey === "_root" && projectId.startsWith("folder:x-")) folderKey = projectId.slice("folder:".length);
+    let label = meta && projectId === meta.projectId ? meta.projectLabel : projectLabel(projectId);
+    const base = path2.basename(parsed.info.cwd ?? "");
+    if (!meta && isNameKey(folderKey ?? "") && folderKeyOf(base) === folderKey) label = base;
     if (projectId.startsWith("folder:") && folderKey && this.keyRemote.has(folderKey)) projectId = this.keyRemote.get(folderKey);
     const lastPc = parsed.info.lastPc ?? meta?.lastPushedFrom ?? null;
     const pcs = new Set(parsed.info.pcs);
@@ -1706,7 +1731,7 @@ var Indexer = class {
         repo?.meta?.dir ?? null,
         folderKey,
         projectId,
-        projectLabel(projectId),
+        projectId === `folder:${folderKey}` ? label : projectLabel(projectId),
         parsed.info.title,
         parsed.info.firstPrompt,
         parsed.info.lastPrompt,
