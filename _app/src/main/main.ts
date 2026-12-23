@@ -25,6 +25,7 @@ import { SyncScheduler } from "./sync/scheduler";
 import { detectEngineVersion, runEngine, runEngineSerial } from "./sync/engine-bridge";
 import { keepTaskbarShortcut } from "./taskbar-shortcut";
 import { isStore } from "../shared/dirs";
+import { startedAgainstYourWish } from "./store";
 import { claudeProjects, codexSessions, importChats, importPlan } from "./import-chats";
 import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
@@ -2748,6 +2749,7 @@ void app.whenReady().then(async () => {
   const loginChoice = sharedStartAtLogin();
   if (loginChoice !== null && loginChoice !== s.startAtLogin) settings.set({ startAtLogin: loginChoice });
   shareWithCodex(settings.get());
+  if (isStore() && startedAgainstYourWish(process.argv, settings.get().startAtLogin && !needsWelcome())) return app.exit(0);
   if (process.platform === "win32" && app.isPackaged && !isStore()) tidyShortcuts();
   // Copies merged or discarded while their folder was in use: removed now.
   void tidyCopies();

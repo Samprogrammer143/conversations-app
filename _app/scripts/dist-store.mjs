@@ -91,8 +91,8 @@ fs.writeFileSync(
       <Extensions>
         <!-- A notification's buttons open the app with this link (src/main/chat/notify.ts). -->
         <uap3:Extension Category="windows.protocol"><uap3:Protocol Name="pigeon" Parameters="&quot;%1&quot;"><uap:DisplayName>Pigeon</uap:DisplayName></uap3:Protocol></uap3:Extension>
-        <!-- Off until you choose it in the app (src/main/store.ts). -->
-        <uap5:Extension Category="windows.startupTask" Executable="Conversations.exe" EntryPoint="Windows.FullTrustApplication" uap10:Parameters="--hidden"><uap5:StartupTask TaskId="PigeonStartup" Enabled="false" DisplayName="${xml(id.title)}" /></uap5:Extension>
+        <!-- Always there; the app leaves at once when you don't want it (src/main/store.ts). -->
+        <uap5:Extension Category="windows.startupTask" Executable="Conversations.exe" EntryPoint="Windows.FullTrustApplication" uap10:Parameters="--at-login --hidden"><uap5:StartupTask TaskId="PigeonStartup" Enabled="true" DisplayName="${xml(id.title)}" /></uap5:Extension>
       </Extensions>
     </Application>
   </Applications>

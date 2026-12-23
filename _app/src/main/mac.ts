@@ -10,7 +10,6 @@ import { app, dialog, Menu, type MenuItemConstructorOptions } from "electron";
 import { log } from "./log";
 import { macTerminalLine, shQuote } from "./launch";
 import { defaultDataDir, isStore } from "../shared/dirs";
-import { setStoreStartAtLogin } from "./store";
 
 export const isMac = process.platform === "darwin";
 
@@ -61,7 +60,7 @@ export function launchAgentPlist(bundle: string): string {
 
 /** Starts the app at login, or stops doing so. Windows: its own login entry; Mac: the LaunchAgent. */
 export function setStartAtLogin(on: boolean): void {
-  if (isStore()) return setStoreStartAtLogin(on);
+  if (isStore()) return; // the app itself keeps to it (store.ts)
   if (!isMac) {
     app.setLoginItemSettings({ openAtLogin: on, args: ["--hidden"] });
     return;

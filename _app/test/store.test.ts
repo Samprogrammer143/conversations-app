@@ -49,6 +49,15 @@ describe("The Store version's folders", () => {
   });
 });
 
+describe("Started at login", () => {
+  it("stays only when you want it to, and every other start is left alone", async () => {
+    const { startedAgainstYourWish } = await import("../src/main/store");
+    expect(startedAgainstYourWish(["x.exe", "--at-login", "--hidden"], false)).toBe(true);
+    expect(startedAgainstYourWish(["x.exe", "--at-login", "--hidden"], true)).toBe(false);
+    expect(startedAgainstYourWish(["x.exe", "--hidden"], false)).toBe(false);
+  });
+});
+
 describe("A notification's link", () => {
   it("is each version's own", async () => {
     vi.doMock("electron", () => ({ app: {}, Notification: class {} }));
