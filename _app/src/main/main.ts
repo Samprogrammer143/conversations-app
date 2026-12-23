@@ -383,13 +383,15 @@ function nearestReset(u: PlanUsage | null): number | null {
 }
 
 /** A chat stopped at its plan's usage limit: carry on with the other company (chat/limit-switch.ts). */
+/** Does this chat (or an agent of it) move to another company's model at a limit? An automation's run follows its own switch; every other chat, Settings. */
+const switchesOnLimit = (id: string | null) => (id ? automations.forChat(id)?.switchOnLimit : undefined) ?? settings.get().switchOnLimit;
+const companySignedIn = async (company: "Anthropic" | "OpenAI" | "Google") => (company === "OpenAI" ? (await codexAccount()).signedIn : company === "Google" ? (await agyAccount()).signedIn : true);
 const limits = new LimitSwitcher({
-  // An automation's run follows its own switch; every other chat, Settings.
-  enabled: (id) => automations.forChat(id)?.switchOnLimit ?? settings.get().switchOnLimit,
+  enabled: switchesOnLimit,
   // And when every plan is at its limit, carrying on by itself at the first reset (not for automations' runs).
   resumeEnabled: (id) => !automations.forChat(id) && settings.get().carryOnAtReset,
   models: () => chat.models(),
-  signedIn: async (company) => (company === "OpenAI" ? (await codexAccount()).signedIn : company === "Google" ? (await agyAccount()).signedIn : true),
+  signedIn: companySignedIn,
   resetAt: async (company) => nearestReset(company === "OpenAI" ? await codexUsage(true) : company === "Google" ? await agyUsage(true) : lastUsage()),
   waiting: (id, wait) => broadcast("chat-resume", { conversationId: id, at: wait ? new Date(wait.at).toISOString() : null, label: wait?.label ?? null }),
   status: (id) => chat.status(id),
@@ -903,6 +905,13 @@ function registerBrowser() {
       if (company === "Anthropic") return claudeInstall().path ? null : `Claude Code isn't installed on this ${PC}`;
       if (company === "Google") return agyInstall().path ? null : `Antigravity isn't installed on this ${PC}`;
       return codexHub.command || codexInstall().path ? null : `Codex isn't installed on this ${PC}`;
+    },
+    // At a usage limit an agent moves on as a chat does, by the same switch.
+    switchOnLimit: switchesOnLimit,
+    signedIn: companySignedIn,
+    moved: (text) => {
+      log("agents", text);
+      broadcast("toast", { text });
     },
   });
   void startAgentServer(APP_VERSION).then(

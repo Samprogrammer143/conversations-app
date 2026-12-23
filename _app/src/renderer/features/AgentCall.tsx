@@ -53,7 +53,7 @@ function useModel(model: string): { label: string; company: Company } {
     void modelList.then((l) => alive && setList(l));
     return () => void (alive = false);
   }, []);
-  const hit = list.find((m) => m.value.toLowerCase() === model.toLowerCase());
+  const hit = list.find((m) => m.value.toLowerCase() === model.toLowerCase()) ?? list.find((m) => m.label === model);
   // The company the app's lists give the model; its name only when the lists don't have it.
   return { label: hit?.label ?? modelLabel(model) ?? model, company: (hit?.company as Company | undefined) ?? companyFor(model) };
 }
@@ -138,7 +138,8 @@ export function AgentPill({ c, conversationId }: { c: ToolCall; conversationId: 
   // One that never got going (not signed in, not installed) reads as a start that failed.
   const never = read?.outcome === "failed" && /^Couldn't start /.test(read.reason ?? "");
   const r = never ? null : read;
-  const known = useModel(call.model);
+  // The model that ended it (one at its usage limit hands its task to another company's).
+  const known = useModel(r?.label ?? call.model);
   const company = known.company;
   const named = known.label;
   const label = r?.label ?? (call.model ? named : "an agent");

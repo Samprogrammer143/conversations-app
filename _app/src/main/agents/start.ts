@@ -10,13 +10,18 @@
 // - At most MAX_RUNNING agents run at once in a chat (agents they start included), and nesting
 //   stops at MAX_DEPTH: an agent started this way may start one more level, no more.
 // - Stopping the chat's reply, or the chat ending, stops every agent it started.
+// - An agent whose plan reaches its usage limit carries on with another company's model of the
+//   same ability (Settings > Accounts > Usage limits, the switch chats follow): each company once
+//   per agent, only ones Settings lets agents start and that are signed in. It stays the same
+//   agent (id, steps, files, mode), and the new model is told what was done before it.
 
 import { randomBytes } from "node:crypto";
 import type { AgentDetail, AgentRun, AgentStep, ModelChoice, PermissionRequest } from "../../shared/types";
 import type { Decision, PermissionMode } from "../validate";
 import { formatResult, shortName, withArticle, took, RESULT_TOOL } from "../../shared/agent-call";
 import { PC } from "../words";
-import { companyOfId } from "../../shared/models";
+import { companyOfId, matchingModel } from "../../shared/models";
+import { PLAN_NAME } from "../chat/limit-switch";
 
 /** What an agent is told about where it runs (after its engine's own instructions). */
 export const AGENT_NOTE = [
@@ -117,6 +122,12 @@ export interface AgentsConfig {
   /** Null when that company's engine can start here; otherwise why not (not installed, not signed in). */
   ready: (company: Company) => Promise<string | null>;
   urlFor: ((key: string) => string) | null;
+  /** Whether an agent of this chat moves to another company's model at a usage limit. */
+  switchOnLimit: (conversationId: string | null) => boolean;
+  /** Whether this company's program is signed in here (asked before moving an agent to it). */
+  signedIn: (company: Company) => Promise<boolean>;
+  /** An agent moved: said to the user. */
+  moved: (text: string) => void;
 }
 
 const config: AgentsConfig = {
@@ -125,6 +136,9 @@ const config: AgentsConfig = {
   engines: {},
   ready: async () => null,
   urlFor: null,
+  switchOnLimit: () => false,
+  signedIn: async () => true,
+  moved: () => {},
 };
 
 export function configureAgents(patch: Partial<AgentsConfig>) {
@@ -160,7 +174,12 @@ interface Run {
   stopReason: string | null;
   /** The mode it works in: the chat's when it started, made stricter if the chat's became so. */
   mode: PermissionMode;
+  /** Null for the moment between two models (one at its limit, the next not started yet). */
   engine: EngineRun | null;
+  /** The models that reached their plan's limit on this task before the one it is on now. */
+  movedFrom: AgentModel[];
+  /** At a limit with nowhere to go: why. */
+  stuck: string | null;
   done: Promise<void>;
   /** The agent's own key with the tool server (agents it starts). */
   child: Link | null;
@@ -256,7 +275,9 @@ export function registerAgentHost(host: () => AgentHost | null): HostLink {
         const next = stricter(r.mode, mode);
         if (next === r.mode) continue;
         r.mode = next;
-        if (r.engine?.setMode) r.engine.setMode(next);
+        // Between two models: the next one starts in the new mode.
+        if (!r.engine) continue;
+        if (r.engine.setMode) r.engine.setMode(next);
         else {
           r.stopReason = `Pigeon stopped it because the chat's permission mode became stricter (${MODE_NAMES[next] ?? next}) and ${r.model.company === "OpenAI" ? "Codex" : r.model.company === "Google" ? "Antigravity" : "its engine"} can't change mode mid-task. Start it again if it's still needed; it will work in the new mode.`;
           stopRun(r);
@@ -451,13 +472,20 @@ function answerFor(run: Run): ToolAnswer {
   const ms = (run.endedAt ?? Date.now()) - run.startedAt;
   const outcome = run.status === "finished" ? "finished" : run.status === "stopped" ? "stopped" : "failed";
   const reason = outcome === "failed" ? failureWords(run) : outcome === "stopped" ? run.stopReason : null;
-  return { text: formatResult({ label: run.model.label, outcome, ms, id: run.id, files: run.files, answer: run.answer, reason }), isError: outcome !== "finished" };
+  return { text: formatResult({ label: run.model.label, outcome, ms, id: run.id, files: run.files, answer: run.answer, reason, moved: movedWords(run) }), isError: outcome !== "finished" };
+}
+
+/** Told to the caller: the agent didn't end on the model it started on, and why. */
+function movedWords(run: Run): string | null {
+  if (!run.movedFrom.length) return null;
+  const from = run.movedFrom.map((m) => `${m.label} (${plan(m.company)})`).join(", then ");
+  return `It started on ${run.movedFrom[0].label}. Pigeon moved it to ${run.model.label} because a usage limit was reached: ${from}.`;
 }
 
 function failureWords(run: Run): string {
   const f = run.failure;
   if (!f) return "It stopped without saying why.";
-  if (f.kind === "limit") return `${shortName(run.model.label)}'s usage limit is reached (${plan(run.model.company)}): ${f.message} Tell the user; you may suggest the matching model from another company, but don't switch on your own.`;
+  if (f.kind === "limit") return `${shortName(run.model.label)}'s usage limit is reached (${plan(run.model.company)}): ${f.message} Pigeon didn't move it to another company's model (${run.stuck ?? "none could take over"}). Tell the user; you may suggest the matching model from another company, but don't switch on your own.`;
   if (f.kind === "missing") return `Couldn't start ${run.model.label}: ${f.message}. Tell the user, or pick another model.`;
   return f.message;
 }
@@ -475,6 +503,45 @@ function relative(file: string, cwd: string): string {
   const f = file.replace(/\\/g, "/");
   const c = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
   return f.toLowerCase().startsWith(`${c.toLowerCase()}/`) ? f.slice(c.length + 1) : f;
+}
+
+/**
+ * The model an agent goes on with when its plan is at its limit: the match for the model it was
+ * started on, from a company not tried for it yet, that Settings lets agents start, and that is
+ * installed and signed in here. Otherwise why there is none.
+ */
+async function nextModel(asked: AgentModel, tried: Set<Company>, conversationId: string | null): Promise<AgentModel | string> {
+  const s = config.settings();
+  if (!s.enabled || !config.switchOnLimit(conversationId)) return "switching at a limit is turned off in Settings";
+  const models = await config.models();
+  const skip = new Set<Company>(tried);
+  for (;;) {
+    const to = matchingModel(asked.value, models, [...skip]);
+    if (!to) return "no other plan has room, is signed in and is allowed for agents";
+    const company: Company = to.company ?? companyOfId(to.value);
+    if (companyOn(company, s) && config.engines[company] && !(await config.ready(company)) && (await config.signedIn(company))) return { value: to.value, label: to.label, company };
+    skip.add(company);
+  }
+}
+
+const MOVED_STEP = "moved-";
+const NOTE_STEPS = 60;
+
+/** The task for the model that takes over: what was asked, and what the one before it had done. */
+function carryOnPrompt(run: Run, from: AgentModel, to: AgentModel, said: string | null): string {
+  const done = run.steps.filter((s) => !s.id.startsWith(MOVED_STEP));
+  const last = said?.trim();
+  if (!done.length && !run.files.length && !last) return run.prompt;
+  const left = run.total - (run.steps.length - done.length) - Math.min(done.length, NOTE_STEPS);
+  const lines = [
+    run.prompt,
+    "",
+    `[Pigeon app: ${from.label} was doing this task until its usage limit was reached, so it has moved to you (${to.label}). Finish it from where it stopped. You can't see its work here, only this list, so check the files as they are now before you go on, and don't repeat what is already done.`,
+  ];
+  if (done.length) lines.push(`Its steps${left > 0 ? ` (the last ${NOTE_STEPS}; ${left} came before)` : ""}:`, ...done.slice(-NOTE_STEPS).map((s) => `- ${s.verb}${s.what ? ` ${s.what}` : ""}${s.error ? " (failed or cut off)" : ""}`));
+  if (run.files.length) lines.push(`Files it changed: ${run.files.join(", ")}`);
+  if (last) lines.push(`The last thing it wrote: ${last.length > 4000 ? `${last.slice(0, 3999)}…` : last}`);
+  return `${lines.join("\n")}]`;
 }
 
 function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, prompt: string, name: string, wait: boolean, context: "prompt" | "chat"): Run {
@@ -500,6 +567,8 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
     stopReason: null,
     mode: host.mode,
     engine: null,
+    movedFrom: [],
+    stuck: null,
     done: new Promise<void>((r) => (finish = r)),
     child: null,
   };
@@ -514,7 +583,6 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
   }
   // The agent's own commands ask on the chat's card, in the mode the chat had when it started
   // (or a stricter one, if the chat's became so meanwhile).
-  const mode = run.mode;
   const chatHost = link.host;
   const confirm = (request: AgentApproval, signal: AbortSignal): Promise<Decision> => {
     const h = chatHost();
@@ -524,7 +592,7 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
     run.child = makeLink(
       () => {
         const h = chatHost();
-        return h && run.status === "running" ? { ...h, callerName: shortName(model.label), mode: stricter(run.mode, h.mode) } : null;
+        return h && run.status === "running" ? { ...h, callerName: shortName(run.model.label), mode: stricter(run.mode, h.mode) } : null;
       },
       run.depth,
       root,
@@ -543,19 +611,26 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
     }, 100);
   };
   const open = new Map<string, number>();
-  const events: EngineEvents = {
+  const addStep = (s: AgentStep) => {
+    run.steps.push({ ...s, what: s.what.slice(0, 240) });
+    run.total++;
+    if (run.steps.length > MAX_STEPS) run.steps.shift();
+  };
+  // Which model's turn it is with the task: a word that comes late from one that has ended is let go,
+  // and step ids are kept apart (two engines may number theirs alike).
+  let turn = 0;
+  const eventsFor = (mine: number): EngineEvents => ({
     step: (s) => {
-      if (run.status !== "running") return;
-      run.steps.push({ ...s, what: s.what.slice(0, 240) });
-      run.total++;
-      open.set(s.id, Date.now());
-      if (run.steps.length > MAX_STEPS) run.steps.shift();
+      if (run.status !== "running" || mine !== turn) return;
+      addStep({ ...s, id: mine ? `${mine}:${s.id}` : s.id });
+      open.set(mine ? `${mine}:${s.id}` : s.id, Date.now());
       run.line = `${s.verbNow}${s.what ? ` ${s.what}` : ""}`.slice(0, 200);
       touch();
     },
-    stepDone: (id, error) => {
+    stepDone: (engineId, error) => {
+      const id = mine ? `${mine}:${engineId}` : engineId;
       const s = run.steps.find((x) => x.id === id);
-      if (!s) return;
+      if (!s || mine !== turn) return;
       s.pending = false;
       s.error = error;
       const at = open.get(id);
@@ -564,6 +639,7 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
       touch();
     },
     line: (text) => {
+      if (mine !== turn) return;
       run.line = text.slice(0, 200);
       touch();
     },
@@ -571,15 +647,61 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
       const rel = relative(f, host.cwd);
       if (!run.files.includes(rel)) run.files.push(rel);
     },
+  });
+  /** Agents it started end with it (or with the model that waited for them). */
+  const stopChildren = () => {
+    for (const r of root.runs.values()) if (r !== run && r.status === "running" && isUnder(r, run)) stopRun(r);
+  };
+  const begin = (engine: Engine, prompt: string, h: AgentHost): Promise<EngineOutcome> => {
+    try {
+      run.engine = engine({ model: run.model, prompt, cwd: host.cwd, machine: host.machine, mode: run.mode, context, conversationId: h.conversationId, transcript: context === "chat" ? h.transcript() : null, agentsUrl: run.child && config.urlFor ? config.urlFor(run.child.key) : null, confirm, events: eventsFor(turn) });
+    } catch (e) {
+      run.engine = { done: Promise.resolve({ status: "failed", answer: null, error: { kind: "missing", message: (e as Error).message } }), stop: () => {} };
+    }
+    return run.engine.done.catch((e: Error): EngineOutcome => ({ status: "failed", answer: null, error: { kind: "other", message: e.message } }));
+  };
+  /** Its plan is at its limit: another company's model goes on with the task, as long as one can. */
+  const carryOn = async (first: EngineOutcome): Promise<EngineOutcome> => {
+    const tried = new Set<Company>([model.company]);
+    let o = first;
+    // The last model that worked on it until its limit, and what it said.
+    let at = null as { model: AgentModel; outcome: EngineOutcome } | null;
+    while (o.status === "failed" && !run.stoppedByUser) {
+      if (o.error?.kind === "limit") {
+        at = { model: run.model, outcome: { ...o, answer: o.answer ?? at?.outcome.answer ?? null } };
+        run.movedFrom.push(run.model);
+        // Cut off mid-step: that step didn't finish.
+        for (const s of run.steps) if (s.pending) Object.assign(s, { pending: false, error: true });
+        open.clear();
+        stopChildren();
+      } else if (!at || o.error?.kind !== "missing") return o; // one that couldn't start is passed over for the next
+      run.engine = null;
+      turn++;
+      run.line = "Moving to another model";
+      touch();
+      const h = chatHost();
+      const to = h ? await nextModel(model, tried, h.conversationId).catch((e: Error) => e.message) : "the chat has ended";
+      // Stopped, or the chat went, while it looked.
+      if (run.stoppedByUser || !chatHost()) return { status: "stopped", answer: at.outcome.answer };
+      if (typeof to === "string") {
+        run.model = at.model;
+        run.movedFrom.pop();
+        run.stuck = to;
+        return at.outcome;
+      }
+      tried.add(to.company);
+      run.model = to;
+      addStep({ id: `${MOVED_STEP}${turn}`, kind: "other", verb: "Moved to", verbNow: "Moving to", what: `${to.label}: ${at.model.label}'s usage limit was reached`, pending: false, error: false, seconds: null });
+      run.line = "Starting";
+      notify(root);
+      config.moved(`${PLAN_NAME[at.model.company]}'s usage limit is reached: the agent “${run.name}” carries on with ${to.label}`);
+      o = await begin(config.engines[to.company]!, carryOnPrompt(run, at.model, to, at.outcome.answer), chatHost()!);
+    }
+    return o;
   };
   notify(root);
-  try {
-    run.engine = engine({ model, prompt, cwd: host.cwd, machine: host.machine, mode, context, conversationId: host.conversationId, transcript: context === "chat" ? host.transcript() : null, agentsUrl: run.child && config.urlFor ? config.urlFor(run.child.key) : null, confirm, events });
-  } catch (e) {
-    run.engine = { done: Promise.resolve({ status: "failed", answer: null, error: { kind: "missing", message: (e as Error).message } }), stop: () => {} };
-  }
-  void run.engine.done
-    .catch((e: Error): EngineOutcome => ({ status: "failed", answer: null, error: { kind: "other", message: e.message } }))
+  void begin(engine, prompt, host)
+    .then(carryOn)
     .then((o) => {
       run.status = run.stoppedByUser ? "stopped" : o.status;
       run.answer = o.answer?.trim() || null;
@@ -589,7 +711,7 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
       for (const s of run.steps) s.pending = false;
       // Agents it started end with it.
       if (run.child) {
-        for (const r of root.runs.values()) if (r !== run && r.status === "running" && isUnder(r, run)) stopRun(r);
+        stopChildren();
         links.delete(run.child.key);
       }
       if (timer) clearTimeout(timer);

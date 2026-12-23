@@ -149,6 +149,20 @@ try {
   check("opened, it shows what it was asked, what it wrote and its answer", /Asked/.test(opened) && /Wrote/.test(opened) && /Astra's answer/.test(opened), opened.slice(0, 200));
   await shot("card-done");
 
+  // 2b. Its plan reaches the usage limit halfway: the same agent goes on with Claude's match.
+  await send(claudeChat, "start gpt-6.3-astra wait limit half.txt", "opus", "auto");
+  await idle(claudeChat);
+  await win.waitForTimeout(2000);
+  const moved = (await status(claudeChat)).agents?.filter((a) => a.type === "start_agent").at(-1);
+  check("at ChatGPT's limit the agent finishes on a Claude model", moved?.status === "finished" && moved?.company === "Anthropic", JSON.stringify(moved));
+  p = await pills();
+  check("its pill names the model that finished it", p.length === 3 && p[2].startsWith(`${moved?.modelLabel} made half.txt`), p.join(" | "));
+  await win.evaluate(() => [...document.querySelectorAll(".agent-pill .tools-head")].at(-1).click());
+  await win.waitForTimeout(800);
+  const movedPill = await win.evaluate(() => ({ text: [...document.querySelectorAll(".agent-pill")].at(-1).textContent, claude: !!document.querySelector(".agent-pill:last-of-type .logo-claude") || !![...document.querySelectorAll(".agent-pill")].at(-1).querySelector(".tools-head .logo-claude") }));
+  check("opened: the move is one of its steps, and the new model knew what was done", /Moved to/.test(movedPill.text) && /GPT-6\.3 Astra was doing this task/.test(movedPill.text) && /Files it changed: half\.txt/.test(movedPill.text) && movedPill.claude, movedPill.text.slice(0, 600));
+  await shot("moved-at-limit");
+
   // 3. A Codex chat starts a Claude agent: Always allow in this chat; the agent's own step asks.
   const c1 = await send(null, "start-agent opus wait write notes.md hello", "gpt-6-luna", "default");
   check("a Codex chat starts", c1.ok && c1.conversationId, JSON.stringify(c1));

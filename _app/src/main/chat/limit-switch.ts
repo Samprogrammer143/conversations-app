@@ -8,9 +8,10 @@
 // - you win: if you send or pick another model while it decides (or while it waits for a reset),
 //   it does nothing;
 // - the other side must be signed in (otherwise it says so);
-// - the app's reason goes to the model as a note, not as words of yours.
+// - the app's reason goes to the model as a note, not as words of yours. It names the agents the
+//   chat's own program was running (they can't move: they end with it), so their work gets done.
 
-import type { ChatStatus, ModelChoice } from "../../shared/types";
+import type { AgentRun, ChatStatus, ModelChoice } from "../../shared/types";
 import { companyOfId, matchingModel, type Company } from "../../shared/models";
 
 export interface LimitDeps {
@@ -44,10 +45,25 @@ const LONGEST_WAIT_MS = 24 * 60 * 60 * 1000;
 /** Carrying on a little after the reset time, so the plan has its room back for sure. */
 const AFTER_RESET_MS = 60_000;
 
+/** Without a message of yours to count from: agents that failed this recently belong to this stop. */
+const RECENT_MS = 30 * 60_000;
+
+/** The agents this stop cut off: still running (they end when the chat moves), or failed since your message. */
+export function cutOff(agents: AgentRun[] | undefined, since: number): string[] {
+  return (agents ?? []).filter((a) => a.status === "running" || (a.status === "failed" && (a.endedAt ?? 0) >= since)).map((a) => a.description.split("\n")[0].slice(0, 80));
+}
+
+const unfinishedNote = (names: string[]) =>
+  names.length
+    ? ` ${names.length === 1 ? "An agent it had started didn't finish" : `${names.length} agents it had started didn't finish`}: ${names.slice(0, 20).map((n) => `"${n}"`).join(", ")}${names.length > 20 ? `, and ${names.length - 20} more` : ""}. What each was asked is in the chat above. Check what they left behind, then finish their work yourself or start agents of your own for it.`
+    : "";
+
 export class LimitSwitcher {
   // Order of events per chat (a counter, so two in the same millisecond still have an order).
   private seq = 0;
   private sentAt = new Map<string, number>();
+  /** The same moments on the clock (which agents failed since). */
+  private sentTime = new Map<string, number>();
   /** The companies tried for each chat since your last message there. */
   private tried = new Map<string, { since: number; companies: Set<Company> }>();
   private resumes = new Map<string, NodeJS.Timeout>();
@@ -58,6 +74,7 @@ export class LimitSwitcher {
   /** You sent something to this chat: the next limit may move it again, and a wait for a reset is off. */
   sent(id: string) {
     this.sentAt.set(id, ++this.seq);
+    this.sentTime.set(id, Date.now());
     this.tried.delete(id);
     this.cancelResume(id);
   }
@@ -121,6 +138,7 @@ export class LimitSwitcher {
     if ((st && st.state !== "error" && st.state !== "idle") || this.d.chosenModel(id) !== chosen) return null;
     const toCompany = to.company ?? companyOfId(to.value);
     tried.add(toCompany);
+    const agents = cutOff(st?.agents, this.sentTime.get(id) ?? Date.now() - RECENT_MS);
     this.d.log(`${id} reached ${from}'s usage limit: carrying on with ${to.value}`);
     const r = await this.d.send({
       id,
@@ -128,7 +146,7 @@ export class LimitSwitcher {
       model: to.value,
       permissionMode: mode,
       text: "Carry on.",
-      context: `[Pigeon app: ${from}'s usage limit was reached, so this chat has moved to you (${to.label}). Carry on from where it stopped.]`,
+      context: `[Pigeon app: ${from}'s usage limit was reached, so this chat has moved to you (${to.label}). Carry on from where it stopped.${unfinishedNote(agents)}]`,
     });
     if (!r.ok) {
       this.d.log(`carrying on after the limit failed: ${r.err}`);

@@ -2022,7 +2022,7 @@ export function SettingsApp() {
               />
             )}
             <Group title="Usage limits">
-              <Row label="When a limit is reached, switch to the matching model" detail="The chat carries on with another company's model of the same ability, which gets the whole chat. Each company once per message of yours, so it never goes back and forth.">
+              <Row label="When a limit is reached, switch to the matching model" detail="The chat carries on with another company's model of the same ability, which gets the whole chat. Agents it starts on other models move the same way. Each company once per message of yours, so it never goes back and forth.">
                 <Toggle label="When a limit is reached, switch to the matching model" checked={settings.switchOnLimit} onChange={(v) => set({ switchOnLimit: v })} />
               </Row>
               <Row label="When every plan is at its limit, carry on when one resets" detail="Sends “Carry on” at the reset time. Anything you do in the chat first cancels it.">

@@ -6469,6 +6469,7 @@ function formatResult(r) {
   const head = r.outcome === "background" ? `${r.label} is working in the background (agent ${r.id}).` : r.outcome === "finished" ? `${r.label} finished in ${took(r.ms)} (agent ${r.id}).` : r.outcome === "stopped" ? `${r.label} was stopped${r.reason ? "" : " by the user"} after ${took(r.ms)} (agent ${r.id}).` : `${r.label} couldn't finish after ${took(r.ms)} (agent ${r.id}).`;
   const lines = [head];
   if (r.reason) lines.push(r.reason);
+  if (r.moved) lines.push(r.moved);
   if (r.files.length) lines.push(FILES + r.files.join(", "));
   if (r.outcome === "stopped" && r.files.length) lines.push("Files it already wrote stay as they are.");
   if (r.outcome === "background") lines.push(`It works on its own and the user sees it in the Agents panel. Call ${RESULT_TOOL} with this id for its answer (wait: true waits until it finishes).`);
@@ -6554,6 +6555,166 @@ function matchingModel(model, models, skip = []) {
   return null;
 }
 
+// src/main/chat/limit-switch.ts
+var PLAN_NAME = { Anthropic: "Claude", OpenAI: "ChatGPT", Google: "Google" };
+var SIGN_IN = { Anthropic: "Sign in to Claude", OpenAI: "Sign in to ChatGPT", Google: "Sign in to Google" };
+var LONGEST_WAIT_MS = 24 * 60 * 60 * 1e3;
+var AFTER_RESET_MS = 6e4;
+var RECENT_MS = 30 * 6e4;
+function cutOff(agents, since) {
+  return (agents ?? []).filter((a) => a.status === "running" || a.status === "failed" && (a.endedAt ?? 0) >= since).map((a) => a.description.split("\n")[0].slice(0, 80));
+}
+var unfinishedNote = (names) => names.length ? ` ${names.length === 1 ? "An agent it had started didn't finish" : `${names.length} agents it had started didn't finish`}: ${names.slice(0, 20).map((n) => `"${n}"`).join(", ")}${names.length > 20 ? `, and ${names.length - 20} more` : ""}. What each was asked is in the chat above. Check what they left behind, then finish their work yourself or start agents of your own for it.` : "";
+var LimitSwitcher = class {
+  constructor(d) {
+    this.d = d;
+  }
+  d;
+  // Order of events per chat (a counter, so two in the same millisecond still have an order).
+  seq = 0;
+  sentAt = /* @__PURE__ */ new Map();
+  /** The same moments on the clock (which agents failed since). */
+  sentTime = /* @__PURE__ */ new Map();
+  /** The companies tried for each chat since your last message there. */
+  tried = /* @__PURE__ */ new Map();
+  resumes = /* @__PURE__ */ new Map();
+  /** What each wait is (for a window that opens later). */
+  waitInfo = /* @__PURE__ */ new Map();
+  /** You sent something to this chat: the next limit may move it again, and a wait for a reset is off. */
+  sent(id) {
+    this.sentAt.set(id, ++this.seq);
+    this.sentTime.set(id, Date.now());
+    this.tried.delete(id);
+    this.cancelResume(id);
+  }
+  /** Called off: the chat no longer carries on by itself at a reset. */
+  cancelResume(id) {
+    const t = this.resumes.get(id);
+    if (!t) return;
+    clearTimeout(t);
+    this.resumes.delete(id);
+    this.waitInfo.delete(id);
+    this.d.waiting?.(id, null);
+  }
+  /** The chats waiting for a reset now. */
+  waits() {
+    return [...this.waitInfo].map(([conversationId, w]) => ({ conversationId, at: new Date(w.at).toISOString(), label: w.label }));
+  }
+  /** The companies already tried for this chat since your last message. */
+  triedFor(id) {
+    const since = this.sentAt.get(id) ?? 0;
+    const t = this.tried.get(id);
+    if (t && t.since === since) return t.companies;
+    const fresh2 = { since, companies: /* @__PURE__ */ new Set() };
+    this.tried.set(id, fresh2);
+    return fresh2.companies;
+  }
+  /** The chat stopped at a usage limit on `model`. Resolves to the model it moved to, if it did. */
+  async atLimit(id, model, mode, cwd) {
+    if (!model) return null;
+    const company = companyOfId(model);
+    const from = PLAN_NAME[company];
+    const tried = this.triedFor(id);
+    tried.add(company);
+    const chosen = this.d.chosenModel(id);
+    if (!this.d.enabled(id)) return this.waitForReset(id, model, mode, cwd, chosen, null);
+    const models = await this.d.models();
+    const skip = new Set(tried);
+    let notSignedIn = null;
+    let to = null;
+    for (; ; ) {
+      to = matchingModel(model, models, [...skip]);
+      if (!to) break;
+      const c = to.company ?? companyOfId(to.value);
+      if (await this.d.signedIn(c)) break;
+      notSignedIn ??= c;
+      skip.add(c);
+    }
+    if (!to) {
+      if (notSignedIn && tried.size === 1) {
+        this.d.toast(`${from}'s usage limit is reached. ${SIGN_IN[notSignedIn]} (Settings > Accounts) to carry on with its models.`);
+        return null;
+      }
+      return this.waitForReset(id, model, mode, cwd, chosen, tried.size > 1 ? "Every plan is at its usage limit." : null);
+    }
+    const st = this.d.status(id);
+    if (st && st.state !== "error" && st.state !== "idle" || this.d.chosenModel(id) !== chosen) return null;
+    const toCompany = to.company ?? companyOfId(to.value);
+    tried.add(toCompany);
+    const agents = cutOff(st?.agents, this.sentTime.get(id) ?? Date.now() - RECENT_MS);
+    this.d.log(`${id} reached ${from}'s usage limit: carrying on with ${to.value}`);
+    const r = await this.d.send({
+      id,
+      cwd,
+      model: to.value,
+      permissionMode: mode,
+      text: "Carry on.",
+      context: `[Pigeon app: ${from}'s usage limit was reached, so this chat has moved to you (${to.label}). Carry on from where it stopped.${unfinishedNote(agents)}]`
+    });
+    if (!r.ok) {
+      this.d.log(`carrying on after the limit failed: ${r.err}`);
+      this.d.toast(`${from}'s usage limit is reached, and ${to.label} couldn't take over: ${r.err ?? "try again"}`);
+      return null;
+    }
+    this.d.saveModel(id, to.value);
+    this.d.modelSwitched(id, to.value);
+    this.d.toast(`${from}'s usage limit is reached: carrying on with ${to.label}`);
+    return to.value;
+  }
+  /**
+   * Nobody can take over now: the chat carries on by itself when the first of the tried plans
+   * resets (within a day), with that plan's model; otherwise it says so and stops.
+   */
+  async waitForReset(id, model, mode, cwd, chosen, stopped) {
+    const say2 = (more) => stopped && this.d.toast(`${stopped} ${more}`);
+    if (!this.d.resumeEnabled?.(id) || !this.d.resetAt) {
+      say2("The chat carries on when you send a message after one resets.");
+      return null;
+    }
+    const models = await this.d.models();
+    let best = null;
+    for (const c of this.triedFor(id)) {
+      const at2 = await this.d.resetAt(c).catch(() => null);
+      if (at2 && at2 > Date.now() && at2 - Date.now() < LONGEST_WAIT_MS && (!best || at2 < best.at)) best = { at: at2, company: c };
+    }
+    if (!best) {
+      say2("The chat carries on when you send a message after one resets.");
+      return null;
+    }
+    const own = companyOfId(model);
+    const next = best.company === own ? { value: model, label: models.find((m) => m.value === model)?.label ?? model } : matchingModel(model, models.filter((m) => (m.company ?? companyOfId(m.value)) === best.company));
+    if (!next) return null;
+    if (this.d.chosenModel(id) !== chosen) return null;
+    this.cancelResume(id);
+    const at = best.at + AFTER_RESET_MS;
+    const since = this.sentAt.get(id) ?? 0;
+    const timer = setTimeout(() => void this.resume(id, next.value, next.label, PLAN_NAME[best.company], mode, cwd, since, chosen), at - Date.now());
+    this.resumes.set(id, timer);
+    this.waitInfo.set(id, { at, label: next.label });
+    this.d.waiting?.(id, { at, model: next.value, label: next.label });
+    this.d.log(`${id}: every plan is at its limit; carrying on with ${next.value} at ${new Date(at).toISOString()}`);
+    return null;
+  }
+  async resume(id, model, label, plan3, mode, cwd, since, chosen) {
+    this.resumes.delete(id);
+    this.waitInfo.delete(id);
+    this.d.waiting?.(id, null);
+    const st = this.d.status(id);
+    if ((this.sentAt.get(id) ?? 0) !== since || this.d.chosenModel(id) !== chosen || st && st.state !== "error" && st.state !== "idle") return;
+    this.tried.delete(id);
+    const r = await this.d.send({ id, cwd, model, permissionMode: mode, text: "Carry on.", context: `[Pigeon app: ${plan3}'s usage limit has reset, so this chat carries on (${label}). Carry on from where it stopped.]` });
+    if (!r.ok) {
+      this.d.toast(`${plan3}'s limit has reset, but ${label} couldn't carry on: ${r.err ?? "try again"}`);
+      return;
+    }
+    if (model !== chosen) {
+      this.d.saveModel(id, model);
+      this.d.modelSwitched(id, model);
+    }
+    this.d.toast(`${plan3}'s limit has reset: carrying on with ${label}`);
+  }
+};
+
 // src/main/agents/start.ts
 var AGENT_NOTE = [
   "You are an agent started by another model (the caller) in the Pigeon app, to do one task in this folder.",
@@ -6574,7 +6735,11 @@ var config = {
   settings: () => ({ enabled: true, claude: true, openai: true, google: true }),
   engines: {},
   ready: async () => null,
-  urlFor: null
+  urlFor: null,
+  switchOnLimit: () => false,
+  signedIn: async () => true,
+  moved: () => {
+  }
 };
 function configureAgents(patch) {
   Object.assign(config, patch);
@@ -6628,7 +6793,8 @@ function registerAgentHost(host) {
         const next = stricter(r.mode, mode);
         if (next === r.mode) continue;
         r.mode = next;
-        if (r.engine?.setMode) r.engine.setMode(next);
+        if (!r.engine) continue;
+        if (r.engine.setMode) r.engine.setMode(next);
         else {
           r.stopReason = `Pigeon stopped it because the chat's permission mode became stricter (${MODE_NAMES[next] ?? next}) and ${r.model.company === "OpenAI" ? "Codex" : r.model.company === "Google" ? "Antigravity" : "its engine"} can't change mode mid-task. Start it again if it's still needed; it will work in the new mode.`;
           stopRun(r);
@@ -6777,12 +6943,17 @@ function answerFor(run5) {
   const ms = (run5.endedAt ?? Date.now()) - run5.startedAt;
   const outcome = run5.status === "finished" ? "finished" : run5.status === "stopped" ? "stopped" : "failed";
   const reason = outcome === "failed" ? failureWords(run5) : outcome === "stopped" ? run5.stopReason : null;
-  return { text: formatResult({ label: run5.model.label, outcome, ms, id: run5.id, files: run5.files, answer: run5.answer, reason }), isError: outcome !== "finished" };
+  return { text: formatResult({ label: run5.model.label, outcome, ms, id: run5.id, files: run5.files, answer: run5.answer, reason, moved: movedWords(run5) }), isError: outcome !== "finished" };
+}
+function movedWords(run5) {
+  if (!run5.movedFrom.length) return null;
+  const from = run5.movedFrom.map((m) => `${m.label} (${plan2(m.company)})`).join(", then ");
+  return `It started on ${run5.movedFrom[0].label}. Pigeon moved it to ${run5.model.label} because a usage limit was reached: ${from}.`;
 }
 function failureWords(run5) {
   const f = run5.failure;
   if (!f) return "It stopped without saying why.";
-  if (f.kind === "limit") return `${shortName(run5.model.label)}'s usage limit is reached (${plan2(run5.model.company)}): ${f.message} Tell the user; you may suggest the matching model from another company, but don't switch on your own.`;
+  if (f.kind === "limit") return `${shortName(run5.model.label)}'s usage limit is reached (${plan2(run5.model.company)}): ${f.message} Pigeon didn't move it to another company's model (${run5.stuck ?? "none could take over"}). Tell the user; you may suggest the matching model from another company, but don't switch on your own.`;
   if (f.kind === "missing") return `Couldn't start ${run5.model.label}: ${f.message}. Tell the user, or pick another model.`;
   return f.message;
 }
@@ -6796,6 +6967,36 @@ function relative(file4, cwd) {
   const f = file4.replace(/\\/g, "/");
   const c = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
   return f.toLowerCase().startsWith(`${c.toLowerCase()}/`) ? f.slice(c.length + 1) : f;
+}
+async function nextModel(asked, tried, conversationId) {
+  const s = config.settings();
+  if (!s.enabled || !config.switchOnLimit(conversationId)) return "switching at a limit is turned off in Settings";
+  const models = await config.models();
+  const skip = new Set(tried);
+  for (; ; ) {
+    const to = matchingModel(asked.value, models, [...skip]);
+    if (!to) return "no other plan has room, is signed in and is allowed for agents";
+    const company = to.company ?? companyOfId(to.value);
+    if (companyOn(company, s) && config.engines[company] && !await config.ready(company) && await config.signedIn(company)) return { value: to.value, label: to.label, company };
+    skip.add(company);
+  }
+}
+var MOVED_STEP = "moved-";
+var NOTE_STEPS = 60;
+function carryOnPrompt(run5, from, to, said) {
+  const done = run5.steps.filter((s) => !s.id.startsWith(MOVED_STEP));
+  const last2 = said?.trim();
+  if (!done.length && !run5.files.length && !last2) return run5.prompt;
+  const left = run5.total - (run5.steps.length - done.length) - Math.min(done.length, NOTE_STEPS);
+  const lines = [
+    run5.prompt,
+    "",
+    `[Pigeon app: ${from.label} was doing this task until its usage limit was reached, so it has moved to you (${to.label}). Finish it from where it stopped. You can't see its work here, only this list, so check the files as they are now before you go on, and don't repeat what is already done.`
+  ];
+  if (done.length) lines.push(`Its steps${left > 0 ? ` (the last ${NOTE_STEPS}; ${left} came before)` : ""}:`, ...done.slice(-NOTE_STEPS).map((s) => `- ${s.verb}${s.what ? ` ${s.what}` : ""}${s.error ? " (failed or cut off)" : ""}`));
+  if (run5.files.length) lines.push(`Files it changed: ${run5.files.join(", ")}`);
+  if (last2) lines.push(`The last thing it wrote: ${last2.length > 4e3 ? `${last2.slice(0, 3999)}\u2026` : last2}`);
+  return `${lines.join("\n")}]`;
 }
 function launch(link, host, engine, model, prompt, name, wait, context) {
   const root = link.root;
@@ -6820,6 +7021,8 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     stopReason: null,
     mode: host.mode,
     engine: null,
+    movedFrom: [],
+    stuck: null,
     done: new Promise((r) => finish2 = r),
     child: null
   };
@@ -6831,7 +7034,6 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     root.runs.delete(r.id);
     runsById.delete(r.id);
   }
-  const mode = run5.mode;
   const chatHost = link.host;
   const confirm = (request, signal) => {
     const h = chatHost();
@@ -6841,7 +7043,7 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     run5.child = makeLink(
       () => {
         const h = chatHost();
-        return h && run5.status === "running" ? { ...h, callerName: shortName(model.label), mode: stricter(run5.mode, h.mode) } : null;
+        return h && run5.status === "running" ? { ...h, callerName: shortName(run5.model.label), mode: stricter(run5.mode, h.mode) } : null;
       },
       run5.depth,
       root,
@@ -6859,19 +7061,24 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     }, 100);
   };
   const open2 = /* @__PURE__ */ new Map();
-  const events = {
+  const addStep = (s) => {
+    run5.steps.push({ ...s, what: s.what.slice(0, 240) });
+    run5.total++;
+    if (run5.steps.length > MAX_STEPS) run5.steps.shift();
+  };
+  let turn = 0;
+  const eventsFor = (mine) => ({
     step: (s) => {
-      if (run5.status !== "running") return;
-      run5.steps.push({ ...s, what: s.what.slice(0, 240) });
-      run5.total++;
-      open2.set(s.id, Date.now());
-      if (run5.steps.length > MAX_STEPS) run5.steps.shift();
+      if (run5.status !== "running" || mine !== turn) return;
+      addStep({ ...s, id: mine ? `${mine}:${s.id}` : s.id });
+      open2.set(mine ? `${mine}:${s.id}` : s.id, Date.now());
       run5.line = `${s.verbNow}${s.what ? ` ${s.what}` : ""}`.slice(0, 200);
       touch();
     },
-    stepDone: (id, error) => {
+    stepDone: (engineId, error) => {
+      const id = mine ? `${mine}:${engineId}` : engineId;
       const s = run5.steps.find((x) => x.id === id);
-      if (!s) return;
+      if (!s || mine !== turn) return;
       s.pending = false;
       s.error = error;
       const at = open2.get(id);
@@ -6880,6 +7087,7 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
       touch();
     },
     line: (text) => {
+      if (mine !== turn) return;
       run5.line = text.slice(0, 200);
       touch();
     },
@@ -6887,15 +7095,56 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
       const rel = relative(f, host.cwd);
       if (!run5.files.includes(rel)) run5.files.push(rel);
     }
+  });
+  const stopChildren = () => {
+    for (const r of root.runs.values()) if (r !== run5 && r.status === "running" && isUnder(r, run5)) stopRun(r);
+  };
+  const begin = (engine2, prompt2, h) => {
+    try {
+      run5.engine = engine2({ model: run5.model, prompt: prompt2, cwd: host.cwd, machine: host.machine, mode: run5.mode, context, conversationId: h.conversationId, transcript: context === "chat" ? h.transcript() : null, agentsUrl: run5.child && config.urlFor ? config.urlFor(run5.child.key) : null, confirm, events: eventsFor(turn) });
+    } catch (e) {
+      run5.engine = { done: Promise.resolve({ status: "failed", answer: null, error: { kind: "missing", message: e.message } }), stop: () => {
+      } };
+    }
+    return run5.engine.done.catch((e) => ({ status: "failed", answer: null, error: { kind: "other", message: e.message } }));
+  };
+  const carryOn = async (first) => {
+    const tried = /* @__PURE__ */ new Set([model.company]);
+    let o = first;
+    let at = null;
+    while (o.status === "failed" && !run5.stoppedByUser) {
+      if (o.error?.kind === "limit") {
+        at = { model: run5.model, outcome: { ...o, answer: o.answer ?? at?.outcome.answer ?? null } };
+        run5.movedFrom.push(run5.model);
+        for (const s of run5.steps) if (s.pending) Object.assign(s, { pending: false, error: true });
+        open2.clear();
+        stopChildren();
+      } else if (!at || o.error?.kind !== "missing") return o;
+      run5.engine = null;
+      turn++;
+      run5.line = "Moving to another model";
+      touch();
+      const h = chatHost();
+      const to = h ? await nextModel(model, tried, h.conversationId).catch((e) => e.message) : "the chat has ended";
+      if (run5.stoppedByUser || !chatHost()) return { status: "stopped", answer: at.outcome.answer };
+      if (typeof to === "string") {
+        run5.model = at.model;
+        run5.movedFrom.pop();
+        run5.stuck = to;
+        return at.outcome;
+      }
+      tried.add(to.company);
+      run5.model = to;
+      addStep({ id: `${MOVED_STEP}${turn}`, kind: "other", verb: "Moved to", verbNow: "Moving to", what: `${to.label}: ${at.model.label}'s usage limit was reached`, pending: false, error: false, seconds: null });
+      run5.line = "Starting";
+      notify(root);
+      config.moved(`${PLAN_NAME[at.model.company]}'s usage limit is reached: the agent \u201C${run5.name}\u201D carries on with ${to.label}`);
+      o = await begin(config.engines[to.company], carryOnPrompt(run5, at.model, to, at.outcome.answer), chatHost());
+    }
+    return o;
   };
   notify(root);
-  try {
-    run5.engine = engine({ model, prompt, cwd: host.cwd, machine: host.machine, mode, context, conversationId: host.conversationId, transcript: context === "chat" ? host.transcript() : null, agentsUrl: run5.child && config.urlFor ? config.urlFor(run5.child.key) : null, confirm, events });
-  } catch (e) {
-    run5.engine = { done: Promise.resolve({ status: "failed", answer: null, error: { kind: "missing", message: e.message } }), stop: () => {
-    } };
-  }
-  void run5.engine.done.catch((e) => ({ status: "failed", answer: null, error: { kind: "other", message: e.message } })).then((o) => {
+  void begin(engine, prompt, host).then(carryOn).then((o) => {
     run5.status = run5.stoppedByUser ? "stopped" : o.status;
     run5.answer = o.answer?.trim() || null;
     run5.failure = o.status === "failed" ? o.error ?? null : null;
@@ -6903,7 +7152,7 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     run5.line = run5.status === "failed" ? o.error?.message.split("\n")[0].slice(0, 200) ?? null : null;
     for (const s of run5.steps) s.pending = false;
     if (run5.child) {
-      for (const r of root.runs.values()) if (r !== run5 && r.status === "running" && isUnder(r, run5)) stopRun(r);
+      stopChildren();
       links.delete(run5.child.key);
     }
     if (timer) clearTimeout(timer);
@@ -11391,10 +11640,10 @@ var AgentTracker = class {
         return false;
     }
   }
-  /** A turn has ended: an agent Claude was waiting for has ended with it. */
-  turnEnded() {
+  /** A turn has ended: an agent Claude was waiting for has ended with it (cut off, when the turn ended at the plan's limit). */
+  turnEnded(atLimit = false) {
     let changed = false;
-    for (const r of [...this.runs.values()]) if (r.status === "running" && this.background.get(r.id) === false && !this.nested.has(r.id)) changed = this.end(r.id, "finished", null, Date.now()) || changed;
+    for (const r of [...this.runs.values()]) if (r.status === "running" && this.background.get(r.id) === false && !this.nested.has(r.id)) changed = this.end(r.id, atLimit ? "failed" : "finished", atLimit ? "Claude's usage limit was reached" : null, Date.now()) || changed;
     return changed;
   }
   /** Claude Code has gone, and what it was running with it. */
@@ -12262,7 +12511,8 @@ var ChatSession = class extends EventEmitter10 {
         this.quietResults = Math.max(0, this.quietResults - this.mergeable);
         this.mergeable = 0;
         this.clearStream();
-        if (this.agentRuns.turnEnded()) this.set({ agents: this.allAgents() });
+        const failedTurn = m.subtype !== "success" || m.is_error === true;
+        if (this.agentRuns.turnEnded(failedTurn && (!!this.planLimit || isLimitError(String(m.result ?? ""))))) this.set({ agents: this.allAgents() });
         const stopped = this.stopped && m.subtype === "error_during_execution" && Date.now() - this.stoppedAt < STOP_RESULT_MS;
         this.stopped = false;
         const apiError = m.subtype === "success" && m.is_error === true;
@@ -14477,7 +14727,7 @@ async function agentTools() {
   return [
     {
       name: START_TOOL,
-      description: `Start an agent on another model, Claude's or OpenAI's, to do a task in this chat's folder, and get its answer back. The agent runs headless with this chat's permission mode: it can read, run commands and change files as this chat could, and its steps ask the user when this chat's would. The user sees it in Pigeon's Agents panel and can stop it. Each agent uses its own company's plan. Use it when the user asks for another model, or when a second, independent model helps (a review, a second opinion, work in parallel). Models you can start now: ${list}. At most ${MAX_RUNNING} agents run at once in a chat. wait: true (the default) waits and returns the agent's last message, the files it changed and how long it took; false returns an id at once (get the answer later with ${RESULT_TOOL}).`,
+      description: `Start an agent on another model, Claude's or OpenAI's, to do a task in this chat's folder, and get its answer back. The agent runs headless with this chat's permission mode: it can read, run commands and change files as this chat could, and its steps ask the user when this chat's would. The user sees it in Pigeon's Agents panel and can stop it. Each agent uses its own company's plan. Use it when the user asks for another model, or when a second, independent model helps (a review, a second opinion, work in parallel). An agent whose plan reaches its usage limit is moved to another company's matching model by Pigeon when it can be, so don't restart it yourself. If one of your own built-in sub-agents stops at a usage limit, you can give its task to another company's model here. Models you can start now: ${list}. At most ${MAX_RUNNING} agents run at once in a chat. wait: true (the default) waits and returns the agent's last message, the files it changed and how long it took; false returns an id at once (get the answer later with ${RESULT_TOOL}).`,
       inputSchema: {
         type: "object",
         properties: {
@@ -14704,7 +14954,7 @@ function claudeEngine(deps) {
             if (am.error === "rate_limit") planLimit = true;
             if (am.error === "authentication_failed") authFailed = true;
             for (const b of am.message?.content ?? []) {
-              if (b.type === "text" && b.text?.trim()) answer = b.text;
+              if (b.type === "text" && b.text?.trim() && !am.error) answer = b.text;
               if (b.type !== "tool_use" || !b.name) continue;
               const input = b.input ?? {};
               const kind = toolKind(b.name);
@@ -15030,157 +15280,6 @@ async function tidyCopies() {
   for (const c of Object.values(readCopies())) if (c.state !== "open" && fs56.existsSync(c.path)) await removeCopy(c, c.state === "discarded" ? "keep" : "merged").catch(() => {
   });
 }
-
-// src/main/chat/limit-switch.ts
-var PLAN_NAME = { Anthropic: "Claude", OpenAI: "ChatGPT", Google: "Google" };
-var SIGN_IN = { Anthropic: "Sign in to Claude", OpenAI: "Sign in to ChatGPT", Google: "Sign in to Google" };
-var LONGEST_WAIT_MS = 24 * 60 * 60 * 1e3;
-var AFTER_RESET_MS = 6e4;
-var LimitSwitcher = class {
-  constructor(d) {
-    this.d = d;
-  }
-  d;
-  // Order of events per chat (a counter, so two in the same millisecond still have an order).
-  seq = 0;
-  sentAt = /* @__PURE__ */ new Map();
-  /** The companies tried for each chat since your last message there. */
-  tried = /* @__PURE__ */ new Map();
-  resumes = /* @__PURE__ */ new Map();
-  /** What each wait is (for a window that opens later). */
-  waitInfo = /* @__PURE__ */ new Map();
-  /** You sent something to this chat: the next limit may move it again, and a wait for a reset is off. */
-  sent(id) {
-    this.sentAt.set(id, ++this.seq);
-    this.tried.delete(id);
-    this.cancelResume(id);
-  }
-  /** Called off: the chat no longer carries on by itself at a reset. */
-  cancelResume(id) {
-    const t = this.resumes.get(id);
-    if (!t) return;
-    clearTimeout(t);
-    this.resumes.delete(id);
-    this.waitInfo.delete(id);
-    this.d.waiting?.(id, null);
-  }
-  /** The chats waiting for a reset now. */
-  waits() {
-    return [...this.waitInfo].map(([conversationId, w]) => ({ conversationId, at: new Date(w.at).toISOString(), label: w.label }));
-  }
-  /** The companies already tried for this chat since your last message. */
-  triedFor(id) {
-    const since = this.sentAt.get(id) ?? 0;
-    const t = this.tried.get(id);
-    if (t && t.since === since) return t.companies;
-    const fresh2 = { since, companies: /* @__PURE__ */ new Set() };
-    this.tried.set(id, fresh2);
-    return fresh2.companies;
-  }
-  /** The chat stopped at a usage limit on `model`. Resolves to the model it moved to, if it did. */
-  async atLimit(id, model, mode, cwd) {
-    if (!model) return null;
-    const company = companyOfId(model);
-    const from = PLAN_NAME[company];
-    const tried = this.triedFor(id);
-    tried.add(company);
-    const chosen = this.d.chosenModel(id);
-    if (!this.d.enabled(id)) return this.waitForReset(id, model, mode, cwd, chosen, null);
-    const models = await this.d.models();
-    const skip = new Set(tried);
-    let notSignedIn = null;
-    let to = null;
-    for (; ; ) {
-      to = matchingModel(model, models, [...skip]);
-      if (!to) break;
-      const c = to.company ?? companyOfId(to.value);
-      if (await this.d.signedIn(c)) break;
-      notSignedIn ??= c;
-      skip.add(c);
-    }
-    if (!to) {
-      if (notSignedIn && tried.size === 1) {
-        this.d.toast(`${from}'s usage limit is reached. ${SIGN_IN[notSignedIn]} (Settings > Accounts) to carry on with its models.`);
-        return null;
-      }
-      return this.waitForReset(id, model, mode, cwd, chosen, tried.size > 1 ? "Every plan is at its usage limit." : null);
-    }
-    const st = this.d.status(id);
-    if (st && st.state !== "error" && st.state !== "idle" || this.d.chosenModel(id) !== chosen) return null;
-    const toCompany = to.company ?? companyOfId(to.value);
-    tried.add(toCompany);
-    this.d.log(`${id} reached ${from}'s usage limit: carrying on with ${to.value}`);
-    const r = await this.d.send({
-      id,
-      cwd,
-      model: to.value,
-      permissionMode: mode,
-      text: "Carry on.",
-      context: `[Pigeon app: ${from}'s usage limit was reached, so this chat has moved to you (${to.label}). Carry on from where it stopped.]`
-    });
-    if (!r.ok) {
-      this.d.log(`carrying on after the limit failed: ${r.err}`);
-      this.d.toast(`${from}'s usage limit is reached, and ${to.label} couldn't take over: ${r.err ?? "try again"}`);
-      return null;
-    }
-    this.d.saveModel(id, to.value);
-    this.d.modelSwitched(id, to.value);
-    this.d.toast(`${from}'s usage limit is reached: carrying on with ${to.label}`);
-    return to.value;
-  }
-  /**
-   * Nobody can take over now: the chat carries on by itself when the first of the tried plans
-   * resets (within a day), with that plan's model; otherwise it says so and stops.
-   */
-  async waitForReset(id, model, mode, cwd, chosen, stopped) {
-    const say2 = (more) => stopped && this.d.toast(`${stopped} ${more}`);
-    if (!this.d.resumeEnabled?.(id) || !this.d.resetAt) {
-      say2("The chat carries on when you send a message after one resets.");
-      return null;
-    }
-    const models = await this.d.models();
-    let best = null;
-    for (const c of this.triedFor(id)) {
-      const at2 = await this.d.resetAt(c).catch(() => null);
-      if (at2 && at2 > Date.now() && at2 - Date.now() < LONGEST_WAIT_MS && (!best || at2 < best.at)) best = { at: at2, company: c };
-    }
-    if (!best) {
-      say2("The chat carries on when you send a message after one resets.");
-      return null;
-    }
-    const own = companyOfId(model);
-    const next = best.company === own ? { value: model, label: models.find((m) => m.value === model)?.label ?? model } : matchingModel(model, models.filter((m) => (m.company ?? companyOfId(m.value)) === best.company));
-    if (!next) return null;
-    if (this.d.chosenModel(id) !== chosen) return null;
-    this.cancelResume(id);
-    const at = best.at + AFTER_RESET_MS;
-    const since = this.sentAt.get(id) ?? 0;
-    const timer = setTimeout(() => void this.resume(id, next.value, next.label, PLAN_NAME[best.company], mode, cwd, since, chosen), at - Date.now());
-    this.resumes.set(id, timer);
-    this.waitInfo.set(id, { at, label: next.label });
-    this.d.waiting?.(id, { at, model: next.value, label: next.label });
-    this.d.log(`${id}: every plan is at its limit; carrying on with ${next.value} at ${new Date(at).toISOString()}`);
-    return null;
-  }
-  async resume(id, model, label, plan3, mode, cwd, since, chosen) {
-    this.resumes.delete(id);
-    this.waitInfo.delete(id);
-    this.d.waiting?.(id, null);
-    const st = this.d.status(id);
-    if ((this.sentAt.get(id) ?? 0) !== since || this.d.chosenModel(id) !== chosen || st && st.state !== "error" && st.state !== "idle") return;
-    this.tried.delete(id);
-    const r = await this.d.send({ id, cwd, model, permissionMode: mode, text: "Carry on.", context: `[Pigeon app: ${plan3}'s usage limit has reset, so this chat carries on (${label}). Carry on from where it stopped.]` });
-    if (!r.ok) {
-      this.d.toast(`${plan3}'s limit has reset, but ${label} couldn't carry on: ${r.err ?? "try again"}`);
-      return;
-    }
-    if (model !== chosen) {
-      this.d.saveModel(id, model);
-      this.d.modelSwitched(id, model);
-    }
-    this.d.toast(`${plan3}'s limit has reset: carrying on with ${label}`);
-  }
-};
 
 // src/main/browser/pane.ts
 import { app as app4, WebContentsView, session as electronSession } from "electron";
@@ -23365,13 +23464,14 @@ function nearestReset(u) {
   const pick = full.length ? full : [meters.reduce((a, b) => b.percent > a.percent ? b : a)];
   return Math.max(...pick.map((m) => Date.parse(m.resetsAt)));
 }
+var switchesOnLimit = (id) => (id ? automations.forChat(id)?.switchOnLimit : void 0) ?? settings.get().switchOnLimit;
+var companySignedIn = async (company) => company === "OpenAI" ? (await codexAccount()).signedIn : company === "Google" ? (await agyAccount()).signedIn : true;
 var limits = new LimitSwitcher({
-  // An automation's run follows its own switch; every other chat, Settings.
-  enabled: (id) => automations.forChat(id)?.switchOnLimit ?? settings.get().switchOnLimit,
+  enabled: switchesOnLimit,
   // And when every plan is at its limit, carrying on by itself at the first reset (not for automations' runs).
   resumeEnabled: (id) => !automations.forChat(id) && settings.get().carryOnAtReset,
   models: () => chat.models(),
-  signedIn: async (company) => company === "OpenAI" ? (await codexAccount()).signedIn : company === "Google" ? (await agyAccount()).signedIn : true,
+  signedIn: companySignedIn,
   resetAt: async (company) => nearestReset(company === "OpenAI" ? await codexUsage(true) : company === "Google" ? await agyUsage(true) : lastUsage2()),
   waiting: (id, wait) => broadcast("chat-resume", { conversationId: id, at: wait ? new Date(wait.at).toISOString() : null, label: wait?.label ?? null }),
   status: (id) => chat.status(id),
@@ -23840,6 +23940,13 @@ function registerBrowser() {
       if (company === "Anthropic") return claudeInstall().path ? null : `Claude Code isn't installed on this ${PC}`;
       if (company === "Google") return agyInstall().path ? null : `Antigravity isn't installed on this ${PC}`;
       return codexHub.command || codexInstall().path ? null : `Codex isn't installed on this ${PC}`;
+    },
+    // At a usage limit an agent moves on as a chat does, by the same switch.
+    switchOnLimit: switchesOnLimit,
+    signedIn: companySignedIn,
+    moved: (text) => {
+      log("agents", text);
+      broadcast("toast", { text });
     }
   });
   void startAgentServer(APP_VERSION).then(

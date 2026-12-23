@@ -121,10 +121,10 @@ export class AgentTracker {
     }
   }
 
-  /** A turn has ended: an agent Claude was waiting for has ended with it. */
-  turnEnded(): boolean {
+  /** A turn has ended: an agent Claude was waiting for has ended with it (cut off, when the turn ended at the plan's limit). */
+  turnEnded(atLimit = false): boolean {
     let changed = false;
-    for (const r of [...this.runs.values()]) if (r.status === "running" && this.background.get(r.id) === false && !this.nested.has(r.id)) changed = this.end(r.id, "finished", null, Date.now()) || changed;
+    for (const r of [...this.runs.values()]) if (r.status === "running" && this.background.get(r.id) === false && !this.nested.has(r.id)) changed = this.end(r.id, atLimit ? "failed" : "finished", atLimit ? "Claude's usage limit was reached" : null, Date.now()) || changed;
     return changed;
   }
 

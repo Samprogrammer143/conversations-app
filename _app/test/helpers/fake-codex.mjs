@@ -7,6 +7,7 @@
 //   "start-agent <model> <wait|bg> <task>"  calls Pigeon's start_agent tool (the thread's
 //                        conversations_agents server), as a model would, and says what came back
 //   "write <path> <text>" writes a file in the thread's folder, reported as a file change
+//   "limit <path>"       writes that file, then the turn fails at the plan's usage limit
 //   "draw <path>"        Codex's image generation (saved in $CODEX_HOME/generated_images), then a
 //                        command that saves another picture at <path>, and "Here's the pigeon."
 //   "spawn [slow]"       Codex's own sub-agent (multi_agent v1): a spawnAgent call, the child
@@ -107,6 +108,16 @@ async function runTurn(threadId, turnId, text) {
     item({ type: "agentMessage", id: `msg-${turnId}`, text: `Here's the pigeon. A copy is at ${file}.` });
     live.delete(turnId);
     note("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
+    return;
+  }
+  if (text.startsWith("limit ")) {
+    const full = `${settings.get(threadId)?.cwd ?? process.cwd()}/${text.split(/\s/)[1]}`;
+    const changes = [{ path: full, kind: { type: "add", move_path: null }, diff: "half" }];
+    note("item/started", { threadId, turnId, item: { type: "fileChange", id: `patch-${turnId}`, status: "inProgress", changes } });
+    fs.writeFileSync(full, "half");
+    item({ type: "fileChange", id: `patch-${turnId}`, status: "completed", changes });
+    live.delete(turnId);
+    note("turn/completed", { threadId, turn: { id: turnId, status: "failed", error: { message: "You've hit your usage limit. Try again later." } } });
     return;
   }
   if (text.startsWith("write ")) {

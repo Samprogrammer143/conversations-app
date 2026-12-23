@@ -54,7 +54,7 @@ const FILES = "Files it changed: ";
 const ANSWER = "Its answer:";
 
 /** The result handed back to the caller (and kept in the transcript). */
-export function formatResult(r: { label: string; outcome: AgentOutcome; ms: number; id: string; files: string[]; answer: string | null; reason?: string | null }): string {
+export function formatResult(r: { label: string; outcome: AgentOutcome; ms: number; id: string; files: string[]; answer: string | null; reason?: string | null; moved?: string | null }): string {
   const head =
     r.outcome === "background"
       ? `${r.label} is working in the background (agent ${r.id}).`
@@ -65,6 +65,8 @@ export function formatResult(r: { label: string; outcome: AgentOutcome; ms: numb
           : `${r.label} couldn't finish after ${took(r.ms)} (agent ${r.id}).`;
   const lines = [head];
   if (r.reason) lines.push(r.reason);
+  // Under the reason: a failed one's first line is read back as why.
+  if (r.moved) lines.push(r.moved);
   if (r.files.length) lines.push(FILES + r.files.join(", "));
   if (r.outcome === "stopped" && r.files.length) lines.push("Files it already wrote stay as they are.");
   if (r.outcome === "background") lines.push(`It works on its own and the user sees it in the Agents panel. Call ${RESULT_TOOL} with this id for its answer (wait: true waits until it finishes).`);

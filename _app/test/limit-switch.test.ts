@@ -37,6 +37,20 @@ describe("carrying on at a usage limit", () => {
     expect(toasts.at(-1)).toMatch(/carrying on with GPT-6 Sol/);
   });
 
+  it("names the agents the move cut off, and only those", async () => {
+    const run = (description: string, status: "running" | "finished" | "failed", endedAt: number | null) => ({ id: description, description, type: null, status, line: null, steps: 1, startedAt: 1, endedAt });
+    const agents = [run("Old one", "failed", Date.now() - 60_000), run("Coast research", "running", null), run("Prices", "failed", Date.now() + 5), run("Done", "finished", Date.now() + 5)];
+    const { l, d } = setup({ status: () => ({ state: "error", agents }) as unknown as ChatStatus });
+    l.sent("c1");
+    await l.atLimit("c1", "opus", "default", "C:/p");
+    const note = vi.mocked(d.send).mock.calls[0][0].context;
+    expect(note).toMatch(/2 agents it had started didn't finish: "Coast research", "Prices"\./);
+    expect(note).not.toMatch(/Old one|Done/);
+    const none = setup();
+    await none.l.atLimit("c1", "opus", "default", "C:/p");
+    expect(vi.mocked(none.d.send).mock.calls[0][0].context).not.toMatch(/agent/);
+  });
+
   it("goes once per message of yours: both at their limit stops instead of looping", async () => {
     const { l, d, toasts } = setup();
     l.sent("c1");

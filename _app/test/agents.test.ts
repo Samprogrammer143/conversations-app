@@ -74,6 +74,12 @@ describe("following a chat's agents", () => {
     expect(t.list()[0].status).toBe("finished");
     expect(t.turnEnded()).toBe(false);
   });
+  it("one Claude waits for when its turn ends at the plan's limit was cut off, not finished", () => {
+    const t = new AgentTracker();
+    t.handle(started("f1", "List files", { is_backgrounded: false }));
+    expect(t.turnEnded(true)).toBe(true);
+    expect(t.list()[0]).toMatchObject({ status: "failed", line: "Claude's usage limit was reached" });
+  });
   it("one an agent started and waits on doesn't end with Claude's turn: it waits on its agent, not on Claude", () => {
     const t = new AgentTracker();
     t.handle(started("p1", "Research"));

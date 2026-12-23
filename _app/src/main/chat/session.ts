@@ -686,7 +686,8 @@ export class ChatSession extends EventEmitter {
         this.mergeable = 0;
         this.clearStream();
         // An agent Claude was waiting for has ended with the turn, whatever was last heard of it.
-        if (this.agentRuns.turnEnded()) this.set({ agents: this.allAgents() });
+        const failedTurn = m.subtype !== "success" || (m as { is_error?: boolean }).is_error === true;
+        if (this.agentRuns.turnEnded(failedTurn && (!!this.planLimit || isLimitError(String((m as { result?: unknown }).result ?? ""))))) this.set({ agents: this.allAgents() });
         const stopped = this.stopped && m.subtype === "error_during_execution" && Date.now() - this.stoppedAt < STOP_RESULT_MS;
         this.stopped = false;
         // A turn can end "successfully" on an API error (is_error): the plan's limit, say.

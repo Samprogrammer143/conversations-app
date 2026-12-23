@@ -90,7 +90,8 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
             if (am.error === "rate_limit") planLimit = true;
             if (am.error === "authentication_failed") authFailed = true;
             for (const b of (am.message?.content ?? []) as { type: string; id?: string; name?: string; text?: string; input?: Record<string, unknown> }[]) {
-              if (b.type === "text" && b.text?.trim()) answer = b.text;
+              // Claude Code's own word on a limit or a sign-in isn't something the agent wrote.
+              if (b.type === "text" && b.text?.trim() && !am.error) answer = b.text;
               if (b.type !== "tool_use" || !b.name) continue;
               const input = b.input ?? {};
               const kind = toolKind(b.name);
