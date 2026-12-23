@@ -7,11 +7,17 @@
 // (and any git or Claude Code it starts) adds to %LOCALAPPDATA% private to that app, so a
 // terminal's Claude Code would never find the sync. The home folder is everyone's.
 
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-/** Running as the Microsoft Store's version (a worker is told: only the main process knows by itself). */
-export const isStore = () => process.windowsStore === true || process.env.PIGEON_STORE_WORKER === "1";
+/** In the Store package's resources, and nowhere else (scripts/dist-store.mjs writes it). */
+export const STORE_MARK = "microsoft-store";
+/**
+ * Running as the Microsoft Store's version (a worker is told: only the main process knows by itself).
+ * Windows' word alone isn't enough: a normal Pigeon started by any Store app is told the same.
+ */
+export const isStore = () => process.env.PIGEON_STORE_WORKER === "1" || (process.windowsStore === true && !!process.resourcesPath && fs.existsSync(path.join(process.resourcesPath, STORE_MARK)));
 
 /** The link a notification's buttons open the app with. The Store's version has its own, so with both on one PC each one's open that one. */
 export const appProtocol = () => (isStore() ? "pigeon" : "conversations");

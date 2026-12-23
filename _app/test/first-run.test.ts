@@ -1,5 +1,6 @@
 // The Store version's first screens: which downloads are taken, how a repository is made, and the
 // last step of a move. (The windows themselves: test/e2e/first-run.e2e.mjs.)
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -125,10 +126,20 @@ describe("The end of a move", () => {
   it("keeps what the app wrote after a try that stopped half way", () => {
     const w = world();
     fs.writeFileSync(path.join(waitingDir(), "ready.json"), "{}");
-    fs.writeFileSync(path.join(waitingDir(), "again"), "");
+    fs.writeFileSync(path.join(waitingDir(), "claim"), "2147483646"); // a process that has gone
     expect(finishMove()).toBe(true);
     expect(w.settings()).toBe("moved");
     expect(fs.readFileSync(path.join(process.env.PIGEON_STORE_HOME!, w.kept()[0], "settings.json"), "utf8")).toBe("here");
+  });
+
+  it("is done by one start only", () => {
+    const w = world();
+    fs.writeFileSync(path.join(waitingDir(), "ready.json"), "{}");
+    fs.writeFileSync(path.join(waitingDir(), "claim"), String(process.ppid)); // another, still at it
+    const done = spawn(process.execPath, ["-e", "setTimeout(() => require('fs').rmSync(process.argv[1]), 700)", path.join(waitingDir(), "ready.json")]);
+    expect(finishMove()).toBe(false);
+    expect(w.settings()).toBe("here");
+    done.kill();
   });
 
   it("clears away a waiting folder whose files are all in place", () => {

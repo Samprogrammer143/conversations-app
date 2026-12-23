@@ -645,7 +645,7 @@ export function WelcomeApp() {
     // What the first screens changed (the tools now here); the welcome is taller than they were.
     void api.app.info().then(setInfo);
     api.window.setWelcomeHeight(715);
-  }, [setup?.screen]);
+  }, [setup]);
   if (first) return <FirstRun s={setup} />;
   if (!info || setup === undefined) return <div className="welcome-window" />;
   return (

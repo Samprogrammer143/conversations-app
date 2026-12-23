@@ -1,6 +1,7 @@
 // The tools Pigeon works with, on a PC that may have none: found, and installed from their
-// makers (git-scm's own builds, nodejs.org, claude.ai). A download is run only when its hash is
-// the one its maker lists and its signature is that maker's.
+// makers (git-scm's own builds, nodejs.org, claude.ai). Git's and Node's are run only when the hash
+// is the one the maker lists and the signature is that maker's. Claude Code comes by Anthropic's own
+// install script, over https from claude.ai, which checks what it downloads itself.
 // (Not with winget: a PC can be without it.)
 
 import { execFile } from "node:child_process";

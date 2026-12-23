@@ -410,7 +410,7 @@ export interface SetupTool {
 export interface SetupState {
   screen: "other" | "tools" | "installing" | "failed" | "sync" | "done";
   tools: SetupTool[];
-  busy: "make" | "connect" | "move" | "stopping" | null;
+  busy: "make" | "connect" | "restart" | "move" | "open" | "stopping" | null;
   error: string | null;
   /** How far the move from the website's version is, in percent. */
   progress: number | null;

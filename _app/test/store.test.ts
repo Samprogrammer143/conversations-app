@@ -3,13 +3,23 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 const ENGINE = path.resolve(__dirname, "..", "..", "_sync");
-const proc = process as { windowsStore?: boolean };
+const proc = process as { windowsStore?: boolean; resourcesPath?: string };
+/** As the Store's package is laid out: its mark in the resources. */
+const pack = fs.mkdtempSync(path.join(os.tmpdir(), "store-pack-"));
+fs.writeFileSync(path.join(pack, "microsoft-store"), "");
+const usualResources = proc.resourcesPath;
+const asStore = () => {
+  proc.windowsStore = true;
+  proc.resourcesPath = pack;
+};
+afterAll(() => fs.rmSync(pack, { recursive: true, force: true }));
 
 afterEach(() => {
   delete proc.windowsStore;
+  proc.resourcesPath = usualResources;
   delete process.env.PIGEON_STORE_WORKER;
   delete process.env.PIGEON_STORE_HOME;
   vi.resetModules();
@@ -20,7 +30,10 @@ describe("The Store version's folders", () => {
     const d = await import("../src/shared/dirs");
     const usual = d.defaultSyncHome();
     expect(usual).not.toContain(".pigeon");
+    // A normal Pigeon that another Store app started: Windows calls it a Store app too.
     proc.windowsStore = true;
+    expect(d.defaultSyncHome()).toBe(usual);
+    asStore();
     const home = path.join(os.homedir(), ".pigeon");
     expect([d.defaultSyncHome(), d.defaultAppHome(), d.defaultDataDir()]).toEqual(["claude-conversation-sync", "conversations-app", "Conversations"].map((n) => path.join(home, n)));
     delete proc.windowsStore;
@@ -62,7 +75,7 @@ describe("The Store version's folders", () => {
 
 describe("The Store version's other start-up details", () => {
   it("a notification's button reaches the workspace it names; a restart carries neither it nor the login's mark", async () => {
-    proc.windowsStore = true;
+    asStore();
     const { askedFor } = await import("../src/main/workspace");
     const { startArgs } = await import("../src/main/open-windows");
     expect(askedFor(["x.exe", "pigeon://deny/1?ws=work"])).toBe("work");
@@ -92,7 +105,7 @@ describe("A notification's link", () => {
     expect(usual.parseProtocolArgs(["x.exe", "conversations://deny/a%20b?ws=main"])).toEqual({ action: "deny", requestId: "a b" });
     expect(usual.parseProtocolArgs(["x.exe", "pigeon://deny/1"])).toBeNull();
     vi.resetModules();
-    proc.windowsStore = true;
+    asStore();
     const store = await import("../src/main/chat/notify");
     expect(store.parseProtocolArgs(["x.exe", "pigeon://review/1?ws=main"])).toEqual({ action: "review", requestId: "1" });
     expect(store.parseProtocolArgs(["x.exe", "conversations://review/1"])).toBeNull();

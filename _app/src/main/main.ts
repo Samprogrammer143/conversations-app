@@ -1137,6 +1137,7 @@ function startFirstRun() {
     },
     restart: () => restart({ others: false }),
     quit: () => userQuit(),
+    working: () => chat.workingIds().size,
     refresh: async () => {
       sdkTriedAt = 0;
       await Promise.all([refreshClaude(true), retrySdk()]);
@@ -1154,6 +1155,12 @@ function showWelcome() {
     return;
   }
   welcomeWin = createWelcomeWindow(files);
+  // Closing it quits the app, and a move would stop half way: out of the way instead.
+  welcomeWin.on("close", (e) => {
+    if (quitting || firstRun?.state().busy !== "move") return;
+    e.preventDefault();
+    welcomeWin?.minimize();
+  });
   welcomeWin.on("closed", () => {
     welcomeWin = null;
     // Closed without accepting (app:finishWelcome sets welcomed): the app doesn't start,
@@ -2684,7 +2691,7 @@ function handleSecondInstance(argv: string[]) {
   if (argv.includes("--restart-for-update")) {
     void checkForUpdate().then(() => {
       const inUse = !!mainWin && !mainWin.isDestroyed() && mainWin.isFocused();
-      if (updateReady && !chat.workingIds().size && !signingIn() && !inUse) restart({ others: false });
+      if (updateReady && !chat.workingIds().size && !signingIn() && !inUse && !firstRun?.state().busy && !firstRun?.pending()) restart({ others: false });
       else if (updateReady) log("app", `version ${updateReady} is ready; this window restarts for it when you choose`);
     });
     return;

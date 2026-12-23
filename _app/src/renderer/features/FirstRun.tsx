@@ -214,7 +214,11 @@ export function FirstRun({ s }: { s: SetupState }) {
           </Button>
         </div>
         <div className="foot" role="status">
-          {s.busy === "connect" ? (
+          {s.busy === "restart" ? (
+            <>
+              <Spinner size={12} /> Sync is set up. Pigeon restarts when your chats have finished.
+            </>
+          ) : s.busy === "connect" ? (
             <>
               <Spinner size={12} /> Connecting. With years of chats this can take a while.
             </>

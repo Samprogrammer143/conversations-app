@@ -9,30 +9,77 @@ import { defaultDataDir, isStore, localBase } from "../../shared/dirs";
 export const waitingDir = () => path.join(localBase(), "moving");
 /** Written last, so half a copy is never taken for a whole one. */
 export const READY = "ready.json";
+/** Which start is doing it: the process's number. */
+export const CLAIM = "claim";
 
-export function finishMove(): boolean {
+const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Files of the copy that just quit can be held for a moment longer. */
+function rename(from: string, to: string, tries = 40) {
+  for (let i = 1; ; i++) {
+    try {
+      return fs.renameSync(from, to);
+    } catch (e) {
+      if (i >= tries || !["EPERM", "EACCES", "EBUSY"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
+      sleep(250);
+    }
+  }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** "first", "again" (an earlier start stopped half way), or null: another start is doing it now. */
+function claim(file: string): "first" | "again" | null {
+  try {
+    fs.writeFileSync(file, String(process.pid), { flag: "wx" });
+    return "first";
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+  const pid = Number(fs.readFileSync(file, "utf8"));
+  // (Windows gives a number out again: after a minute it is another program's.)
+  if (pid && pid !== process.pid && alive(pid) && Date.now() - fs.statSync(file).mtimeMs < 60_000) return null;
+  fs.writeFileSync(file, String(process.pid));
+  return "again";
+}
+
+export function finishMove(tries?: number): boolean {
   const from = waitingDir();
-  if (!fs.existsSync(path.join(from, READY))) return false;
-  const again = path.join(from, "again");
-  // (A try before this one stopped half way: the app has been used since, so what is in the way may be yours.)
-  const used = fs.existsSync(again);
-  fs.writeFileSync(again, "");
+  const ready = path.join(from, READY);
+  if (!fs.existsSync(ready)) return false;
+  const how = claim(path.join(from, CLAIM));
+  if (!how) {
+    // This start leaves again at the app's own lock, or carries on once everything is in place.
+    for (let i = 0; i < 60 && fs.existsSync(ready); i++) sleep(250);
+    return false;
+  }
   const to = defaultDataDir();
   fs.mkdirSync(to, { recursive: true });
   const kept = `${to}.before-move-${Date.now()}`;
-  // One by one, each in a single step: stopped half way, the next start carries on with the rest.
   const rest = path.join(from, "Conversations");
-  for (const name of fs.existsSync(rest) ? fs.readdirSync(rest) : []) {
+  // One by one, each in a single step: stopped half way, the next start carries on with the rest.
+  // The settings first: they say that the first screens are done.
+  const names = fs.existsSync(rest) ? fs.readdirSync(rest).sort((a, b) => Number(b === "settings.json") - Number(a === "settings.json")) : [];
+  for (const name of names) {
     const dest = path.join(to, name);
     if (fs.existsSync(dest)) {
       fs.mkdirSync(kept, { recursive: true });
-      fs.renameSync(dest, path.join(kept, name));
+      rename(dest, path.join(kept, name), tries);
     }
-    fs.renameSync(path.join(rest, name), dest);
+    rename(path.join(rest, name), dest, tries);
   }
+  fs.rmSync(ready, { force: true });
   fs.rmSync(from, { recursive: true, force: true });
-  // Only what this app had made for its first screens: a move is offered before anything else is done here.
-  if (!used) fs.rmSync(kept, { recursive: true, force: true });
+  // Only what this app had made for its first screens: a move is offered before anything else is
+  // done here. (After a try that stopped half way the app has been used: then it may be yours.)
+  if (how === "first") fs.rmSync(kept, { recursive: true, force: true });
   return true;
 }
 

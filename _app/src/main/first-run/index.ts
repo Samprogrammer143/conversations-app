@@ -10,7 +10,7 @@ import { log } from "../log";
 import { baseEngine, baseEnv, baseRepoDir, mainRemote } from "../workspace";
 import { isRemote, runTool, setupError } from "../workspace-actions";
 import { makeRepository } from "./github";
-import { moveFromOther, openOther, otherHere } from "./move";
+import { finishHooks, moveFromOther, openOther, otherHere } from "./move";
 import { ensureParts, partsHere } from "./parts";
 import { findTool, installTool, TOOLS } from "./tools";
 
@@ -23,6 +23,8 @@ export interface FirstRunHost {
   quit(): void;
   /** The tools or parts have changed: Claude Code and its SDK are looked for again. */
   refresh(): Promise<unknown>;
+  /** Chats that are working now: a restart would cut them off. */
+  working(): number;
   github?: { api?: string; manager?: string };
 }
 
@@ -36,7 +38,10 @@ export class FirstRun {
     if (!isStore()) return;
     // At every start: this also puts the ones missing from this app's PATH on it, for all it starts.
     this.s.tools = this.look();
-    if (host.isDone()) return;
+    if (host.isDone()) {
+      void finishHooks();
+      return;
+    }
     if (otherHere()) this.s.screen = "other";
     else this.toTools();
   }
@@ -91,16 +96,18 @@ export class FirstRun {
     } finally {
       this.stop = null;
     }
+    // The screen first: looking for Claude Code again takes a while, and you may have gone on by then.
+    if (stop.signal.aborted) this.set({ screen: "tools", tools: this.look(), busy: null });
+    else if (this.s.tools.some((t) => t.state === "failed")) this.set({ screen: "failed", busy: null });
+    else this.set({ busy: null });
     await this.host.refresh();
-    if (stop.signal.aborted) return this.set({ screen: "tools", tools: this.look() });
-    this.set({ screen: this.s.tools.some((t) => t.state === "failed") ? "failed" : "installing" });
+    this.set({}); // (the welcome, if you are there by now, looks again)
   }
 
   /** Stops after the one being installed. */
   cancel() {
     this.stop?.abort();
     if (this.stop) this.set({ busy: "stopping" });
-    if (this.s.busy === "stopping" && !this.stop) this.set({ busy: null });
   }
 
   /** "Continue", "Continue without it", "I'll do it myself". */
@@ -113,14 +120,30 @@ export class FirstRun {
 
   /** Later, from Settings. */
   openSync(): boolean {
-    if (!isStore() || mainRemote()) return false;
+    if (!isStore()) return false;
+    // (Closed while it was still working: the same screen again, never a second try beside it.)
+    if (this.s.busy || this.stop) {
+      this.set({ later: true });
+      return true;
+    }
+    if (mainRemote()) return false;
     this.set({ screen: findTool("git") ? "sync" : "tools", tools: this.look(), later: true, busy: null, error: null });
     return true;
   }
 
-  async makeRepo() {
+  /** Whatever goes wrong, the screen can be used again. */
+  private async work(busy: SetupState["busy"], p: Partial<SetupState>, fn: () => Promise<void>) {
     if (this.s.busy) return;
-    this.set({ busy: "make", error: null });
+    this.set({ busy, error: null, ...p });
+    try {
+      await fn();
+    } catch (e) {
+      log("setup", `${busy} stopped: ${(e as Error).stack}`);
+      this.set({ busy: null, progress: null, error: "Something went wrong. Try again." });
+    }
+  }
+
+  makeRepo = () => this.work("make", {}, async () => {
     // (Made already, but connecting to it didn't work: the same one again, not a second.)
     if (!this.made) {
       const r = await makeRepository(this.host.github);
@@ -128,14 +151,13 @@ export class FirstRun {
       this.made = r.remote;
     }
     await this.connectTo(this.made);
-  }
+  });
 
   async connect(remote: unknown) {
     if (this.s.busy) return;
     const at = String(remote ?? "").trim();
     if (!isRemote(at)) return this.set({ error: "That doesn't look like a repository address (https://github.com/you/repo)." });
-    this.set({ busy: "connect", error: null });
-    await this.connectTo(at);
+    await this.work("connect", {}, () => this.connectTo(at));
   }
 
   private async connectTo(remote: string) {
@@ -155,6 +177,9 @@ export class FirstRun {
     }
     log("setup", "sync is set up");
     this.host.setDone();
+    // From Settings, chats may be working: the restart waits for them.
+    if (this.host.working()) this.set({ busy: "restart" });
+    while (this.host.working()) await new Promise((r) => setTimeout(r, 1000));
     this.host.restart();
   }
 
@@ -163,9 +188,10 @@ export class FirstRun {
     this.finish();
   }
 
-  async move() {
-    if (this.s.busy || this.s.screen !== "other") return;
-    this.set({ busy: "move", error: null, progress: 0 });
+  move = async () => {
+    if (this.s.screen === "other") await this.work("move", { progress: 0 }, () => this.moveHere());
+  };
+  private async moveHere() {
     let shown = 0;
     const r = await moveFromOther((share) => {
       const p = Math.floor(share * 100);
@@ -175,11 +201,10 @@ export class FirstRun {
     this.host.restart();
   }
 
-  keepOther() {
-    if (this.s.busy) return;
-    openOther();
-    this.host.quit();
-  }
+  keepOther = () => this.work("open", {}, async () => {
+    if (await openOther()) return this.host.quit();
+    this.set({ busy: null, error: "The other Pigeon didn't open. Open it from the Start menu, and close this one." });
+  });
 
   private finish() {
     this.host.setDone();

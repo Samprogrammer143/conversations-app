@@ -45,6 +45,7 @@ const storeVersion = `${a + 1}.${b}.${c}.0`;
 fs.rmSync(layout, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 fs.cpSync(from, layout, { recursive: true });
+fs.writeFileSync(path.join(layout, "resources", "microsoft-store"), "How the app knows it is this package (src/shared/dirs.ts).\n");
 fs.rmSync(path.join(layout, "resources", "elevate.exe"), { force: true }); // the installer's own
 
 // Windows picks an icon by size and scale; unplated ones stand on the taskbar without a tile behind them.

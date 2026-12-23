@@ -34,7 +34,16 @@ async function bring(): Promise<{ ok: boolean; err?: string }> {
       return { ok: false, err: "They couldn't be downloaded. Check the internet connection, then try again." };
     }
     for (const kv of [["core.autocrlf", "false"], ["core.longpaths", "true"]]) await git(["config", ...kv], tmp);
-    fs.renameSync(tmp, dir);
+    // (A virus scanner can still be reading the new files.)
+    for (let i = 0; ; i++) {
+      try {
+        fs.renameSync(tmp, dir);
+        break;
+      } catch (e) {
+        if (i === 20) throw e;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
     log("setup", "copied the app's repository");
   }
   // The engine puts the copy on the release everyone runs, and installs the SDK.
