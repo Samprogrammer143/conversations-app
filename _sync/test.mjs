@@ -1582,6 +1582,28 @@ console.log(JSON.stringify({ ...r, asked }));`;
   run(LR, ["push-pending"]);
   check("left out: ...and they go up once it can be", !!remoteFile("notes", lid));
 
+  // Folders with names of no a-z or 0-9 have a project each. A PC that remembers the one older
+  // versions put them all in still gets what other PCs say there.
+  const J1 = pc("pcJa63");
+  const J2 = pc("pcJb63");
+  const [jp1, jp2] = ["pcJa63-work", "pcJb63-work"].map((d) => path.join(T, d, "日本語"));
+  for (const d of [jp1, jp2]) fs.mkdirSync(d, { recursive: true });
+  const jaIds = ["63636363-0000-4000-8000-0000000000c1", "63636363-0000-4000-8000-0000000000c2"];
+  write(J2, jp2, jaIds[1], line("J chat here", jp2, jaIds[1]), 5);
+  run(J2, ["setup", "--remote", REMOTE, "--machine", "PC-JB"]);
+  run(J2, ["pull-all", "--json"]);
+  const stJ = path.join(J2.sync, "state.json");
+  const oldJ = JSON.parse(fs.readFileSync(stJ, "utf8"));
+  const cachedJ = Object.values(oldJ.folderCache ?? {}).filter((c) => /^folder:x-/.test(c.projectId));
+  for (const c of cachedJ) c.projectId = "folder:_root";
+  oldJ.folderCacheVersion = 3;
+  fs.writeFileSync(stJ, JSON.stringify(oldJ));
+  write(J1, jp1, jaIds[0], line("J chat there", jp1, jaIds[0]), 5);
+  run(J1, ["setup", "--remote", REMOTE, "--machine", "PC-JA"]);
+  run(J1, ["push", "--session", jaIds[0], "--cwd", jp1]);
+  run(J2, ["pull-all", "--json"]);
+  check("names in other scripts: a PC updated from an older version still gets new chats there", cachedJ.length === 1 && fs.existsSync(tpath(J2, jp2, jaIds[0])), JSON.stringify(cachedJ));
+
   // Pigeon's first screens not finished: a terminal uploads nothing, new chats or old.
   const HD = pc("pcHold63");
   const hids = ["63636363-0000-4000-8000-0000000000b1", "63636363-0000-4000-8000-0000000000b2"];

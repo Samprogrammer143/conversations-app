@@ -60,9 +60,11 @@ describe("Earlier chats", () => {
     expect(readLeftOut(file())!.size).toBe(0);
   });
 
-  it("are still known when the list is damaged", async () => {
+  it("are still known when the list is damaged or gone", async () => {
     await make().e.choose([site]);
     fs.writeFileSync(file(), "\0\0\0");
+    expect([...readLeftOut(file())!]).toEqual([C]);
+    fs.rmSync(file());
     expect([...readLeftOut(file())!]).toEqual([C]);
   });
 

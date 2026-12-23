@@ -89,8 +89,8 @@ export const STATE_PATH = path.join(SYNC_DIR, "state.json");
  */
 const LEFT_OUT_PATH = path.join(SYNC_DIR, "left-out.json");
 function leftOut() {
-  if (!fs.existsSync(LEFT_OUT_PATH)) return new Set();
-  // (A damaged one has a second copy beside it.)
+  if (!fs.existsSync(LEFT_OUT_PATH) && !fs.existsSync(`${LEFT_OUT_PATH}.bak`)) return new Set();
+  // (One that's damaged or gone has a second copy beside it.)
   const ids = readJson(LEFT_OUT_PATH, null)?.ids ?? readJson(`${LEFT_OUT_PATH}.bak`, null)?.ids;
   // null: the list is there and can't be read, so nobody can say which chats are meant.
   return Array.isArray(ids) ? new Set(ids.map((x) => String(x).toLowerCase())) : null;
@@ -3503,12 +3503,12 @@ function ownCwdOf(dir) {
  * the app (config.folders) win; otherwise every local transcript folder whose
  * working folder exists here is asked for its git remote. Cached in state.json.
  */
-const FOLDER_CACHE_VERSION = 3;
+const FOLDER_CACHE_VERSION = 4;
 
 export function localProjectFolders({ refresh = false } = {}) {
   const config = loadConfig() || {};
   const st = loadState();
-  // Project ids are recomputed when the way remotes are spelled changes (FOLDER_CACHE_VERSION).
+  // Project ids are recomputed when the way remotes or folder keys are spelled changes (FOLDER_CACHE_VERSION).
   const fresh = refresh || st.folderCacheVersion !== FOLDER_CACHE_VERSION;
   const cache = fresh ? {} : { ...(st.folderCache || {}) };
   let dirs = [];

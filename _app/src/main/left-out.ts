@@ -11,8 +11,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The ids in the file; null when nothing was ever chosen. */
 export function readLeftOut(file: string): Set<string> | null {
-  if (!fs.existsSync(file)) return null;
-  // (A damaged one has a second copy beside it.)
+  // (One that's damaged or gone has a second copy beside it.)
   for (const f of [file, `${file}.bak`]) {
     try {
       const { ids } = JSON.parse(fs.readFileSync(f, "utf8")) as { ids?: unknown };

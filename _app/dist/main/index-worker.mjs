@@ -1240,7 +1240,6 @@ function parseTranscript(buf, ctx) {
 import fs from "node:fs";
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function readLeftOut(file) {
-  if (!fs.existsSync(file)) return null;
   for (const f of [file, `${file}.bak`]) {
     try {
       const { ids } = JSON.parse(fs.readFileSync(f, "utf8"));

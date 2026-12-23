@@ -1193,7 +1193,6 @@ import path11 from "node:path";
 var LEFT_OUT = "left-out.json";
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function readLeftOut(file4) {
-  if (!fs11.existsSync(file4)) return null;
   for (const f of [file4, `${file4}.bak`]) {
     try {
       const { ids } = JSON.parse(fs11.readFileSync(f, "utf8"));
