@@ -87,8 +87,10 @@ describe("the index worker", () => {
     expect(s.watchers.length).toBe(before + 1);
     expect(s.dirtyAll).toBe(true);
     expect(s.dirty.has(id)).toBe(true);
-    // Nothing new: nothing to do, and no second watcher.
+    // Nothing new: the look itself finds nothing to do, and there's no second watcher.
+    // (The watcher may still tell of the file by itself, as macOS does: cleared just before.)
     await sleep(300);
+    s.dirty.clear();
     svc.pollLive([id]);
     expect(s.watchers.length).toBe(before + 1);
     expect(s.dirty.has(id)).toBe(false);
