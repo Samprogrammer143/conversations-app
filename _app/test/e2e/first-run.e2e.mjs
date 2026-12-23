@@ -200,6 +200,8 @@ async function move() {
   fs.writeFileSync(path.join(data, "app", "0.5.1", "x"), "x");
   fs.writeFileSync(path.join(data, "settings.json"), JSON.stringify({ welcomed: true, termsAcceptedAt: new Date().toISOString(), theme: "dark", startAtLogin: false, syncAutomatically: false }));
   fs.writeFileSync(path.join(data, "workspaces.json"), JSON.stringify({ current: "main", mainName: "Home", extra: [{ id: "work", name: "Work", remote: remotes.work }] }));
+  fs.mkdirSync(path.join(data, "tools", "claude", "1.0.0"), { recursive: true });
+  fs.writeFileSync(path.join(data, "tools", "claude", "1.0.0", "claude.exe"), "x");
   fs.mkdirSync(path.join(w.roaming, "Conversations", "Partitions", "browser-main"), { recursive: true });
   fs.writeFileSync(path.join(w.roaming, "Conversations", "Partitions", "browser-main", "kept"), "x");
   fs.mkdirSync(path.join(w.roaming, "Conversations", "Cache"), { recursive: true });
@@ -236,6 +238,7 @@ async function move() {
     const s = await win.evaluate(() => window.conversations.settings.get());
     const ws = await win.evaluate(() => window.conversations.workspace.list());
     check("with your settings and workspaces", s.theme === "dark" && s.startAtLogin === false && ws.workspaces.map((x) => x.name).join() === "Home,Work" && ws.workspaces.every((x) => x.setUp), JSON.stringify(ws));
+    check("but not the tools' copies: it fetches its own", !fs.existsSync(path.join(w.store, "Conversations", "tools", "claude", "1.0.0")));
     check("and the browser's sign-ins, without its cache", fs.existsSync(path.join(w.store, "Conversations", "electron", "Partitions", "browser-main", "kept")) && !fs.existsSync(path.join(w.store, "Conversations", "electron", "Cache", "big")));
     const st = json(path.join(w.store, "claude-conversation-sync", "config.json"));
     check("the PC keeps its name and repository", st.machine === "Old PC" && st.remote === remotes.main, JSON.stringify(st));
