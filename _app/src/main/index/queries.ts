@@ -132,12 +132,11 @@ export function listConversations(db: DatabaseSync, q: ListQuery, ctx: QueryCont
   return { rows, counts };
 }
 
-/** Where a project is, in words: the folder it's in, or the whole path when its name isn't the folder's. */
-function whereabouts(label: string, folder: string | null): { where: string; path: string | null } {
+/** Where a project is, in words. */
+function whereabouts(folder: string | null): { where: string; path: string | null } {
   if (!folder) return { where: `Not on this ${PC}`, path: null };
-  if (!fs.existsSync(folder)) return { where: "Its folder is gone", path: shownPath(folder) };
-  const named = path.basename(path.resolve(folder)).toLowerCase() === label.toLowerCase();
-  return { where: shownPath(named ? path.dirname(path.resolve(folder)) : folder), path: shownPath(folder) };
+  const at = shownPath(folder);
+  return { where: fs.existsSync(folder) ? at : `Its folder is gone: ${at}`, path: at };
 }
 
 export function sidebarData(db: DatabaseSync, ctx: QueryContext, devices: DeviceRecord[], folders: Record<string, string>): SidebarData {
@@ -163,7 +162,7 @@ export function sidebarData(db: DatabaseSync, ctx: QueryContext, devices: Device
       otherCount += p.count;
       continue;
     }
-    projects.push({ id, label: p.label, kind: isFolderId(id) ? "folder" : "repo", count: p.count, folder: folders[id] ?? null, onThisPc: local.has(id), added: added.includes(id), ...whereabouts(p.label, folders[id] ?? null) });
+    projects.push({ id, label: p.label, kind: isFolderId(id) ? "folder" : "repo", count: p.count, folder: folders[id] ?? null, onThisPc: local.has(id), added: added.includes(id), ...whereabouts(folders[id] ?? null) });
   }
   // The newest one with no chats yet first (you've just made it), then the busiest.
   projects.sort((a, b) => Number(!b.count) - Number(!a.count) || (!a.count ? added.indexOf(a.id) - added.indexOf(b.id) : b.count - a.count) || a.label.localeCompare(b.label));

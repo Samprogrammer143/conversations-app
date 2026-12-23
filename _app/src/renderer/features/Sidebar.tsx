@@ -211,7 +211,6 @@ function Item({
   status,
   onContextMenu,
   editor,
-  sub,
   title,
 }: {
   scope: Scope;
@@ -222,8 +221,7 @@ function Item({
   onContextMenu?: (e: React.MouseEvent) => void;
   /** Shown instead of the label (renaming a tag). */
   editor?: React.ReactNode;
-  /** A second line under the label (a project's folder). */
-  sub?: string | null;
+  /** Shown on pointing at it (a project's folder). */
   title?: string;
 }) {
   const current = useStore((s) => !s.automations && sameScope(s.scope, scope));
@@ -231,23 +229,16 @@ function Item({
   // Renaming: a text box, so not inside a button.
   if (editor)
     return (
-      <div className={`sb-item${sub ? " two-line" : ""}`} aria-current={current}>
+      <div className="sb-item" aria-current={current}>
         {lead}
         {editor}
         {trail != null && <span className="sb-trail">{trail}</span>}
       </div>
     );
   return (
-    <button type="button" className={`sb-item${sub ? " two-line" : ""}`} title={title} aria-current={current} onClick={() => setScope(scope)} onContextMenu={onContextMenu}>
+    <button type="button" className="sb-item" title={title} aria-current={current} onClick={() => setScope(scope)} onContextMenu={onContextMenu}>
       {lead}
-      {sub ? (
-        <span className="sb-lines">
-          <span className="sb-label ellipsis">{label}</span>
-          <span className="sb-sub ellipsis">{sub}</span>
-        </span>
-      ) : (
-        <span className="sb-label ellipsis">{label}</span>
-      )}
+      <span className="sb-label ellipsis">{label}</span>
       {status && <span className={`status-dot ${status}`} aria-label={status === "warning" ? "Needs attention" : undefined} />}
       {trail != null && <span className="sb-trail">{trail}</span>}
     </button>
@@ -373,8 +364,8 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
             key={p.id}
             scope={{ kind: "project", id: p.id }}
             label={p.label}
-            sub={p.where}
-            title={p.folder ?? undefined}
+            // (Where its folder is only on pointing at it: under every name it was clutter.)
+            title={p.where ?? undefined}
             lead={<Tile size={16} glyphSize={13} glyph={p.kind === "home" ? "house" : p.folder || p.onThisPc ? "folder" : "folder-git-2"} />}
             trail={p.count || null}
             editor={renamingProject === p.id ? <ProjectRenameInput project={p} /> : undefined}

@@ -112,7 +112,7 @@ describe("the sidebar", () => {
       expect(sb.projects.reduce((n, p) => n + p.count, 0) + sb.otherFolders.count).toBe(sb.total);
     }
   });
-  it("uses the name you gave, in the list too, and then says the whole path", () => {
+  it("uses the name you gave, in the list too, and still says which folder it is", () => {
     const c = ctx(["folder:yacht-contract"], { "folder:yacht-contract": "Contracts" });
     const p = sidebarData(db, c, [], folders).projects.find((x) => x.id === "folder:yacht-contract")!;
     expect(p).toMatchObject({ label: "Contracts", count: 1, where: shownPath(contract) });
@@ -121,7 +121,7 @@ describe("the sidebar", () => {
   it("says when a project's folder is gone, or on another PC", () => {
     const c = ctx(["folder:not-here", "github.com/me/away"]);
     const sb = sidebarData(db, c, [], { "folder:not-here": path.join(root, "not-here") });
-    expect(sb.projects.find((p) => p.id === "folder:not-here")).toMatchObject({ where: "Its folder is gone" });
+    expect(sb.projects.find((p) => p.id === "folder:not-here")).toMatchObject({ where: expect.stringMatching(/^Its folder is gone: .*not-here$/) });
     expect(sb.projects.find((p) => p.id === "github.com/me/away")?.where).toMatch(/^Not on this /);
   });
 });

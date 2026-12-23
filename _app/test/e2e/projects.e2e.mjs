@@ -59,12 +59,12 @@ try {
     }
     await win.emulateMedia({ colorScheme: "light" });
   };
-  const rows = () => win.locator(".sb-item.two-line").allInnerTexts();
-  const row = (t) => win.locator(".sb-item.two-line", { hasText: t });
+  const rows = () => win.locator(".sb-item[title]").evaluateAll((l) => l.map((b) => `${b.innerText.replace(/\n+/g, " ")} | ${b.title}`));
+  const row = (t) => win.locator(".sb-item[title]", { hasText: t });
   const title = () => win.locator(".detail .empty .title").textContent({ timeout: 5000 });
   await win.waitForSelector(".row", { timeout: 30_000 });
   await row("Yacht Contract").waitFor({ timeout: 10_000 });
-  check("a folder with chats has a row of its own, with its real name and where it is", (await rows()).length === 1 && /^Yacht Contract\n.*Work\n2$/s.test((await rows())[0]), JSON.stringify(await rows()));
+  check("a folder with chats has a row of its own, with its real name, and where it is on pointing at it", (await rows()).length === 1 && /^Yacht Contract 2 \| .*Work.Yacht Contract$/.test((await rows())[0]), JSON.stringify(await rows()));
   check("the + is there without pointing at the sidebar", await win.getByRole("button", { name: "Add a project" }).evaluate((b) => getComputedStyle(b).opacity === "1"));
 
   await win.getByRole("button", { name: "Add a project" }).click();
@@ -92,7 +92,7 @@ try {
   await shot("A4-new-project");
   await win.keyboard.press("Enter");
   await row("Summer charters").waitFor({ timeout: 5000 });
-  check("the new project is in the sidebar at once, selected, with no count", (await row("Summer charters").getAttribute("aria-current")) === "true" && /^Summer charters\n[^\n]*Work$/.test((await rows())[0]), JSON.stringify(await rows()));
+  check("the new project is in the sidebar at once, selected, with no count", (await row("Summer charters").getAttribute("aria-current")) === "true" && /^Summer charters \| .*Work.Summer charters$/.test((await rows())[0]), JSON.stringify(await rows()));
   check("its folder is there and empty", fs.readdirSync(path.join(place, "Summer charters")).length === 0);
   check("a chat can start in it", (await title()) === "Summer charters is ready");
   check("the list only says there are none yet", (await win.locator(".list-title .t2").textContent()).startsWith("No chats yet") && (await win.locator(".list-col .empty").count()) === 0);
@@ -127,7 +127,7 @@ try {
   await win.keyboard.type("Contracts");
   await win.keyboard.press("Enter");
   await row("Contracts").waitFor({ timeout: 5000 });
-  check("renaming keeps the folder, and then its whole path shows", fs.existsSync(contract) && /Yacht Contract/.test(await row("Contracts").innerText()));
+  check("renaming keeps the folder, and pointing at it still says which", fs.existsSync(contract) && /Yacht Contract$/.test(await row("Contracts").getAttribute("title")));
 
   await row("Summer charters").click({ button: "right" });
   await win.locator(".project-menu .menu-item", { hasText: "Remove" }).click();

@@ -15,9 +15,9 @@ export interface ProjectSummary {
   onThisPc?: boolean;
   /** Added here (New project, Open a folder), so it shows with no chats too. */
   added: boolean;
-  /** The line under its name: the folder it's in ("Documents\Pigeon"), or that this PC doesn't have it. */
+  /** Shown on pointing at it: its folder ("Documents\Pigeon\Summer charters"), or that this PC doesn't have it. */
   where: string | null;
-  /** Its own folder as it's shown ("Documents\Pigeon\Summer charters"). */
+  /** Its own folder as it's shown; null when it has none here. */
   path: string | null;
 }
 
