@@ -2,86 +2,125 @@
 // new enough itself, and each updates itself only when it is opened in a terminal: somebody who
 // uses nothing but Pigeon would stay on the version (and the models) of the day it was installed.
 //
-// Checked at every start and every few hours. A tool is updated the way it was installed: by its
-// own update command, or by npm or Volta in the very folder it is in, so there is never a second
-// copy. The download comes first, while the old version still works; only then is it swapped, when
-// nothing is using it, and a message sent in those seconds waits for it. Off where you turned the
-// tool's own updates off.
+// What you installed is never touched: there are too many ways it may have been (their own
+// installers, npm, Volta, Homebrew, a folder that needs an administrator), and replacing a program
+// that is in use can break it. Instead the app keeps a copy of the newest Claude Code and Codex of
+// its own, from the same official packages, and its chats use whichever is newer. Terminals keep
+// using yours. Antigravity replaces itself safely (`agy update`), so it is only asked to.
 
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { newerThan, versionsIn, type Program } from "./tool-copies";
 
 export type ToolId = "claude" | "codex" | "agy";
-export interface Tool {
-  id: ToolId;
-  /** Its package on npm (null: it isn't there). */
-  pkg: string | null;
-  /** The program the app runs, looked for afresh. */
-  find(): string | null;
-  /** Before it is replaced: the app's own copies let go of it. False when a chat is using it. */
-  release(): boolean;
-  /** Afterwards, whatever happened. */
-  resume(): void;
-  /** It is newer: the app looks at it, and at its models, again. */
-  updated(): Promise<unknown> | void;
-}
-export interface Ran {
-  code: number;
-  out: string;
-}
-export interface UpdaterDeps {
-  tools: Tool[];
-  /** Kept in the folder every workspace's copy of the app shares. */
-  stateFile: string;
-  env(): NodeJS.ProcessEnv;
-  off(id: ToolId): boolean;
-  log(text: string): void;
-  run?(exe: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Ran>;
-  latest?(pkg: string, channel: string): Promise<Release | null>;
-  /** Whether this program is running. */
-  inUse?(exe: string): boolean;
-  npm?(env: NodeJS.ProcessEnv): { exe: string; args: string[] } | null;
+const HOUR = 60 * 60_000;
+const isWin = process.platform === "win32";
+
+/** A tool the app keeps a copy of. */
+export interface CopiedTool {
+  id: "claude" | "codex";
+  /** Its package on npm. */
+  pkg: string;
+  /** The one you installed (none: not installing it stays your choice). */
+  own(): Promise<Program | null>;
+  /** The program in a copy's folder. */
+  exeIn(dir: string): string | null;
 }
 export interface Release {
   version: string;
-  /** The package holding the program itself for this kind of PC, as npm names it. */
-  program: string | null;
+  /** This kind of PC's part of it: the program itself. */
+  url: string;
+  /** npm's own checksum of that file (sha512, base64). */
+  sha512: string;
+  /** How much room it takes unpacked. */
+  bytes: number;
+}
+export interface UpdaterDeps {
+  tools: CopiedTool[];
+  /** The folder with the copies: <root>/<tool>/<version>. Every workspace's copy of the app shares it. */
+  root: string;
+  env(): NodeJS.ProcessEnv;
+  off(id: ToolId): boolean;
+  log(text: string): void;
+  /** Runs Antigravity's own update; null when it can't be now (not installed, or a chat is using it). */
+  agy(): Promise<unknown> | null;
+  latest?(pkg: string, channel: string): Promise<Release | null>;
+  fetchTo?(r: Release, file: string): Promise<void>;
+  versionOf?(exe: string): Promise<string | null>;
 }
 
-const isWin = process.platform === "win32";
-const HOUR = 60 * 60_000;
+const get = async (url: string) => {
+  const r = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+  if (!r.ok) throw new Error(`npm answered ${r.status}`);
+  return (await r.json()) as unknown;
+};
 
-/** How a program was installed, from where it really is. */
-export type How = { by: "itself" } | { by: "volta" } | { by: "npm"; prefix: string };
-export function howInstalled(exe: string, pkg: string | null): How {
-  const at = exe.replace(/\\/g, "/");
-  if (pkg && /\/\.?volta\/tools\/image\/packages\//i.test(at)) return { by: "volta" };
-  const mark = pkg ? `/node_modules/${pkg}/` : null;
-  const i = mark ? at.toLowerCase().indexOf(mark.toLowerCase()) : -1;
-  if (i < 0) return { by: "itself" };
-  const root = exe.slice(0, i);
-  // Off Windows npm keeps them in <prefix>/lib/node_modules.
-  const prefix = /[\\/]lib$/.test(root) ? root.slice(0, -4) : root;
-  return { by: "npm", prefix };
-}
-
-export function newerThan(a: string, b: string): boolean {
-  const x = a.split(".").map(Number);
-  const y = b.split(".").map(Number);
-  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
-  return false;
-}
-
-/** npm's answer about a package's newest release → its version, and the one with this PC's program. */
-export function toRelease(json: unknown, platform: string = process.platform, arch: string = process.arch): Release | null {
+/** The name and version of the package with the program for this kind of PC, from the main one's own list. */
+export function programPackage(json: unknown, platform: string = process.platform, arch: string = process.arch): { name: string; version: string; of: string } | null {
   const j = json as { version?: unknown; optionalDependencies?: Record<string, string> } | null;
   if (typeof j?.version !== "string" || !/^\d+\.\d+\.\d+$/.test(j.version)) return null;
   const hit = Object.entries(j.optionalDependencies ?? {}).find(([k]) => k.endsWith(`-${platform}-${arch}`));
-  const program = hit ? (hit[1].startsWith("npm:") ? hit[1].slice(4) : `${hit[0]}@${hit[1]}`) : null;
-  return { version: j.version, program: program && /^@?[\w./@-]+$/.test(program) ? program : null };
+  if (!hit) return null;
+  // Either a package of its own, or another version of the same one ("npm:@openai/codex@0.180.0-win32-x64").
+  const alias = /^npm:(@?[^@]+)@(.+)$/.exec(hit[1]);
+  const [name, version] = alias ? [alias[1], alias[2]] : hit;
+  return /^@?[\w./-]+$/.test(name) && /^[\w.-]+$/.test(version) ? { name, version, of: j.version } : null;
 }
+
+export function toRelease(json: unknown, of: string): Release | null {
+  const d = (json as { dist?: { tarball?: unknown; integrity?: unknown; unpackedSize?: unknown } } | null)?.dist;
+  const sha512 = typeof d?.integrity === "string" ? /(?:^|\s)sha512-([A-Za-z0-9+/=]{88})(?:\s|$)/.exec(d.integrity)?.[1] : undefined;
+  if (!sha512 || typeof d?.tarball !== "string" || !d.tarball.startsWith("https://registry.npmjs.org/")) return null;
+  return { version: of, url: d.tarball, sha512, bytes: Number(d.unpackedSize) || 600 * 1024 * 1024 };
+}
+
+async function latestOnNpm(pkg: string, channel: string): Promise<Release | null> {
+  const p = programPackage(await get(`https://registry.npmjs.org/${pkg}/${channel}`));
+  return p ? toRelease(await get(`https://registry.npmjs.org/${p.name}/${p.version}`), p.of) : null;
+}
+
+/** Downloads it, and only a file with npm's own checksum passes. */
+async function fetchTo(r: Release, file: string): Promise<void> {
+  // (No limit on the whole of it, for a slow line: only on a minute without anything arriving.)
+  const stalled = new AbortController();
+  const arm = () => setTimeout(() => stalled.abort(new Error("the download stopped")), 60_000);
+  let timer = arm();
+  const hash = createHash("sha512");
+  try {
+    const res = await fetch(r.url, { signal: stalled.signal });
+    if (!res.ok || !res.body) throw new Error(`npm answered ${res.status}`);
+    const watch = new Transform({
+      transform(chunk, _e, next) {
+        clearTimeout(timer);
+        timer = arm();
+        hash.update(chunk);
+        next(null, chunk);
+      },
+    });
+    await pipeline(Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]), watch, fs.createWriteStream(file));
+  } finally {
+    clearTimeout(timer);
+  }
+  if (hash.digest("base64") !== r.sha512) throw new Error("the download isn't the file npm lists");
+}
+
+function run(exe: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ ok: boolean; out: string }> {
+  return new Promise((resolve) => execFile(exe, args, { env, windowsHide: true, timeout: timeoutMs, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }, (e, out, err) => resolve({ ok: !e, out: e ? `${err || e.message}`.trim() : out })));
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
 
 /** The releases you chose to get: Claude Code's "stable" channel (its autoUpdatesChannel setting), or the newest. */
 export function channelOf(pkg: string, env: NodeJS.ProcessEnv, home = os.homedir()): "latest" | "stable" {
@@ -90,52 +129,6 @@ export function channelOf(pkg: string, env: NodeJS.ProcessEnv, home = os.homedir
     return JSON.parse(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "settings.json"), "utf8")).autoUpdatesChannel === "stable" ? "stable" : "latest";
   } catch {
     return "latest";
-  }
-}
-
-async function latestOnNpm(pkg: string, channel: string): Promise<Release | null> {
-  try {
-    const r = await fetch(`https://registry.npmjs.org/${pkg}/${channel}`, { signal: AbortSignal.timeout(20_000) });
-    return r.ok ? toRelease(await r.json()) : null;
-  } catch {
-    return null; // offline: next time
-  }
-}
-
-function runProgram(exe: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Ran> {
-  return new Promise((resolve) => {
-    const child = execFile(exe, args, { env, windowsHide: true, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" }, (e, out, err) => {
-      const code = e ? (typeof (e as { code?: unknown }).code === "number" ? (e as unknown as { code: number }).code : -1) : 0;
-      resolve({ code, out: `${out}\n${err}${code === -1 && e ? `\n${e.message}` : ""}`.trim() });
-    });
-    child.stdin?.end(); // (an update that asks something gets no answer, instead of waiting for one)
-  });
-}
-
-/** npm itself, never Volta's stand-in for it (which would install into Volta's own folder). */
-export function realNpm(env: NodeJS.ProcessEnv): { exe: string; args: string[] } | null {
-  const dirs = (env.PATH ?? env.Path ?? "").split(path.delimiter).filter((d) => d && !/[\\/]\.?volta([\\/]|$)/i.test(d));
-  if (!isWin) {
-    const npm = dirs.map((d) => path.join(d, "npm")).find((p) => fs.existsSync(p));
-    return npm ? { exe: npm, args: [] } : null;
-  }
-  // (Run with node, not through npm.cmd: a batch file needs a shell, and a folder with a space in its name breaks there.)
-  for (const d of [...dirs, path.join(env.ProgramFiles || "C:\\Program Files", "nodejs")]) {
-    const node = path.join(d, "node.exe");
-    const cli = path.join(d, "node_modules", "npm", "bin", "npm-cli.js");
-    if (fs.existsSync(node) && fs.existsSync(cli)) return { exe: node, args: [cli] };
-  }
-  return null;
-}
-
-/** Windows doesn't let a running program be opened for writing, or replaced; elsewhere it carries on with the old one. */
-export function inUseNow(exe: string): boolean {
-  if (!isWin) return false;
-  try {
-    fs.closeSync(fs.openSync(exe, "r+"));
-    return false;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code !== "ENOENT";
   }
 }
 
@@ -167,156 +160,171 @@ export function updatesOff(id: ToolId, env: NodeJS.ProcessEnv, home = os.homedir
 }
 
 interface Kept {
-  /** When it was last seen to be current, or updated. */
+  /** When it was last found to be current, or fetched. */
   checkedAt?: number;
-  /** A version that couldn't be installed, and when: not downloaded again for a day. */
+  /** When a copy was last downloaded: these are large, and can be released several times a day. */
+  gotAt?: number;
+  /** A version that couldn't be used, and when: not downloaded again for a day. */
   failed?: { version: string; at: number };
 }
 
 export class ToolUpdater {
-  private running: Promise<boolean> | null = null;
-  private swapping: Promise<unknown> | null = null;
+  private running: Promise<void> | null = null;
 
   constructor(private d: UpdaterDeps) {}
 
+  private file = (name: string) => path.join(this.d.root, name);
   private state(): Partial<Record<ToolId, Kept>> {
     try {
-      return JSON.parse(fs.readFileSync(this.d.stateFile, "utf8")) ?? {};
+      return JSON.parse(fs.readFileSync(this.file("state.json"), "utf8")) ?? {};
     } catch {
       return {};
     }
   }
   private keep(id: ToolId, k: Kept) {
-    try {
-      fs.writeFileSync(this.d.stateFile, JSON.stringify({ ...this.state(), [id]: k }));
-    } catch (e) {
-      this.d.log(`its updates couldn't be noted: ${(e as Error).message}`);
-    }
+    const all = this.state();
+    fs.writeFileSync(this.file("state.json"), JSON.stringify({ ...all, [id]: { ...all[id], ...k } }));
   }
 
-  /** One copy of the app at a time (each workspace's window is one). */
+  /** One copy of the app at a time (each workspace's window is one); one that has ended holds nothing. */
   private claim(): boolean {
-    const lock = `${this.d.stateFile}.lock`;
-    try {
-      if (Date.now() - fs.statSync(lock).mtimeMs > HOUR) fs.rmSync(lock, { force: true }); // left by one that ended half way
-    } catch {}
-    try {
-      fs.writeFileSync(lock, String(process.pid), { flag: "wx" });
-      return true;
-    } catch {
-      return false;
+    const lock = this.file("lock");
+    for (let i = 0; i < 2; i++) {
+      try {
+        fs.writeFileSync(lock, String(process.pid), { flag: "wx" });
+        return true;
+      } catch {}
+      try {
+        const pid = Number(fs.readFileSync(lock, "utf8"));
+        // (Windows gives a number out again: nothing here takes half a day.)
+        if (pid && pid !== process.pid && alive(pid) && Date.now() - fs.statSync(lock).mtimeMs < 12 * HOUR) return false;
+        fs.rmSync(lock, { force: true });
+      } catch {}
     }
+    return false;
   }
 
-  /** While a tool's program is being replaced (seconds): a chat waits for this before it starts one. */
-  async settled(): Promise<void> {
-    if (this.swapping) await Promise.race([this.swapping, new Promise((r) => setTimeout(r, 3 * 60_000).unref())]);
+  /** Brings every tool up to date, but looks at each no more often than `minAgeMs`. Never throws. */
+  check(minAgeMs = 10 * 60_000): Promise<void> {
+    return (this.running ??= this.all(minAgeMs)
+      .catch((e) => this.d.log(`updates couldn't be looked for: ${(e as Error).message}`))
+      .finally(() => (this.running = null)));
   }
 
-  /** Brings every tool up to date. False when one has to wait (it is in use): ask again in a while. */
-  check(minAgeMs = 10 * 60_000): Promise<boolean> {
-    return (this.running ??= this.all(minAgeMs).finally(() => (this.running = null)));
-  }
-
-  private async all(minAgeMs: number): Promise<boolean> {
-    if (!this.claim()) return true;
-    let done = true;
+  private async all(minAgeMs: number) {
+    fs.mkdirSync(this.d.root, { recursive: true });
+    if (!this.claim()) return;
     try {
+      const due = (id: ToolId) => !this.d.off(id) && Date.now() - (this.state()[id]?.checkedAt ?? 0) >= minAgeMs;
+      if (due("agy")) {
+        const going = this.d.agy();
+        if (going) {
+          await going;
+          this.keep("agy", { checkedAt: Date.now() });
+        }
+      }
       for (const t of this.d.tools) {
         try {
-          if (this.d.off(t.id) || Date.now() - (this.state()[t.id]?.checkedAt ?? 0) < minAgeMs) continue;
-          done = (await this.one(t)) && done;
+          if (due(t.id)) await this.one(t);
         } catch (e) {
           this.d.log(`${t.id} couldn't be updated: ${(e as Error).message}`);
         }
       }
     } finally {
-      fs.rmSync(`${this.d.stateFile}.lock`, { force: true });
+      fs.rmSync(this.file("lock"), { force: true });
     }
-    return done;
   }
 
-  private run(exe: string, args: string[], minutes: number): Promise<Ran> {
-    const env = { ...this.d.env() };
-    // (What a Claude Code session carries, and what makes this app's program run as Node.)
-    for (const k of Object.keys(env)) if (k === "ELECTRON_RUN_AS_NODE" || k === "CLAUDECODE" || k.startsWith("CLAUDE_CODE_")) delete env[k];
-    return (this.d.run ?? runProgram)(exe, args, env, minutes * 60_000);
-  }
-  private async version(exe: string | null): Promise<string | null> {
-    return exe ? (/(\d+\.\d+\.\d+)/.exec((await this.run(exe, ["--version"], 0.5)).out)?.[1] ?? null) : null;
-  }
+  private async one(t: CopiedTool) {
+    const own = await t.own();
+    if (!own?.version) return;
+    const dir = this.file(t.id);
+    fs.mkdirSync(dir, { recursive: true });
+    this.tidy(dir, own.version);
+    const have = [own.version, ...versionsIn(dir)].reduce((a, b) => (newerThan(b, a) ? b : a));
+    const newest = await (this.d.latest ?? latestOnNpm)(t.pkg, channelOf(t.pkg, this.d.env()));
+    if (!newest) return;
+    const seen = this.state()[t.id];
+    if (!newerThan(newest.version, have)) return this.keep(t.id, { checkedAt: Date.now() });
+    if (seen?.failed?.version === newest.version && Date.now() - seen.failed.at < 24 * HOUR) return;
+    if (Date.now() - (seen?.gotAt ?? 0) < 6 * HOUR) return;
+    const disk = fs.statfsSync(dir);
+    if (disk.bavail * disk.bsize < newest.bytes * 2 + 2 * 1024 ** 3) return this.d.log(`${t.id} ${newest.version} is out, but the disk is too full for it`);
 
-  private async one(t: Tool): Promise<boolean> {
-    const found = t.find();
-    if (!found) return true; // not installed: that stays your choice
-    let exe = found;
+    // Under another name until it is whole and has been seen to start: a folder with a version's name always works.
+    const part = path.join(dir, `${process.pid}.part`);
+    fs.rmSync(part, { recursive: true, force: true });
+    fs.mkdirSync(part);
     try {
-      exe = fs.realpathSync.native(found);
-    } catch {}
-    const before = await this.version(found);
-    const how = howInstalled(exe, t.pkg);
-    const ok = () => this.keep(t.id, { checkedAt: Date.now() });
-
-    if (how.by === "itself") {
-      // Its own command: it knows its release channel, and replaces a program that is running safely.
-      const r = await this.run(found, ["update"], 20);
-      const after = await this.version(t.find());
-      if (r.code !== 0) this.d.log(`${t.id}'s own update ended with ${r.code}: ${r.out.slice(-300)}`);
-      ok();
-      if (before && after && after !== before) {
-        this.d.log(`${t.id} updated: ${before} to ${after}`);
-        await t.updated();
-      }
-      return true;
-    }
-
-    const newest = await (this.d.latest ?? latestOnNpm)(t.pkg!, channelOf(t.pkg!, this.d.env()));
-    if (!newest || !before) return true;
-    if (!newerThan(newest.version, before)) {
-      ok();
-      return true;
-    }
-    const failed = this.state()[t.id]?.failed;
-    if (failed?.version === newest.version && Date.now() - failed.at < 24 * HOUR) return true;
-
-    const spec = `${t.pkg}@${newest.version}`;
-    const npm = how.by === "npm" ? (this.d.npm ?? realNpm)(this.d.env()) : null;
-    if (how.by === "npm") {
-      if (!npm) {
-        this.d.log(`${t.id} ${newest.version} is out, but npm isn't on this PC to install it`);
-        return true;
-      }
-      // Into npm's store first, minutes on a slow line: the swap then takes seconds.
-      for (const s of [spec, newest.program]) if (s) await this.run(npm.exe, [...npm.args, "cache", "add", s], 30);
-    }
-    if (!t.release()) return false;
-    let finish = () => {};
-    try {
-      // The app's own just let go of it; anybody else's (a terminal) is left alone.
-      const inUse = this.d.inUse ?? inUseNow;
-      for (let i = 0; inUse(exe); i++) {
-        if (i === 3) return false;
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-      this.swapping = new Promise<void>((r) => (finish = r));
-      const r =
-        how.by === "npm"
-          ? await this.run(npm!.exe, [...npm!.args, "install", "-g", "--prefix", how.prefix, "--prefer-offline", "--no-audit", "--no-fund", spec], 15)
-          : await this.run("volta", ["install", spec], 30);
-      await t.updated();
-      const after = await this.version(t.find());
-      if (after === newest.version) {
-        ok();
-        this.d.log(`${t.id} updated: ${before} to ${after}`);
-      } else {
-        this.keep(t.id, { checkedAt: Date.now(), failed: { version: newest.version, at: Date.now() } });
-        this.d.log(`${t.id} stays on ${after ?? "?"}; ${newest.version} didn't install (${r.code}): ${r.out.slice(-300)}`);
-      }
-      return true;
+      const packed = path.join(part, "package.tgz");
+      await (this.d.fetchTo ?? fetchTo)(newest, packed);
+      const tar = isWin ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "/usr/bin/tar";
+      const u = await run(fs.existsSync(tar) ? tar : "tar", ["-xzf", packed, "-C", part], process.env, 10 * 60_000);
+      if (!u.ok) throw new Error(`it couldn't be unpacked: ${u.out.slice(-200)}`);
+      const whole = path.join(part, "package");
+      const exe = t.exeIn(whole);
+      if (!exe) throw new Error("its program isn't where it was expected");
+      const says = await (this.d.versionOf ?? ((e: string) => versionOf(e, this.d.env())))(exe);
+      if (says !== newest.version) throw new Error(`it doesn't start (${says ?? "no answer"})`);
+      // (Packages carry a date of 1985; when it came is what tells the app to ask for its models.)
+      const now = new Date();
+      fs.utimesSync(exe, now, now);
+      await rename(whole, path.join(dir, newest.version));
+      this.keep(t.id, { checkedAt: Date.now(), gotAt: Date.now() });
+      this.d.log(`${t.id} ${newest.version} is here (yours is ${own.version}): chats use it from now on`);
+    } catch (e) {
+      // Offline or cut off: again at the next look. Anything else would only fail the same way today.
+      if (!/fetch failed|download stopped|terminated|abort|ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN/i.test(`${(e as Error).message} ${(e as { cause?: unknown }).cause ?? ""}`)) this.keep(t.id, { failed: { version: newest.version, at: Date.now() } });
+      throw e;
     } finally {
-      this.swapping = null;
-      finish();
-      t.resume();
+      try {
+        fs.rmSync(part, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+      } catch {} // the next look clears it
+    }
+  }
+
+  /** Copies nobody needs: older than the newest (after two days: a chat may be running on one), or than your own. */
+  private tidy(dir: string, own: string) {
+    const all = versionsIn(dir).sort((a, b) => (newerThan(a, b) ? -1 : 1));
+    for (const name of fs.readdirSync(dir)) {
+      const at = path.join(dir, name);
+      const i = all.indexOf(name);
+      if (i === 0 && newerThan(name, own)) continue;
+      try {
+        const next = i > 0 ? path.join(dir, all[i - 1]) : at;
+        if (/^\d+\.part$/.test(name) || (i >= 0 && Date.now() - fs.statSync(next).ctimeMs > 48 * HOUR && !this.busy(at))) fs.rmSync(at, { recursive: true, force: true });
+      } catch {} // in use after all: another time
+    }
+  }
+  /** Windows refuses to open a program for writing while it runs (deleting its folder would take the files beside it). */
+  private busy(dir: string): boolean {
+    if (!isWin) return false;
+    const exe = this.d.tools.map((t) => t.exeIn(dir)).find(Boolean);
+    try {
+      if (exe) fs.closeSync(fs.openSync(exe, "r+"));
+      return false;
+    } catch {
+      return true;
+    }
+  }
+}
+
+/** What a program says its version is, without what a Claude Code session or this app would pass on to it. */
+export async function versionOf(exe: string, base: NodeJS.ProcessEnv): Promise<string | null> {
+  const env = { ...base };
+  for (const k of Object.keys(env)) if (k === "ELECTRON_RUN_AS_NODE" || k === "CLAUDECODE" || k.startsWith("CLAUDE_CODE_")) delete env[k];
+  // (The first start of a new program can wait for a virus scanner.)
+  return /(\d+\.\d+\.\d+)/.exec((await run(exe, ["--version"], env, 90_000)).out)?.[1] ?? null;
+}
+
+/** (A virus scanner can still be reading the new files.) */
+async function rename(from: string, to: string) {
+  for (let i = 0; ; i++) {
+    try {
+      return fs.renameSync(from, to);
+    } catch (e) {
+      if (i === 20) throw e;
+      await new Promise((r) => setTimeout(r, 500));
     }
   }
 }

@@ -7,7 +7,9 @@ import { codexInstall } from "./locate";
 import { log } from "../log";
 
 const MAX_AGE_MS = 6 * 60 * 60 * 1000;
-let cache: { at: number; models: ModelChoice[] } | null = null;
+/** `from`: the program that gave the list (a newer Codex may know newer models). */
+let cache: { at: number; models: ModelChoice[]; from?: string | null } | null = null;
+const current = () => !!cache && Date.now() - cache.at < MAX_AGE_MS && (!!codexHub.command || cache.from === codexInstall().path);
 let asking: Promise<ModelChoice[]> | null = null;
 
 const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -46,19 +48,19 @@ export function toChoices(list: RawModel[]): ModelChoice[] {
 
 /** The known list now (empty when Codex isn't installed or signed in), refreshed in the background when old. */
 export function knownCodexModels(): ModelChoice[] {
-  if (codexInstall().path && (!cache || Date.now() - cache.at > MAX_AGE_MS)) void codexModels();
+  if (codexInstall().path && !current()) void codexModels();
   return cache?.models ?? [];
 }
 
 /** Asks Codex (shared with anyone else asking). */
 export function codexModels(): Promise<ModelChoice[]> {
-  if (cache && Date.now() - cache.at < MAX_AGE_MS) return Promise.resolve(cache.models);
+  if (cache && current()) return Promise.resolve(cache.models);
   asking ??= (async () => {
     try {
       const s = await codexHub.get();
       const r = await s.request<{ data?: RawModel[] }>("model/list", {});
       const models = toChoices(r.data ?? []);
-      if (models.length) cache = { at: Date.now(), models };
+      if (models.length) cache = { at: Date.now(), models, from: codexHub.exe };
       return models;
     } catch (e) {
       log("codex", `model list: ${(e as Error).message}`);

@@ -7,10 +7,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { newestOf } from "../tool-copies";
 
 export interface CodexInstall {
   path: string | null;
   version: string | null;
+  /** The one you installed: chats use the app's own copy when that is newer (tool-updates.ts). */
+  own: { path: string; version: string | null } | null;
 }
 
 const isWin = process.platform === "win32";
@@ -80,7 +83,9 @@ export function codexInstall(fresh = false, env: NodeJS.ProcessEnv = process.env
       // A program that can't say its version still counts: it may still run.
     }
   }
-  const install = { path: found, version };
+  const own = found ? { path: found, version } : null;
+  const used = !own ? { path: null, version: null } : env.CONVERSATIONS_CODEX ? own : newestOf("codex", own, programIn);
+  const install = { ...used, own };
   cached = { at: Date.now(), install };
   return install;
 }

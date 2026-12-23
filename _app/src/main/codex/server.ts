@@ -71,6 +71,8 @@ class CodexHub extends EventEmitter {
   /** The chat keys the running server started with: a change restarts it once no chat is working. */
   private keysAt = "";
   private keysStale = false;
+  /** The program the running server was started from. */
+  exe: string | null = null;
   /** When a chat last got the server: one may still be starting its thread (not attached yet). */
   private handedAt = 0;
   /** When Codex's MCP settings (config.toml) last changed, as the running server has them. */
@@ -79,14 +81,15 @@ class CodexHub extends EventEmitter {
   /** The running server, started when needed. Rejects when Codex isn't installed or won't start. */
   get(): Promise<AppServer> {
     if (this.installing) return Promise.reject(new Error("Codex is being installed"));
-    // No chat working or starting for a minute, and the keys aren't the ones it started with
+    // No chat working or starting for a minute, and a newer Codex is here or the keys aren't the ones it started with
     // (changed here, or synced in from another PC): started again. Checked only then (it decrypts them).
-    if (this.server?.alive && this.threads.size === 0 && Date.now() - this.handedAt > 60_000 && JSON.stringify(chatKeys()) !== this.keysAt) this.stop();
+    if (this.server?.alive && this.threads.size === 0 && Date.now() - this.handedAt > 60_000 && (JSON.stringify(chatKeys()) !== this.keysAt || (!this.command && codexInstall().path !== this.exe))) this.stop();
     this.handedAt = Date.now();
     if (this.server?.alive) return Promise.resolve(this.server);
     if (this.starting) return this.starting;
     const exe = this.command?.exe ?? codexInstall().path;
     if (!exe) return Promise.reject(new Error("Codex isn't installed on this PC"));
+    this.exe = exe;
     // The workspace's API keys for chats (Settings > Keys) come with it.
     const keys = chatKeys();
     const env = { ...this.env, ...Object.fromEntries(Object.entries(keys).filter(([k]) => codexServerKey(k))) };

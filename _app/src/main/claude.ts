@@ -8,11 +8,14 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { claudeDir } from "./paths";
 import { log } from "./log";
+import { claudeIn, newestOf } from "./tool-copies";
 
 export interface ClaudeInstall {
   found: boolean;
   path: string | null;
   version: string | null;
+  /** The one you installed, which a terminal uses: chats use the app's own copy when that is newer (tool-updates.ts). */
+  own: { path: string; version: string | null } | null;
   signedIn: boolean | null;
 }
 
@@ -122,11 +125,18 @@ function signedInNow(): boolean | null {
   }
 }
 
+function toInstall(exe: string | null, version: string | null): ClaudeInstall {
+  if (!exe) return { found: false, path: null, version: null, own: null, signedIn: signedInNow() };
+  const own = { path: exe, version };
+  // (Tests name the program to use: that one, then.)
+  const used = process.env.CONVERSATIONS_CLAUDE_PATH ? own : newestOf("claude", own, claudeIn);
+  return { found: true, ...used, own, signedIn: signedInNow() };
+}
+
 /** The last known install, at once. Before the first full look: the usual places only, version unknown. */
 export function claudeInstall(): ClaudeInstall {
   if (cached) return cached.value;
-  const exe = findClaudeNow();
-  return { found: !!exe, path: exe, version: null, signedIn: signedInNow() };
+  return toInstall(findClaudeNow(), null);
 }
 
 /**
@@ -167,7 +177,7 @@ export function refreshClaude(force = false): Promise<ClaudeInstall> {
     // looked at again. (Windows only: the half-finished update is Windows refusing to replace a running .exe.)
     if (!exe && process.platform === "win32") void repairNpmInstall().then((ok) => ok && void refreshClaude(true));
     const version = exe ? ((await run(exe, ["--version"], 15_000)).match(/(\d+\.\d+\.\d+)/)?.[1] ?? null) : null;
-    const value: ClaudeInstall = { found: !!exe, path: exe, version, signedIn: signedInNow() };
+    const value = toInstall(exe, version);
     cached = { at: Date.now(), value };
     return value;
   })().finally(() => {

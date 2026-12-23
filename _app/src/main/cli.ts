@@ -145,9 +145,9 @@ export async function openInCli(args: {
   localTranscript: (id: string) => string | null;
 }): Promise<{ ok: boolean; message: string }> {
   const claude = await refreshClaude();
-  if (!claude.found || !claude.path) return { ok: false, message: `Claude Code isn't installed on this ${PC}` };
+  if (!claude.own) return { ok: false, message: `Claude Code isn't installed on this ${PC}` };
   // In a workspace other than the first, its own `claude-<id>` command (it carries the workspace's folders).
-  const exe = process.env.CONVERSATIONS_CLAUDE_LAUNCHER || claude.path;
+  const exe = process.env.CONVERSATIONS_CLAUDE_LAUNCHER || claude.own.path;
   let projectFolder = isDir(args.folder) ? args.folder : null;
   const recordedCwd = isDir(args.recordedCwd) ? args.recordedCwd : null;
   let picked: string | null = null;
@@ -195,7 +195,7 @@ export async function openInCli(args: {
 
 export async function newChatInCli(folder: string): Promise<{ ok: boolean; message: string }> {
   const claude = await refreshClaude();
-  if (!claude.found || !claude.path) return { ok: false, message: `Claude Code isn't installed on this ${PC}` };
-  launchInTerminal(folder, process.env.CONVERSATIONS_CLAUDE_LAUNCHER || claude.path, []);
+  if (!claude.own) return { ok: false, message: `Claude Code isn't installed on this ${PC}` };
+  launchInTerminal(folder, process.env.CONVERSATIONS_CLAUDE_LAUNCHER || claude.own.path, []);
   return { ok: true, message: `Claude Code started in ${TERMINAL}` };
 }
