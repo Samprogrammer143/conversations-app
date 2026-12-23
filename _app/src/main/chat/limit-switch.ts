@@ -50,12 +50,14 @@ const RECENT_MS = 30 * 60_000;
 
 /** The agents this stop cut off: still running (they end when the chat moves), or failed since your message. */
 export function cutOff(agents: AgentRun[] | undefined, since: number): CutOff[] {
-  return (agents ?? []).filter((a) => a.status === "running" || (a.status === "failed" && (a.endedAt ?? 0) >= since)).map((a) => ({ id: a.id, name: a.description.split("\n")[0].slice(0, 80) }));
+  return (agents ?? []).filter((a) => a.status === "running" || (a.status === "failed" && (a.endedAt ?? 0) >= since)).map((a) => ({ id: a.id, name: a.description.split("\n")[0].slice(0, 80), failed: a.status === "failed" }));
 }
 
 interface CutOff {
   id: string;
   name: string;
+  /** It had already failed when the chat stopped. */
+  failed?: boolean;
   /** Its chat's session has closed since: how it ended isn't known. */
   unsure?: boolean;
 }
@@ -69,7 +71,7 @@ interface CutOff {
 export function stillUnfinished(then: CutOff[], now: AgentRun[] | undefined, moves: boolean): CutOff[] {
   return then.flatMap((c) => {
     const a = now?.find((x) => x.id === c.id);
-    if (!a) return [{ ...c, unsure: true }];
+    if (!a) return [{ ...c, unsure: !c.failed }];
     return a.status === "failed" || (a.status === "running" && moves) ? [c] : [];
   });
 }

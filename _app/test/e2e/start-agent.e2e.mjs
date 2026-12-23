@@ -180,9 +180,11 @@ try {
   await shot("agent-step-permission");
   await win.evaluate((rid) => window.conversations.chat.respond(rid, "allow"), step.requestId);
   await idle(codexChat);
-  await win.waitForTimeout(2500);
+  const ended = Date.now();
   check("the Claude agent wrote its file", fs.readFileSync(path.join(work, "notes.md"), "utf8") === "hello");
-  p = await pills();
+  // (The transcript is read again every few seconds: waited for, not timed.)
+  p = await until(async () => ((await pills()).length ? await pills() : null), 15_000, "the Codex chat's pill").catch(() => []);
+  console.log(`      the pill came ${Date.now() - ended} ms after the reply`);
   check("the Codex chat's pill: 'Opus 5.5 made notes.md'", p.some((t) => /^Opus 5\.5 made notes\.md/.test(t)), p.join(" | "));
   const cs = await status(codexChat);
   check("the Codex chat's agents list the Claude agent", cs.agents?.some((a) => a.company === "Anthropic" && a.status === "finished"), JSON.stringify(cs.agents));

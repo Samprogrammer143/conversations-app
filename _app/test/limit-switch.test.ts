@@ -141,7 +141,7 @@ describe("carrying on at a usage limit", () => {
     vi.useFakeTimers();
     try {
       const run = (id: string, status: string) => ({ id, description: id, type: null, status, line: null, steps: 1, startedAt: 1, endedAt: status === "running" ? null : Date.now() + 5 });
-      let agents = [run("Gate", "running"), run("Tower", "running"), run("Moat", "failed"), run("Gone", "running")];
+      let agents = [run("Gate", "running"), run("Tower", "running"), run("Moat", "failed"), run("Gone", "running"), run("Wall", "failed")];
       const { l, d } = setup({ enabled: () => false, resumeEnabled: () => true, resetAt: async () => Date.now() + 10 * 60_000, status: () => ({ state: "error", agents }) as unknown as ChatStatus });
       l.sent("c1");
       await l.atLimit("c1", "opus", "default", "C:/p");
@@ -149,7 +149,7 @@ describe("carrying on at a usage limit", () => {
       agents = [run("Gate", "finished"), run("Tower", "running"), run("Moat", "failed")];
       await vi.advanceTimersByTimeAsync(12 * 60_000);
       const note = vi.mocked(d.send).mock.calls[0][0].context;
-      expect(note).toMatch(/An agent it had started didn't finish: "Moat"\. An agent it had started may or may not have finished \(the answer is gone\): "Gone"\./);
+      expect(note).toMatch(/2 agents it had started didn't finish: "Moat", "Wall"\. An agent it had started may or may not have finished \(the answer is gone\): "Gone"\./);
       expect(note).not.toMatch(/Gate|Tower/);
     } finally {
       vi.useRealTimers();

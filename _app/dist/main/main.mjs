@@ -6562,12 +6562,12 @@ var LONGEST_WAIT_MS = 24 * 60 * 60 * 1e3;
 var AFTER_RESET_MS = 6e4;
 var RECENT_MS = 30 * 6e4;
 function cutOff(agents, since) {
-  return (agents ?? []).filter((a) => a.status === "running" || a.status === "failed" && (a.endedAt ?? 0) >= since).map((a) => ({ id: a.id, name: a.description.split("\n")[0].slice(0, 80) }));
+  return (agents ?? []).filter((a) => a.status === "running" || a.status === "failed" && (a.endedAt ?? 0) >= since).map((a) => ({ id: a.id, name: a.description.split("\n")[0].slice(0, 80), failed: a.status === "failed" }));
 }
 function stillUnfinished(then, now, moves) {
   return then.flatMap((c) => {
     const a = now?.find((x) => x.id === c.id);
-    if (!a) return [{ ...c, unsure: true }];
+    if (!a) return [{ ...c, unsure: !c.failed }];
     return a.status === "failed" || a.status === "running" && moves ? [c] : [];
   });
 }
