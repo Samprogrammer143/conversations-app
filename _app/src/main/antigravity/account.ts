@@ -8,12 +8,19 @@ import { agyAccount, agyInstall, runAgy } from "./locate";
 import { forgetAgyModels } from "./models";
 import { launchInTerminal } from "../cli";
 import { log } from "../log";
+import { isStore } from "../../shared/dirs";
+import { OUTSIDE, runToolOutside } from "../first-run/outside";
 
 let installing: Promise<{ ok: boolean; err?: string }> | null = null;
 
 /** Google's own installer (antigravity.google/cli): it checks the program's checksum before placing it. */
 export function installAgy(timeoutMs = 10 * 60_000): Promise<{ ok: boolean; err?: string }> {
   installing ??= new Promise<{ ok: boolean; err?: string }>((resolve) => {
+    if (isStore())
+      return void runToolOutside(OUTSIDE.agy, timeoutMs).then((code) => {
+        if (agyInstall(true).path) return resolve({ ok: true });
+        resolve({ ok: false, err: code === "late" ? "The install is taking very long. Look again in a few minutes." : "Antigravity couldn't be installed. Check the internet connection, then try again." });
+      });
     const win = process.platform === "win32";
     const [file, args] = win
       ? ["powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://antigravity.google/cli/install.ps1 | iex"]]
@@ -93,4 +100,19 @@ export async function agySignOut(): Promise<{ ok: boolean; err?: string }> {
   forgetAgyModels();
   if (r.code !== 0) log("antigravity", `sign-out: ${(r.err || r.out).trim().slice(0, 200)}`);
   return r.code === 0 ? { ok: true } : { ok: false, err: (r.err || r.out).trim().slice(0, 200) || "Couldn't sign out" };
+}
+
+/** Antigravity's own update. */
+export async function updateAgy(timeoutMs = 20 * 60_000): Promise<void> {
+  const exe = agyInstall().path;
+  if (!exe) return;
+  if (isStore()) {
+    const code = await runToolOutside(OUTSIDE.agyUpdate, timeoutMs, { PIGEON_AGY: exe });
+    if (code !== 0) log("tools", `Antigravity couldn't update itself (${code})`);
+  } else {
+    const r = await runAgy(["update"], timeoutMs);
+    if (r.code !== 0) log("tools", `Antigravity couldn't update itself: ${(r.err || r.out).trim().slice(-300)}`);
+  }
+  agyInstall(true);
+  forgetAgyModels();
 }

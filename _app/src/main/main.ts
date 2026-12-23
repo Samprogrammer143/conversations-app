@@ -36,9 +36,9 @@ import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
 import { claudeDefaultModel, claudeInstall, hasWindowsTerminal, refreshClaude } from "./claude";
-import { agyAccount, agyInstall, agyUsage, runAgy } from "./antigravity/locate";
+import { agyAccount, agyInstall, agyUsage } from "./antigravity/locate";
 import { agyEngine } from "./agents/agy-agent";
-import { agySignOut, cancelAgySignIn, installAgy, startAgySignIn } from "./antigravity/account";
+import { agySignOut, cancelAgySignIn, installAgy, startAgySignIn, updateAgy } from "./antigravity/account";
 import { createFlyout, createMainWindow, createSettingsWindow, createWelcomeWindow, placeFlyout, setBrowserCaption, setTitleBarColors, themeColors, type WindowFiles } from "./windows";
 import { chooseFolder, isGenericFolder, launchInTerminal, newChatInCli, openInCli, pullConversation } from "./cli";
 import { ChatManager, type McpAction, type ResumePrep } from "./chat/manager";
@@ -72,7 +72,6 @@ import { codexEngine } from "./agents/codex-agent";
 import { codexHomeFor } from "./codex/locate";
 import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, closeWorkspaceCodexes, workspaceSignInWaiting, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
 import { forgetCodexModels, isCodexModel } from "./codex/models";
-import { forgetAgyModels } from "./antigravity/models";
 import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
 import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy, discardCopy, mergeCopy, openCopy, readCopies, removeCopy, saveCopy, tidyCopies, type OwnCopy } from "./chat/own-copy";
@@ -1135,6 +1134,8 @@ function startFirstRun() {
     setDone: () => void settings.set({ storeSetupDone: true }),
     changed: (s) => {
       broadcast("setup", s);
+      // The newest Claude Code now, not at the next hourly look (which is all a start without the app's parts leaves).
+      if (s.screen === "done" && !test) void updateTools();
       // Opened from Settings, or nothing left to accept: the window has done its work.
       if (s.screen === "done" && settings.get().welcomed && welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.close();
     },
@@ -1342,11 +1343,7 @@ const toolUpdater = new ToolUpdater({
   env: () => baseEnv() as NodeJS.ProcessEnv,
   off: toolsOff,
   log: (text) => log("tools", text),
-  agy: () => (!agyInstall().path || chat.workingIds().size ? null : runAgy(["update"], 20 * 60_000).then((r) => {
-    if (r.code !== 0) log("tools", `Antigravity couldn't update itself: ${(r.err || r.out).trim().slice(-300)}`);
-    agyInstall(true);
-    forgetAgyModels();
-  })),
+  agy: () => (!agyInstall().path || chat.workingIds().size ? null : updateAgy()),
   tools: [
     { id: "claude", pkg: "@anthropic-ai/claude-code", own: async () => (await refreshClaude()).own, exeIn: claudeIn, works: claudeWorks },
     { id: "codex", pkg: "@openai/codex", own: async () => codexInstall().own, exeIn: programIn, works: codexWorks },
@@ -1404,7 +1401,7 @@ function checkNow(): Promise<UpdateCheck> {
 }
 function refreshAppRepo() {
   // The Store's version brings its own copy, as soon as this PC has git (after "I'll do it myself", say).
-  if (isStore() && !partsHere() && !engineOverridden() && !needsWelcome() && findTool("git")) return void ensureParts().then(() => retrySdk());
+  if (isStore() && !partsHere() && !engineOverridden() && !needsWelcome() && findTool("git")) return void ensureParts().then(() => retrySdk()).then(() => updateTools());
   if (!autoUpdates()) return;
   // (A workspace sets CONVERSATIONS_ENGINE for everything it starts: what counts is how the app was started.)
   if (engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) return;

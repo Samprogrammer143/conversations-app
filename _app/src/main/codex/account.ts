@@ -10,6 +10,8 @@ import { AppServer } from "./rpc";
 import { codexInstall } from "./locate";
 import { forgetCodexModels } from "./models";
 import { log } from "../log";
+import { isStore } from "../../shared/dirs";
+import { OUTSIDE, runToolOutside } from "../first-run/outside";
 
 /** Only OpenAI's own sign-in pages are opened from the app. */
 export function isChatGptSignInUrl(u: string): boolean {
@@ -280,6 +282,11 @@ export function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "n
     let out = "";
     codexHub.stop();
     codexHub.installing = true;
+    if (isStore())
+      return void runToolOutside(OUTSIDE.codex, timeoutMs).then((code) => {
+        if (code === 0 && codexInstall(true).path) return resolve({ ok: true });
+        resolve({ ok: false, err: code === "late" ? "The install is taking very long. Look again in a few minutes." : "Codex couldn't be installed. Check the internet connection and that Node.js is on this PC, then try again." });
+      });
     try {
       // npm.cmd is a batch file: Windows runs it through the shell. Nothing here comes from outside.
       const child = spawn(npm, ["install", "-g", "@openai/codex"], { shell: process.platform === "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });

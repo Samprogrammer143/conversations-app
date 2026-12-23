@@ -111,3 +111,27 @@ describe("A notification's link", () => {
     expect(store.parseProtocolArgs(["x.exe", "conversations://review/1"])).toBeNull();
   });
 });
+
+describe.runIf(process.platform === "win32")("Tools the Store version installs or updates", () => {
+  it("run by their own command, in a folder with a space too, and say how it ended", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "store tools-"));
+    process.env.PIGEON_STORE_HOME = home;
+    asStore();
+    const { OUTSIDE, runToolOutside } = await import("../src/main/first-run/outside");
+    const tool = path.join(home, "agy.cmd");
+    fs.writeFileSync(tool, '@echo %1> "%~dp0said.txt"\r\n@exit /b 5\r\n');
+    expect(await runToolOutside(OUTSIDE.agyUpdate, 60_000, { PIGEON_AGY: tool })).toBe(5);
+    expect(fs.readFileSync(path.join(home, "said.txt"), "utf8").trim()).toBe("update");
+    fs.rmSync(home, { recursive: true, force: true });
+  }, 90_000);
+
+  it("are waited for only so long", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "store tools-"));
+    process.env.PIGEON_STORE_HOME = home;
+    asStore();
+    const { runToolOutside } = await import("../src/main/first-run/outside");
+    expect(await runToolOutside("Start-Sleep 3; exit 0", 200)).toBe("late");
+    await new Promise((r) => setTimeout(r, 6000));
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  }, 60_000);
+});

@@ -2724,6 +2724,16 @@ function setupDir() {
 function runPowerShell(script, env = {}, timeoutMs = 6e4) {
   return new Promise((resolve) => execFile2(powershell2(), [...FLAGS, "-Command", script], { windowsHide: true, timeout: timeoutMs, env: { ...process.env, ...env }, encoding: "utf8" }, (err, out) => resolve(err ? null : out)));
 }
+var OUTSIDE = {
+  codex: "npm.cmd install -g '@openai/codex'; exit $LASTEXITCODE",
+  agy: "$ErrorActionPreference = 'Stop'; try { Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression } catch { exit 1 }; exit 0",
+  agyUpdate: "& $env:PIGEON_AGY update; exit $LASTEXITCODE"
+};
+var runToolOutside = (script, timeoutMs, env = {}) => {
+  let timer;
+  const late = new Promise((r) => timer = setTimeout(() => r("late"), timeoutMs));
+  return Promise.race([runOutside(script, env), late]).finally(() => clearTimeout(timer));
+};
 function runOutside(script, env = {}) {
   const dir = setupDir();
   const helper2 = path17.join(dir, `${randomUUID2()}.ps1`);
@@ -9935,6 +9945,11 @@ async function newChatInCli(folder) {
 var installing = null;
 function installAgy(timeoutMs = 10 * 6e4) {
   installing ??= new Promise((resolve) => {
+    if (isStore())
+      return void runToolOutside(OUTSIDE.agy, timeoutMs).then((code) => {
+        if (agyInstall(true).path) return resolve({ ok: true });
+        resolve({ ok: false, err: code === "late" ? "The install is taking very long. Look again in a few minutes." : "Antigravity couldn't be installed. Check the internet connection, then try again." });
+      });
     const win = process.platform === "win32";
     const [file4, args] = win ? ["powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://antigravity.google/cli/install.ps1 | iex"]] : ["/bin/bash", ["-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"]];
     let out = "";
@@ -10000,6 +10015,19 @@ async function agySignOut() {
   forgetAgyModels();
   if (r.code !== 0) log("antigravity", `sign-out: ${(r.err || r.out).trim().slice(0, 200)}`);
   return r.code === 0 ? { ok: true } : { ok: false, err: (r.err || r.out).trim().slice(0, 200) || "Couldn't sign out" };
+}
+async function updateAgy(timeoutMs = 20 * 6e4) {
+  const exe = agyInstall().path;
+  if (!exe) return;
+  if (isStore()) {
+    const code = await runToolOutside(OUTSIDE.agyUpdate, timeoutMs, { PIGEON_AGY: exe });
+    if (code !== 0) log("tools", `Antigravity couldn't update itself (${code})`);
+  } else {
+    const r = await runAgy(["update"], timeoutMs);
+    if (r.code !== 0) log("tools", `Antigravity couldn't update itself: ${(r.err || r.out).trim().slice(-300)}`);
+  }
+  agyInstall(true);
+  forgetAgyModels();
 }
 
 // src/main/windows.ts
@@ -14329,6 +14357,11 @@ function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "npm", ti
     let out = "";
     codexHub.stop();
     codexHub.installing = true;
+    if (isStore())
+      return void runToolOutside(OUTSIDE.codex, timeoutMs).then((code) => {
+        if (code === 0 && codexInstall(true).path) return resolve({ ok: true });
+        resolve({ ok: false, err: code === "late" ? "The install is taking very long. Look again in a few minutes." : "Codex couldn't be installed. Check the internet connection and that Node.js is on this PC, then try again." });
+      });
     try {
       const child = spawn13(npm, ["install", "-g", "@openai/codex"], { shell: process.platform === "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       child.stdout.on("data", (d) => out += d);
@@ -23632,6 +23665,7 @@ function startFirstRun() {
     setDone: () => void settings.set({ storeSetupDone: true }),
     changed: (s) => {
       broadcast("setup", s);
+      if (s.screen === "done" && !test) void updateTools();
       if (s.screen === "done" && settings.get().welcomed && welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.close();
     },
     restart: () => restart({ others: false }),
@@ -23799,11 +23833,7 @@ var toolUpdater = new ToolUpdater({
   env: () => baseEnv(),
   off: toolsOff,
   log: (text) => log("tools", text),
-  agy: () => !agyInstall().path || chat.workingIds().size ? null : runAgy(["update"], 20 * 6e4).then((r) => {
-    if (r.code !== 0) log("tools", `Antigravity couldn't update itself: ${(r.err || r.out).trim().slice(-300)}`);
-    agyInstall(true);
-    forgetAgyModels();
-  }),
+  agy: () => !agyInstall().path || chat.workingIds().size ? null : updateAgy(),
   tools: [
     { id: "claude", pkg: "@anthropic-ai/claude-code", own: async () => (await refreshClaude()).own, exeIn: claudeIn, works: claudeWorks },
     { id: "codex", pkg: "@openai/codex", own: async () => codexInstall().own, exeIn: programIn, works: codexWorks }
@@ -23857,7 +23887,7 @@ function checkNow() {
   return checking;
 }
 function refreshAppRepo() {
-  if (isStore() && !partsHere() && !engineOverridden() && !needsWelcome() && findTool("git")) return void ensureParts().then(() => retrySdk());
+  if (isStore() && !partsHere() && !engineOverridden() && !needsWelcome() && findTool("git")) return void ensureParts().then(() => retrySdk()).then(() => updateTools());
   if (!autoUpdates()) return;
   if (engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) return;
   if (Date.now() - appRefreshAt < 10 * 6e4) return;

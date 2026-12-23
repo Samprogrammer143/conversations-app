@@ -55,6 +55,19 @@ export function runPowerShell(script: string, env: Record<string, string> = {}, 
   return new Promise((resolve) => execFile(powershell(), [...FLAGS, "-Command", script], { windowsHide: true, timeout: timeoutMs, env: { ...process.env, ...env }, encoding: "utf8" }, (err, out) => resolve(err ? null : out)));
 }
 
+/** Tools' own commands for the Store's version, run outside it: a terminal has to find what they put there. */
+export const OUTSIDE = {
+  codex: "npm.cmd install -g '@openai/codex'; exit $LASTEXITCODE",
+  agy: "$ErrorActionPreference = 'Stop'; try { Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression } catch { exit 1 }; exit 0",
+  agyUpdate: "& $env:PIGEON_AGY update; exit $LASTEXITCODE",
+};
+/** One of those, given up on after a while (it isn't stopped: half an install is worse than a late one). */
+export const runToolOutside = (script: string, timeoutMs: number, env: Record<string, string> = {}): Promise<number | "late"> => {
+  let timer: NodeJS.Timeout;
+  const late = new Promise<"late">((r) => (timer = setTimeout(() => r("late"), timeoutMs)));
+  return Promise.race([runOutside(script, env), late]).finally(() => clearTimeout(timer));
+};
+
 /** Runs a PowerShell script outside the app's private storage; its exit code (-1: it couldn't be started). */
 export function runOutside(script: string, env: Record<string, string> = {}): Promise<number> {
   const dir = setupDir();
