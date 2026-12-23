@@ -33,7 +33,7 @@ function find(name: string, usual: string[]): string | null {
 }
 
 export function findTool(id: SetupToolId): string | null {
-  const pf = process.env.ProgramFiles || "C:\\Program Files";
+  const pf = programFiles ?? (process.env.ProgramFiles || "C:\\Program Files");
   const local = process.env.LOCALAPPDATA || "";
   if (id === "git") return find("git.exe", [path.join(pf, "Git", "cmd"), path.join(local, "Programs", "Git", "cmd")]);
   if (id === "node") return find("node.exe", [path.join(pf, "nodejs"), path.join(local, "Programs", "nodejs")]);
@@ -193,7 +193,12 @@ export interface Installed {
  * with the tool's name. Never in the installed app.
  */
 let standIn: string | null = null;
-export const useStandIn = (script: string | null) => (standIn = script);
+/** ...and look for them in a folder of theirs (Windows sets ProgramFiles anew for every program). */
+let programFiles: string | null = null;
+export function useStandIn(script: string, folder: string | null) {
+  standIn = script;
+  programFiles = folder;
+}
 
 export async function installTool(id: SetupToolId, signal: AbortSignal): Promise<Installed> {
   if (standIn) {

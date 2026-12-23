@@ -25,6 +25,7 @@ if (built !== version) throw new Error(`release-public holds ${built}, not ${ver
 // (The same version can be built twice: the code itself is what has to match.)
 for (const f of ["main/main.mjs", "main/index-worker.mjs", "preload/preload.cjs", "renderer/index.html"])
   if (!asar.extractFile(path.join(from, "resources", "app.asar"), path.join("dist", ...f.split("/"))).equals(fs.readFileSync(path.join(root, "dist", ...f.split("/"))))) throw new Error(`release-public is an older build (${f}): npm run dist:public first`);
+if (!asar.extractFile(path.join(from, "resources", "app.asar"), path.join("dist-shell", "shell.mjs")).equals(fs.readFileSync(path.join(root, "dist-shell", "shell.mjs")))) throw new Error("release-public is an older build (shell.mjs): npm run dist:public first");
 // The Agent SDK's licence doesn't let it be passed on: set-up gets it from npm on each PC.
 const files = [...fs.readdirSync(from, { recursive: true }).map(String), ...asar.listPackage(path.join(from, "resources", "app.asar"))];
 if (files.some((f) => f.includes("claude-agent-sdk")) || fs.existsSync(path.join(from, "resources", "sdk"))) throw new Error("The Agent SDK is in the build: it must never be shipped");

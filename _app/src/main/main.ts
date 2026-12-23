@@ -1126,7 +1126,7 @@ let firstRun: FirstRun | null = null;
 function startFirstRun() {
   // Tests of the window: stand-ins for the installers and for GitHub, never in the installed app.
   const test = app.isPackaged ? undefined : process.env.PIGEON_TEST_SETUP;
-  if (test) useStandIn(test);
+  if (test) useStandIn(test, process.env.PIGEON_TEST_PROGRAM_FILES ?? null);
   firstRun = new FirstRun({
     isDone: () => settings.get().storeSetupDone,
     setDone: () => void settings.set({ storeSetupDone: true }),

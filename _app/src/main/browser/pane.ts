@@ -207,6 +207,14 @@ export function uploadPathRefused(file: string, platform = process.platform): st
   return file.startsWith("/") && !file.startsWith("//") ? null : "give the file's full path";
 }
 
+const realDir = (d: string) => {
+  try {
+    return fs.realpathSync.native(d);
+  } catch {
+    return d;
+  }
+};
+
 /**
  * Why a file may never be uploaded by a model, or null: anything in a folder that holds keys,
  * sign-ins, browser profiles or the app's own data, and files that are keys or secrets by their
@@ -229,6 +237,7 @@ export function uploadRefused(real: string, appData: string, home = os.homedir()
     under("appdata", "roaming", "mozilla"), under("appdata", "roaming", "gcloud"), under("appdata", "roaming", "github cli"),
     under("appdata", "local", "claude-conversation-sync"), under("appdata", "local", "conversations-app"), under("appdata", "local", "conversations-app-runtime"),
     under(".pigeon"), // the Store version's (shared/dirs.ts)
+    realDir(path.join(home, ".pigeon")), // (it may be a link to another disk)
     under("library", "keychains"), under("library", "application support", "google", "chrome"), under("library", "application support", "firefox"), under("library", "cookies"),
     appData,
   ];
@@ -1839,7 +1848,7 @@ export class BrowserPane extends EventEmitter {
       }
       if (!st.isFile()) throw new AgentRefused(`${file} is a folder, not a file.`);
       if (st.size > MAX_UPLOAD) throw new AgentRefused(`${file} is larger than 2 GB.`);
-      const no = uploadPathRefused(real) ?? [appDataDir(), app.getPath("userData")].map((d) => uploadRefused(real, fs.existsSync(d) ? fs.realpathSync.native(d) : d, home)).find(Boolean);
+      const no = uploadPathRefused(real) ?? [appDataDir(), app.getPath("userData")].map((d) => uploadRefused(real, realDir(d), home)).find(Boolean);
       if (no) throw new AgentRefused(`The app never uploads ${path.basename(real)}: ${no}. Ask the user to upload it themselves if they mean to.`);
       picked.push({ real, st });
     }

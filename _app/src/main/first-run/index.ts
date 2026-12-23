@@ -33,7 +33,10 @@ export class FirstRun {
 
   constructor(private host: FirstRunHost) {
     this.s = { screen: "done", tools: [], busy: null, error: null, progress: null, later: false };
-    if (!isStore() || host.isDone()) return;
+    if (!isStore()) return;
+    // At every start: this also puts the ones missing from this app's PATH on it, for all it starts.
+    this.s.tools = this.look();
+    if (host.isDone()) return;
     if (otherHere()) this.s.screen = "other";
     else this.toTools();
   }

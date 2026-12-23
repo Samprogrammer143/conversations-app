@@ -26,18 +26,23 @@ var READY = "ready.json";
 function finishMove() {
   const from = waitingDir();
   if (!fs.existsSync(path2.join(from, READY))) return false;
+  const again = path2.join(from, "again");
+  const used = fs.existsSync(again);
+  fs.writeFileSync(again, "");
   const to = defaultDataDir();
   fs.mkdirSync(to, { recursive: true });
   const kept = `${to}.before-move-${Date.now()}`;
-  for (const name of fs.readdirSync(path2.join(from, "Conversations"))) {
+  const rest = path2.join(from, "Conversations");
+  for (const name of fs.existsSync(rest) ? fs.readdirSync(rest) : []) {
     const dest = path2.join(to, name);
     if (fs.existsSync(dest)) {
       fs.mkdirSync(kept, { recursive: true });
       fs.renameSync(dest, path2.join(kept, name));
     }
-    fs.renameSync(path2.join(from, "Conversations", name), dest);
+    fs.renameSync(path2.join(rest, name), dest);
   }
   fs.rmSync(from, { recursive: true, force: true });
+  if (!used) fs.rmSync(kept, { recursive: true, force: true });
   return true;
 }
 if (isStore()) {
@@ -2822,7 +2827,7 @@ function find(name, usual) {
   return path19.join(d, name);
 }
 function findTool(id) {
-  const pf = process.env.ProgramFiles || "C:\\Program Files";
+  const pf = programFiles ?? (process.env.ProgramFiles || "C:\\Program Files");
   const local2 = process.env.LOCALAPPDATA || "";
   if (id === "git") return find("git.exe", [path19.join(pf, "Git", "cmd"), path19.join(local2, "Programs", "Git", "cmd")]);
   if (id === "node") return find("node.exe", [path19.join(pf, "nodejs"), path19.join(local2, "Programs", "nodejs")]);
@@ -2932,7 +2937,11 @@ exit 0`;
 var offline = (e) => /fetch failed|ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|timed? ?out|network|aborted due to timeout|operation was aborted/i.test(String(e?.message ?? e) + String(e?.cause ?? ""));
 var NO_INTERNET = "It couldn't be downloaded. Check the internet connection, then try again.";
 var standIn = null;
-var useStandIn = (script) => standIn = script;
+var programFiles = null;
+function useStandIn(script, folder) {
+  standIn = script;
+  programFiles = folder;
+}
 async function installTool(id, signal) {
   if (standIn) {
     const code2 = await new Promise((r) => execFile5(process.execPath, [standIn, id], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true }, (e) => r(e ? Number(e.code) || 1 : 0)));
@@ -2972,7 +2981,9 @@ var FirstRun = class {
   constructor(host) {
     this.host = host;
     this.s = { screen: "done", tools: [], busy: null, error: null, progress: null, later: false };
-    if (!isStore() || host.isDone()) return;
+    if (!isStore()) return;
+    this.s.tools = this.look();
+    if (host.isDone()) return;
     if (otherHere()) this.s.screen = "other";
     else this.toTools();
   }
@@ -18190,6 +18201,13 @@ function uploadPathRefused(file4, platform = process.platform) {
   }
   return file4.startsWith("/") && !file4.startsWith("//") ? null : "give the file's full path";
 }
+var realDir = (d) => {
+  try {
+    return fs52.realpathSync.native(d);
+  } catch {
+    return d;
+  }
+};
 function uploadRefused(real2, appData, home = os27.homedir()) {
   const lower = path54.resolve(real2).toLowerCase();
   const h = home.toLowerCase();
@@ -18229,6 +18247,8 @@ function uploadRefused(real2, appData, home = os27.homedir()) {
     under("appdata", "local", "conversations-app-runtime"),
     under(".pigeon"),
     // the Store version's (shared/dirs.ts)
+    realDir(path54.join(home, ".pigeon")),
+    // (it may be a link to another disk)
     under("library", "keychains"),
     under("library", "application support", "google", "chrome"),
     under("library", "application support", "firefox"),
@@ -19685,7 +19705,7 @@ ${script}`,
       }
       if (!st.isFile()) throw new AgentRefused(`${file4} is a folder, not a file.`);
       if (st.size > MAX_UPLOAD) throw new AgentRefused(`${file4} is larger than 2 GB.`);
-      const no = uploadPathRefused(real2) ?? [appDataDir(), app4.getPath("userData")].map((d) => uploadRefused(real2, fs52.existsSync(d) ? fs52.realpathSync.native(d) : d, home)).find(Boolean);
+      const no = uploadPathRefused(real2) ?? [appDataDir(), app4.getPath("userData")].map((d) => uploadRefused(real2, realDir(d), home)).find(Boolean);
       if (no) throw new AgentRefused(`The app never uploads ${path54.basename(real2)}: ${no}. Ask the user to upload it themselves if they mean to.`);
       picked.push({ real: real2, st });
     }
@@ -23040,7 +23060,7 @@ var needsWelcome = () => !settings.get().welcomed || !!firstRun?.pending();
 var firstRun = null;
 function startFirstRun() {
   const test = app5.isPackaged ? void 0 : process.env.PIGEON_TEST_SETUP;
-  if (test) useStandIn(test);
+  if (test) useStandIn(test, process.env.PIGEON_TEST_PROGRAM_FILES ?? null);
   firstRun = new FirstRun({
     isDone: () => settings.get().storeSetupDone,
     setDone: () => void settings.set({ storeSetupDone: true }),

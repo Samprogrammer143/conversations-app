@@ -120,7 +120,15 @@ import {
 const SELF = fileURLToPath(import.meta.url);
 // Only the engine in this PC's copy of the app's repository keeps that copy current:
 // a development checkout or a test run never touches it.
-const IN_APP_CLONE = samePath(path.resolve(path.dirname(SELF), ".."), APP_DIR);
+// (By their real paths: ~/.pigeon can be a link to another disk, which node has followed for SELF.)
+const realDir = (d) => {
+  try {
+    return fs.realpathSync.native(d);
+  } catch {
+    return d;
+  }
+};
+const IN_APP_CLONE = samePath(realDir(path.resolve(path.dirname(SELF), "..")), realDir(APP_DIR));
 function refreshAppQuietly() {
   if (!IN_APP_CLONE) return;
   try {

@@ -19,8 +19,10 @@ const check = (name, ok, detail = "") => {
   if (!ok) failed++;
 };
 const where = (exe) => execFileSync("where.exe", [exe], { encoding: "utf8" }).split(/\r?\n/)[0].trim();
-const realGit = path.resolve(path.dirname(where("git.exe")), "..");
-const realNode = path.dirname(where("node.exe"));
+// (From Git Bash the first git.exe is one deeper than the folder that holds cmd/.)
+let realGit = path.dirname(where("git.exe"));
+while (!fs.existsSync(path.join(realGit, "cmd", "git.exe"))) realGit = path.dirname(realGit);
+const realNode = path.dirname(process.execPath);
 const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const json = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
 const until = async (f, ms = 60_000) => {
@@ -47,12 +49,12 @@ if (id === "git") fs.symlinkSync(${JSON.stringify(realGit)}, path.join(${JSON.st
 if (id === "node") fs.symlinkSync(${JSON.stringify(realNode)}, path.join(${JSON.stringify(pf)}, "nodejs"), "junction");
 if (id === "claude") { const b = path.join(${JSON.stringify(home)}, ".local", "bin"); fs.mkdirSync(b, { recursive: true }); fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "where.exe"), path.join(b, "claude.exe")); }
 `);
-  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CONVERSATIONS_|CLAUDE|PIGEON_|ANTHROPIC_|CODEX_|OneDrive|PATH$)/i.test(k)));
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CONVERSATIONS_|CLAUDE|PIGEON_|ANTHROPIC_|CODEX_|OneDrive|PATH$|PROGRAMFILES$|LOCALAPPDATA$|APPDATA$|USERPROFILE$|HOME$)/i.test(k)));
   const sys = path.join(process.env.SystemRoot, "System32");
   const env = {
     ...clean, USERPROFILE: home, HOME: home, LOCALAPPDATA: local, APPDATA: roaming, ProgramFiles: pf, PATH: [sys, path.join(sys, "WindowsPowerShell", "v1.0")].join(";"),
     GIT_CONFIG_GLOBAL: path.join(dir, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1",
-    PIGEON_STORE_WORKER: "1", PIGEON_STORE_HOME: path.join(home, ".pigeon"), PIGEON_TEST_SETUP: standIn,
+    PIGEON_STORE_WORKER: "1", PIGEON_STORE_HOME: path.join(home, ".pigeon"), PIGEON_TEST_SETUP: standIn, PIGEON_TEST_PROGRAM_FILES: pf,
     CONVERSATIONS_APP_REPO_URL: path.resolve(root, ".."), CONVERSATIONS_TEST_NO_RELAUNCH: "1", CONVERSATIONS_RELAY_URL: "http://127.0.0.1:9", CLAUDE_SYNC_DISABLE: "1",
   };
   fs.writeFileSync(path.join(dir, "gitconfig"), "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[safe]\n\tdirectory = *\n");
@@ -112,7 +114,7 @@ async function newPc() {
   try {
     ({ app, win } = await launch(w));
     check("a new PC starts with the tools", (await title(win)) === "Set up Pigeon", await title(win));
-    check("...and counts the ones it lacks", await win.getByRole("button", { name: "Install 3 tools" }).isVisible());
+    check("...and counts the ones it lacks", await win.getByRole("button", { name: "Install 3 tools" }).isVisible(), await win.locator(".fitted").innerText());
     const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((x) => x.getContentBounds().height));
     check("...in a window as tall as they are", size.length === 1 && size[0] > 480 && size[0] < 650, JSON.stringify(size));
     await shot(win, "F1-tools");
@@ -223,7 +225,7 @@ async function move() {
     check("nothing of the website's version changed", print() === before);
     for (const [id, dir] of [["main", ".claude"], ["work", ".claude-work"]]) {
       const text = JSON.stringify(json(path.join(w.home, dir, "settings.json")).hooks);
-      check(`${id}: a terminal's hooks use the copy, and only it`, text.includes(".pigeon/conversations-app/_sync") && !text.includes("AppData"), text);
+      check(`${id}: a terminal's hooks use the copy, and only it`, text.includes(".pigeon/conversations-app/_sync") && !text.includes("home/AppData"), text);
       const rules = fs.readFileSync(path.join(w.home, dir, "CLAUDE.md"), "utf8");
       check(`${id}: so do the shared rules, once`, (rules.match(/_shared\/CLAUDE\.md/g) ?? []).length === 1 && rules.includes(".pigeon"), rules);
     }
