@@ -12230,6 +12230,9 @@ var ChatSession = class extends EventEmitter10 {
    * no extra usage to fall back on): the turn's error is then the plan's limit, not a passing 429.
    */
   planLimit = null;
+  /** How Claude's last message ended ("end_turn": it had finished), and whether the last one was an error instead. */
+  lastStop = null;
+  lastWasError = false;
   /** This chat's key with the built-in browser (its tab, its tool server address). */
   browserLink = null;
   /** Agents this chat started on other models (start_agent). */
@@ -12553,9 +12556,11 @@ var ChatSession = class extends EventEmitter10 {
           this.queueStreamEmit();
         } else if (ev.type === "message_start") {
           this.clearStream();
+          this.lastStop = null;
           this.turnDone += this.msgTokens;
           this.msgTokens = 0;
         } else if (ev.type === "message_delta") {
+          if (!m.parent_tool_use_id) this.lastStop = ev.delta?.stop_reason ?? this.lastStop;
           const out = m.event.usage?.output_tokens;
           if (typeof out === "number") {
             this.msgTokens = out;
@@ -12566,6 +12571,7 @@ var ChatSession = class extends EventEmitter10 {
       }
       case "assistant": {
         this.lastWriteAt = Date.now();
+        if (!m.parent_tool_use_id) this.lastWasError = !!m.error;
         this.clearStream();
         if (this.status.streamingText) this.set({ streamingText: "" });
         if (m.context_usage?.percentage != null) this.set({ contextPercent: Math.round(m.context_usage.percentage) });
@@ -12593,12 +12599,16 @@ var ChatSession = class extends EventEmitter10 {
         this.mergeable = 0;
         this.clearStream();
         const end = m;
-        const failedTurn = end.subtype !== "success" || end.is_error === true;
+        const finished = !this.planLimit && endedNormally(end, this.lastWasError, this.lastStop);
+        if (finished && end.is_error) log("chat", `session ${this.id}: a finished reply was marked as an error (${end.terminal_reason ?? "no reason given"}); shown as finished`);
+        this.lastStop = null;
+        this.lastWasError = false;
+        const failedTurn = !finished && (end.subtype !== "success" || end.is_error === true);
         const words = [end.result, ...Array.isArray(end.errors) ? end.errors : []].map((x) => String(x ?? "")).join(" ");
         if (this.agentRuns.turnEnded(failedTurn && (!!this.planLimit || isLimitError(words)))) this.set({ agents: this.allAgents() });
         const stopped = this.stopped && m.subtype === "error_during_execution" && Date.now() - this.stoppedAt < STOP_RESULT_MS;
         this.stopped = false;
-        const apiError = m.subtype === "success" && m.is_error === true;
+        const apiError = m.subtype === "success" && failedTurn;
         if (apiError) {
           const text = String(m.result ?? "");
           const said = this.status.error;
@@ -13017,7 +13027,10 @@ var isAuthError2 = (msg) => (
   // An MCP server's own sign-in is a different thing (the /mcp panel signs those in).
   !/\bmcp\b/i.test(msg) && /failed to authenticate|oauth (session|token)[^.]*(expired|revoked|invalid)|\bnot logged in\b|please run \/login|authentication_failed|invalid api key|\b401\b/i.test(msg)
 );
-var isLimitError = (msg) => /usage limit reached|hit your (usage )?limit|out of extra usage|usage limit will reset|limit will reset at/i.test(msg);
+function endedNormally(r, lastWasError, streamedStop = null) {
+  return r.subtype === "success" && (r.stop_reason ?? streamedStop) === "end_turn" && !lastWasError && !r.api_error_status && !/error|limit|too_long|exhausted|failed|breaker/.test(r.terminal_reason ?? "");
+}
+var isLimitError = (msg) => /usage limit reached|hit your (?:[\w.-]+ ){0,2}limit|out of extra usage|usage limit will reset|limit will reset at/i.test(msg);
 function limitCard(resetsAt) {
   const at = resetsAt ? new Date(resetsAt * 1e3) : null;
   const when = at ? ` It resets at ${at.toLocaleTimeString(void 0, { hour: "2-digit", minute: "2-digit", hour12: false })}${at.toDateString() === (/* @__PURE__ */ new Date()).toDateString() ? "" : ` on ${at.toLocaleDateString(void 0, { weekday: "short", day: "numeric", month: "short" })}`}.` : "";
@@ -15009,6 +15022,7 @@ function claudeEngine(deps) {
       let answer = null;
       let planLimit = false;
       let authFailed = false;
+      let lastWasError = false;
       try {
         q = query({
           prompt: a.prompt,
@@ -15034,6 +15048,7 @@ function claudeEngine(deps) {
           const t = m.type;
           if (t === "assistant") {
             const am = m;
+            if (!am.parent_tool_use_id) lastWasError = !!am.error;
             if (am.error === "rate_limit") planLimit = true;
             if (am.error === "authentication_failed") authFailed = true;
             for (const b of am.message?.content ?? []) {
@@ -15063,7 +15078,7 @@ function claudeEngine(deps) {
             const r = m;
             const text = typeof r.result === "string" ? r.result : "";
             if (stopped) return { status: "stopped", answer };
-            if (r.subtype === "success" && !r.is_error) return { status: "finished", answer: text || answer };
+            if (r.subtype === "success" && (!r.is_error || !planLimit && endedNormally(r, lastWasError))) return { status: "finished", answer: text || answer };
             const errors = [text, ...Array.isArray(r.errors) ? r.errors.map(String) : []].filter(Boolean).join(" ");
             if (planLimit || isLimitError(errors)) return { status: "failed", answer, error: { kind: "limit", message: errors || "Claude's usage limit is reached." } };
             if (authFailed || isAuthError2(errors)) return { status: "failed", answer, error: { kind: "missing", message: "Claude Code isn't signed in on this PC" } };

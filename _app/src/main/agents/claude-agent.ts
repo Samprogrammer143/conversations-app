@@ -8,7 +8,7 @@ import type { CanUseTool, PermissionResult, SDKMessage } from "@anthropic-ai/cla
 import { query } from "../chat/sdk";
 import { chatKeys } from "../chat-keys";
 import { classifyTool } from "../chat/destructive";
-import { isAuthError, isLimitError } from "../chat/session";
+import { endedNormally, isAuthError, isLimitError } from "../chat/session";
 import { describeCall, toolKind } from "../index/parse";
 import { verbsFor } from "../chat/agents";
 import { AGENTS_SERVER, shortName } from "../../shared/agent-call";
@@ -62,6 +62,7 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
       let answer: string | null = null;
       let planLimit = false;
       let authFailed = false;
+      let lastWasError = false;
       try {
         q = query({
           prompt: a.prompt,
@@ -87,6 +88,7 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
           const t = (m as { type: string }).type;
           if (t === "assistant") {
             const am = m as Extract<SDKMessage, { type: "assistant" }>;
+            if (!am.parent_tool_use_id) lastWasError = !!am.error;
             if (am.error === "rate_limit") planLimit = true;
             if (am.error === "authentication_failed") authFailed = true;
             for (const b of (am.message?.content ?? []) as { type: string; id?: string; name?: string; text?: string; input?: Record<string, unknown> }[]) {
@@ -114,10 +116,10 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
             const info = (m as { rate_limit_info?: { status?: string; overageStatus?: string } }).rate_limit_info;
             if (info?.status === "rejected" && info.overageStatus !== "allowed" && info.overageStatus !== "allowed_warning") planLimit = true;
           } else if (t === "result") {
-            const r = m as { subtype?: string; is_error?: boolean; result?: unknown; errors?: unknown };
+            const r = m as { subtype?: string; is_error?: boolean; result?: unknown; errors?: unknown; stop_reason?: string | null; api_error_status?: number | null; terminal_reason?: string };
             const text = typeof r.result === "string" ? r.result : "";
             if (stopped) return { status: "stopped", answer };
-            if (r.subtype === "success" && !r.is_error) return { status: "finished", answer: text || answer };
+            if (r.subtype === "success" && (!r.is_error || (!planLimit && endedNormally(r, lastWasError)))) return { status: "finished", answer: text || answer };
             const errors = [text, ...(Array.isArray(r.errors) ? r.errors.map(String) : [])].filter(Boolean).join(" ");
             if (planLimit || isLimitError(errors)) return { status: "failed", answer, error: { kind: "limit", message: errors || "Claude's usage limit is reached." } };
             if (authFailed || isAuthError(errors)) return { status: "failed", answer, error: { kind: "missing", message: "Claude Code isn't signed in on this PC" } };

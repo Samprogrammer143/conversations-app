@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatStatus } from "../src/shared/types";
-import { ChatSession } from "../src/main/chat/session";
+import { ChatSession, isLimitError } from "../src/main/chat/session";
 
 process.env.CONVERSATIONS_DATA_DIR = path.join(os.tmpdir(), `conversations-test-${process.pid}`);
 
@@ -238,6 +238,51 @@ describe("Claude's plan limit", () => {
     expect(run({ subtype: "error_during_execution", errors: ["Claude usage limit reached"] })).toBe("failed");
     expect(run({ subtype: "error_during_execution", errors: ["It broke"] })).toBe("finished");
     expect(run({ subtype: "success", is_error: false, result: "I looked up what to do when you hit your limit" })).toBe("finished");
+  });
+
+  it("a finished reply marked as an error is shown as finished, even when it speaks of limits", () => {
+    for (const how of ["result", "stream"] as const) {
+      const { s, x } = session();
+      s.send("hi");
+      x.handle({ type: "system", subtype: "task_started", task_id: "a1", task_type: "local_agent", subagent_type: "general-purpose", description: "Coast", is_backgrounded: false });
+      x.handle({ type: "assistant", message: { content: [{ type: "text", text: "Fixed what you see when you hit your limit." }] } });
+      if (how === "stream") x.handle({ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn" } } });
+      x.handle({ type: "result", subtype: "success", is_error: true, result: "Fixed what you see when you hit your limit.", ...(how === "result" ? { stop_reason: "end_turn", terminal_reason: "completed" } : {}) });
+      expect(s.status.state).toBe("idle");
+      expect(s.status.error).toBeNull();
+      expect(s.status.agents?.[0]?.status).toBe("finished");
+    }
+  });
+
+  it("a real failure still shows its card", () => {
+    const end = (before: object[], result: object) => {
+      const { s, x } = session();
+      s.send("hi");
+      for (const m of before) x.handle(m);
+      x.handle({ type: "result", subtype: "success", is_error: true, result: "API Error: 500", ...result });
+      return s.status;
+    };
+    const ended = { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn" } } };
+    expect(end([], { stop_reason: "stop_sequence" }).state).toBe("error");
+    expect(end([], {}).state).toBe("error");
+    // An error message after a reply that had ended, an HTTP status, a reason that names it, the plan's limit.
+    expect(end([ended, { type: "assistant", error: "server_error", message: { content: [] } }], { stop_reason: "end_turn" }).state).toBe("error");
+    expect(end([], { stop_reason: "end_turn", api_error_status: 529 }).state).toBe("error");
+    expect(end([], { stop_reason: "end_turn", terminal_reason: "api_error" }).state).toBe("error");
+    expect(end([rejected()], { stop_reason: "end_turn" }).error?.kind).toBe("limit");
+    // The end of one turn says nothing about the next.
+    const { s, x } = session();
+    s.send("one");
+    x.handle(ended);
+    x.handle({ type: "result", subtype: "success", is_error: false, result: "ok" });
+    s.send("two");
+    x.handle({ type: "result", subtype: "success", is_error: true, result: "API Error: 500" });
+    expect(s.status.state).toBe("error");
+  });
+
+  it("Claude Code's words for each limit are known, and ordinary ones aren't taken for it", () => {
+    for (const t of ["You've hit your session limit · resets 11:10pm (Europe/London)", "You've hit your weekly limit", "You've hit your limit", "You've hit your Opus 5.6 limit"]) expect(isLimitError(t)).toBe(true);
+    expect(isLimitError("Request timed out")).toBe(false);
   });
 
   it("a plain 429 with extra usage to fall back on isn't the plan's limit", () => {

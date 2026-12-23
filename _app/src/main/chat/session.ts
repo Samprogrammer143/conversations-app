@@ -267,6 +267,9 @@ export class ChatSession extends EventEmitter {
    * no extra usage to fall back on): the turn's error is then the plan's limit, not a passing 429.
    */
   private planLimit: { resetsAt: number | null } | null = null;
+  /** How Claude's last message ended ("end_turn": it had finished), and whether the last one was an error instead. */
+  private lastStop: string | null = null;
+  private lastWasError = false;
   /** This chat's key with the built-in browser (its tab, its tool server address). */
   private browserLink: ReturnType<typeof registerChat> | null = null;
   /** Agents this chat started on other models (start_agent). */
@@ -637,10 +640,12 @@ export class ChatSession extends EventEmitter {
           this.queueStreamEmit();
         } else if (ev.type === "message_start") {
           this.clearStream();
+          this.lastStop = null;
           // Each API call in a turn starts its own count; the turn's total adds them up.
           this.turnDone += this.msgTokens;
           this.msgTokens = 0;
         } else if (ev.type === "message_delta") {
+          if (!(m as { parent_tool_use_id?: string | null }).parent_tool_use_id) this.lastStop = (ev.delta as { stop_reason?: string | null } | undefined)?.stop_reason ?? this.lastStop;
           const out = (m.event as { usage?: { output_tokens?: number } }).usage?.output_tokens;
           if (typeof out === "number") {
             this.msgTokens = out;
@@ -651,6 +656,7 @@ export class ChatSession extends EventEmitter {
       }
       case "assistant": {
         this.lastWriteAt = Date.now();
+        if (!(m as { parent_tool_use_id?: string | null }).parent_tool_use_id) this.lastWasError = !!m.error;
         // The finished message is now in the transcript; stop showing the streamed copy.
         this.clearStream();
         if (this.status.streamingText) this.set({ streamingText: "" });
@@ -686,14 +692,19 @@ export class ChatSession extends EventEmitter {
         this.mergeable = 0;
         this.clearStream();
         // An agent Claude was waiting for has ended with the turn, whatever was last heard of it.
-        const end = m as { subtype: string; is_error?: boolean; result?: unknown; errors?: unknown };
-        const failedTurn = end.subtype !== "success" || end.is_error === true;
+        const end = m as { subtype: string; is_error?: boolean; result?: unknown; errors?: unknown; stop_reason?: string | null; api_error_status?: number | null; terminal_reason?: string };
+        // Marked as an error although Claude had finished its reply: it isn't one (its words may well speak of errors or limits).
+        const finished = !this.planLimit && endedNormally(end, this.lastWasError, this.lastStop);
+        if (finished && end.is_error) log("chat", `session ${this.id}: a finished reply was marked as an error (${(end as { terminal_reason?: string }).terminal_reason ?? "no reason given"}); shown as finished`);
+        this.lastStop = null;
+        this.lastWasError = false;
+        const failedTurn = !finished && (end.subtype !== "success" || end.is_error === true);
         const words = [end.result, ...(Array.isArray(end.errors) ? end.errors : [])].map((x) => String(x ?? "")).join(" ");
         if (this.agentRuns.turnEnded(failedTurn && (!!this.planLimit || isLimitError(words)))) this.set({ agents: this.allAgents() });
         const stopped = this.stopped && m.subtype === "error_during_execution" && Date.now() - this.stoppedAt < STOP_RESULT_MS;
         this.stopped = false;
         // A turn can end "successfully" on an API error (is_error): the plan's limit, say.
-        const apiError = m.subtype === "success" && (m as { is_error?: boolean }).is_error === true;
+        const apiError = m.subtype === "success" && failedTurn;
         if (apiError) {
           const text = String((m as { result?: unknown }).result ?? "");
           const said = this.status.error;
@@ -1174,9 +1185,18 @@ export const isAuthError = (msg: string) =>
   // An MCP server's own sign-in is a different thing (the /mcp panel signs those in).
   !/\bmcp\b/i.test(msg) && /failed to authenticate|oauth (session|token)[^.]*(expired|revoked|invalid)|\bnot logged in\b|please run \/login|authentication_failed|invalid api key|\b401\b/i.test(msg);
 
+/**
+ * Did Claude finish its reply, whatever is_error says? Claude Code can mark a turn as an error
+ * although the last message ended as a finished one does ("end_turn"). A real failure ends in an
+ * error message of Claude Code's own (stop_sequence), an HTTP status, or a reason that names it.
+ */
+export function endedNormally(r: { subtype?: string; stop_reason?: string | null; api_error_status?: number | null; terminal_reason?: string }, lastWasError: boolean, streamedStop: string | null = null): boolean {
+  return r.subtype === "success" && (r.stop_reason ?? streamedStop) === "end_turn" && !lastWasError && !r.api_error_status && !/error|limit|too_long|exhausted|failed|breaker/.test(r.terminal_reason ?? "");
+}
+
 /** A turn that ended badly, as the card shows it. */
 /** Claude's plan has reached a usage limit (its session or weekly window): Claude Code's own wording only. */
-export const isLimitError = (msg: string) => /usage limit reached|hit your (usage )?limit|out of extra usage|usage limit will reset|limit will reset at/i.test(msg);
+export const isLimitError = (msg: string) => /usage limit reached|hit your (?:[\w.-]+ ){0,2}limit|out of extra usage|usage limit will reset|limit will reset at/i.test(msg);
 
 /** The card for Claude's plan limit, with when it comes back (seconds since 1970). */
 function limitCard(resetsAt: number | null): { title: string; body: string; kind: "limit" } {
