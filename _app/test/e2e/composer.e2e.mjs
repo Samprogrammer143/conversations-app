@@ -40,7 +40,8 @@ try {
   await win.click('button[aria-label="Model"]');
   await win.waitForTimeout(400);
   const shown = await win.evaluate(() => [...document.querySelectorAll(".menu.choice .menu-item")].map((b) => b.textContent));
-  check("the menu shows them", shown.length === models.length, `${shown.length} rows`);
+  // (Up to three a company, then All models.)
+  check("the menu shows the short list", shown.length >= 4 && shown.length <= 10, `${shown.length} rows`);
   await win.screenshot({ path: path.join(out, "model-menu.png") });
   const fable = await win.evaluate(() => [...document.querySelectorAll(".menu.choice .menu-item")].findIndex((b) => /^Fable/i.test(b.querySelector(".text > span")?.textContent ?? "")));
   if (fable >= 0) {

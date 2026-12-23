@@ -43,6 +43,13 @@ try {
     return box;
   };
 
+  // (What a run that was cut short left behind.)
+  while (await win.locator(".sb-item", { hasText: "E2E" }).count()) {
+    await win.locator(".sb-item", { hasText: "E2E" }).first().click({ button: "right" });
+    await win.locator(".tag-menu .menu-item", { hasText: "Delete tag" }).click();
+    await win.waitForTimeout(800);
+  }
+
   // 1. A chat's menu has Tags…; T opens the picker.
   await menuOn(0);
   check("the chat menu has Tags…", (await win.locator(".menu.context .menu-item", { hasText: "Tags…" }).count()) === 1);

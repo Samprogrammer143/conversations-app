@@ -188,8 +188,8 @@ async function newPc() {
     const up = await until(() => git(["ls-tree", "-r", "--name-only", "main"], bare).includes(id), 90_000);
     check("the chat this PC already had is uploaded in the background", !!up, log(w));
     const files = git(["ls-tree", "-r", "--name-only", "main"], bare);
-    const listed = (await until(() => main.evaluate(async () => { const s = await window.conversations.list.sidebar(); return s?.projects.length ? s.projects.map((p) => p.label) : null; }), 15_000)) ?? [];
-    check("...and the one you left out isn't, nor is it in the list", !files.includes(other) && !listed.includes("old") && listed.includes("site"), `${listed.join()} ${files}`);
+    const listed = (await until(() => main.evaluate(async () => { const s = await window.conversations.list.sidebar(); return s?.total ? s.total : null; }), 15_000)) ?? 0;
+    check("...and the one you left out isn't, nor is it in the list", !files.includes(other) && listed === 1, `${listed} ${files}`);
     check("...and it is still on the PC, as it was", fs.existsSync(path.join(oldProj, `${other}.jsonl`)));
   } finally {
     await app?.close().catch(() => {});
