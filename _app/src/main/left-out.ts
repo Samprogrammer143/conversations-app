@@ -22,7 +22,14 @@ export function readLeftOut(file: string): Set<string> | null {
 export function writeLeftOut(file: string, ids: Iterable<string>) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ ids: [...new Set(ids)] }, null, 2) + "\n");
+  // On the disk before it takes the old one's place: after a power cut it must still say which chats.
+  const fd = fs.openSync(tmp, "w");
+  try {
+    fs.writeSync(fd, JSON.stringify({ ids: [...new Set(ids)] }, null, 2) + "\n");
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmp, file);
 }
 

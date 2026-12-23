@@ -78,6 +78,7 @@ try {
   await win.waitForSelector(".new-project");
   const create = win.locator(".new-project button[type=submit]");
   check("Create waits for a name", await create.isDisabled());
+  await win.waitForFunction(() => document.querySelector(".new-project-where input").value, null, { timeout: 5000 }).catch(() => {});
   check("its usual place is Documents, Pigeon", /Pigeon$/.test(await win.getByLabel("Where").inputValue()));
   await answer(place);
   await win.getByRole("button", { name: "Change…" }).click();

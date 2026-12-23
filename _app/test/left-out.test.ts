@@ -60,6 +60,20 @@ describe("Earlier chats", () => {
     expect(readLeftOut(file())!.size).toBe(0);
   });
 
+  it("that GitHub has are listed with what is new here", async () => {
+    await make().e.choose([site]);
+    const said = (text: string, k: number) => JSON.stringify({ type: "user", uuid: `${k}1111111-2222-4333-8444-00000000000c`, parentUuid: null, timestamp: `2026-12-0${k}T10:00:00.000Z`, isSidechain: false, userType: "external", entrypoint: "cli", promptSource: "typed", cwd: old, sessionId: C, message: { role: "user", content: text } }) + "\n";
+    fs.writeFileSync(path.join(dir, ".claude", "projects", "old", `${C}.jsonl`), said("hi", 1) + said("more", 2));
+    const at = path.join(dir, "repo", "old", C);
+    fs.mkdirSync(at, { recursive: true });
+    fs.writeFileSync(path.join(at, "meta.json"), JSON.stringify({ sessionId: C, title: "Old" }));
+    fs.writeFileSync(path.join(at, "transcript.jsonl"), said("hi", 1));
+    const db = openDb(path.join(dir, "index.db"));
+    new Indexer(db, { projectsDir: path.join(dir, ".claude", "projects"), repoDir: path.join(dir, "repo"), home: dir, thisMachine: "This PC", leftOutFile: file() }).scan();
+    expect((db.prepare("SELECT local_path FROM conversations WHERE id = ?").get(C) as { local_path: string }).local_path).toContain(`${C}.jsonl`);
+    db.close();
+  });
+
   it("aren't listed, and are again once brought back", async () => {
     await make().e.choose([site]);
     const db = openDb(path.join(dir, "index.db"));

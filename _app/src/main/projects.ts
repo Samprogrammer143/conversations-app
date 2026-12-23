@@ -70,7 +70,9 @@ export function createProject(parent: string, rawName: unknown, known: Record<st
   // Asked before anything is made: the id a folder of that name would get there.
   const at = projectIdForCwd(folder, home);
   if (!same(at.top, folder)) return { ok: false, err: `That place is part of another project (${path.basename(at.top)}). Choose another.` };
-  if (known[at.projectId] && !same(known[at.projectId], folder)) return { ok: false, err: `There’s already a project with that name, “${labels[at.projectId] ?? path.basename(known[at.projectId])}”. Choose another name.` };
+  // (One whose folder has gone doesn't keep the name.)
+  const other = known[at.projectId];
+  if (other && !same(other, folder) && fs.existsSync(other)) return { ok: false, err: `That name is the same as, or too close to, another project’s: “${labels[at.projectId] ?? path.basename(other)}”. Choose another name.` };
   try {
     fs.mkdirSync(folder, { recursive: true });
   } catch (e) {

@@ -3,6 +3,7 @@
 // the same files directly so opening and listing never wait for a process.
 // test/repo-read.test.ts checks these against the engine's own output.
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -271,13 +272,21 @@ export function gitInfo(start: string): { top: string; remote: string | null } |
   return null;
 }
 
+/** A folder's key by its name, as the engine makes it (folderKey in _sync/engine.mjs). */
+export function folderKeyOf(base: string): string {
+  const name = base.toLowerCase();
+  const key = name.replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (key || !name) return key || "_root";
+  return `x-${crypto.createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 10)}`;
+}
+
 /** Version 3 project id for a local working folder (no git process). */
 export function projectIdForCwd(cwd: string, home: string): { projectId: string; folderKey: string; top: string } {
   const g = gitInfo(cwd);
   const top = g?.top ?? path.resolve(cwd);
   const key = path.resolve(top).toLowerCase() === path.resolve(home).toLowerCase()
     ? "_home"
-    : path.basename(top).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "_root";
+    : folderKeyOf(path.basename(top));
   const remote = normaliseRemote(g?.remote);
   return { projectId: remote ?? `folder:${key}`, folderKey: key, top };
 }

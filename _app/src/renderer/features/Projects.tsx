@@ -200,7 +200,7 @@ function Sheet() {
       setBusy(false);
     }
   };
-  const sep = isMac() ? "/" : "\\";
+  const sep = place?.parent.includes("\\") ? "\\" : "/";
   const shown = place ? `${place.shown}${clean ? `${place.shown.endsWith(sep) ? "" : sep}${clean}` : ""}` : "";
   // Tab stays inside (it's modal).
   const trap = (e: React.KeyboardEvent<HTMLFormElement>) => {

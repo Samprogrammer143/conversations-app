@@ -89,9 +89,27 @@ export const STATE_PATH = path.join(SYNC_DIR, "state.json");
  */
 const LEFT_OUT_PATH = path.join(SYNC_DIR, "left-out.json");
 function leftOut() {
+  if (!fs.existsSync(LEFT_OUT_PATH)) return new Set();
   const ids = readJson(LEFT_OUT_PATH, null)?.ids;
-  return new Set(Array.isArray(ids) ? ids.map((x) => String(x).toLowerCase()) : []);
+  // null: the list is there and can't be read, so nobody can say which chats are meant.
+  return Array.isArray(ids) ? new Set(ids.map((x) => String(x).toLowerCase())) : null;
 }
+/**
+ * One that isn't to be uploaded by itself. Never one GitHub has already (from before this PC was
+ * set up again, or from another PC): leaving that out would only leave its new messages behind.
+ */
+export function isLeftOut(id, left = leftOut()) {
+  if (left && !left.has(id.toLowerCase())) return false;
+  const s = loadState().sessions[id];
+  return !s?.pushedAt && !s?.pulledAt && !findSessionKey(id);
+}
+const LEFT_OUT_UNREADABLE = `the list of chats left out of the sync (${LEFT_OUT_PATH}) can't be read, so no new chat is uploaded`;
+
+/**
+ * There while Pigeon's first screens aren't finished (it writes and removes the file): Claude Code
+ * in a terminal uploads nothing meanwhile.
+ */
+export const onHold = () => fs.existsSync(path.join(SYNC_DIR, "hold"));
 export const LOG_PATH = path.join(SYNC_DIR, "sync.log");
 export const LOCK_PATH = path.join(SYNC_DIR, "repo.lock");
 export const BACKUP_DIR = path.join(SYNC_DIR, "backups");
@@ -1159,7 +1177,12 @@ export function projectLabel(projectId) {
 
 export function folderKey(top) {
   if (samePath(top, HOME)) return "_home";
-  return path.basename(top).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "_root";
+  const name = path.basename(top).toLowerCase();
+  const key = name.replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (key || !name) return key || "_root";
+  // A name with no letter or digit of those (Japanese, Greek ...): a key of its own, or all such
+  // folders would be one project. (The app has the same rule: folderKeyOf in repo-read.ts.)
+  return `x-${crypto.createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 10)}`;
 }
 
 export function projectInfo(cwd) {
@@ -2739,10 +2762,12 @@ export function pushSession(args, { hold = false } = {}) {
   const config = ensureRepo();
   const { id, transcript, guessed } = resolveSession({ session: args.session, transcript: args.transcript, cwd });
   const left = leftOut();
-  if (left.has(id.toLowerCase())) {
-    if (auto) return;
-    if (!dryRun) writeJson(LEFT_OUT_PATH, { ids: [...left].filter((x) => x !== id.toLowerCase()) });
+  if (auto && isLeftOut(id, left)) {
+    if (left) return;
+    if (!dryRun) markPending(id, { transcript, cwd, reason: "failed" });
+    throw new Error(LEFT_OUT_UNREADABLE);
   }
+  if (!auto && !dryRun && left?.has(id.toLowerCase())) writeJson(LEFT_OUT_PATH, { ids: [...left].filter((x) => x !== id.toLowerCase()) });
 
   sleep(Number(args.after) || 0); // trailing debounce: upload whatever the conversation looks like by then
 
@@ -3173,6 +3198,7 @@ export function drainPendingUploads() {
 export function existingLocalChats() {
   const known = loadState().sessions || {};
   const left = leftOut();
+  if (!left) throw new Error(LEFT_OUT_UNREADABLE);
   const owned = cloudSyncedClaudeDir() ? knownOwnedNames() : null;
   const copies = new Map();
   let dirs = [];
@@ -3185,9 +3211,10 @@ export function existingLocalChats() {
     try { files = fs.readdirSync(dir); } catch { continue; }
     for (const f of files) {
       const id = f.endsWith(".jsonl") ? f.slice(0, -".jsonl".length) : null;
-      if (!isUuid(id) || left.has(id.toLowerCase())) continue;
+      if (!isUuid(id)) continue;
       const s = known[id];
       if (s?.pushedAt || s?.pulledAt || s?.skip) continue;
+      if (left.has(id.toLowerCase()) && isLeftOut(id, left)) continue;
       copies.set(id, [...(copies.get(id) || []), path.join(dir, f)]);
     }
   }
@@ -3219,7 +3246,10 @@ function queueExistingChats() {
 
 /** Set-up asked for this PC's chats to go up, and that never began (it stopped first). */
 function queueExistingIfDue() {
-  if (loadConfig()?.uploadExistingDue) queueExistingChats();
+  if (loadConfig()?.uploadExistingDue) {
+    // (Still due when it can't be done: the rest of the sync goes on.)
+    try { queueExistingChats(); } catch (e) { log(e.message); }
+  }
   requeueTooBig();
 }
 

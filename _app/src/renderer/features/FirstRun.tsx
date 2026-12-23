@@ -96,6 +96,18 @@ const counts = (p: { claude: number; codex: number }) => [p.claude && plural(p.c
 function EarlierChats({ s, title }: { s: SetupState; title: React.RefObject<HTMLHeadingElement | null> }) {
   const [off, setOff] = useState<Set<string>>(new Set());
   const all = s.earlier;
+  if (!all && s.error)
+    return (
+      <>
+        <h1 ref={title} tabIndex={-1}>Looking for earlier chats</h1>
+        <Problem text={s.error} />
+        <div className="row-actions">
+          <Button kind="primary" className="btn-lg" onClick={() => void api.setup.next()}>
+            Try again
+          </Button>
+        </div>
+      </>
+    );
   if (!all)
     return (
       <>

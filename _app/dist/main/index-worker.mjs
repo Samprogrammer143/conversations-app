@@ -1249,6 +1249,7 @@ function readLeftOut(file) {
 }
 
 // src/main/sync/repo-read.ts
+import crypto from "node:crypto";
 import fs2 from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -1430,10 +1431,16 @@ function gitInfo(start) {
   }
   return null;
 }
+function folderKeyOf(base) {
+  const name = base.toLowerCase();
+  const key = name.replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (key || !name) return key || "_root";
+  return `x-${crypto.createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 10)}`;
+}
 function projectIdForCwd(cwd, home) {
   const g = gitInfo(cwd);
   const top = g?.top ?? path.resolve(cwd);
-  const key = path.resolve(top).toLowerCase() === path.resolve(home).toLowerCase() ? "_home" : path.basename(top).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "_root";
+  const key = path.resolve(top).toLowerCase() === path.resolve(home).toLowerCase() ? "_home" : folderKeyOf(path.basename(top));
   const remote = normaliseRemote(g?.remote);
   return { projectId: remote ?? `folder:${key}`, folderKey: key, top };
 }
@@ -1540,9 +1547,10 @@ var Indexer = class {
     }
     this.keyRemote = new Map(Object.entries(votes).map(([k, v]) => [k, Object.entries(v).sort((a, b) => b[1] - a[1])[0][0]]));
   }
-  localSources() {
+  localSources(remote) {
     const out = [];
     const left = this.opts.leftOutFile ? readLeftOut(this.opts.leftOutFile) : null;
+    if (left?.size) for (const s of remote) left.delete(s.sessionId.toLowerCase());
     let dirs = [];
     try {
       dirs = fs3.readdirSync(this.opts.projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
@@ -1589,7 +1597,7 @@ var Indexer = class {
     const t0 = Date.now();
     const remote = listRemoteSessions(this.opts.repoDir);
     this.learnMachines(remote);
-    const sources = [...this.localSources(), ...this.repoSources(remote)];
+    const sources = [...this.localSources(remote), ...this.repoSources(remote)];
     const byId = /* @__PURE__ */ new Map();
     for (const s of sources) {
       const list = byId.get(s.id) ?? [];
@@ -1663,7 +1671,7 @@ var Indexer = class {
         projectId = p.projectId;
         folderKey = p.folderKey;
       } else {
-        const key = cwd ? path2.basename(cwd).toLowerCase().replace(/[^a-z0-9._-]+/g, "-") : "unknown";
+        const key = cwd ? folderKeyOf(path2.basename(cwd)) : "unknown";
         folderKey = key;
         projectId = this.keyRemote.get(key) ?? `folder:${key}`;
       }

@@ -8,7 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { parseTranscript } from "./parse";
 import { tx } from "./db";
 import { readLeftOut } from "../left-out";
-import { PARTS_FILE, REPO_TRANSCRIPT_NAMES, isPackedTranscript, lastPartFile, listRemoteSessions, normaliseRemote, projectIdForCwd, projectLabel, readEdits, readRepoTranscript, type RemoteSession } from "../sync/repo-read";
+import { PARTS_FILE, REPO_TRANSCRIPT_NAMES, folderKeyOf, isPackedTranscript, lastPartFile, listRemoteSessions, normaliseRemote, projectIdForCwd, projectLabel, readEdits, readRepoTranscript, type RemoteSession } from "../sync/repo-read";
 
 export interface IndexerOptions {
   projectsDir: string;
@@ -111,9 +111,11 @@ export class Indexer {
     this.keyRemote = new Map(Object.entries(votes).map(([k, v]) => [k, Object.entries(v).sort((a, b) => b[1] - a[1])[0][0]]));
   }
 
-  private localSources(): Source[] {
+  private localSources(remote: RemoteSession[]): Source[] {
     const out: Source[] = [];
     const left = this.opts.leftOutFile ? readLeftOut(this.opts.leftOutFile) : null;
+    // One GitHub has is listed anyway: then with what is new in it here, as the engine uploads it too.
+    if (left?.size) for (const s of remote) left.delete(s.sessionId.toLowerCase());
     let dirs: string[] = [];
     try {
       dirs = fs.readdirSync(this.opts.projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
@@ -161,7 +163,7 @@ export class Indexer {
     const t0 = Date.now();
     const remote = listRemoteSessions(this.opts.repoDir);
     this.learnMachines(remote);
-    const sources = [...this.localSources(), ...this.repoSources(remote)];
+    const sources = [...this.localSources(remote), ...this.repoSources(remote)];
     const byId = new Map<string, Source[]>();
     for (const s of sources) {
       const list = byId.get(s.id) ?? [];
@@ -245,7 +247,7 @@ export class Indexer {
         projectId = p.projectId;
         folderKey = p.folderKey;
       } else {
-        const key = cwd ? path.basename(cwd).toLowerCase().replace(/[^a-z0-9._-]+/g, "-") : "unknown";
+        const key = cwd ? folderKeyOf(path.basename(cwd)) : "unknown";
         folderKey = key;
         projectId = this.keyRemote.get(key) ?? `folder:${key}`;
       }

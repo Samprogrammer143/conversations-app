@@ -8,6 +8,8 @@ import { Indexer } from "../src/main/index/indexer";
 import { listConversations, sidebarData, type QueryContext } from "../src/main/index/queries";
 import { createProject, nameProblem, projectFor, projectView, shownPath } from "../src/main/projects";
 import { sanitizeSettingsPatch } from "../src/main/settings";
+// @ts-expect-error plain JavaScript
+import { folderKey } from "../../_sync/engine.mjs";
 
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "projects-test-")));
 const home = path.join(root, "home");
@@ -31,6 +33,18 @@ describe("a new project", () => {
     const r = createProject(docs, "Summer Charters", known, { "folder:summer-charters": "Charters 2027" }, home);
     expect(r).toMatchObject({ ok: false, err: expect.stringContaining("“Charters 2027”") });
     expect(fs.existsSync(path.join(docs, "Summer Charters"))).toBe(false);
+  });
+  it("may have the name of one whose folder has gone", () => {
+    expect(createProject(docs, "Test", { "folder:test": path.join(docs, "Pigeon", "gone", "Test") }, {}, home)).toMatchObject({ ok: true, id: "folder:test" });
+  });
+  it("in any script has an id of its own", () => {
+    const a = createProject(docs, "日本語", {}, {}, home);
+    const b = createProject(docs, "中文", a.ok ? { [a.id]: a.folder } : {}, {}, home);
+    if (!a.ok || !b.ok) throw new Error("not made");
+    expect(a.id).toMatch(/^folder:x-[0-9a-f]{10}$/);
+    expect(b.id).not.toBe(a.id);
+    // The sync engine gives the same folders the same ids.
+    expect([a, b].map((x) => `folder:${folderKey(x.folder)}`)).toEqual([a.id, b.id]);
   });
   it("isn't made inside another project's repository", () => {
     repo(path.join(docs, "site"), "https://github.com/me/site.git");

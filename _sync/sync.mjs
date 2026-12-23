@@ -105,6 +105,8 @@ import {
   knownOwnedNames,
   isProjectFolder,
   isDeleted,
+  isLeftOut,
+  onHold,
   drainPendingUploads,
   uploadExisting,
   shareWorkspace,
@@ -433,7 +435,7 @@ function doHook(event) {
   const transcript = input.transcript_path;
   const cwd = input.cwd || process.cwd();
   const config = loadConfig();
-  if (!config?.remote || !id) return;
+  if (!config?.remote || !id || onHold()) return;
   const known = loadState().sessions[id];
 
   if (event === "session-start") {
@@ -467,7 +469,7 @@ function doHook(event) {
     } catch (e) {
       log(`session-start sync error: ${e.message}`);
     }
-    if (!known?.skip) {
+    if (!known?.skip && !isLeftOut(id)) {
       const key = known?.key || projectInfo(cwd).key;
       lines.push(`Conversation sync is on. This conversation (${id}) syncs to ${sessionUrl(config, key, id)}: it uploads a couple of minutes after each reply and when the session ends. /push uploads now; /pull fetches a conversation from GitHub by hand.`);
     }

@@ -1133,6 +1133,8 @@ let welcomeWin: BrowserWindow | null = null;
  * the welcome window instead.
  */
 const needsWelcome = () => !settings.get().welcomed || !!firstRun?.pending();
+/** There until then: Claude Code in a terminal uploads nothing meanwhile (onHold in _sync/engine.mjs). */
+const holdFile = () => path.join(workspaceFolders("main").syncHome, "hold");
 
 /** The Store version's first screens, in the welcome's window (made once the settings are read). */
 let firstRun: FirstRun | null = null;
@@ -1143,6 +1145,9 @@ function startFirstRun() {
   firstRun = new FirstRun({
     isDone: () => settings.get().storeSetupDone,
     setDone: () => void settings.set({ storeSetupDone: true }),
+    hold: () => {
+      if (!settings.get().welcomed) fs.writeFileSync(holdFile(), "");
+    },
     changed: (s) => {
       broadcast("setup", s);
       // The newest Claude Code now, not at the next hourly look (which is all a start without the app's parts leaves).
@@ -2155,7 +2160,8 @@ function registerIpc() {
   });
   handle("project:remove", (id: unknown) => {
     if (!isProjectId(id)) return;
-    settings.set({ projects: settings.get().projects.filter((x) => x !== id), projectNames: without(settings.get().projectNames, id) });
+    const s = settings.get();
+    settings.set({ projects: s.projects.filter((x) => x !== id), projectNames: without(s.projectNames, id), folders: without(s.folders, id) });
     broadcast("index-changed", []);
   });
   handle("project:show", async (id: unknown) => {
@@ -3002,7 +3008,11 @@ void app.whenReady().then(async () => {
     onDownloaded: () => index.scan("download"),
     appVersion: APP_VERSION,
     skipIds: () => [...chat.openIds()],
-    ready: () => !needsWelcome(),
+    ready: () => {
+      if (needsWelcome()) return false;
+      fs.rmSync(holdFile(), { force: true });
+      return true;
+    },
   });
   scheduler.on("status", (st) => broadcast("sync-status", st));
   void scheduler.start();

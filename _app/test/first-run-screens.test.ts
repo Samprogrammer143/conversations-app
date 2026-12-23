@@ -121,6 +121,11 @@ describe("The first screens", () => {
     });
 
     it("stay on the screen when bringing them in goes wrong", async () => {
+      const lost = make({ earlier: { ...earlier(), find: async () => { throw new Error("EIO"); } } }).first;
+      lost.next();
+      await new Promise((r) => setTimeout(r, 0));
+      // Asked again, never on to the sync.
+      expect(lost.state()).toMatchObject({ screen: "import", earlier: null, error: expect.stringContaining("earlier chats") });
       const e = { ...earlier(), choose: async () => { throw new Error("EPERM"); } };
       const { first } = make({ earlier: e });
       first.next();

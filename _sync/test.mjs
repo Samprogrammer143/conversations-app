@@ -1563,6 +1563,42 @@ console.log(JSON.stringify({ ...r, asked }));`;
   run(LO, ["push", "--session", oids[0], "--cwd", LP]);
   check("left out: uploading it yourself brings it in", !!remoteFile("notes", oids[0]) && json({ stdout: fs.readFileSync(path.join(LO.sync, "left-out.json"), "utf8").replace(/\s+/g, " ") })?.ids.length === 0);
 
+  // One GitHub has already isn't left behind by the list (this PC was set up again).
+  const LR = pc("pcLeftR63");
+  write(LR, LP, oids[1], line("O chat 1", LP, oids[1]) + line("more, said here", LP, oids[1]), 5);
+  fs.mkdirSync(LR.sync, { recursive: true });
+  const listR = path.join(LR.sync, "left-out.json");
+  fs.writeFileSync(listR, JSON.stringify({ ids: [oids[1]] }));
+  run(LR, ["setup", "--remote", REMOTE, "--machine", "PC-LR"]);
+  run(LR, ["push", "--session", oids[1], "--cwd", LP, "--auto"]);
+  check("left out: a chat GitHub has goes on syncing", (remoteFile("notes", oids[1])?.toString() ?? "").includes("more, said here"));
+  // A list that can't be read: nothing new goes up by itself, and it's known to wait.
+  const lid = "63636363-0000-4000-8000-0000000000a3";
+  write(LR, LP, lid, line("private", LP, lid), 1);
+  fs.writeFileSync(listR, "\0\0\0");
+  run(LR, ["push", "--session", lid, "--cwd", LP, "--auto"]);
+  check("left out: an unreadable list keeps new chats here, waiting", !remoteFile("notes", lid) && !!stateOf63(LR).sessions[lid]?.pending);
+  fs.writeFileSync(listR, JSON.stringify({ ids: [] }));
+  run(LR, ["push-pending"]);
+  check("left out: ...and they go up once it can be", !!remoteFile("notes", lid));
+
+  // Pigeon's first screens not finished: a terminal uploads nothing, new chats or old.
+  const HD = pc("pcHold63");
+  const hids = ["63636363-0000-4000-8000-0000000000b1", "63636363-0000-4000-8000-0000000000b2"];
+  hids.forEach((id, k) => write(HD, LP, id, line(`H chat ${k}`, LP, id), 5));
+  run(HD, ["setup", "--remote", REMOTE, "--machine", "PC-HD"]);
+  const cfgH = path.join(HD.sync, "config.json");
+  fs.writeFileSync(cfgH, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfgH, "utf8")), uploadExistingDue: true }));
+  fs.writeFileSync(path.join(HD.sync, "hold"), "");
+  const payloadH = { session_id: hids[0], transcript_path: tpath(HD, LP, hids[0]), cwd: LP, source: "startup" };
+  const heldOut = hook(HD, "session-start", payloadH);
+  hook(HD, "session-end", payloadH);
+  sleep(4000);
+  check("hold: until the welcome is accepted, a terminal's hooks do nothing", !heldOut.stdout.trim() && !hids.some((id) => remoteFile("notes", id)) && configOf63(HD).uploadExistingDue === true, heldOut.stdout);
+  fs.rmSync(path.join(HD.sync, "hold"));
+  run(HD, ["push-pending"]);
+  check("hold: ...and once it is, they go up", hids.every((id) => !!remoteFile("notes", id)));
+
   // GitHub refusing the push: they wait, and the next sync uploads them.
   const F = pc("pcF63");
   const PF = project("pcF63-work/notes", "https://github.com/Acme/Notes");

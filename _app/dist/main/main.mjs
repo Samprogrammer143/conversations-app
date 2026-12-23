@@ -1203,7 +1203,13 @@ function readLeftOut(file4) {
 function writeLeftOut(file4, ids) {
   fs11.mkdirSync(path11.dirname(file4), { recursive: true });
   const tmp = `${file4}.${process.pid}.tmp`;
-  fs11.writeFileSync(tmp, JSON.stringify({ ids: [...new Set(ids)] }, null, 2) + "\n");
+  const fd = fs11.openSync(tmp, "w");
+  try {
+    fs11.writeSync(fd, JSON.stringify({ ids: [...new Set(ids)] }, null, 2) + "\n");
+    fs11.fsyncSync(fd);
+  } finally {
+    fs11.closeSync(fd);
+  }
   fs11.renameSync(tmp, file4);
 }
 function bringBack(file4, ids) {
@@ -1214,6 +1220,7 @@ function bringBack(file4, ids) {
 }
 
 // src/main/sync/repo-read.ts
+import crypto from "node:crypto";
 import fs12 from "node:fs";
 import path12 from "node:path";
 function normaliseRemote(url) {
@@ -1315,10 +1322,16 @@ function gitInfo(start) {
   }
   return null;
 }
+function folderKeyOf(base) {
+  const name = base.toLowerCase();
+  const key = name.replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (key || !name) return key || "_root";
+  return `x-${crypto.createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 10)}`;
+}
 function projectIdForCwd(cwd, home) {
   const g = gitInfo(cwd);
   const top = g?.top ?? path12.resolve(cwd);
-  const key = path12.resolve(top).toLowerCase() === path12.resolve(home).toLowerCase() ? "_home" : path12.basename(top).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "_root";
+  const key = path12.resolve(top).toLowerCase() === path12.resolve(home).toLowerCase() ? "_home" : folderKeyOf(path12.basename(top));
   const remote = normaliseRemote(g?.remote);
   return { projectId: remote ?? `folder:${key}`, folderKey: key, top };
 }
@@ -1684,7 +1697,8 @@ function createProject(parent, rawName, known, labels, home = os8.homedir()) {
   if (fs14.existsSync(folder)) return { ok: false, err: `There\u2019s already a folder called \u201C${name}\u201D there. Choose another name, or open that folder instead.` };
   const at = projectIdForCwd(folder, home);
   if (!same(at.top, folder)) return { ok: false, err: `That place is part of another project (${path14.basename(at.top)}). Choose another.` };
-  if (known[at.projectId] && !same(known[at.projectId], folder)) return { ok: false, err: `There\u2019s already a project with that name, \u201C${labels[at.projectId] ?? path14.basename(known[at.projectId])}\u201D. Choose another name.` };
+  const other = known[at.projectId];
+  if (other && !same(other, folder) && fs14.existsSync(other)) return { ok: false, err: `That name is the same as, or too close to, another project\u2019s: \u201C${labels[at.projectId] ?? path14.basename(other)}\u201D. Choose another name.` };
   try {
     fs14.mkdirSync(folder, { recursive: true });
   } catch (e) {
@@ -5086,10 +5100,13 @@ var FirstRun = class {
     const e = this.host.earlier;
     if (!e || this.s.later || e.decided()) return this.toSync();
     this.set({ screen: "import", earlier: null, busy: null, error: null });
-    void e.find().catch((err) => (log("setup", `earlier chats couldn't be looked for: ${err.message}`), [])).then((earlier) => {
+    void e.find().then((earlier) => {
       if (this.s.screen !== "import" || this.s.earlier) return;
       if (earlier.length) this.set({ earlier });
       else this.toSync();
+    }).catch((err) => {
+      log("setup", `earlier chats couldn't be looked for: ${err.message}`);
+      if (this.s.screen === "import" && !this.s.earlier) this.set({ error: "Pigeon couldn\u2019t look for earlier chats." });
     });
   }
   toSync() {
@@ -5150,6 +5167,7 @@ var FirstRun = class {
     if (!partsHere()) return this.set({ busy: null, error: parts.err ?? "Pigeon's own parts couldn't be downloaded." });
     const repo = baseRepoDir();
     const fresh2 = !fs33.existsSync(repo);
+    if (!this.s.later) this.host.hold?.();
     const r = await runTool([path32.join(path32.dirname(baseEngine()), "install.mjs"), "--remote", remote, "--machine", os17.hostname(), "--upload-later"], baseEnv(), 2 * 60 * 6e4);
     if (r.code !== 0) {
       log("setup", `connecting the repository didn't work: ${r.out.trim().slice(-600)}`);
@@ -10743,7 +10761,7 @@ import fs49 from "node:fs";
 import os22 from "node:os";
 
 // src/main/chat/sdk.ts
-import crypto from "node:crypto";
+import crypto2 from "node:crypto";
 import fs43 from "node:fs";
 import path45 from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10759,7 +10777,7 @@ function sdkCandidates(installDir, resourcesDir = null) {
   const root = `${appDir}-runtime`;
   try {
     const lock = fs43.readFileSync(path45.join(appDir, "_app", "runtime", "package-lock.json"));
-    const hash = crypto.createHash("sha256").update(lock).digest("hex").slice(0, 12);
+    const hash = crypto2.createHash("sha256").update(lock).digest("hex").slice(0, 12);
     if (fs43.existsSync(path45.join(root, hash, ".ready"))) out.push(path45.join(root, hash, PKG));
   } catch {
   }
@@ -12682,7 +12700,7 @@ function plainError(msg) {
 }
 
 // src/main/chat/shell.ts
-import crypto2 from "node:crypto";
+import crypto3 from "node:crypto";
 import fs48 from "node:fs";
 import os25 from "node:os";
 import path50 from "node:path";
@@ -12809,7 +12827,7 @@ function runShell(command, cwd, opts = {}) {
   env.CHERE_INVOKING = "1";
   let stopped = null;
   let child;
-  const bashGroup = shell3.name === "bash" && process.platform === "win32" ? { bash: shell3.file, pidFile: path50.join(os25.tmpdir(), `conversations-shell-${process.pid}-${crypto2.randomUUID()}.pid`) } : null;
+  const bashGroup = shell3.name === "bash" && process.platform === "win32" ? { bash: shell3.file, pidFile: path50.join(os25.tmpdir(), `conversations-shell-${process.pid}-${crypto3.randomUUID()}.pid`) } : null;
   let args = shell3.args(command);
   if (bashGroup) {
     env.CONVERSATIONS_SHELL_COMMAND = command;
@@ -24026,6 +24044,7 @@ async function updateUsage(minGapMs = 6e4) {
 }
 var welcomeWin = null;
 var needsWelcome = () => !settings.get().welcomed || !!firstRun?.pending();
+var holdFile = () => path65.join(folders("main").syncHome, "hold");
 var firstRun = null;
 function startFirstRun() {
   const test = app5.isPackaged ? void 0 : process.env.PIGEON_TEST_SETUP;
@@ -24033,6 +24052,9 @@ function startFirstRun() {
   firstRun = new FirstRun({
     isDone: () => settings.get().storeSetupDone,
     setDone: () => void settings.set({ storeSetupDone: true }),
+    hold: () => {
+      if (!settings.get().welcomed) fs65.writeFileSync(holdFile(), "");
+    },
     changed: (s) => {
       broadcast("setup", s);
       if (s.screen === "done" && !test) void updateTools();
@@ -24882,7 +24904,8 @@ function registerIpc() {
   });
   handle("project:remove", (id) => {
     if (!isProjectId(id)) return;
-    settings.set({ projects: settings.get().projects.filter((x) => x !== id), projectNames: without(settings.get().projectNames, id) });
+    const s = settings.get();
+    settings.set({ projects: s.projects.filter((x) => x !== id), projectNames: without(s.projectNames, id), folders: without(s.folders, id) });
     broadcast("index-changed", []);
   });
   handle("project:show", async (id) => {
@@ -25597,7 +25620,11 @@ void app5.whenReady().then(async () => {
     onDownloaded: () => index.scan("download"),
     appVersion: APP_VERSION,
     skipIds: () => [...chat.openIds()],
-    ready: () => !needsWelcome()
+    ready: () => {
+      if (needsWelcome()) return false;
+      fs65.rmSync(holdFile(), { force: true });
+      return true;
+    }
   });
   scheduler.on("status", (st) => broadcast("sync-status", st));
   void scheduler.start();

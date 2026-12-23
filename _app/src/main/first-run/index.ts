@@ -18,6 +18,8 @@ import { findTool, installTool, isChatTool, TOOLS } from "./tools";
 export interface FirstRunHost {
   isDone(): boolean;
   setDone(): void;
+  /** The sync does nothing by itself until the welcome is accepted, in a terminal either. */
+  hold?(): void;
   changed(s: SetupState): void;
   /** Starts the app again (from the folders and PATH as they are now). */
   restart(): void;
@@ -133,11 +135,15 @@ export class FirstRun {
     this.set({ screen: "import", earlier: null, busy: null, error: null });
     void e
       .find()
-      .catch((err) => (log("setup", `earlier chats couldn't be looked for: ${(err as Error).message}`), []))
       .then((earlier) => {
         if (this.s.screen !== "import" || this.s.earlier) return;
         if (earlier.length) this.set({ earlier });
         else this.toSync();
+      })
+      // Never on to the sync without having asked: they could be uploaded.
+      .catch((err) => {
+        log("setup", `earlier chats couldn't be looked for: ${(err as Error).message}`);
+        if (this.s.screen === "import" && !this.s.earlier) this.set({ error: "Pigeon couldn’t look for earlier chats." });
       });
   }
 
@@ -208,6 +214,8 @@ export class FirstRun {
     if (!partsHere()) return this.set({ busy: null, error: parts.err ?? "Pigeon's own parts couldn't be downloaded." });
     const repo = baseRepoDir();
     const fresh = !fs.existsSync(repo);
+    // Claude Code in a terminal uploads nothing either, until the welcome is accepted.
+    if (!this.s.later) this.host.hold?.();
     // The chats already here go up in the background afterwards, not while you wait.
     const r = await runTool([path.join(path.dirname(baseEngine()), "install.mjs"), "--remote", remote, "--machine", os.hostname(), "--upload-later"], baseEnv(), 2 * 60 * 60_000);
     if (r.code !== 0) {
