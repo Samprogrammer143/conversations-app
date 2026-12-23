@@ -613,7 +613,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       status: {
         conversationId: id,
         state: "starting",
-        activity: "Starting Claude Code",
+        activity: `Starting ${ENGINE_NAME[engineFor(args.model)]}`,
         model: null,
         permissionMode: args.permissionMode ?? "default",
         contextPercent: null,

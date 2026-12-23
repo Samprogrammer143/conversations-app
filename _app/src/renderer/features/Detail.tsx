@@ -412,7 +412,7 @@ function Activity({ s }: { s: ChatStatus }) {
   return (
     <div className="activity" role="status">
       <Icon name={s.state === "running-tool" ? "terminal" : "x-sparkle-fill"} size={14} className={s.state === "running-tool" ? "" : "pulse"} />
-      <span className="label">{s.activity ?? (s.state === "starting" ? "Starting Claude Code" : s.state === "writing" ? "Writing" : "Thinking")}</span>
+      <span className="label">{s.activity ?? (s.state === "starting" ? "Starting" : s.state === "writing" ? "Writing" : "Thinking")}</span>
       <span>{elapsed} s</span>
       {s.turnTokens ? <span className="tokens">↓ {tokens(s.turnTokens)} tokens</span> : null}
       <span>Esc to interrupt</span>
@@ -1019,7 +1019,7 @@ function Composer({
         ref={ref}
         rows={1}
         value={text}
-        placeholder={shellRunning && !id ? "Running the command…" : sending || starting ? "Starting Claude Code…" : placeholder}
+        placeholder={shellRunning && !id ? "Running the command…" : sending || starting ? `Starting ${who === "Claude" ? "Claude Code" : who}…` : placeholder}
         aria-label="Message"
         disabled={sending || starting || (shellRunning && !id)}
         onChange={(e) => setText(e.target.value)}
@@ -1306,7 +1306,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
         {waitingFor ? (
           <div className="activity" role="status">
             <Icon name="x-sparkle-fill" size={14} className="pulse" />
-            <span className="label">Starting Claude Code</span>
+            <span className="label">Starting</span>
           </div>
         ) : null}
         <SignInBanner />

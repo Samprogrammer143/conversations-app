@@ -457,6 +457,14 @@ describe("switching between Claude Code and Codex", async () => {
     expect(made[1].started).toEqual(["two"]);
   });
 
+  it.each([["opus", "Starting Claude Code"], ["gpt-6-sol", "Starting Codex"], ["gemini-3-pro", "Starting Antigravity"], [null, "Starting Claude Code"]])("says which program is starting: %s", async (model, says) => {
+    const { m, statuses, release } = engines();
+    const sent = m.send({ id: ID, text: "one", cwd: "C:/p", model });
+    expect(statuses.at(-1)).toMatchObject({ state: "starting", activity: says });
+    release();
+    await sent;
+  });
+
   it("refuses to switch while the chat is still answering, and never hands one company's model to the other's session", async () => {
     const { m, made, release } = engines();
     release();
