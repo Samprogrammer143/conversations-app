@@ -9,7 +9,7 @@ import path from "node:path";
 import { query } from "./sdk";
 import { appDataDir } from "../paths";
 import { log } from "../log";
-import { copyAt, setAside } from "../tool-copies";
+import { copiesRoot, copyAt, setAside } from "../tool-copies";
 
 export type { ModelChoice } from "../../shared/types";
 import type { Effort, ModelChoice, SlashCommandInfo } from "../../shared/types";
@@ -154,13 +154,13 @@ export async function claudeWorks(claudePath: string): Promise<boolean> {
 
 /** A chat ended before Claude Code had started: if that was the app's own copy, and yours does start, yours is used from now on. */
 const looking = new Set<string>();
-export async function doubtClaude(exe: string, own: string | null, works = claudeWorks): Promise<boolean> {
-  const copy = copyAt(exe);
+export async function doubtClaude(exe: string, own: string | null, works = claudeWorks, root = copiesRoot()): Promise<boolean> {
+  const copy = copyAt(exe, root);
   if (!copy || !own || looking.has(exe)) return false;
   looking.add(exe);
   try {
     if ((await works(exe)) || !(await works(own))) return false;
-    setAside(copy.tool, copy.version, "broken");
+    setAside(copy.tool, copy.version, "broken", root);
     log("chat", `Claude Code ${copy.version} doesn't start: using the one installed here`);
     return true;
   } finally {

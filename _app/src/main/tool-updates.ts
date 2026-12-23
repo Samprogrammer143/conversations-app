@@ -272,6 +272,8 @@ export class ToolUpdater {
     if (!newerThan(newest.version, have)) return this.keep(t.id, { checkedAt: Date.now() });
     if (seen?.failed?.version === newest.version && Date.now() - seen.failed.at < 24 * HOUR) return;
     if (Date.now() - (seen?.gotAt ?? 0) < 12 * HOUR) return;
+    // Yours doesn't answer now (no Agent SDK here yet, say), so a new one couldn't be judged either: not worth the download.
+    if (t.works && !(await t.works(own.path))) return this.d.log(`${t.id} ${newest.version} is out, but yours doesn't answer now: another time`);
     const disk = fs.statfsSync(dir);
     if (disk.bavail * disk.bsize < newest.bytes * 2 + 2 * 1024 ** 3) return this.d.log(`${t.id} ${newest.version} is out, but the disk is too full for it`);
 
@@ -290,12 +292,7 @@ export class ToolUpdater {
       if (!exe) throw new Error("its program isn't where it was expected");
       const says = await (this.d.versionOf ?? ((e: string) => versionOf(e, this.d.env())))(exe);
       if (says !== newest.version) throw new Error(`it doesn't start (${says ?? "no answer"})`);
-      if (t.works && !(await t.works(exe))) {
-        if (await t.works(own.path)) throw new Error("it starts, but doesn't answer");
-        // Yours doesn't either, so it isn't this version's doing: tried again later.
-        this.keep(t.id, { gotAt: Date.now() });
-        return this.d.log(`${t.id} ${newest.version} couldn't be tried now`);
-      }
+      if (t.works && !(await t.works(exe))) throw new Error("it starts, but doesn't answer");
       // (Packages carry a date of 1985; when it came is what tells the app to ask for its models.)
       const now = new Date();
       fs.utimesSync(exe, now, now);

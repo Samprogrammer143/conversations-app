@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { allowCopies, asideReason, claudeIn, copiesRoot, copyAt, newerThan, newestOf, setAside } from "../src/main/tool-copies";
+import { allowCopies, asideReason, claudeIn, copyAt, newerThan, newestOf, setAside } from "../src/main/tool-copies";
 import { doubtClaude } from "../src/main/chat/models";
 import { channelOf, programPackage, toRelease, ToolUpdater, updatesOff, type UpdaterDeps } from "../src/main/tool-updates";
 
@@ -127,12 +127,11 @@ describe("The app's own copy", () => {
     await w.up.check(0);
     expect(w.fetchTo).toHaveBeenCalledTimes(1);
     expect(w.copies()).toEqual([]);
-    // Neither answers: not that version's fault, so it isn't held against it.
+    // Yours doesn't answer either: nothing to compare with, so nothing is downloaded.
     const none = world({ works: async () => false });
     fs.rmSync(none.root, { recursive: true, force: true });
     await none.up.check(0);
-    expect(none.copies()).toEqual([]);
-    expect(JSON.parse(fs.readFileSync(path.join(none.root, "state.json"), "utf8")).claude.failed).toBeUndefined();
+    expect(none.fetchTo).not.toHaveBeenCalled();
   });
 
   it("goes back to yours when it breaks later, until a newer one comes", async () => {
@@ -229,17 +228,15 @@ describe("The app's own copy", () => {
 
 describe("A chat that ended before Claude Code was up", () => {
   it("sets the copy aside only when yours does start", async () => {
-    vi.stubEnv("CONVERSATIONS_DATA_DIR", dir);
-    const root = copiesRoot();
+    const root = path.join(dir, "tools");
     const exe = path.join(root, "claude", "1.1.0", NAME);
     fs.mkdirSync(path.dirname(exe), { recursive: true });
-    expect(await doubtClaude("mine", "mine", async () => false)).toBe(false);
-    expect(await doubtClaude(exe, "mine", async () => false)).toBe(false);
-    expect(await doubtClaude(exe, "mine", async () => true)).toBe(false);
-    expect(asideReason("claude", "1.1.0")).toBeNull();
-    expect(await doubtClaude(exe, "mine", async (e) => e === "mine")).toBe(true);
-    expect(asideReason("claude", "1.1.0")).toBe("broken");
-    vi.unstubAllEnvs();
+    expect(await doubtClaude("mine", "mine", async () => false, root)).toBe(false);
+    expect(await doubtClaude(exe, "mine", async () => false, root)).toBe(false);
+    expect(await doubtClaude(exe, "mine", async () => true, root)).toBe(false);
+    expect(asideReason("claude", "1.1.0", root)).toBeNull();
+    expect(await doubtClaude(exe, "mine", async (e) => e === "mine", root)).toBe(true);
+    expect(asideReason("claude", "1.1.0", root)).toBe("broken");
   });
 });
 

@@ -1141,7 +1141,7 @@ function Composer({
       {menu?.kind === "model" && (
         <ModelMenu
           models={models}
-          value={model ?? status?.model ?? null}
+          value={chosen ?? null}
           anchor={menu.at}
           onClose={() => setMenu(null)}
           onPick={(v) => {

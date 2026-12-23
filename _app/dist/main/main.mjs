@@ -9592,13 +9592,13 @@ async function claudeWorks(claudePath) {
   }
 }
 var looking = /* @__PURE__ */ new Set();
-async function doubtClaude(exe, own, works = claudeWorks) {
-  const copy = copyAt(exe);
+async function doubtClaude(exe, own, works = claudeWorks, root = copiesRoot()) {
+  const copy = copyAt(exe, root);
   if (!copy || !own || looking.has(exe)) return false;
   looking.add(exe);
   try {
     if (await works(exe) || !await works(own)) return false;
-    setAside(copy.tool, copy.version, "broken");
+    setAside(copy.tool, copy.version, "broken", root);
     log("chat", `Claude Code ${copy.version} doesn't start: using the one installed here`);
     return true;
   } finally {
@@ -12344,6 +12344,7 @@ var ToolUpdater = class {
     if (!newerThan(newest.version, have)) return this.keep(t.id, { checkedAt: Date.now() });
     if (seen?.failed?.version === newest.version && Date.now() - seen.failed.at < 24 * HOUR) return;
     if (Date.now() - (seen?.gotAt ?? 0) < 12 * HOUR) return;
+    if (t.works && !await t.works(own.path)) return this.d.log(`${t.id} ${newest.version} is out, but yours doesn't answer now: another time`);
     const disk = fs39.statfsSync(dir);
     if (disk.bavail * disk.bsize < newest.bytes * 2 + 2 * 1024 ** 3) return this.d.log(`${t.id} ${newest.version} is out, but the disk is too full for it`);
     const part = path42.join(dir, `${process.pid}.part`);
@@ -12360,11 +12361,7 @@ var ToolUpdater = class {
       if (!exe) throw new Error("its program isn't where it was expected");
       const says = await (this.d.versionOf ?? ((e) => versionOf(e, this.d.env())))(exe);
       if (says !== newest.version) throw new Error(`it doesn't start (${says ?? "no answer"})`);
-      if (t.works && !await t.works(exe)) {
-        if (await t.works(own.path)) throw new Error("it starts, but doesn't answer");
-        this.keep(t.id, { gotAt: Date.now() });
-        return this.d.log(`${t.id} ${newest.version} couldn't be tried now`);
-      }
+      if (t.works && !await t.works(exe)) throw new Error("it starts, but doesn't answer");
       const now = /* @__PURE__ */ new Date();
       fs39.utimesSync(exe, now, now);
       await rename(whole, path42.join(dir, newest.version));
