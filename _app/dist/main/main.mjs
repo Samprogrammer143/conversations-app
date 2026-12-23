@@ -8545,7 +8545,8 @@ function setStoreStartAtLogin(on) {
     // (Each type by its full name: PowerShell only finds Windows' own ones that way.)
     "$T = [Windows.ApplicationModel.StartupTask, Windows.ApplicationModel, ContentType = WindowsRuntime]",
     "$S = [Windows.ApplicationModel.StartupTaskState, Windows.ApplicationModel, ContentType = WindowsRuntime]",
-    `$task = Wait-For ($T::GetAsync('${STARTUP_TASK}')) $T`,
+    // (By package: this helper isn't known as the package's app, only as part of it.)
+    `$task = (Wait-For ($T::GetForCurrentPackageAsync()) ([System.Collections.Generic.IReadOnlyList\`1].MakeGenericType($T))) | Where-Object { $_.TaskId -eq '${STARTUP_TASK}' }`,
     on ? `if ("$($task.State)" -eq 'Disabled') { [void](Wait-For ($task.RequestEnableAsync()) $S) }` : `if ("$($task.State)" -eq 'Enabled') { $task.Disable() }`,
     '"$($task.State)"'
   ].join("; ");
