@@ -382,10 +382,10 @@ function nearestReset(u: PlanUsage | null): number | null {
   return Math.max(...pick.map((m) => Date.parse(m.resetsAt!)));
 }
 
-/** A chat stopped at its plan's usage limit: carry on with the other company (chat/limit-switch.ts). */
 /** Does this chat (or an agent of it) move to another company's model at a limit? An automation's run follows its own switch; every other chat, Settings. */
 const switchesOnLimit = (id: string | null) => (id ? automations.forChat(id)?.switchOnLimit : undefined) ?? settings.get().switchOnLimit;
 const companySignedIn = async (company: "Anthropic" | "OpenAI" | "Google") => (company === "OpenAI" ? (await codexAccount()).signedIn : company === "Google" ? (await agyAccount()).signedIn : true);
+/** A chat stopped at its plan's usage limit: carry on with the other company (chat/limit-switch.ts). */
 const limits = new LimitSwitcher({
   enabled: switchesOnLimit,
   // And when every plan is at its limit, carrying on by itself at the first reset (not for automations' runs).

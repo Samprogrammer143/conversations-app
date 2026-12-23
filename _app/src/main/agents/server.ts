@@ -7,7 +7,7 @@
 import http from "node:http";
 import { randomBytes } from "node:crypto";
 import { START_TOOL, RESULT_TOOL } from "../../shared/agent-call";
-import { agentResult, hasKey, startAgent, startableModels, MAX_RUNNING, type ToolAnswer } from "./start";
+import { agentResult, hasKey, movesAtLimit, startAgent, startableModels, MAX_RUNNING, type ToolAnswer } from "./start";
 
 export interface AgentToolServer {
   urlFor(key: string): string;
@@ -28,7 +28,7 @@ export async function agentTools() {
         `The agent runs headless with this chat's permission mode: it can read, run commands and change files as this chat could, and its steps ask the user when this chat's would. ` +
         `The user sees it in Pigeon's Agents panel and can stop it. Each agent uses its own company's plan. ` +
         `Use it when the user asks for another model, or when a second, independent model helps (a review, a second opinion, work in parallel). ` +
-        `An agent whose plan reaches its usage limit is moved to another company's matching model by Pigeon when it can be, so don't restart it yourself. If one of your own built-in sub-agents stops at a usage limit, you can give its task to another company's model here. ` +
+        (movesAtLimit() ? `An agent whose plan reaches its usage limit is moved to another company's matching model by Pigeon when it can be, so don't restart it yourself. If one of your own built-in sub-agents stops at a usage limit, you can give its task to another company's model here. ` : "") +
         `Models you can start now: ${list}. At most ${MAX_RUNNING} agents run at once in a chat. ` +
         `wait: true (the default) waits and returns the agent's last message, the files it changed and how long it took; false returns an id at once (get the answer later with ${RESULT_TOOL}).`,
       inputSchema: {

@@ -577,7 +577,7 @@ export class ChatSession extends EventEmitter {
     this.followUps = [];
     for (const p of this.pending.values()) p.resolve({ behavior: "deny", message: "The session ended." });
     this.pending.clear();
-    this.agentRuns.stopAll();
+    this.agentRuns.stopAll(!!err && isLimitError(err.message));
     this.agentLink?.release();
     const agents = this.allAgents();
     if (err) {
@@ -686,8 +686,10 @@ export class ChatSession extends EventEmitter {
         this.mergeable = 0;
         this.clearStream();
         // An agent Claude was waiting for has ended with the turn, whatever was last heard of it.
-        const failedTurn = m.subtype !== "success" || (m as { is_error?: boolean }).is_error === true;
-        if (this.agentRuns.turnEnded(failedTurn && (!!this.planLimit || isLimitError(String((m as { result?: unknown }).result ?? ""))))) this.set({ agents: this.allAgents() });
+        const end = m as { subtype: string; is_error?: boolean; result?: unknown; errors?: unknown };
+        const failedTurn = end.subtype !== "success" || end.is_error === true;
+        const words = [end.result, ...(Array.isArray(end.errors) ? end.errors : [])].map((x) => String(x ?? "")).join(" ");
+        if (this.agentRuns.turnEnded(failedTurn && (!!this.planLimit || isLimitError(words)))) this.set({ agents: this.allAgents() });
         const stopped = this.stopped && m.subtype === "error_during_execution" && Date.now() - this.stoppedAt < STOP_RESULT_MS;
         this.stopped = false;
         // A turn can end "successfully" on an API error (is_error): the plan's limit, say.

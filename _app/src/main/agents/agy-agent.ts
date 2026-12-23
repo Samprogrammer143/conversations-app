@@ -57,6 +57,8 @@ export function agyEngine(): Engine {
     let lastMessage: string | null = null;
     const who = shortName(a.model.label);
     const folder = path.basename(a.cwd);
+    // The mode it works in now: the chat's may become stricter at any moment, also while it starts.
+    let mode = a.mode;
     const asks = new Set<AbortController>();
     const calls = new Map<string, AcpToolCall>();
     const seen = new Set<string>();
@@ -105,7 +107,7 @@ export function agyEngine(): Engine {
         if (p.alive) p.respond(rpcId, optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
       };
       // Plan changes nothing, as in a chat (whatever Antigravity's own mode did).
-      if (a.mode === "plan") return answerWith("deny");
+      if (mode === "plan") return answerWith("deny");
       const ctl = new AbortController();
       asks.add(ctl);
       try {
@@ -114,7 +116,7 @@ export function agyEngine(): Engine {
         const canAlways = options.some((o) => o.kind === "allow_always");
         const mcp = mcpCallOf(call);
         // MCP tools go ahead in Auto, as in a chat.
-        if (mcp && a.mode === "auto") return answerWith("allow");
+        if (mcp && mode === "auto") return answerWith("allow");
         if (mcp) {
           answerWith(await a.confirm({ ...base, toolName: `mcp__${mcp.server}__${mcp.tool}`, title: `Allow ${who}'s agent to use ${mcp.tool} (${mcp.server})?`, body: Object.keys(mcp.args).length ? JSON.stringify(mcp.args, null, 2).slice(0, 2000) : null, consequence: null, destructive: false, allowAlways: false }, ctl.signal));
         } else if (call.kind === "execute") {
@@ -158,7 +160,7 @@ export function agyEngine(): Engine {
         }
         if (!r.sessionId) throw new Error("Antigravity didn't start a conversation");
         sessionId = r.sessionId;
-        await p.request("session/set_mode", { sessionId, modeId: agyMode(a.mode) }, 30_000).catch(() => {});
+        await p.request("session/set_mode", { sessionId, modeId: agyMode(mode) }, 30_000).catch(() => {});
         await p.request("session/set_config_option", { sessionId, configId: "model", value: baseModel(a.model.value) }, 30_000);
         if (stopped) return end({ status: "stopped", answer: null });
         const history = a.context === "chat" && a.transcript ? historyText(readEntries(a.transcript), null, "") : "";
@@ -187,7 +189,8 @@ export function agyEngine(): Engine {
         if (proc?.alive && sessionId) proc.notify("session/cancel", { sessionId });
         setTimeout(() => end({ status: "stopped", answer: answer || null }), 10_000).unref?.();
       },
-      setMode: (mode) => {
+      setMode: (next) => {
+        mode = next;
         if (proc?.alive && sessionId) void proc.request("session/set_mode", { sessionId, modeId: agyMode(mode) }, 30_000).catch((e) => log("agent", `mode: ${(e as Error).message}`));
       },
     };

@@ -7,6 +7,7 @@
 //   "quota"              the prompt fails as a spent quota would
 //   "die"                exits mid-turn, with an approval waiting
 //   anything else        replies "echo: <line>" (in two chunks)
+// FAKE_AGY_NEW_MS: session/new takes this long.
 // FAKE_AGY_SIGNED_OUT=1: session/new and session/load refuse with "Authentication required".
 // Conversations live in memory per process; FAKE_AGY_STORE (a file) keeps them across processes,
 // so session/load in a new process replays them, as the real one does.
@@ -133,6 +134,7 @@ rl.on("line", (raw) => {
       return send({ jsonrpc: "2.0", id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } }, agentInfo: { name: "Fake Antigravity", version: "0.0.1" } } });
     case "session/new": {
       if (signedOut) return send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Authentication required" } });
+      if (process.env.FAKE_AGY_NEW_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_AGY_NEW_MS));
       const sid = `sess-${process.pid}-${nextId++}`;
       sessions[sid] = { history: [], cwd: params.cwd, mcpServers: params.mcpServers ?? [] };
       save();

@@ -145,6 +145,9 @@ export function configureAgents(patch: Partial<AgentsConfig>) {
   Object.assign(config, patch);
 }
 
+/** Whether agents move to another company's model at a usage limit (Settings). */
+export const movesAtLimit = () => config.switchOnLimit(null);
+
 /** A tool call's answer: text for the model, and whether it is an error. */
 export interface ToolAnswer {
   text: string;
@@ -180,6 +183,9 @@ interface Run {
   movedFrom: AgentModel[];
   /** At a limit with nowhere to go: why. */
   stuck: string | null;
+  /** Resolves (null) when it is stopped: a wait between two models ends at once. */
+  halted: Promise<null>;
+  halt: () => void;
   done: Promise<void>;
   /** The agent's own key with the tool server (agents it starts). */
   child: Link | null;
@@ -207,6 +213,9 @@ const links = new Map<string, Link>();
 const runsById = new Map<string, { run: Run; root: Root }>();
 /** "Always allow in this chat": models each chat may start without asking. */
 const allowed = new Map<string, Set<string>>();
+/** Models the user said no to starting in each chat: an agent at its limit doesn't move to one. */
+const refused = new Map<string, Set<string>>();
+const chatKeyOf = (host: AgentHost, root: Root) => host.conversationId ?? `root:${root.id}`;
 
 const newKey = () => randomBytes(16).toString("hex");
 const newId = () => `sa-${randomBytes(6).toString("hex")}`;
@@ -292,7 +301,10 @@ export function registerAgentHost(host: () => AgentHost | null): HostLink {
       }
       for (const l of [...links.values()]) if (l.root === root) links.delete(l.key);
       root.listeners.clear();
-      for (const k of root.chats) allowed.delete(k);
+      for (const k of root.chats) {
+        allowed.delete(k);
+        refused.delete(k);
+      }
     },
   };
 }
@@ -305,6 +317,7 @@ function stopRun(r: Run, byUser = true) {
   if (r.status !== "running") return;
   if (byUser) r.stoppedByUser = true;
   r.engine?.stop();
+  r.halt();
 }
 
 /** What one agent was asked, has done and said (the Agents panel). */
@@ -415,7 +428,7 @@ export async function startAgent(key: string, args: StartArgs, signal: AbortSign
   const context = args.context === "chat" ? "chat" : "prompt";
   const prompt = args.prompt;
   // Ask first: the first start of this model in this chat asks.
-  const chatKey = host.conversationId ?? `root:${link.root.id}`;
+  const chatKey = chatKeyOf(host, link.root);
   link.root.chats.add(chatKey);
   const ok = allowedIn(chatKey).has(model.value);
   if (host.mode === "default" && !ok) {
@@ -427,14 +440,16 @@ export async function startAgent(key: string, args: StartArgs, signal: AbortSign
         title: `Allow ${host.callerName} to start ${withArticle(model.label)} agent?`,
         context: [`${model.label} (${model.company})`, `Uses ${plan(model.company)}`, `in ${baseName(host.cwd)}`].join("  ·  "),
         body: prompt.length > 4000 ? `${prompt.slice(0, 3999)}…` : prompt,
-        consequence: `${wait ? `${host.callerName} waits for the result.` : "It runs in the background."} ${sees}, and its own commands still ask you first.`,
+        consequence: `${wait ? `${host.callerName} waits for the result.` : "It runs in the background."} ${sees}, and its own commands still ask you first.${config.switchOnLimit(host.conversationId) ? " If this plan reaches its usage limit, the task moves to another company's model." : ""}`,
         destructive: false,
         allowAlways: true,
         mark: model.company,
       },
       signal,
     ).catch(() => "deny" as Decision);
+    if (decision === "deny" && !signal.aborted) refusedIn(chatKey).add(model.value);
     if (decision === "deny" || signal.aborted) return refuse(`The user said no to starting ${model.label}. Don't try again for this task unless they ask; carry on without it.`);
+    refusedIn(chatKey).delete(model.value);
     if (decision === "allow-always") allowedIn(chatKey).add(model.value);
   }
   // Looked again after the question: others may have started meanwhile.
@@ -485,7 +500,7 @@ function movedWords(run: Run): string | null {
 function failureWords(run: Run): string {
   const f = run.failure;
   if (!f) return "It stopped without saying why.";
-  if (f.kind === "limit") return `${shortName(run.model.label)}'s usage limit is reached (${plan(run.model.company)}): ${f.message} Pigeon didn't move it to another company's model (${run.stuck ?? "none could take over"}). Tell the user; you may suggest the matching model from another company, but don't switch on your own.`;
+  if (f.kind === "limit") return `${shortName(run.model.label)}'s usage limit is reached (${plan(run.model.company)}): ${f.message} ${run.stuck && run.stuck !== SWITCH_OFF ? `Pigeon couldn't move it to another company's model: ${run.stuck}. Tell the user.` : `It stayed there because ${SWITCH_OFF}. Tell the user; you may suggest the matching model from another company, but don't switch on your own.`}`;
   if (f.kind === "missing") return `Couldn't start ${run.model.label}: ${f.message}. Tell the user, or pick another model.`;
   return f.message;
 }
@@ -493,6 +508,12 @@ function failureWords(run: Run): string {
 function allowedIn(chat: string): Set<string> {
   let s = allowed.get(chat);
   if (!s) allowed.set(chat, (s = new Set()));
+  return s;
+}
+
+function refusedIn(chat: string): Set<string> {
+  let s = refused.get(chat);
+  if (!s) refused.set(chat, (s = new Set()));
   return s;
 }
 
@@ -510,28 +531,30 @@ function relative(file: string, cwd: string): string {
  * started on, from a company not tried for it yet, that Settings lets agents start, and that is
  * installed and signed in here. Otherwise why there is none.
  */
-async function nextModel(asked: AgentModel, tried: Set<Company>, conversationId: string | null): Promise<AgentModel | string> {
+async function nextModel(asked: AgentModel, tried: Set<Company>, chatKey: string, conversationId: string | null): Promise<AgentModel | string> {
   const s = config.settings();
-  if (!s.enabled || !config.switchOnLimit(conversationId)) return "switching at a limit is turned off in Settings";
+  if (!s.enabled || !config.switchOnLimit(conversationId)) return SWITCH_OFF;
   const models = await config.models();
   const skip = new Set<Company>(tried);
   for (;;) {
     const to = matchingModel(asked.value, models, [...skip]);
-    if (!to) return "no other plan has room, is signed in and is allowed for agents";
+    if (!to) return "no other plan has room, is signed in and is allowed here";
     const company: Company = to.company ?? companyOfId(to.value);
-    if (companyOn(company, s) && config.engines[company] && !(await config.ready(company)) && (await config.signedIn(company))) return { value: to.value, label: to.label, company };
+    if (companyOn(company, s) && !refused.get(chatKey)?.has(to.value) && config.engines[company] && !(await config.ready(company)) && (await config.signedIn(company))) return { value: to.value, label: to.label, company };
     skip.add(company);
   }
 }
 
+const SWITCH_OFF = "switching at a limit is turned off in Settings";
+const CUT_OFF = "Pigeon stopped it because the agent that started it reached its usage limit and moved to another model.";
 const MOVED_STEP = "moved-";
 const NOTE_STEPS = 60;
 
 /** The task for the model that takes over: what was asked, and what the one before it had done. */
-function carryOnPrompt(run: Run, from: AgentModel, to: AgentModel, said: string | null): string {
+function carryOnPrompt(run: Run, from: AgentModel, to: AgentModel, said: string | null, children: Run[]): string {
   const done = run.steps.filter((s) => !s.id.startsWith(MOVED_STEP));
   const last = said?.trim();
-  if (!done.length && !run.files.length && !last) return run.prompt;
+  if (!done.length && !run.files.length && !last && !children.length) return run.prompt;
   const left = run.total - (run.steps.length - done.length) - Math.min(done.length, NOTE_STEPS);
   const lines = [
     run.prompt,
@@ -540,6 +563,11 @@ function carryOnPrompt(run: Run, from: AgentModel, to: AgentModel, said: string 
   ];
   if (done.length) lines.push(`Its steps${left > 0 ? ` (the last ${NOTE_STEPS}; ${left} came before)` : ""}:`, ...done.slice(-NOTE_STEPS).map((s) => `- ${s.verb}${s.what ? ` ${s.what}` : ""}${s.error ? " (failed or cut off)" : ""}`));
   if (run.files.length) lines.push(`Files it changed: ${run.files.join(", ")}`);
+  for (const c of children) {
+    const files = c.files.length ? ` It had changed: ${c.files.join(", ")}.` : "";
+    if (c.stopReason === CUT_OFF) lines.push(`An agent it had started, "${c.name}" (${c.model.label}), was stopped before it finished, so that work is NOT done.${files} It was asked: ${c.prompt.length > 1500 ? `${c.prompt.slice(0, 1499)}…` : c.prompt}`);
+    else if (c.status === "finished") lines.push(`An agent it had started, "${c.name}" (${c.model.label}), finished: ${RESULT_TOOL} with id ${c.id} gives its answer.${files}`);
+  }
   if (last) lines.push(`The last thing it wrote: ${last.length > 4000 ? `${last.slice(0, 3999)}…` : last}`);
   return `${lines.join("\n")}]`;
 }
@@ -547,6 +575,8 @@ function carryOnPrompt(run: Run, from: AgentModel, to: AgentModel, said: string 
 function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, prompt: string, name: string, wait: boolean, context: "prompt" | "chat"): Run {
   const root = link.root;
   let finish!: () => void;
+  let halt!: () => void;
+  const halted = new Promise<null>((r) => (halt = () => r(null)));
   const run: Run = {
     id: newId(),
     model,
@@ -569,6 +599,8 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
     engine: null,
     movedFrom: [],
     stuck: null,
+    halted,
+    halt,
     done: new Promise<void>((r) => (finish = r)),
     child: null,
   };
@@ -619,9 +651,15 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
   // Which model's turn it is with the task: a word that comes late from one that has ended is let go,
   // and step ids are kept apart (two engines may number theirs alike).
   let turn = 0;
+  /** Has this one done a step yet? */
+  let worked = false;
+  /** Tells the user that the task moved (null: said, or nothing to say). */
+  let announce = null as (() => void) | null;
   const eventsFor = (mine: number): EngineEvents => ({
     step: (s) => {
       if (run.status !== "running" || mine !== turn) return;
+      worked = true;
+      announce?.();
       addStep({ ...s, id: mine ? `${mine}:${s.id}` : s.id });
       open.set(mine ? `${mine}:${s.id}` : s.id, Date.now());
       run.line = `${s.verbNow}${s.what ? ` ${s.what}` : ""}`.slice(0, 200);
@@ -639,7 +677,8 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
       touch();
     },
     line: (text) => {
-      if (mine !== turn) return;
+      if (run.status !== "running" || mine !== turn) return;
+      announce?.();
       run.line = text.slice(0, 200);
       touch();
     },
@@ -649,12 +688,18 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
     },
   });
   /** Agents it started end with it (or with the model that waited for them). */
-  const stopChildren = () => {
-    for (const r of root.runs.values()) if (r !== run && r.status === "running" && isUnder(r, run)) stopRun(r);
+  const stopChildren = (why: string) => {
+    for (const r of root.runs.values()) {
+      if (r === run || r.status !== "running" || !isUnder(r, run)) continue;
+      r.stopReason = why;
+      stopRun(r);
+    }
   };
-  const begin = (engine: Engine, prompt: string, h: AgentHost): Promise<EngineOutcome> => {
+  // The chat as it was when the agent started: whichever model has the task gets that one.
+  const transcript = context === "chat" ? host.transcript() : null;
+  const begin = (engine: Engine, prompt: string): Promise<EngineOutcome> => {
     try {
-      run.engine = engine({ model: run.model, prompt, cwd: host.cwd, machine: host.machine, mode: run.mode, context, conversationId: h.conversationId, transcript: context === "chat" ? h.transcript() : null, agentsUrl: run.child && config.urlFor ? config.urlFor(run.child.key) : null, confirm, events: eventsFor(turn) });
+      run.engine = engine({ model: run.model, prompt, cwd: host.cwd, machine: host.machine, mode: run.mode, context, conversationId: host.conversationId, transcript, agentsUrl: run.child && config.urlFor ? config.urlFor(run.child.key) : null, confirm, events: eventsFor(turn) });
     } catch (e) {
       run.engine = { done: Promise.resolve({ status: "failed", answer: null, error: { kind: "missing", message: (e as Error).message } }), stop: () => {} };
     }
@@ -663,44 +708,64 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
   /** Its plan is at its limit: another company's model goes on with the task, as long as one can. */
   const carryOn = async (first: EngineOutcome): Promise<EngineOutcome> => {
     const tried = new Set<Company>([model.company]);
+    const passed: string[] = [];
     let o = first;
-    // The last model that worked on it until its limit, and what it said.
+    // The last model that worked on it until its limit, and the last thing one of them wrote.
     let at = null as { model: AgentModel; outcome: EngineOutcome } | null;
+    let said = null as { by: AgentModel; text: string } | null;
+    // What was written before the limit isn't lost when the one after it writes nothing.
+    const keep = (o: EngineOutcome): EngineOutcome => (o.answer?.trim() || !said ? o : { ...o, answer: said.by === run.model ? said.text : `(Written by ${said.by.label} before its usage limit was reached:)\n${said.text}` });
     while (o.status === "failed" && !run.stoppedByUser) {
       if (o.error?.kind === "limit") {
-        at = { model: run.model, outcome: { ...o, answer: o.answer ?? at?.outcome.answer ?? null } };
+        at = { model: run.model, outcome: o };
+        if (o.answer?.trim()) said = { by: run.model, text: o.answer.trim() };
         run.movedFrom.push(run.model);
         // Cut off mid-step: that step didn't finish.
         for (const s of run.steps) if (s.pending) Object.assign(s, { pending: false, error: true });
         open.clear();
-        stopChildren();
-      } else if (!at || o.error?.kind !== "missing") return o; // one that couldn't start is passed over for the next
+        stopChildren(CUT_OFF);
+      } else if (at && (o.error?.kind === "missing" || !worked)) {
+        // One that couldn't start, or failed before doing anything, is passed over for the next.
+        passed.push(`${run.model.label} couldn't take over: ${(o.error?.message ?? "it stopped").split("\n")[0].slice(0, 200).replace(/[.\s]+$/, "")}`);
+      } else break;
       run.engine = null;
       turn++;
+      worked = false;
+      announce = null;
       run.line = "Moving to another model";
       touch();
-      const h = chatHost();
-      const to = h ? await nextModel(model, tried, h.conversationId).catch((e: Error) => e.message) : "the chat has ended";
+      const to = await Promise.race([nextModel(model, tried, chatKeyOf(host, root), host.conversationId).catch((e: Error) => e.message), run.halted]);
       // Stopped, or the chat went, while it looked.
-      if (run.stoppedByUser || !chatHost()) return { status: "stopped", answer: at.outcome.answer };
+      if (to === null || run.stoppedByUser || !chatHost()) {
+        o = { status: "stopped", answer: null };
+        break;
+      }
       if (typeof to === "string") {
         run.model = at.model;
         run.movedFrom.pop();
-        run.stuck = to;
-        return at.outcome;
+        run.stuck = [...passed, to].join("; ");
+        o = at.outcome;
+        break;
       }
       tried.add(to.company);
       run.model = to;
-      addStep({ id: `${MOVED_STEP}${turn}`, kind: "other", verb: "Moved to", verbNow: "Moving to", what: `${to.label}: ${at.model.label}'s usage limit was reached`, pending: false, error: false, seconds: null });
+      const from = at.model;
+      const id = `${MOVED_STEP}${turn}`;
+      // Said once it is really at work: one that can't start is passed over without a word.
+      announce = () => {
+        announce = null;
+        addStep({ id, kind: "other", verb: "Moved to", verbNow: "Moving to", what: `${to.label}: ${from.label}'s usage limit was reached`, pending: false, error: false, seconds: null });
+        config.moved(`${PLAN_NAME[from.company]}'s usage limit is reached: the agent “${run.name}” carries on with ${to.label}`);
+      };
       run.line = "Starting";
       notify(root);
-      config.moved(`${PLAN_NAME[at.model.company]}'s usage limit is reached: the agent “${run.name}” carries on with ${to.label}`);
-      o = await begin(config.engines[to.company]!, carryOnPrompt(run, at.model, to, at.outcome.answer), chatHost()!);
+      o = await begin(config.engines[to.company]!, carryOnPrompt(run, from, to, said?.text ?? null, [...root.runs.values()].filter((r) => isUnder(r, run))));
+      if (o.status === "finished") announce?.();
     }
-    return o;
+    return keep(o);
   };
   notify(root);
-  void begin(engine, prompt, host)
+  void begin(engine, prompt)
     .then(carryOn)
     .then((o) => {
       run.status = run.stoppedByUser ? "stopped" : o.status;
@@ -711,7 +776,7 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
       for (const s of run.steps) s.pending = false;
       // Agents it started end with it.
       if (run.child) {
-        stopChildren();
+        stopChildren("It stopped because the agent that started it ended.");
         links.delete(run.child.key);
       }
       if (timer) clearTimeout(timer);
@@ -733,6 +798,7 @@ export function resetAgentsForTests() {
   links.clear();
   runsById.clear();
   allowed.clear();
+  refused.clear();
 }
 
 // ------------------------------------------------------------ a handoff when you switch models

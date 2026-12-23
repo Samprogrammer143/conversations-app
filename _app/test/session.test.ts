@@ -226,6 +226,20 @@ describe("Claude's plan limit", () => {
     expect(s.status.error?.body).toMatch(/resets at/);
   });
 
+  it("an agent it waited for was cut off by the limit, however the limit is said; not by another failure", () => {
+    const run = (end: Record<string, unknown>) => {
+      const { s, x } = session();
+      s.send("hi");
+      x.handle({ type: "system", subtype: "task_started", task_id: "a1", task_type: "local_agent", subagent_type: "general-purpose", description: "Coast research", is_backgrounded: false });
+      x.handle({ type: "result", ...end });
+      return s.status.agents?.[0]?.status;
+    };
+    expect(run({ subtype: "success", is_error: true, result: "You've hit your limit" })).toBe("failed");
+    expect(run({ subtype: "error_during_execution", errors: ["Claude usage limit reached"] })).toBe("failed");
+    expect(run({ subtype: "error_during_execution", errors: ["It broke"] })).toBe("finished");
+    expect(run({ subtype: "success", is_error: false, result: "I looked up what to do when you hit your limit" })).toBe("finished");
+  });
+
   it("a plain 429 with extra usage to fall back on isn't the plan's limit", () => {
     const { s, x } = session();
     s.send("hi");

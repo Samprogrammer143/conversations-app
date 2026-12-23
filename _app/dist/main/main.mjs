@@ -3483,11 +3483,11 @@ function openTerminal(c, what) {
   execFile6(c.file, c.args, { timeout: 18e4 }, (err, _out, stderr) => {
     if (!err) return;
     log("app", `could not open Terminal to ${what}: ${String(stderr || err.message).trim().split("\n").pop()}`);
-    const refused2 = /-1743|not allowed|not authori[sz]ed/i.test(String(stderr) + err.message);
+    const refused3 = /-1743|not allowed|not authori[sz]ed/i.test(String(stderr) + err.message);
     void dialog.showMessageBox({
       type: "warning",
-      message: refused2 ? "Pigeon isn't allowed to open Terminal" : "Terminal didn't open",
-      detail: refused2 ? "Allow it in System Settings, Privacy & Security, Automation: turn on Terminal under Conversations. Then try again." : `Pigeon couldn't open Terminal to ${what}. Try again in a moment.`
+      message: refused3 ? "Pigeon isn't allowed to open Terminal" : "Terminal didn't open",
+      detail: refused3 ? "Allow it in System Settings, Privacy & Security, Automation: turn on Terminal under Conversations. Then try again." : `Pigeon couldn't open Terminal to ${what}. Try again in a moment.`
     });
   });
 }
@@ -6564,7 +6564,7 @@ var RECENT_MS = 30 * 6e4;
 function cutOff(agents, since) {
   return (agents ?? []).filter((a) => a.status === "running" || a.status === "failed" && (a.endedAt ?? 0) >= since).map((a) => a.description.split("\n")[0].slice(0, 80));
 }
-var unfinishedNote = (names) => names.length ? ` ${names.length === 1 ? "An agent it had started didn't finish" : `${names.length} agents it had started didn't finish`}: ${names.slice(0, 20).map((n) => `"${n}"`).join(", ")}${names.length > 20 ? `, and ${names.length - 20} more` : ""}. What each was asked is in the chat above. Check what they left behind, then finish their work yourself or start agents of your own for it.` : "";
+var unfinishedNote = (names) => names.length ? ` ${names.length === 1 ? "An agent it had started didn't finish" : `${names.length} agents it had started didn't finish`}: ${names.slice(0, 20).map((n) => `"${n}"`).join(", ")}${names.length > 20 ? `, and ${names.length - 20} more` : ""}. Look in the chat above for what they were asked, check what they left behind, then see that their work gets done.` : "";
 var LimitSwitcher = class {
   constructor(d) {
     this.d = d;
@@ -6583,7 +6583,8 @@ var LimitSwitcher = class {
   /** You sent something to this chat: the next limit may move it again, and a wait for a reset is off. */
   sent(id) {
     this.sentAt.set(id, ++this.seq);
-    this.sentTime.set(id, Date.now());
+    const st = this.d.status(id);
+    if (!this.sentTime.has(id) || !st || st.state === "idle" || st.state === "error") this.sentTime.set(id, Date.now());
     this.tried.delete(id);
     this.cancelResume(id);
   }
@@ -6599,6 +6600,9 @@ var LimitSwitcher = class {
   /** The chats waiting for a reset now. */
   waits() {
     return [...this.waitInfo].map(([conversationId, w]) => ({ conversationId, at: new Date(w.at).toISOString(), label: w.label }));
+  }
+  agentsCutOff(id) {
+    return cutOff(this.d.status(id)?.agents, this.sentTime.get(id) ?? Date.now() - RECENT_MS);
   }
   /** The companies already tried for this chat since your last message. */
   triedFor(id) {
@@ -6641,7 +6645,7 @@ var LimitSwitcher = class {
     if (st && st.state !== "error" && st.state !== "idle" || this.d.chosenModel(id) !== chosen) return null;
     const toCompany = to.company ?? companyOfId(to.value);
     tried.add(toCompany);
-    const agents = cutOff(st?.agents, this.sentTime.get(id) ?? Date.now() - RECENT_MS);
+    const agents = this.agentsCutOff(id);
     this.d.log(`${id} reached ${from}'s usage limit: carrying on with ${to.value}`);
     const r = await this.d.send({
       id,
@@ -6688,21 +6692,22 @@ var LimitSwitcher = class {
     this.cancelResume(id);
     const at = best.at + AFTER_RESET_MS;
     const since = this.sentAt.get(id) ?? 0;
-    const timer = setTimeout(() => void this.resume(id, next.value, next.label, PLAN_NAME[best.company], mode, cwd, since, chosen), at - Date.now());
+    const agents = this.agentsCutOff(id);
+    const timer = setTimeout(() => void this.resume(id, next.value, next.label, PLAN_NAME[best.company], mode, cwd, since, chosen, agents), at - Date.now());
     this.resumes.set(id, timer);
     this.waitInfo.set(id, { at, label: next.label });
     this.d.waiting?.(id, { at, model: next.value, label: next.label });
     this.d.log(`${id}: every plan is at its limit; carrying on with ${next.value} at ${new Date(at).toISOString()}`);
     return null;
   }
-  async resume(id, model, label, plan3, mode, cwd, since, chosen) {
+  async resume(id, model, label, plan3, mode, cwd, since, chosen, agents) {
     this.resumes.delete(id);
     this.waitInfo.delete(id);
     this.d.waiting?.(id, null);
     const st = this.d.status(id);
     if ((this.sentAt.get(id) ?? 0) !== since || this.d.chosenModel(id) !== chosen || st && st.state !== "error" && st.state !== "idle") return;
     this.tried.delete(id);
-    const r = await this.d.send({ id, cwd, model, permissionMode: mode, text: "Carry on.", context: `[Pigeon app: ${plan3}'s usage limit has reset, so this chat carries on (${label}). Carry on from where it stopped.]` });
+    const r = await this.d.send({ id, cwd, model, permissionMode: mode, text: "Carry on.", context: `[Pigeon app: ${plan3}'s usage limit has reset, so this chat carries on (${label}). Carry on from where it stopped.${unfinishedNote(agents)}]` });
     if (!r.ok) {
       this.d.toast(`${plan3}'s limit has reset, but ${label} couldn't carry on: ${r.err ?? "try again"}`);
       return;
@@ -6744,10 +6749,13 @@ var config = {
 function configureAgents(patch) {
   Object.assign(config, patch);
 }
+var movesAtLimit = () => config.switchOnLimit(null);
 var refuse = (text) => ({ text, isError: true });
 var links = /* @__PURE__ */ new Map();
 var runsById = /* @__PURE__ */ new Map();
 var allowed2 = /* @__PURE__ */ new Map();
+var refused = /* @__PURE__ */ new Map();
+var chatKeyOf = (host, root) => host.conversationId ?? `root:${root.id}`;
 var newKey = () => randomBytes2(16).toString("hex");
 var newId = () => `sa-${randomBytes2(6).toString("hex")}`;
 function notify(root) {
@@ -6808,7 +6816,10 @@ function registerAgentHost(host) {
       }
       for (const l of [...links.values()]) if (l.root === root) links.delete(l.key);
       root.listeners.clear();
-      for (const k of root.chats) allowed2.delete(k);
+      for (const k of root.chats) {
+        allowed2.delete(k);
+        refused.delete(k);
+      }
     }
   };
 }
@@ -6819,6 +6830,7 @@ function stopRun(r, byUser = true) {
   if (r.status !== "running") return;
   if (byUser) r.stoppedByUser = true;
   r.engine?.stop();
+  r.halt();
 }
 function agentDetail(id) {
   const hit = runsById.get(id);
@@ -6891,7 +6903,7 @@ async function startAgent(key, args, signal) {
   const wait = args.wait !== false;
   const context = args.context === "chat" ? "chat" : "prompt";
   const prompt = args.prompt;
-  const chatKey = host.conversationId ?? `root:${link.root.id}`;
+  const chatKey = chatKeyOf(host, link.root);
   link.root.chats.add(chatKey);
   const ok = allowedIn(chatKey).has(model.value);
   if (host.mode === "default" && !ok) {
@@ -6903,14 +6915,16 @@ async function startAgent(key, args, signal) {
         title: `Allow ${host.callerName} to start ${withArticle(model.label)} agent?`,
         context: [`${model.label} (${model.company})`, `Uses ${plan2(model.company)}`, `in ${baseName(host.cwd)}`].join("  \xB7  "),
         body: prompt.length > 4e3 ? `${prompt.slice(0, 3999)}\u2026` : prompt,
-        consequence: `${wait ? `${host.callerName} waits for the result.` : "It runs in the background."} ${sees}, and its own commands still ask you first.`,
+        consequence: `${wait ? `${host.callerName} waits for the result.` : "It runs in the background."} ${sees}, and its own commands still ask you first.${config.switchOnLimit(host.conversationId) ? " If this plan reaches its usage limit, the task moves to another company's model." : ""}`,
         destructive: false,
         allowAlways: true,
         mark: model.company
       },
       signal
     ).catch(() => "deny");
+    if (decision === "deny" && !signal.aborted) refusedIn(chatKey).add(model.value);
     if (decision === "deny" || signal.aborted) return refuse(`The user said no to starting ${model.label}. Don't try again for this task unless they ask; carry on without it.`);
+    refusedIn(chatKey).delete(model.value);
     if (decision === "allow-always") allowedIn(chatKey).add(model.value);
   }
   if (full()) return refuse(`This chat already has ${MAX_RUNNING} agents running, the most it can. Wait for one to finish (${RESULT_TOOL}) or ask the user to stop one.`);
@@ -6953,7 +6967,7 @@ function movedWords(run5) {
 function failureWords(run5) {
   const f = run5.failure;
   if (!f) return "It stopped without saying why.";
-  if (f.kind === "limit") return `${shortName(run5.model.label)}'s usage limit is reached (${plan2(run5.model.company)}): ${f.message} Pigeon didn't move it to another company's model (${run5.stuck ?? "none could take over"}). Tell the user; you may suggest the matching model from another company, but don't switch on your own.`;
+  if (f.kind === "limit") return `${shortName(run5.model.label)}'s usage limit is reached (${plan2(run5.model.company)}): ${f.message} ${run5.stuck && run5.stuck !== SWITCH_OFF ? `Pigeon couldn't move it to another company's model: ${run5.stuck}. Tell the user.` : `It stayed there because ${SWITCH_OFF}. Tell the user; you may suggest the matching model from another company, but don't switch on your own.`}`;
   if (f.kind === "missing") return `Couldn't start ${run5.model.label}: ${f.message}. Tell the user, or pick another model.`;
   return f.message;
 }
@@ -6962,31 +6976,38 @@ function allowedIn(chat2) {
   if (!s) allowed2.set(chat2, s = /* @__PURE__ */ new Set());
   return s;
 }
+function refusedIn(chat2) {
+  let s = refused.get(chat2);
+  if (!s) refused.set(chat2, s = /* @__PURE__ */ new Set());
+  return s;
+}
 var baseName = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
 function relative(file4, cwd) {
   const f = file4.replace(/\\/g, "/");
   const c = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
   return f.toLowerCase().startsWith(`${c.toLowerCase()}/`) ? f.slice(c.length + 1) : f;
 }
-async function nextModel(asked, tried, conversationId) {
+async function nextModel(asked, tried, chatKey, conversationId) {
   const s = config.settings();
-  if (!s.enabled || !config.switchOnLimit(conversationId)) return "switching at a limit is turned off in Settings";
+  if (!s.enabled || !config.switchOnLimit(conversationId)) return SWITCH_OFF;
   const models = await config.models();
   const skip = new Set(tried);
   for (; ; ) {
     const to = matchingModel(asked.value, models, [...skip]);
-    if (!to) return "no other plan has room, is signed in and is allowed for agents";
+    if (!to) return "no other plan has room, is signed in and is allowed here";
     const company = to.company ?? companyOfId(to.value);
-    if (companyOn(company, s) && config.engines[company] && !await config.ready(company) && await config.signedIn(company)) return { value: to.value, label: to.label, company };
+    if (companyOn(company, s) && !refused.get(chatKey)?.has(to.value) && config.engines[company] && !await config.ready(company) && await config.signedIn(company)) return { value: to.value, label: to.label, company };
     skip.add(company);
   }
 }
+var SWITCH_OFF = "switching at a limit is turned off in Settings";
+var CUT_OFF = "Pigeon stopped it because the agent that started it reached its usage limit and moved to another model.";
 var MOVED_STEP = "moved-";
 var NOTE_STEPS = 60;
-function carryOnPrompt(run5, from, to, said) {
+function carryOnPrompt(run5, from, to, said, children) {
   const done = run5.steps.filter((s) => !s.id.startsWith(MOVED_STEP));
   const last2 = said?.trim();
-  if (!done.length && !run5.files.length && !last2) return run5.prompt;
+  if (!done.length && !run5.files.length && !last2 && !children.length) return run5.prompt;
   const left = run5.total - (run5.steps.length - done.length) - Math.min(done.length, NOTE_STEPS);
   const lines = [
     run5.prompt,
@@ -6995,12 +7016,19 @@ function carryOnPrompt(run5, from, to, said) {
   ];
   if (done.length) lines.push(`Its steps${left > 0 ? ` (the last ${NOTE_STEPS}; ${left} came before)` : ""}:`, ...done.slice(-NOTE_STEPS).map((s) => `- ${s.verb}${s.what ? ` ${s.what}` : ""}${s.error ? " (failed or cut off)" : ""}`));
   if (run5.files.length) lines.push(`Files it changed: ${run5.files.join(", ")}`);
+  for (const c of children) {
+    const files2 = c.files.length ? ` It had changed: ${c.files.join(", ")}.` : "";
+    if (c.stopReason === CUT_OFF) lines.push(`An agent it had started, "${c.name}" (${c.model.label}), was stopped before it finished, so that work is NOT done.${files2} It was asked: ${c.prompt.length > 1500 ? `${c.prompt.slice(0, 1499)}\u2026` : c.prompt}`);
+    else if (c.status === "finished") lines.push(`An agent it had started, "${c.name}" (${c.model.label}), finished: ${RESULT_TOOL} with id ${c.id} gives its answer.${files2}`);
+  }
   if (last2) lines.push(`The last thing it wrote: ${last2.length > 4e3 ? `${last2.slice(0, 3999)}\u2026` : last2}`);
   return `${lines.join("\n")}]`;
 }
 function launch(link, host, engine, model, prompt, name, wait, context) {
   const root = link.root;
   let finish2;
+  let halt;
+  const halted = new Promise((r) => halt = () => r(null));
   const run5 = {
     id: newId(),
     model,
@@ -7023,6 +7051,8 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     engine: null,
     movedFrom: [],
     stuck: null,
+    halted,
+    halt,
     done: new Promise((r) => finish2 = r),
     child: null
   };
@@ -7067,9 +7097,13 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     if (run5.steps.length > MAX_STEPS) run5.steps.shift();
   };
   let turn = 0;
+  let worked = false;
+  let announce = null;
   const eventsFor = (mine) => ({
     step: (s) => {
       if (run5.status !== "running" || mine !== turn) return;
+      worked = true;
+      announce?.();
       addStep({ ...s, id: mine ? `${mine}:${s.id}` : s.id });
       open2.set(mine ? `${mine}:${s.id}` : s.id, Date.now());
       run5.line = `${s.verbNow}${s.what ? ` ${s.what}` : ""}`.slice(0, 200);
@@ -7087,7 +7121,8 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
       touch();
     },
     line: (text) => {
-      if (mine !== turn) return;
+      if (run5.status !== "running" || mine !== turn) return;
+      announce?.();
       run5.line = text.slice(0, 200);
       touch();
     },
@@ -7096,12 +7131,17 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
       if (!run5.files.includes(rel)) run5.files.push(rel);
     }
   });
-  const stopChildren = () => {
-    for (const r of root.runs.values()) if (r !== run5 && r.status === "running" && isUnder(r, run5)) stopRun(r);
+  const stopChildren = (why2) => {
+    for (const r of root.runs.values()) {
+      if (r === run5 || r.status !== "running" || !isUnder(r, run5)) continue;
+      r.stopReason = why2;
+      stopRun(r);
+    }
   };
-  const begin = (engine2, prompt2, h) => {
+  const transcript = context === "chat" ? host.transcript() : null;
+  const begin = (engine2, prompt2) => {
     try {
-      run5.engine = engine2({ model: run5.model, prompt: prompt2, cwd: host.cwd, machine: host.machine, mode: run5.mode, context, conversationId: h.conversationId, transcript: context === "chat" ? h.transcript() : null, agentsUrl: run5.child && config.urlFor ? config.urlFor(run5.child.key) : null, confirm, events: eventsFor(turn) });
+      run5.engine = engine2({ model: run5.model, prompt: prompt2, cwd: host.cwd, machine: host.machine, mode: run5.mode, context, conversationId: host.conversationId, transcript, agentsUrl: run5.child && config.urlFor ? config.urlFor(run5.child.key) : null, confirm, events: eventsFor(turn) });
     } catch (e) {
       run5.engine = { done: Promise.resolve({ status: "failed", answer: null, error: { kind: "missing", message: e.message } }), stop: () => {
       } };
@@ -7110,41 +7150,59 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
   };
   const carryOn = async (first) => {
     const tried = /* @__PURE__ */ new Set([model.company]);
+    const passed = [];
     let o = first;
     let at = null;
+    let said = null;
+    const keep = (o2) => o2.answer?.trim() || !said ? o2 : { ...o2, answer: said.by === run5.model ? said.text : `(Written by ${said.by.label} before its usage limit was reached:)
+${said.text}` };
     while (o.status === "failed" && !run5.stoppedByUser) {
       if (o.error?.kind === "limit") {
-        at = { model: run5.model, outcome: { ...o, answer: o.answer ?? at?.outcome.answer ?? null } };
+        at = { model: run5.model, outcome: o };
+        if (o.answer?.trim()) said = { by: run5.model, text: o.answer.trim() };
         run5.movedFrom.push(run5.model);
         for (const s of run5.steps) if (s.pending) Object.assign(s, { pending: false, error: true });
         open2.clear();
-        stopChildren();
-      } else if (!at || o.error?.kind !== "missing") return o;
+        stopChildren(CUT_OFF);
+      } else if (at && (o.error?.kind === "missing" || !worked)) {
+        passed.push(`${run5.model.label} couldn't take over: ${(o.error?.message ?? "it stopped").split("\n")[0].slice(0, 200).replace(/[.\s]+$/, "")}`);
+      } else break;
       run5.engine = null;
       turn++;
+      worked = false;
+      announce = null;
       run5.line = "Moving to another model";
       touch();
-      const h = chatHost();
-      const to = h ? await nextModel(model, tried, h.conversationId).catch((e) => e.message) : "the chat has ended";
-      if (run5.stoppedByUser || !chatHost()) return { status: "stopped", answer: at.outcome.answer };
+      const to = await Promise.race([nextModel(model, tried, chatKeyOf(host, root), host.conversationId).catch((e) => e.message), run5.halted]);
+      if (to === null || run5.stoppedByUser || !chatHost()) {
+        o = { status: "stopped", answer: null };
+        break;
+      }
       if (typeof to === "string") {
         run5.model = at.model;
         run5.movedFrom.pop();
-        run5.stuck = to;
-        return at.outcome;
+        run5.stuck = [...passed, to].join("; ");
+        o = at.outcome;
+        break;
       }
       tried.add(to.company);
       run5.model = to;
-      addStep({ id: `${MOVED_STEP}${turn}`, kind: "other", verb: "Moved to", verbNow: "Moving to", what: `${to.label}: ${at.model.label}'s usage limit was reached`, pending: false, error: false, seconds: null });
+      const from = at.model;
+      const id = `${MOVED_STEP}${turn}`;
+      announce = () => {
+        announce = null;
+        addStep({ id, kind: "other", verb: "Moved to", verbNow: "Moving to", what: `${to.label}: ${from.label}'s usage limit was reached`, pending: false, error: false, seconds: null });
+        config.moved(`${PLAN_NAME[from.company]}'s usage limit is reached: the agent \u201C${run5.name}\u201D carries on with ${to.label}`);
+      };
       run5.line = "Starting";
       notify(root);
-      config.moved(`${PLAN_NAME[at.model.company]}'s usage limit is reached: the agent \u201C${run5.name}\u201D carries on with ${to.label}`);
-      o = await begin(config.engines[to.company], carryOnPrompt(run5, at.model, to, at.outcome.answer), chatHost());
+      o = await begin(config.engines[to.company], carryOnPrompt(run5, from, to, said?.text ?? null, [...root.runs.values()].filter((r) => isUnder(r, run5))));
+      if (o.status === "finished") announce?.();
     }
-    return o;
+    return keep(o);
   };
   notify(root);
-  void begin(engine, prompt, host).then(carryOn).then((o) => {
+  void begin(engine, prompt).then(carryOn).then((o) => {
     run5.status = run5.stoppedByUser ? "stopped" : o.status;
     run5.answer = o.answer?.trim() || null;
     run5.failure = o.status === "failed" ? o.error ?? null : null;
@@ -7152,7 +7210,7 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     run5.line = run5.status === "failed" ? o.error?.message.split("\n")[0].slice(0, 200) ?? null : null;
     for (const s of run5.steps) s.pending = false;
     if (run5.child) {
-      stopChildren();
+      stopChildren("It stopped because the agent that started it ended.");
       links.delete(run5.child.key);
     }
     if (timer) clearTimeout(timer);
@@ -10683,6 +10741,7 @@ function agyEngine() {
     let lastMessage = null;
     const who = shortName(a.model.label);
     const folder = path42.basename(a.cwd);
+    let mode = a.mode;
     const asks = /* @__PURE__ */ new Set();
     const calls = /* @__PURE__ */ new Map();
     const seen = /* @__PURE__ */ new Set();
@@ -10728,7 +10787,7 @@ function agyEngine() {
         const optionId = pick(d);
         if (p.alive) p.respond(rpcId, optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
       };
-      if (a.mode === "plan") return answerWith("deny");
+      if (mode === "plan") return answerWith("deny");
       const ctl = new AbortController();
       asks.add(ctl);
       try {
@@ -10736,7 +10795,7 @@ function agyEngine() {
         const args = call.args ?? call.rawInput ?? {};
         const canAlways = options.some((o) => o.kind === "allow_always");
         const mcp = mcpCallOf(call);
-        if (mcp && a.mode === "auto") return answerWith("allow");
+        if (mcp && mode === "auto") return answerWith("allow");
         if (mcp) {
           answerWith(await a.confirm({ ...base, toolName: `mcp__${mcp.server}__${mcp.tool}`, title: `Allow ${who}'s agent to use ${mcp.tool} (${mcp.server})?`, body: Object.keys(mcp.args).length ? JSON.stringify(mcp.args, null, 2).slice(0, 2e3) : null, consequence: null, destructive: false, allowAlways: false }, ctl.signal));
         } else if (call.kind === "execute") {
@@ -10779,7 +10838,7 @@ function agyEngine() {
         }
         if (!r.sessionId) throw new Error("Antigravity didn't start a conversation");
         sessionId = r.sessionId;
-        await p.request("session/set_mode", { sessionId, modeId: agyMode(a.mode) }, 3e4).catch(() => {
+        await p.request("session/set_mode", { sessionId, modeId: agyMode(mode) }, 3e4).catch(() => {
         });
         await p.request("session/set_config_option", { sessionId, configId: "model", value: baseModel(a.model.value) }, 3e4);
         if (stopped) return end({ status: "stopped", answer: null });
@@ -10808,7 +10867,8 @@ ${[AGENT_NOTE, codexSharing.instructions ? sharedInstructions(a.cwd) : ""].filte
         if (proc?.alive && sessionId) proc.notify("session/cancel", { sessionId });
         setTimeout(() => end({ status: "stopped", answer: answer || null }), 1e4).unref?.();
       },
-      setMode: (mode) => {
+      setMode: (next) => {
+        mode = next;
         if (proc?.alive && sessionId) void proc.request("session/set_mode", { sessionId, modeId: agyMode(mode) }, 3e4).catch((e) => log("agent", `mode: ${e.message}`));
       }
     };
@@ -11646,10 +11706,10 @@ var AgentTracker = class {
     for (const r of [...this.runs.values()]) if (r.status === "running" && this.background.get(r.id) === false && !this.nested.has(r.id)) changed = this.end(r.id, atLimit ? "failed" : "finished", atLimit ? "Claude's usage limit was reached" : null, Date.now()) || changed;
     return changed;
   }
-  /** Claude Code has gone, and what it was running with it. */
-  stopAll() {
+  /** Claude Code has gone, and what it was running with it (cut off, when it went at the plan's limit). */
+  stopAll(atLimit = false) {
     let changed = false;
-    for (const r of [...this.runs.values()]) if (r.status === "running") changed = this.end(r.id, "stopped", null, Date.now()) || changed;
+    for (const r of [...this.runs.values()]) if (r.status === "running") changed = this.end(r.id, atLimit ? "failed" : "stopped", atLimit ? "Claude's usage limit was reached" : null, Date.now()) || changed;
     return changed;
   }
   /** Claude Code doesn't know the agent any more: it isn't running, whatever was last heard. */
@@ -12415,7 +12475,7 @@ var ChatSession = class extends EventEmitter10 {
     this.followUps = [];
     for (const p of this.pending.values()) p.resolve({ behavior: "deny", message: "The session ended." });
     this.pending.clear();
-    this.agentRuns.stopAll();
+    this.agentRuns.stopAll(!!err && isLimitError(err.message));
     this.agentLink?.release();
     const agents = this.allAgents();
     if (err) {
@@ -12511,8 +12571,10 @@ var ChatSession = class extends EventEmitter10 {
         this.quietResults = Math.max(0, this.quietResults - this.mergeable);
         this.mergeable = 0;
         this.clearStream();
-        const failedTurn = m.subtype !== "success" || m.is_error === true;
-        if (this.agentRuns.turnEnded(failedTurn && (!!this.planLimit || isLimitError(String(m.result ?? ""))))) this.set({ agents: this.allAgents() });
+        const end = m;
+        const failedTurn = end.subtype !== "success" || end.is_error === true;
+        const words = [end.result, ...Array.isArray(end.errors) ? end.errors : []].map((x) => String(x ?? "")).join(" ");
+        if (this.agentRuns.turnEnded(failedTurn && (!!this.planLimit || isLimitError(words)))) this.set({ agents: this.allAgents() });
         const stopped = this.stopped && m.subtype === "error_during_execution" && Date.now() - this.stoppedAt < STOP_RESULT_MS;
         this.stopped = false;
         const apiError = m.subtype === "success" && m.is_error === true;
@@ -14727,7 +14789,7 @@ async function agentTools() {
   return [
     {
       name: START_TOOL,
-      description: `Start an agent on another model, Claude's or OpenAI's, to do a task in this chat's folder, and get its answer back. The agent runs headless with this chat's permission mode: it can read, run commands and change files as this chat could, and its steps ask the user when this chat's would. The user sees it in Pigeon's Agents panel and can stop it. Each agent uses its own company's plan. Use it when the user asks for another model, or when a second, independent model helps (a review, a second opinion, work in parallel). An agent whose plan reaches its usage limit is moved to another company's matching model by Pigeon when it can be, so don't restart it yourself. If one of your own built-in sub-agents stops at a usage limit, you can give its task to another company's model here. Models you can start now: ${list}. At most ${MAX_RUNNING} agents run at once in a chat. wait: true (the default) waits and returns the agent's last message, the files it changed and how long it took; false returns an id at once (get the answer later with ${RESULT_TOOL}).`,
+      description: `Start an agent on another model, Claude's or OpenAI's, to do a task in this chat's folder, and get its answer back. The agent runs headless with this chat's permission mode: it can read, run commands and change files as this chat could, and its steps ask the user when this chat's would. The user sees it in Pigeon's Agents panel and can stop it. Each agent uses its own company's plan. Use it when the user asks for another model, or when a second, independent model helps (a review, a second opinion, work in parallel). ` + (movesAtLimit() ? `An agent whose plan reaches its usage limit is moved to another company's matching model by Pigeon when it can be, so don't restart it yourself. If one of your own built-in sub-agents stops at a usage limit, you can give its task to another company's model here. ` : "") + `Models you can start now: ${list}. At most ${MAX_RUNNING} agents run at once in a chat. wait: true (the default) waits and returns the agent's last message, the files it changed and how long it took; false returns an id at once (get the answer later with ${RESULT_TOOL}).`,
       inputSchema: {
         type: "object",
         properties: {
@@ -21182,9 +21244,9 @@ function truncated(text, max, hint) {
 [output truncated at ${max} of ${text.length} characters. Pass a larger max_chars (default 50000) to see more, ${hint}.]`;
 }
 var queues = /* @__PURE__ */ new Map();
-var refused = (text) => ({ isError: true, content: [{ type: "text", text }] });
+var refused2 = (text) => ({ isError: true, content: [{ type: "text", text }] });
 function runTool2(pane, key, owner, name, args) {
-  const run5 = (queues.get(key) ?? Promise.resolve()).then(() => owner.signal.aborted ? refused("This browser request was cancelled.") : runToolNow(pane, key, owner, name, args));
+  const run5 = (queues.get(key) ?? Promise.resolve()).then(() => owner.signal.aborted ? refused2("This browser request was cancelled.") : runToolNow(pane, key, owner, name, args));
   const tail = run5.catch(() => {
   });
   queues.set(key, tail);
@@ -21215,7 +21277,7 @@ async function runToolNow(pane, key, owner, name, args) {
       case "tabs_create_mcp":
         return text(pane.agentTabsCreate(key, owner));
       case "navigate":
-        if (typeof args.url !== "string" || !args.url.trim() || args.url.length > 8e3) return refused('Give a URL (or "back" or "forward").');
+        if (typeof args.url !== "string" || !args.url.trim() || args.url.length > 8e3) return refused2('Give a URL (or "back" or "forward").');
         return text(await pane.agentNavigate(key, owner, args.url, args.force === true));
       case "read_page": {
         const depth = typeof args.depth === "number" && args.depth >= 0 ? Math.min(Math.floor(args.depth), 200) : 15;
@@ -21230,9 +21292,9 @@ Viewport: ${r.viewport}`);
       }
       case "find": {
         const query2 = typeof args.query === "string" ? args.query.replace(/\s+/g, " ").trim() : "";
-        if (!query2 || query2.length > 500) return refused("Query parameter is required");
+        if (!query2 || query2.length > 500) return refused2("Query parameter is required");
         const r = await pane.agentFind(key, owner, query2);
-        if (!r.matches.length) return refused(`Page: ${r.title}
+        if (!r.matches.length) return refused2(`Page: ${r.title}
 URL: ${r.url}
 
 No matching elements found`);
@@ -21267,12 +21329,12 @@ ${body}`);
           case "hover":
             return text(await pane.agentHover(key, owner, aim()));
           case "type":
-            if (typeof args.text !== "string" || !args.text || args.text.length > 1e4) return refused("Give the text to type (up to 10,000 characters).");
+            if (typeof args.text !== "string" || !args.text || args.text.length > 1e4) return refused2("Give the text to type (up to 10,000 characters).");
             return text(await pane.agentType(key, owner, args.text));
           case "key": {
-            if (typeof args.text !== "string" || !args.text.trim()) return refused('Give the key(s) to press in text (such as "Enter" or "ctrl+a").');
+            if (typeof args.text !== "string" || !args.text.trim()) return refused2('Give the key(s) to press in text (such as "Enter" or "ctrl+a").');
             const repeat = args.repeat === void 0 ? 1 : Number(args.repeat);
-            if (!Number.isInteger(repeat) || repeat < 1 || repeat > 100) return refused("repeat must be a whole number from 1 to 100.");
+            if (!Number.isInteger(repeat) || repeat < 1 || repeat > 100) return refused2("repeat must be a whole number from 1 to 100.");
             return text(await pane.agentKey(key, owner, args.text, repeat));
           }
           case "screenshot":
@@ -21281,14 +21343,14 @@ ${body}`);
             return image(await pane.agentZoom(key, owner, point(args.region, "region (x0, y0, x1, y1)", 4), scale));
           case "wait": {
             const duration = Number(args.duration);
-            if (!Number.isFinite(duration) || duration < 0 || duration > 10) return refused("duration must be a number of seconds from 0 to 10.");
+            if (!Number.isFinite(duration) || duration < 0 || duration > 10) return refused2("duration must be a number of seconds from 0 to 10.");
             return text(await pane.agentWait(key, owner, duration));
           }
           case "scroll": {
             const direction = args.scroll_direction;
-            if (direction !== "up" && direction !== "down" && direction !== "left" && direction !== "right") return refused("scroll_direction must be up, down, left or right.");
+            if (direction !== "up" && direction !== "down" && direction !== "left" && direction !== "right") return refused2("scroll_direction must be up, down, left or right.");
             const amount = args.scroll_amount === void 0 ? 3 : Number(args.scroll_amount);
-            if (!Number.isFinite(amount) || amount < 1 || amount > 10) return refused("scroll_amount must be from 1 to 10.");
+            if (!Number.isFinite(amount) || amount < 1 || amount > 10) return refused2("scroll_amount must be from 1 to 10.");
             return text(await pane.agentScroll(key, owner, direction, amount, args.coordinate === void 0 ? void 0 : point(args.coordinate, "coordinate")));
           }
           case "left_click_drag":
@@ -21296,27 +21358,27 @@ ${body}`);
           case "scroll_to":
             return text(await pane.agentScrollTo(key, owner, refOf(args.ref)));
           default:
-            return refused(`Invalid computer action: ${String(action)}`);
+            return refused2(`Invalid computer action: ${String(action)}`);
         }
       }
       case "form_input": {
         const value = args.value;
-        if (typeof value !== "string" && typeof value !== "boolean" && typeof value !== "number") return refused("Value parameter is required");
-        if (typeof value === "string" && value.length > 1e4) return refused("Use a value of up to 10,000 characters.");
+        if (typeof value !== "string" && typeof value !== "boolean" && typeof value !== "number") return refused2("Value parameter is required");
+        if (typeof value === "string" && value.length > 1e4) return refused2("Use a value of up to 10,000 characters.");
         return text(await pane.agentFormInput(key, owner, refOf(args.ref), value));
       }
       case "javascript_tool":
-        if (args.action !== "javascript_exec") return refused("'javascript_exec' is the only supported action");
-        if (typeof args.text !== "string" || !args.text.trim() || args.text.length > 4e3) return refused("Give code of up to 4,000 characters (the user reads all of it before it runs).");
+        if (args.action !== "javascript_exec") return refused2("'javascript_exec' is the only supported action");
+        if (typeof args.text !== "string" || !args.text.trim() || args.text.length > 4e3) return refused2("Give code of up to 4,000 characters (the user reads all of it before it runs).");
         return text(await pane.agentScript(key, owner, args.text));
       case "file_upload": {
         const paths = args.paths;
-        if (!Array.isArray(paths) || !paths.length || !paths.every((p) => typeof p === "string")) return refused("Give paths: the full paths of the files on this PC.");
+        if (!Array.isArray(paths) || !paths.length || !paths.every((p) => typeof p === "string")) return refused2("Give paths: the full paths of the files on this PC.");
         return text(await pane.agentUpload(key, owner, refOf(args.ref), paths));
       }
       case "update_plan":
         if (!Array.isArray(args.domains) || !Array.isArray(args.approach))
-          return refused(JSON.stringify({ type: "validation_error", message: "Invalid plan format. Both 'domains' and 'approach' are required arrays." }));
+          return refused2(JSON.stringify({ type: "validation_error", message: "Invalid plan format. Both 'domains' and 'approach' are required arrays." }));
         return text(await pane.agentPlan(key, owner, args.domains.slice(0, 50), args.approach.slice(0, 20)));
       case "browser_sign_in":
         return text(await pane.agentSignIn(key, owner));
@@ -21382,7 +21444,7 @@ async function startToolServer(pane, owners2, version) {
             if (typeof params.name !== "string" || params.arguments !== void 0 && !isRecord2(params.arguments))
               return error(id, -32602, "Invalid tool parameters");
             const owner = owners2(key);
-            if (!owner) return ok(refused("There is no active chat for this browser request."));
+            if (!owner) return ok(refused2("There is no active chat for this browser request."));
             const signal = AbortSignal.any([owner.signal, disconnected.signal]);
             const live2 = () => owners2(key) ?? owner;
             const result = await runTool2(pane(), key, {
@@ -21395,7 +21457,7 @@ async function startToolServer(pane, owners2, version) {
                 return live2().auto;
               }
             }, params.name, params.arguments ?? {});
-            return ok(signal.aborted ? refused("This browser request was cancelled.") : result);
+            return ok(signal.aborted ? refused2("This browser request was cancelled.") : result);
           }
           default:
             return error(id, -32601, "Method not found");
@@ -23193,8 +23255,8 @@ var PhoneLink = class {
       const fn = REMOTE_CHANNELS.has(m.ch) ? this.o.handlers.get(phoneVersion(m.ch)) ?? this.o.handlers.get(m.ch) : void 0;
       if (!fn) return void reply({ ok: false, err: `"${m.ch}" can't be used from a phone` });
       const args = Array.isArray(m.args) ? m.args : [];
-      const refused2 = remoteRefusal(m.ch, args);
-      if (refused2) return void reply({ ok: false, err: refused2 });
+      const refused3 = remoteRefusal(m.ch, args);
+      if (refused3) return void reply({ ok: false, err: refused3 });
       try {
         const value = await fn(...args);
         await reply({ ok: true, value: value === void 0 ? null : value });

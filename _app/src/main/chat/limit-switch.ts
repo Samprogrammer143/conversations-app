@@ -55,7 +55,7 @@ export function cutOff(agents: AgentRun[] | undefined, since: number): string[] 
 
 const unfinishedNote = (names: string[]) =>
   names.length
-    ? ` ${names.length === 1 ? "An agent it had started didn't finish" : `${names.length} agents it had started didn't finish`}: ${names.slice(0, 20).map((n) => `"${n}"`).join(", ")}${names.length > 20 ? `, and ${names.length - 20} more` : ""}. What each was asked is in the chat above. Check what they left behind, then finish their work yourself or start agents of your own for it.`
+    ? ` ${names.length === 1 ? "An agent it had started didn't finish" : `${names.length} agents it had started didn't finish`}: ${names.slice(0, 20).map((n) => `"${n}"`).join(", ")}${names.length > 20 ? `, and ${names.length - 20} more` : ""}. Look in the chat above for what they were asked, check what they left behind, then see that their work gets done.`
     : "";
 
 export class LimitSwitcher {
@@ -74,7 +74,9 @@ export class LimitSwitcher {
   /** You sent something to this chat: the next limit may move it again, and a wait for a reset is off. */
   sent(id: string) {
     this.sentAt.set(id, ++this.seq);
-    this.sentTime.set(id, Date.now());
+    // A follow-up sent while it works belongs to the same stretch of work: agents count from its start.
+    const st = this.d.status(id);
+    if (!this.sentTime.has(id) || !st || st.state === "idle" || st.state === "error") this.sentTime.set(id, Date.now());
     this.tried.delete(id);
     this.cancelResume(id);
   }
@@ -92,6 +94,10 @@ export class LimitSwitcher {
   /** The chats waiting for a reset now. */
   waits(): { conversationId: string; at: string; label: string }[] {
     return [...this.waitInfo].map(([conversationId, w]) => ({ conversationId, at: new Date(w.at).toISOString(), label: w.label }));
+  }
+
+  private agentsCutOff(id: string): string[] {
+    return cutOff(this.d.status(id)?.agents, this.sentTime.get(id) ?? Date.now() - RECENT_MS);
   }
 
   /** The companies already tried for this chat since your last message. */
@@ -138,7 +144,7 @@ export class LimitSwitcher {
     if ((st && st.state !== "error" && st.state !== "idle") || this.d.chosenModel(id) !== chosen) return null;
     const toCompany = to.company ?? companyOfId(to.value);
     tried.add(toCompany);
-    const agents = cutOff(st?.agents, this.sentTime.get(id) ?? Date.now() - RECENT_MS);
+    const agents = this.agentsCutOff(id);
     this.d.log(`${id} reached ${from}'s usage limit: carrying on with ${to.value}`);
     const r = await this.d.send({
       id,
@@ -188,7 +194,8 @@ export class LimitSwitcher {
     this.cancelResume(id);
     const at = best.at + AFTER_RESET_MS;
     const since = this.sentAt.get(id) ?? 0;
-    const timer = setTimeout(() => void this.resume(id, next.value, next.label, PLAN_NAME[best!.company], mode, cwd, since, chosen), at - Date.now());
+    const agents = this.agentsCutOff(id);
+    const timer = setTimeout(() => void this.resume(id, next.value, next.label, PLAN_NAME[best!.company], mode, cwd, since, chosen, agents), at - Date.now());
     this.resumes.set(id, timer);
     this.waitInfo.set(id, { at, label: next.label });
     this.d.waiting?.(id, { at, model: next.value, label: next.label });
@@ -196,7 +203,7 @@ export class LimitSwitcher {
     return null;
   }
 
-  private async resume(id: string, model: string, label: string, plan: string, mode: string, cwd: string, since: number, chosen: string | undefined) {
+  private async resume(id: string, model: string, label: string, plan: string, mode: string, cwd: string, since: number, chosen: string | undefined, agents: string[]) {
     this.resumes.delete(id);
     this.waitInfo.delete(id);
     this.d.waiting?.(id, null);
@@ -204,7 +211,7 @@ export class LimitSwitcher {
     const st = this.d.status(id);
     if ((this.sentAt.get(id) ?? 0) !== since || this.d.chosenModel(id) !== chosen || (st && st.state !== "error" && st.state !== "idle")) return;
     this.tried.delete(id);
-    const r = await this.d.send({ id, cwd, model, permissionMode: mode, text: "Carry on.", context: `[Pigeon app: ${plan}'s usage limit has reset, so this chat carries on (${label}). Carry on from where it stopped.]` });
+    const r = await this.d.send({ id, cwd, model, permissionMode: mode, text: "Carry on.", context: `[Pigeon app: ${plan}'s usage limit has reset, so this chat carries on (${label}). Carry on from where it stopped.${unfinishedNote(agents)}]` });
     if (!r.ok) {
       this.d.toast(`${plan}'s limit has reset, but ${label} couldn't carry on: ${r.err ?? "try again"}`);
       return;

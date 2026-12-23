@@ -128,10 +128,10 @@ export class AgentTracker {
     return changed;
   }
 
-  /** Claude Code has gone, and what it was running with it. */
-  stopAll(): boolean {
+  /** Claude Code has gone, and what it was running with it (cut off, when it went at the plan's limit). */
+  stopAll(atLimit = false): boolean {
     let changed = false;
-    for (const r of [...this.runs.values()]) if (r.status === "running") changed = this.end(r.id, "stopped", null, Date.now()) || changed;
+    for (const r of [...this.runs.values()]) if (r.status === "running") changed = this.end(r.id, atLimit ? "failed" : "stopped", atLimit ? "Claude's usage limit was reached" : null, Date.now()) || changed;
     return changed;
   }
 

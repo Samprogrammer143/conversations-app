@@ -159,7 +159,9 @@ describe("start_agent: carrying on at a usage limit", () => {
     const r = await p;
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/no other plan has room/);
-    expect(readResult(r.text)).toMatchObject({ outcome: "failed", label: "Gemini Helium", answer: "Half done." });
+    expect(readResult(r.text)).toMatchObject({ outcome: "failed", label: "Gemini Helium", answer: "(Written by Opus 5.5 before its usage limit was reached:)\nHalf done." });
+    // Nothing is left to suggest, so it isn't suggested.
+    expect(r.text).not.toMatch(/you may suggest/);
     expect([claude.runs.length, openai.runs.length, google.runs.length]).toEqual([1, 1, 1]);
   });
 
@@ -190,6 +192,104 @@ describe("start_agent: carrying on at a usage limit", () => {
     expect(readResult(r.text)).toMatchObject({ outcome: "failed", label: "Opus 5.5" });
     expect(r.text).toMatch(/^Opus 5\.5's usage limit is reached/m);
     expect(r.text).not.toMatch(/Pigeon moved it to/);
+    expect(r.text).toMatch(/couldn't take over: ChatGPT isn't signed in on this PC/);
+    // Neither got to work, so nobody was told that the task had moved to them.
+    expect(said).toEqual([]);
+    expect(start.agentDetail(readResult(r.text)!.id!)!.steps).toEqual([]);
+  });
+
+  it("a background agent the old model had started is named as stopped and not done; one that finished, by its id", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    void start.startAgent(h.key, { model: "opus", prompt: "Big task", wait: false }, signal());
+    await until(() => claude.runs.length === 1);
+    const key = claude.runs[0].args.agentsUrl!.split("/").pop()!;
+    await start.startAgent(key, { model: "sonnet", prompt: "Count the bricks", name: "Bricks", wait: false }, signal());
+    const cut = h.list().find((a) => a.description === "Bricks")!.id;
+    await start.startAgent(key, { model: "sonnet", prompt: "Name the gates", name: "Gates", wait: false }, signal());
+    const ended = h.list().find((a) => a.description === "Gates")!.id;
+    claude.runs[2].finish({ status: "finished", answer: "Two gates." });
+    await until(() => h.list().find((a) => a.id === ended)!.status === "finished");
+    claude.runs[0].finish(atLimit());
+    await until(() => openai.runs.length === 1);
+    const note = openai.runs[0].args.prompt;
+    expect(note).toMatch(/"Bricks" \(Sonnet 5\.5\), was stopped before it finished, so that work is NOT done\. It was asked: Count the bricks/);
+    expect(note).toMatch(new RegExp(`"Gates" \\(Sonnet 5\\.5\\), finished: agent_result with id ${ended}`));
+    const r = await start.agentResult(h.key, { id: cut }, signal());
+    expect(r.text).toMatch(/moved to another model/);
+    expect(r.text).not.toMatch(/by the user/);
+  });
+
+  it("what the first model wrote isn't lost when the next one fails, is stopped, or writes nothing", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    const ends: EngineOutcome[] = [{ status: "failed", answer: null, error: { kind: "other", message: "It broke." } }, { status: "stopped", answer: null }, { status: "finished", answer: "" }];
+    for (const [i, end] of ends.entries()) {
+      const p = start.startAgent(h.key, { model: "opus", prompt: "x" }, signal());
+      await until(() => claude.runs.length === i + 1);
+      claude.runs[i].finish(atLimit("FOUND: x.ts"));
+      await until(() => openai.runs.length === i + 1);
+      openai.runs[i].args.events.step(step("s1", "x.ts"));
+      openai.runs[i].finish(end);
+      const r = readResult((await p).text)!;
+      expect(r.outcome).toBe(end.status);
+      expect(r.answer).toMatch(/Written by Opus 5\.5 before its usage limit was reached:\)\nFOUND: x\.ts/);
+    }
+    expect(google.runs).toHaveLength(0);
+  });
+
+  it("one that fails before doing anything is passed over for the next", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    void start.startAgent(h.key, { model: "opus", prompt: "x", name: "T", wait: false }, signal());
+    await until(() => claude.runs.length === 1);
+    claude.runs[0].finish(atLimit());
+    await until(() => openai.runs.length === 1);
+    openai.runs[0].finish({ status: "failed", answer: null, error: { kind: "other", message: "model not available on your plan" } });
+    await until(() => google.runs.length === 1);
+    expect(said).toEqual([]);
+    google.runs[0].args.events.line("Thinking");
+    expect(said).toEqual(["Claude's usage limit is reached: the agent “T” carries on with Gemini Helium"]);
+  });
+
+  it("in Ask first, it doesn't move to a model you said no to in this chat; the card says it may move", async () => {
+    const probe = standIn();
+    start.configureAgents({ engines: { Anthropic: claude.engine, OpenAI: probe.engine, Google: google.engine } });
+    const h = start.registerAgentHost(() => host("default"));
+    // Which one it would go to.
+    void start.startAgent(h.key, { model: "opus", prompt: "x", wait: false }, signal());
+    await until(() => claude.runs.length === 1);
+    claude.runs[0].finish(atLimit());
+    await until(() => probe.runs.length === 1);
+    answer = "deny";
+    await start.startAgent(h.key, { model: probe.runs[0].args.model.value, prompt: "x" }, signal());
+    answer = "allow";
+    void start.startAgent(h.key, { model: "opus", prompt: "y", wait: false }, signal());
+    await until(() => claude.runs.length === 2);
+    claude.runs[1].finish(atLimit());
+    await until(() => google.runs.length === 1);
+    expect(probe.runs).toHaveLength(1);
+  });
+
+  it("the whole chat goes along as it was at the start, to the next model too", async () => {
+    let file = "C:/chat-1.jsonl";
+    const h = start.registerAgentHost(() => ({ ...host("auto"), transcript: () => file }));
+    void start.startAgent(h.key, { model: "opus", prompt: "x", context: "chat", wait: false }, signal());
+    await until(() => claude.runs.length === 1);
+    file = "C:/chat-2.jsonl";
+    claude.runs[0].finish(atLimit());
+    await until(() => openai.runs.length === 1);
+    expect(openai.runs[0].args).toMatchObject({ context: "chat", transcript: "C:/chat-1.jsonl", conversationId: host().conversationId });
+  });
+
+  it("Stop, or the caller's request going, ends the wait between two models at once", async () => {
+    start.configureAgents({ signedIn: () => new Promise<boolean>(() => {}) });
+    const h = start.registerAgentHost(() => host("auto"));
+    const ctl = new AbortController();
+    const p = start.startAgent(h.key, { model: "opus", prompt: "x" }, ctl.signal);
+    await until(() => claude.runs.length === 1);
+    claude.runs[0].finish(atLimit());
+    await until(() => h.list()[0].line === "Moving to another model");
+    ctl.abort();
+    expect((await p).text).toMatch(/was stopped/);
+    expect(openai.runs).toHaveLength(0);
   });
 
   it("Stop while it moves stops it: no other model starts; a stricter mode then is the one it goes on in", async () => {
