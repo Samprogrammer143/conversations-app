@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import type { AppInfo, SearchHit } from "../../shared/types";
+import type { AgyAccount, AppInfo, CodexAccount, SearchHit } from "../../shared/types";
+import { type Company, LOGO } from "../../shared/models";
 import { chatLink } from "../../shared/links";
 import { AppMark } from "../components/AppMark";
 import { Icon } from "../components/Icon";
@@ -7,7 +8,7 @@ import { Button, IconButton, Kbd, Spinner, Tile } from "../components/controls";
 import { api } from "../lib/api";
 import { openProjectFolder } from "./Projects";
 import { useStore } from "../lib/store";
-import { FirstRun, useSetup } from "./FirstRun";
+import { FirstRun, useFittedWindow, useSetup } from "./FirstRun";
 import { SignInSheet, signInWorkspace } from "./Workspaces";
 import { SEP, agoLong, bytes, plural, rowTime, time24 } from "../lib/format";
 import { isMac, keyLabel } from "../lib/keys";
@@ -643,32 +644,39 @@ export function WelcomeApp() {
   const first = !!setup && setup.screen !== "done";
   useEffect(() => {
     if (setup?.screen !== "done") return;
-    // What the first screens changed (the tools now here); the welcome is taller than they were.
+    // What the first screens changed (the tools now here).
     void api.app.info().then(setInfo);
-    api.window.setWelcomeHeight(715);
   }, [setup]);
+  const win = useFittedWindow(first || !info || setup === undefined);
   if (first) return <FirstRun s={setup} />;
   if (!info || setup === undefined) return <div className="welcome-window" />;
   return (
     <div className="welcome-window">
       <div className="welcome-drag drag" />
-      <WelcomeContent
-        info={info}
-        pcs={counts.pcs}
-        total={counts.total}
-        store={!!setup}
-        onDone={() => {
-          void api.app.finishWelcome(true).then(() => window.close());
-        }}
-        onClose={() => window.close()}
-      />
+      <div className="fitted" ref={win}>
+        <WelcomeContent
+          info={info}
+          pcs={counts.pcs}
+          total={counts.total}
+          store={!!setup}
+          onDone={() => {
+            void api.app.finishWelcome(true).then(() => window.close());
+          }}
+          onClose={() => window.close()}
+        />
+      </div>
       <SignInSheet />
     </div>
   );
 }
 
 const LICENCE_URL = "https://github.com/Samprogrammer143/conversations-app/blob/main/LICENSE";
-const CLAUDE_TERMS_URL = "https://www.anthropic.com/legal";
+/** Each company's own terms, for whoever's program is here. */
+const TERMS: Record<Company, { name: string; url: string }> = {
+  Anthropic: { name: "Claude", url: "https://www.anthropic.com/legal" },
+  OpenAI: { name: "ChatGPT", url: "https://openai.com/policies/" },
+  Google: { name: "Gemini", url: "https://policies.google.com/terms" },
+};
 /** A link in the welcome text, opened in the browser. */
 const openLink = (url: string) => (e: React.MouseEvent) => {
   e.preventDefault();
@@ -681,18 +689,53 @@ const repoLabel = (repo: string | null) => (!repo ? "" : /[\\:]/.test(repo) ? re
 
 function WelcomeContent({ info, pcs, total, store = false, onDone, onClose }: { info: AppInfo; pcs: number; total: number; store?: boolean; onDone: () => void; onClose?: () => void }) {
   const [claude, setClaude] = useState<AppInfo["claude"] | null>(info.claude);
+  const [codex, setCodex] = useState<CodexAccount | null>(null);
+  const [agy, setAgy] = useState<AgyAccount | null>(null);
+  const [signingIn, setSigningIn] = useState<Company | null>(null);
+  const [signInError, setSignInError] = useState<{ company: Company; text: string } | null>(null);
   const [checking, setChecking] = useState(false);
-  // The licence and the Claude plan's terms: nothing goes on until they're accepted.
+  // The licence and the plans' terms: nothing goes on until they're accepted.
   const [accepted, setAccepted] = useState(false);
   useEffect(() => setClaude(info.claude), [info]);
   // Signed in from here (the sheet over this window): the row follows.
   useEffect(() => api.on("workspaces-changed", () => void api.app.checkClaude().then(setClaude)), []);
+  const others = () => Promise.all([api.codex.account().then(setCodex), api.agy.account().then(setAgy)]).catch(() => {});
+  useEffect(() => {
+    void others();
+    const ended = (company: Company) => (r: { ok: boolean; err?: string | null }) => {
+      setSigningIn((was) => (was === company ? null : was));
+      if (!r.ok && r.err) setSignInError({ company, text: r.err });
+      void others();
+    };
+    const off = [api.on("codex-account", ended("OpenAI")), api.on("agy-account", ended("Google"))];
+    return () => off.forEach((f) => f());
+  }, []);
   const done = () => accepted && onDone();
   const recheck = async () => {
     setChecking(true);
-    setClaude(await api.app.checkClaude());
+    await Promise.all([api.app.checkClaude().then(setClaude), others()]);
     setChecking(false);
   };
+  const signIn = async (company: "OpenAI" | "Google") => {
+    setSignInError(null);
+    setSigningIn(company);
+    const r = await (company === "OpenAI" ? api.codex : api.agy).signIn();
+    if (r.ok) return;
+    setSigningIn(null);
+    setSignInError({ company, text: r.err ?? "The sign-in didn't start" });
+  };
+  const stopSignIn = (company: "OpenAI" | "Google") => {
+    setSigningIn(null);
+    if (company === "Google") void api.agy.signInCancel();
+  };
+  /** (Known once the two others have answered.) */
+  const none = !claude?.found && codex?.installed === false && agy?.installed === false;
+  /** Whoever's program is here, and whether you're signed in with them. */
+  const here: { company: Company; signedIn: boolean; email: string | null }[] = [
+    ...(claude?.found ? [{ company: "Anthropic" as const, signedIn: claude.signedIn !== false, email: null }] : []),
+    ...(codex?.installed ? [{ company: "OpenAI" as const, signedIn: codex.signedIn, email: codex.email }] : []),
+    ...(agy?.installed ? [{ company: "Google" as const, signedIn: agy.signedIn, email: agy.email }] : []),
+  ];
   return (
     <>
         {onClose && <IconButton icon="x" label={accepted ? "Close" : "Close: Pigeon won't start until you accept"} className="close" onClick={accepted ? done : onClose} />}
@@ -700,22 +743,55 @@ function WelcomeContent({ info, pcs, total, store = false, onDone, onClose }: { 
           <AppMark size={72} />
         </div>
         <h1 id="welcome-title">Welcome to Pigeon</h1>
-        <p className="lede">Every Claude Code chat from all your {computerWord()}s, in one place and kept in sync.</p>
+        <p className="lede">Your Claude, ChatGPT and Gemini chats from all your {computerWord()}s, in one place.</p>
         <div className="checklist">
-          <div className="check-row">
-            <Icon name={claude?.found ? "circle-check" : "triangle-alert"} className={claude?.found ? "ok" : "bad"} />
-            <div className="text" style={{ flex: 1 }}>
-              <div className="t1">{claude?.found ? `Claude Code ${claude.version ?? ""} found` : "Claude Code not found"}</div>
-              <div className="t2">{claude?.found ? (claude.signedIn === false ? (store ? "Sign in to chat with Claude on your plan" : "Not signed in: open a terminal and run claude once") : "Signed in, so chats here use your existing plan") : `Chat and Open in CLI need it. Install it from ${isMac() ? "Terminal" : "PowerShell"}, then check again.`}</div>
-              {!claude?.found && (
-                <div className="cmd">
-                  <span style={{ flex: 1 }}>{installClaudeCommand()}</span>
-                  <IconButton icon="copy" label="Copy command" onClick={() => void api.app.copyText(installClaudeCommand())} />
+          {here.map(({ company, signedIn, email }) => (
+            <div className="check-row" key={company}>
+              <Icon name={LOGO[company]} className={`logo ${LOGO[company]}`} />
+              <div className="text" style={{ flex: 1 }}>
+                <div className="t1">{TERMS[company].name}</div>
+                <div className="t2">
+                  {signInError?.company === company
+                    ? signInError?.text
+                    : signingIn === company
+                      ? company === "Google"
+                        ? "Finish signing in in Antigravity’s window"
+                        : "Finish signing in in your browser"
+                      : signedIn
+                        ? email
+                          ? `Signed in as ${email}`
+                          : "Signed in, so chats here use your own plan"
+                        : "Sign in to chat on your own plan"}
                 </div>
+              </div>
+              {signedIn ? (
+                <Icon name="circle-check" className="ok" label="Signed in" />
+              ) : company === "Anthropic" ? (
+                <Button onClick={() => signInWorkspace({ id: null, name: "Pigeon" })}>Sign in</Button>
+              ) : signingIn === company ? (
+                <Button kind="plain" onClick={() => stopSignIn(company)}>
+                  Cancel
+                </Button>
+              ) : (
+                <Button onClick={() => void signIn(company)}>Sign in</Button>
               )}
             </div>
-            {store && claude?.found && claude.signedIn === false && <Button onClick={() => signInWorkspace({ id: "main", name: "Main" })}>Sign in</Button>}
-          </div>
+          ))}
+          {none && (
+            <div className="check-row">
+              <Icon name="triangle-alert" className="bad" />
+              <div className="text" style={{ flex: 1 }}>
+                <div className="t1">Nothing to chat with yet</div>
+                <div className="t2">{store ? "Chatting needs Claude Code, Codex or Antigravity. Settings can install them." : `Chatting needs Claude Code, Codex or Antigravity. For Claude Code, run this in ${isMac() ? "Terminal" : "PowerShell"}, then check again.`}</div>
+                {!store && (
+                  <div className="cmd">
+                    <span style={{ flex: 1 }}>{installClaudeCommand()}</span>
+                    <IconButton icon="copy" label="Copy command" onClick={() => void api.app.copyText(installClaudeCommand())} />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           <div className="check-row">
             <Icon name={info.syncSetUp ? "circle-check" : store ? "circle-dashed" : "triangle-alert"} className={info.syncSetUp ? "ok" : store ? "wait" : "bad"} />
             <div>
@@ -729,16 +805,10 @@ function WelcomeContent({ info, pcs, total, store = false, onDone, onClose }: { 
               <div className="t1">
                 {plural(total, "conversation")} from {plural(pcs, computerWord())}
               </div>
-              <div className="t2">Chats filed under other folder names now sit with their project</div>
+              <div className="t2">Each one sits in the project whose folder it worked in</div>
             </div>
           </div>
-          <div className="check-row">
-            <Icon name="circle-check" className="ok" />
-            <div>
-              <div className="t1">This {pcWord()} is “{info.machine}”</div>
-              <div className="t2">Change it any time in Settings</div>
-            </div>
-          </div>
+
         </div>
         <label className="terms">
           <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
@@ -748,15 +818,23 @@ function WelcomeContent({ info, pcs, total, store = false, onDone, onClose }: { 
               licence
             </a>{" "}
             and the{" "}
-            <a href={CLAUDE_TERMS_URL} onClick={openLink(CLAUDE_TERMS_URL)}>
-              terms of my Claude plan
-            </a>
+            terms of the plans I use
+            {here.length > 0 && " ("}
+            {here.map(({ company }, i) => (
+              <Fragment key={company}>
+                {i > 0 && ", "}
+                <a href={TERMS[company].url} onClick={openLink(TERMS[company].url)}>
+                  {TERMS[company].name}
+                </a>
+              </Fragment>
+            ))}
+            {here.length > 0 && ")"}
           </span>
         </label>
         <div className="terms-note" id="welcome-terms-note">
-          Pigeon is free under the MIT licence and comes with no warranty. It runs Claude Code with your own Claude account.
+          Pigeon is free under the MIT licence and comes with no warranty. Chats run on your own accounts.
         </div>
-        {claude?.found ? (
+        {!none ? (
           <>
             <Button kind="primary" className="btn-lg" disabled={!accepted} aria-describedby={accepted ? undefined : "welcome-terms-note"} onClick={done}>
               Get started
@@ -774,7 +852,7 @@ function WelcomeContent({ info, pcs, total, store = false, onDone, onClose }: { 
                 Continue without chat
               </Button>
             </div>
-            <div className="foot">Reading works now. Chat and Open in CLI turn on when Claude Code is found.</div>
+            <div className="foot">You can read your chats now, and start new ones once one of the three is here.</div>
           </>
         )}
     </>

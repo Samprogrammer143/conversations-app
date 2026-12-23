@@ -28,6 +28,9 @@ const FAMILY_TIER: Record<string, Tier> = {
   hydrogen: "Fastest",
 };
 
+/** Each company's mark, by its icon's name. */
+export const LOGO: Record<Company, string> = { Anthropic: "logo-claude", OpenAI: "logo-openai", Google: "logo-gemini" };
+
 /** Whose model an id is, by its look, when no list says. */
 export function companyOfId(model: string): Company {
   return /^(gpt-|o\d|codex)/i.test(model) ? "OpenAI" : /^gemini/i.test(model) ? "Google" : "Anthropic";

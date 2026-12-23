@@ -112,6 +112,8 @@ export class SyncScheduler extends EventEmitter {
       appVersion: string;
       /** Conversations the app has open: pull-all leaves them alone. */
       skipIds?: () => string[];
+      /** Not before you're done with the welcome: until then nothing goes up or comes down. */
+      ready?: () => boolean;
     },
   ) {
     super();
@@ -197,6 +199,7 @@ export class SyncScheduler extends EventEmitter {
 
   async tick(force = false) {
     if (this.running) return;
+    if (this.opts.ready && !this.opts.ready()) return this.schedule(3000);
     const s = settings.get();
     if (!s.syncAutomatically && !force) {
       this.phase = "paused";

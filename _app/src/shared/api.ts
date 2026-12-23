@@ -29,7 +29,7 @@ import type {
   SearchResult,
   Settings,
   SetupState,
-  SetupToolId,
+  ChatToolId, SetupToolId,
   SidebarData,
   SyncStatus,
 } from "./types";
@@ -62,6 +62,8 @@ export interface ConversationsApi {
     toggleFlyout(): Promise<void>;
     copyText(text: string): Promise<void>;
     checkClaude(): Promise<AppInfo["claude"]>;
+    /** Installs Claude Code with Anthropic's own installer (the Store's version). */
+    installClaude(): Promise<{ ok: boolean; err?: string }>;
     /** Ends the welcome: only once the licence and the Claude plan's terms are accepted. */
     finishWelcome(acceptedTerms: true): Promise<void>;
     /** Window kind this page was opened as: "main" | "settings" | "flyout". */
@@ -75,6 +77,10 @@ export interface ConversationsApi {
     install(only?: SetupToolId | "parts"): Promise<void>;
     cancel(): Promise<void>;
     next(): Promise<void>;
+    /** Whether to install what a company's models run on. */
+    choose(id: ChatToolId, on: boolean): Promise<void>;
+    /** Brings in the earlier chats of these projects (folders), and leaves the others out. */
+    bringIn(folders: string[]): Promise<void>;
     makeRepo(): Promise<void>;
     connect(remote: string): Promise<void>;
     skipSync(): Promise<void>;
@@ -378,11 +384,14 @@ export const CHANNELS = [
   "app:toggleFlyout",
   "app:copyText",
   "app:checkClaude",
+  "app:installClaude",
   "app:finishWelcome",
   "setup:state",
   "setup:install",
   "setup:cancel",
   "setup:next",
+  "setup:choose",
+  "setup:bringIn",
   "setup:makeRepo",
   "setup:connect",
   "setup:skipSync",

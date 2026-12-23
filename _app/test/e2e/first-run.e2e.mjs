@@ -93,6 +93,11 @@ async function newPc() {
   const proj = path.join(w.home, ".claude", "projects", "C--work-site");
   fs.mkdirSync(proj, { recursive: true });
   fs.writeFileSync(path.join(proj, `${id}.jsonl`), JSON.stringify({ type: "user", uuid: id, sessionId: id, cwd: "C:\\work\\site", timestamp: new Date().toISOString(), message: { role: "user", content: "hello" } }) + "\n");
+  // ...and one from a project you don't want here.
+  const other = "11111111-2222-4333-8444-666666666666";
+  const oldProj = path.join(w.home, ".claude", "projects", "C--work-old");
+  fs.mkdirSync(oldProj, { recursive: true });
+  fs.writeFileSync(path.join(oldProj, `${other}.jsonl`), JSON.stringify({ type: "user", uuid: other, sessionId: other, cwd: "C:\\work\\old", timestamp: new Date().toISOString(), message: { role: "user", content: "an old one" } }) + "\n");
   // GitHub: makes a repository, but the first name is taken.
   const asked = [];
   const bare = path.join(w.dir, "pigeon-chats-2.git");
@@ -113,10 +118,17 @@ async function newPc() {
   let app, win;
   try {
     ({ app, win } = await launch(w));
-    check("a new PC starts with the tools", (await title(win)) === "Set up Pigeon", await title(win));
-    check("...and counts the ones it lacks", await win.getByRole("button", { name: "Install 3 tools" }).isVisible(), await win.locator(".fitted").innerText());
+    check("a new PC starts with whose models you want", (await title(win)) === "What do you want to chat with?", await title(win));
+    check("...and waits until you've chosen", await win.getByRole("button", { name: "Install 2 tools" }).isDisabled(), await win.locator(".fitted").innerText());
+    await shot(win, "A1-nothing-chosen");
+    await win.getByRole("switch", { name: "Gemini" }).click();
+    await win.getByRole("switch", { name: "Claude" }).click();
+    await win.getByRole("button", { name: "Install 4 tools" }).waitFor({ timeout: 5000 });
+    await win.getByRole("switch", { name: "Gemini" }).click();
+    await win.getByRole("button", { name: "Install 3 tools" }).waitFor({ timeout: 5000 });
+    check("...then counts the ones it will install", true);
     const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((x) => x.getContentBounds().height));
-    check("...in a window as tall as they are", size.length === 1 && size[0] > 480 && size[0] < 650, JSON.stringify(size));
+    check("...in a window as tall as they are", size.length === 1 && size[0] > 480 && size[0] < 760, JSON.stringify(size));
     await shot(win, "F1-tools");
     await press(win, "Install 3 tools");
     await win.waitForSelector("text=Setting things up", { timeout: 10_000 });
@@ -129,7 +141,15 @@ async function newPc() {
     await win.waitForSelector("text=Everything is ready", { timeout: 60_000 });
     check("trying again installs it, and only it", ["git", "claude"].every((t) => fs.readFileSync(path.join(w.dir, `asked-${t}`), "utf8") === "x"));
     await shot(win, "F2-ready");
+    check("...and those you didn't choose aren't there", !(await win.locator(".fitted").innerText()).includes("Codex") && !fs.existsSync(path.join(w.dir, "asked-agy")));
     await press(win, "Continue");
+    await win.waitForSelector("text=Bring in your earlier chats?");
+    const rows = win.locator(".checklist.earlier .check-row");
+    await rows.first().waitFor();
+    check("the chats already here are offered, a project a row", (await rows.count()) === 2 && (await win.getByRole("button", { name: "Bring in 2 chats" }).isVisible()), await win.locator(".fitted").innerText());
+    await shot(win, "A2-earlier");
+    await win.getByRole("switch", { name: "Bring in old" }).click();
+    await press(win, "Bring in 1 chat");
     await win.waitForSelector("text=Keep your chats in sync?");
     await shot(win, "F4-sync");
     await press(win, "Connect");
@@ -158,6 +178,8 @@ async function newPc() {
     check("then the usual welcome", (await title(win)) === "Welcome to Pigeon");
     check("...with Claude's sign-in a button away", await win.getByRole("button", { name: "Sign in" }).isVisible());
     await shot(win, "S6-welcome");
+    await win.waitForTimeout(6000);
+    check("nothing is uploaded before you accept", !git(["ls-tree", "-r", "--name-only", "main"], bare).includes(id));
     await win.locator(".terms input").check();
     const next = app.waitForEvent("window", { timeout: 20_000 });
     await win.locator(".welcome-window .btn-primary").last().click();
@@ -165,6 +187,10 @@ async function newPc() {
     check("and the app", (await until(() => main.evaluate(() => document.body.dataset.window), 15_000)) === "main");
     const up = await until(() => git(["ls-tree", "-r", "--name-only", "main"], bare).includes(id), 90_000);
     check("the chat this PC already had is uploaded in the background", !!up, log(w));
+    const files = git(["ls-tree", "-r", "--name-only", "main"], bare);
+    const listed = (await until(() => main.evaluate(async () => { const s = await window.conversations.list.sidebar(); return s?.projects.length ? s.projects.map((p) => p.label) : null; }), 15_000)) ?? [];
+    check("...and the one you left out isn't, nor is it in the list", !files.includes(other) && !listed.includes("old") && listed.includes("site"), `${listed.join()} ${files}`);
+    check("...and it is still on the PC, as it was", fs.existsSync(path.join(oldProj, `${other}.jsonl`)));
   } finally {
     await app?.close().catch(() => {});
     server.close();

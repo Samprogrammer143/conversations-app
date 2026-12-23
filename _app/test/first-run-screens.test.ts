@@ -8,7 +8,7 @@ import type { FirstRunHost } from "../src/main/first-run/index";
 
 const m = vi.hoisted(() => ({ here: new Set<string>(), parts: false, remote: null as string | null, install: async (_: string) => ({ ok: true }) as { ok: boolean; err?: string }, make: async () => ({ ok: true, remote: "https://github.com/me/x" }), tool: async () => ({ code: 0, out: "" }) }));
 vi.mock("../src/main/log", () => ({ log: () => {} }));
-vi.mock("../src/main/first-run/tools", () => ({ TOOLS: ["git", "node", "claude"], findTool: (id: string) => (m.here.has(id) ? id : null), installTool: async (id: string) => { const r = await m.install(id); if (r.ok) m.here.add(id); return r; } }));
+vi.mock("../src/main/first-run/tools", () => ({ TOOLS: ["git", "node", "claude", "codex", "agy"], isChatTool: (id: string) => ["claude", "codex", "agy"].includes(id), findTool: (id: string) => (m.here.has(id) ? id : null), installTool: async (id: string) => { const r = await m.install(id); if (r.ok) m.here.add(id); return r; } }));
 vi.mock("../src/main/first-run/parts", () => ({ partsHere: () => m.parts, ensureParts: async () => ((m.parts = true), { ok: true }) }));
 vi.mock("../src/main/first-run/github", () => ({ makeRepository: vi.fn(() => m.make()) }));
 vi.mock("../src/main/first-run/move", () => ({ otherHere: () => false, finishHooks: async () => {} }));
@@ -40,9 +40,10 @@ describe("The first screens", () => {
   it("stay where you went when Claude Code is still being looked for", async () => {
     let found = () => {};
     const { first } = make({ refresh: () => new Promise<void>((r) => (found = r)) });
+    first.choose("claude", true);
     const installing = first.install();
     await soon();
-    expect(first.state().tools.every((t) => t.state === "installed")).toBe(true);
+    expect(first.state().tools.map((t) => `${t.id} ${t.state}`)).toEqual(["git installed", "node installed", "claude installed", "codex missing", "agy missing", "parts installed"]);
     first.next();
     expect(first.state().screen).toBe("sync");
     first.skipSync();
@@ -59,6 +60,74 @@ describe("The first screens", () => {
     const { first, host } = make();
     expect(first.pending()).toBe(false);
     expect(host.isDone()).toBe(true);
+  });
+
+  it("install whoever you choose, and nobody else", async () => {
+    const asked: string[] = [];
+    m.install = async (id) => (asked.push(id), { ok: true });
+    const { first } = make();
+    first.choose("codex", true);
+    first.choose("agy", true);
+    first.choose("agy", false);
+    first.choose("rm -rf", true);
+    expect(first.state().chosen).toEqual(["codex"]);
+    await first.install();
+    expect(asked).toEqual(["git", "node", "codex"]);
+  });
+
+  describe("and the chats already on this PC", () => {
+    const rows = [
+      { folder: "C:\\work\\site", name: "site", shown: "work\\site", claude: 2, codex: 1 },
+      { folder: "C:\\old", name: "old", shown: "C:\\old", claude: 4, codex: 0 },
+    ];
+    const earlier = (o: Partial<{ decided: boolean; found: typeof rows }> = {}) => ({ decided: () => !!o.decided, find: async () => o.found ?? rows, choose: vi.fn(async (_: string[]) => {}) });
+    beforeEach(() => {
+      m.here = new Set(["git", "node", "claude"]);
+      m.parts = true;
+    });
+
+    it("bring in only the projects you leave on, before sync is asked about", async () => {
+      const e = earlier();
+      const { first } = make({ earlier: e });
+      first.next();
+      expect(first.state()).toMatchObject({ screen: "import", earlier: null });
+      await soon();
+      expect(first.state().earlier).toEqual(rows);
+      expect(e.choose).not.toHaveBeenCalled();
+      await first.bringIn(["C:\\work\\site", "C:\\somewhere\\else"]);
+      expect(e.choose).toHaveBeenCalledWith(["C:\\work\\site"]);
+      expect(first.state()).toMatchObject({ screen: "sync", busy: null });
+    });
+
+    it("bring in none with Not now, and an answer that isn't a list", async () => {
+      for (const answer of [[], null]) {
+        const e = earlier();
+        const { first } = make({ earlier: e });
+        first.next();
+        await soon();
+        await first.bringIn(answer);
+        expect(e.choose).toHaveBeenCalledWith([]);
+      }
+    });
+
+    it("aren't asked about when there are none, or it was answered before", async () => {
+      for (const e of [earlier({ found: [] }), earlier({ decided: true })]) {
+        const { first } = make({ earlier: e });
+        first.next();
+        await soon();
+        expect(first.state().screen).toBe("sync");
+        expect(e.choose).not.toHaveBeenCalled();
+      }
+    });
+
+    it("stay on the screen when bringing them in goes wrong", async () => {
+      const e = { ...earlier(), choose: async () => { throw new Error("EPERM"); } };
+      const { first } = make({ earlier: e });
+      first.next();
+      await soon();
+      await first.bringIn([rows[0].folder]);
+      expect(first.state()).toMatchObject({ screen: "import", busy: null, error: "Something went wrong. Try again." });
+    });
   });
 
   it("can be cancelled more than once", async () => {
@@ -83,6 +152,8 @@ describe("The first screens", () => {
     m.here = new Set(["git", "node", "claude"]);
     m.parts = true;
     const { first, host } = make();
+    expect(first.state().screen).toBe("tools");
+    await first.install(); // everything is here: straight on
     m.tool = async () => {
       throw new Error("EPERM");
     };
@@ -98,6 +169,7 @@ describe("The first screens", () => {
       m.parts = true;
       let working = 1;
       const { first, host } = make({ working: () => working });
+      first.next();
       first.skipSync();
       let made = () => {};
       m.make = () => new Promise((r) => (made = () => r({ ok: true, remote: "https://github.com/me/x" })));

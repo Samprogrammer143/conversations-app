@@ -1,11 +1,13 @@
 // The Microsoft Store version's first screens, in the welcome's own window (Figma: Store first
 // run). The main process goes from one to the next (main/first-run); this only shows where it is.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { SetupState, SetupTool } from "../../shared/types";
+import type { ChatToolId, SetupState, SetupTool } from "../../shared/types";
 import { AppMark } from "../components/AppMark";
 import { Icon } from "../components/Icon";
-import { Button, IconButton, Spinner } from "../components/controls";
+import { Button, IconButton, Spinner, Toggle } from "../components/controls";
 import { api } from "../lib/api";
+import { SEP, plural } from "../lib/format";
+import { pcWord } from "../lib/platform";
 
 /** Where the set-up is; undefined until it's known, null in every other version. */
 export function useSetup(): SetupState | null | undefined {
@@ -22,7 +24,14 @@ export function useSetup(): SetupState | null | undefined {
 export function useFittedWindow(dep: unknown) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (ref.current) api.window.setWelcomeHeight(ref.current.offsetHeight);
+    const el = ref.current;
+    if (!el) return;
+    const fit = () => api.window.setWelcomeHeight(el.offsetHeight);
+    fit();
+    // (Rows that arrive a moment later, too.)
+    const watch = new ResizeObserver(fit);
+    watch.observe(el);
+    return () => watch.disconnect();
   }, [dep]);
   return ref;
 }
@@ -30,11 +39,20 @@ export function useFittedWindow(dep: unknown) {
 const TOOL: Record<SetupTool["id"], { name: string; what: string }> = {
   git: { name: "Git", what: "Keeps your chats in sync" },
   node: { name: "Node.js", what: "Backs up the chats you have in a terminal" },
-  claude: { name: "Claude Code", what: "Lets you chat with Claude on the plan you already have" },
+  claude: { name: "Claude Code", what: "What Claude runs on" },
+  codex: { name: "Codex", what: "What ChatGPT runs on" },
+  agy: { name: "Antigravity", what: "What Gemini runs on" },
   parts: { name: "Pigeon’s own parts", what: "Its updates, and Anthropic’s kit for Claude chats" },
 };
-const MAKER: Record<SetupTool["id"], string> = { git: "Git for Windows", node: "Node.js", claude: "Anthropic", parts: "" };
-const list = (a: string[]) => (a.length < 2 ? (a[0] ?? "") : `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`);
+const MAKER: Record<SetupTool["id"], string> = { git: "Git for Windows", node: "Node.js", claude: "Anthropic", codex: "OpenAI", agy: "Google", parts: "" };
+/** Whose models each one is for. */
+const CHAT: Record<ChatToolId, { name: string; logo: string }> = {
+  claude: { name: "Claude", logo: "claude" },
+  codex: { name: "ChatGPT", logo: "openai" },
+  agy: { name: "Gemini", logo: "gemini" },
+};
+const isChat = (id: SetupTool["id"]): id is ChatToolId => id in CHAT;
+export const list = (a: string[]) => (a.length < 2 ? (a[0] ?? "") : `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`);
 
 function Row({ icon, title, detail, children }: { icon: ReactNode; title: string; detail: ReactNode; children?: ReactNode }) {
   return (
@@ -60,7 +78,7 @@ function ToolRow({ t, next }: { t: SetupTool; next: boolean }) {
     here: "Already on this PC",
     missing: TOOL[t.id].what,
     waiting: next ? "Next" : "Waiting",
-    installing: t.id === "parts" || t.id === "claude" ? "Installing…" : "Installing… Windows may ask for your permission",
+    installing: t.id === "git" || t.id === "node" ? "Installing… Windows may ask for your permission" : "Installing…",
     installed: "Installed",
     failed: t.why ?? "It didn't install",
   }[t.state];
@@ -68,6 +86,66 @@ function ToolRow({ t, next }: { t: SetupTool; next: boolean }) {
     <Row icon={icon} title={TOOL[t.id].name} detail={detail}>
       {t.state === "failed" && <Button onClick={() => void api.setup.install(t.id)}>Try again</Button>}
     </Row>
+  );
+}
+
+/** "20 Claude chats · 3 Codex chats". */
+const counts = (p: { claude: number; codex: number }) => [p.claude && plural(p.claude, "Claude chat"), p.codex && plural(p.codex, "Codex chat")].filter(Boolean).join(SEP);
+
+/** Which of the chats already on this PC come in (Figma "First run & projects", A2). */
+function EarlierChats({ s, title }: { s: SetupState; title: React.RefObject<HTMLHeadingElement | null> }) {
+  const [off, setOff] = useState<Set<string>>(new Set());
+  const all = s.earlier;
+  if (!all)
+    return (
+      <>
+        <h1 ref={title} tabIndex={-1}>Looking for earlier chats</h1>
+        <p className="lede" role="status">
+          <Spinner size={14} /> This only takes a moment.
+        </p>
+      </>
+    );
+  const total = all.reduce((n, p) => n + p.claude + p.codex, 0);
+  const on = all.filter((p) => !off.has(p.folder));
+  const count = on.reduce((n, p) => n + p.claude + p.codex, 0);
+  const busy = s.busy !== null;
+  return (
+    <>
+      <h1 ref={title} tabIndex={-1}>Bring in your earlier chats?</h1>
+      <p className="lede">
+        Pigeon found {plural(total, "chat")} on this {pcWord()}. Turn off any project you don’t want here.
+      </p>
+      <div className="checklist earlier scroll">
+        {all.map((p) => (
+          <Row key={p.folder} icon={<Icon name="folder" className="plain" />} title={p.name} detail={`${p.shown}${SEP}${counts(p)}`}>
+            <Toggle
+              label={`Bring in ${p.name}`}
+              checked={!off.has(p.folder)}
+              disabled={busy}
+              onChange={(v) =>
+                setOff((was) => {
+                  const now = new Set(was);
+                  if (v) now.delete(p.folder);
+                  else now.add(p.folder);
+                  return now;
+                })
+              }
+            />
+          </Row>
+        ))}
+      </div>
+      <Problem text={s.error} />
+      <div className="row-actions">
+        <Button kind="primary" className="btn-lg" disabled={busy || !count} onClick={() => void api.setup.bringIn(on.map((p) => p.folder))}>
+          {s.busy === "import" && <Spinner size={14} />}
+          {s.busy === "import" ? "Bringing them in…" : count ? `Bring in ${plural(count, "chat")}` : "Bring in chats"}
+        </Button>
+        <Button kind="plain" className="btn-lg" disabled={busy} onClick={() => void api.setup.bringIn([])}>
+          Not now
+        </Button>
+      </div>
+      <div className="foot">Nothing is uploaded unless you turn on sync, which comes next.</div>
+    </>
   );
 }
 
@@ -79,7 +157,10 @@ export function FirstRun({ s }: { s: SetupState }) {
   // A new screen is read out from its title.
   useEffect(() => title.current?.focus(), [s.screen]);
 
-  const missing = s.tools.filter((t) => t.state === "missing" && t.id !== "parts");
+  // Those that will be installed: what Pigeon itself needs, and whoever you chose.
+  const missing = s.tools.filter((t) => t.state === "missing" && t.id !== "parts" && (!isChat(t.id) || s.chosen.includes(t.id)));
+  // On the screens after that, whoever you didn't choose isn't there.
+  const shown = s.tools.filter((t) => t.state !== "missing");
   const failed = s.tools.filter((t) => t.state === "failed");
   const busy = s.busy !== null;
   let body: ReactNode;
@@ -106,17 +187,27 @@ export function FirstRun({ s }: { s: SetupState }) {
       </>
     );
   } else if (s.screen === "tools") {
+    const anyone = s.tools.some((t) => isChat(t.id) && (t.state === "here" || s.chosen.includes(t.id)));
     body = (
       <>
-        <h1 ref={title} tabIndex={-1}>Set up Pigeon</h1>
-        <p className="lede">Pigeon works with a few free tools. It can install the ones this PC doesn’t have.</p>
+        <h1 ref={title} tabIndex={-1}>What do you want to chat with?</h1>
+        <p className="lede">Pick one or more. Each uses the plan you already pay for, and you can add the others later.</p>
         <div className="checklist">
-          {s.tools.map((t) => (
-            <ToolRow key={t.id} t={t} next={false} />
-          ))}
+          {s.tools.map(
+            (t) =>
+              isChat(t.id) && (
+                <Row key={t.id} icon={<Icon name={`logo-${CHAT[t.id].logo}`} className={`logo logo-${CHAT[t.id].logo}`} />} title={CHAT[t.id].name} detail={t.state === "here" ? `${TOOL[t.id].name} is already on this ${pcWord()}` : `Installs ${TOOL[t.id].name}`}>
+                  {t.state === "here" ? <Icon name="circle-check" className="ok" label="Ready" /> : <Toggle label={CHAT[t.id].name} checked={s.chosen.includes(t.id)} onChange={(v) => void api.setup.choose(t.id as ChatToolId, v)} />}
+                </Row>
+              ),
+          )}
+        </div>
+        <div className="also">Pigeon also needs</div>
+        <div className="checklist">
+          {s.tools.map((t) => !isChat(t.id) && t.id !== "parts" && <ToolRow key={t.id} t={t} next={false} />)}
         </div>
         <div className="row-actions">
-          <Button kind="primary" className="btn-lg" onClick={() => void api.setup.install()}>
+          <Button kind="primary" className="btn-lg" disabled={!anyone} onClick={() => void api.setup.install()}>
             {missing.length === 0 ? "Continue" : missing.length === 1 ? `Install ${TOOL[missing[0].id].name}` : `Install ${missing.length} tools`}
           </Button>
           <Button kind="plain" className="btn-lg" onClick={() => void api.setup.next()}>
@@ -124,7 +215,7 @@ export function FirstRun({ s }: { s: SetupState }) {
           </Button>
         </div>
         <div className="foot">
-          {missing.length ? `${missing.length === 1 ? "It comes" : "They come"} from ${list(missing.map((t) => MAKER[t.id]))}. ` : ""}Windows may ask for your permission.
+          {!anyone ? "Choose at least one to go on." : missing.length ? `${missing.length === 1 ? "It comes" : "They come"} from ${list(missing.map((t) => MAKER[t.id]))}.${missing.some((t) => t.id === "git" || t.id === "node") ? " Windows may ask for your permission." : ""}` : "Everything it needs is already here."}
         </div>
       </>
     );
@@ -136,7 +227,7 @@ export function FirstRun({ s }: { s: SetupState }) {
         <h1 ref={title} tabIndex={-1}>{working ? "Setting things up" : "Everything is ready"}</h1>
         <p className="lede">{working ? "This can take a few minutes. You can carry on with something else meanwhile." : "Pigeon has what it needs."}</p>
         <div className="checklist" role="status">
-          {s.tools.map((t) => (
+          {shown.map((t) => (
             <ToolRow key={t.id} t={t} next={t === first} />
           ))}
         </div>
@@ -155,13 +246,14 @@ export function FirstRun({ s }: { s: SetupState }) {
     );
   } else if (s.screen === "failed") {
     const ids = failed.map((t) => t.id);
-    const why = ids.includes("git") ? "Chats don’t sync, and Pigeon can’t update, until Git is here." : ids.includes("claude") || ids.includes("parts") ? "You can read your chats. Chatting with Claude waits until this is here." : "Chats in Pigeon still sync. Ones in a terminal won’t until Node.js is here.";
+    const who = list(ids.map((id) => (id === "parts" ? "Claude" : isChat(id) ? CHAT[id].name : "")).filter((x, i, a) => x && a.indexOf(x) === i));
+    const why = ids.includes("git") ? "Chats don’t sync, and Pigeon can’t update, until Git is here." : who ? `You can read your chats. Chatting with ${who} waits until this is here.` : "Chats in Pigeon still sync. Ones in a terminal won’t until Node.js is here.";
     body = (
       <>
         <h1 ref={title} tabIndex={-1}>{failed.length === 1 ? (ids[0] === "parts" ? "One part didn’t install" : "One tool didn’t install") : `${failed.length} things didn’t install`}</h1>
-        <p className="lede">{failed.length === s.tools.length ? "Nothing on this PC has changed." : "Everything else is ready."}</p>
+        <p className="lede">{failed.length === shown.length ? "Nothing on this PC has changed." : "Everything else is ready."}</p>
         <div className="checklist">
-          {s.tools.map((t) => (
+          {shown.map((t) => (
             <ToolRow key={t.id} t={t} next={false} />
           ))}
         </div>
@@ -178,6 +270,8 @@ export function FirstRun({ s }: { s: SetupState }) {
         <div className="foot">{why}</div>
       </>
     );
+  } else if (s.screen === "import") {
+    body = <EarlierChats s={s} title={title} />;
   } else {
     const connect = () => remote.trim() && void api.setup.connect(remote);
     body = (
@@ -248,6 +342,8 @@ const WHERE: Partial<Record<SetupTool["id"], string>> = {
   git: "https://git-scm.com/downloads/win",
   node: "https://nodejs.org/en/download",
   claude: "https://code.claude.com/docs/en/setup",
+  codex: "https://developers.openai.com/codex/cli",
+  agy: "https://antigravity.google/cli",
 };
 
 const Problem = ({ text }: { text: string | null }) => (text ? <p className="ws-error" role="alert">{text}</p> : null);

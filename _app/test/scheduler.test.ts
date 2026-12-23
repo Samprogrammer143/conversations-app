@@ -253,6 +253,23 @@ describe("what the window is told", () => {
   });
 });
 
+describe("before the welcome is finished", () => {
+  it("nothing is synced, not even with Sync now; then it starts", async () => {
+    let ready = false;
+    const s = new SyncScheduler({ isWindowVisible: () => true, devices: () => [], pendingUploads: () => 0, onDownloaded: () => {}, appVersion: "0.1.0", ready: () => ready });
+    const before = engine.calls.length;
+    await s.syncNow();
+    s.nudge();
+    await s.tick();
+    expect(engine.calls.length).toBe(before);
+    expect(s.armed).toBe(true);
+    ready = true;
+    await s.tick();
+    s.stop();
+    expect(engine.calls.length).toBeGreaterThan(before);
+  });
+});
+
 describe("M8: the repository's size", () => {
   it("is read without blocking", async () => {
     const repo = path.join(base, "repo");

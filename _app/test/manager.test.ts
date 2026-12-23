@@ -105,6 +105,30 @@ function setup(over: Partial<ManagerDeps> = {}) {
   return { m, created, statuses, owned, release: () => releasePull() };
 }
 
+describe("without Claude Code on this PC", () => {
+  it("another company's model still answers, new chat or old", async () => {
+    const { m, created, release } = setup({ claudePath: () => null });
+    release();
+    const r = await m.send({ id: "11111111-2222-4333-8444-555555555555", text: "hi", cwd: "C:\\x", model: "gpt-6-luna" });
+    expect(r.ok).toBe(true);
+    expect(created).toHaveLength(1);
+    (created[0] as unknown as { engine: string }).engine = "codex";
+    // The chat goes on without the model being named again.
+    expect((await m.send({ id: "11111111-2222-4333-8444-555555555555", text: "more", cwd: "C:\\x", model: null })).ok).toBe(true);
+    expect(created).toHaveLength(1);
+  });
+
+  it("Claude's own say what's missing, and none of its models are offered", async () => {
+    const { m, created } = setup({ claudePath: () => null });
+    for (const id of [null, "11111111-2222-4333-8444-555555555555"]) {
+      const r = await m.send({ id, text: "hi", cwd: "C:\\x", model: null });
+      expect(r).toMatchObject({ ok: false, err: expect.stringContaining("Claude Code isn't installed") });
+    }
+    expect(created).toHaveLength(0);
+    expect((await m.models()).filter((x) => x.company === "Anthropic")).toEqual([]);
+  });
+});
+
 describe("one Claude Code per conversation", () => {
   it("refuses a second send while the first is still starting", async () => {
     const { m, created, statuses, release } = setup();

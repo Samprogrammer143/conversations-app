@@ -7,6 +7,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { parseTranscript } from "./parse";
 import { tx } from "./db";
+import { readLeftOut } from "../left-out";
 import { PARTS_FILE, REPO_TRANSCRIPT_NAMES, isPackedTranscript, lastPartFile, listRemoteSessions, normaliseRemote, projectIdForCwd, projectLabel, readEdits, readRepoTranscript, type RemoteSession } from "../sync/repo-read";
 
 export interface IndexerOptions {
@@ -14,6 +15,8 @@ export interface IndexerOptions {
   repoDir: string;
   home: string;
   thisMachine: string;
+  /** Chats on this PC you chose not to bring in (left-out.ts). */
+  leftOutFile?: string;
 }
 
 interface Source {
@@ -110,6 +113,7 @@ export class Indexer {
 
   private localSources(): Source[] {
     const out: Source[] = [];
+    const left = this.opts.leftOutFile ? readLeftOut(this.opts.leftOutFile) : null;
     let dirs: string[] = [];
     try {
       dirs = fs.readdirSync(this.opts.projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
@@ -125,6 +129,7 @@ export class Indexer {
         continue;
       }
       for (const f of files) {
+        if (left?.has(f.slice(0, -6).toLowerCase())) continue;
         const p = path.join(dir, f);
         try {
           const st = fs.statSync(p);

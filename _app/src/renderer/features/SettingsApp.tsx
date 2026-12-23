@@ -244,11 +244,7 @@ function Accounts({ info, settings, set, only, part }: { info: AppInfo; settings
   if (part === "installed")
     return (
       <Group title={`Installed on this ${pcWord()}`}>
-        <Row label="Claude Code" detail={info.claude.path ?? "Install it with npm install -g @anthropic-ai/claude-code"}>
-          <Value chevron={null} keep>
-            {info.claude.found ? `Version ${info.claude.version ?? "?"}` : "Not found"}
-          </Value>
-        </Row>
+        <ClaudeInstalled info={info} />
         <CodexInstalled />
         <AgyInstalled />
       </Group>
@@ -337,6 +333,38 @@ function Accounts({ info, settings, set, only, part }: { info: AppInfo; settings
       })}
       <SignInSheet />
     </>
+  );
+}
+
+/** Claude Code on this PC: its version, or (the Store's version) Install. */
+function ClaudeInstalled({ info }: { info: AppInfo }) {
+  const [claude, setClaude] = useState(info.claude);
+  const [store, setStore] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => setClaude(info.claude), [info]);
+  useEffect(() => void api.setup.state().then((s) => setStore(!!s)), []);
+  const install = async () => {
+    setErr(null);
+    setBusy(true);
+    const r = await api.app.installClaude();
+    setBusy(false);
+    if (!r.ok) setErr(r.err ?? "That didn't work");
+    setClaude(await api.app.checkClaude());
+  };
+  const missing = store ? "Not installed. Install it to use Claude." : "Install it with npm install -g @anthropic-ai/claude-code";
+  return (
+    <Row label="Claude Code" detail={err ?? (busy ? "Installing Claude Code from Anthropic…" : (claude.path ?? missing))}>
+      {store && !claude.found ? (
+        <Button kind="secondary" disabled={busy} onClick={() => void install()}>
+          {busy ? "Installing…" : "Install Claude Code"}
+        </Button>
+      ) : (
+        <Value chevron={null} keep>
+          {claude.found ? `Version ${claude.version ?? "?"}` : "Not found"}
+        </Value>
+      )}
+    </Row>
   );
 }
 

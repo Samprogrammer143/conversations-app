@@ -82,6 +82,16 @@ export const SYNC_DIR = (() => {
 export const REPO_DIR = path.join(SYNC_DIR, "repo");
 export const CONFIG_PATH = path.join(SYNC_DIR, "config.json");
 export const STATE_PATH = path.join(SYNC_DIR, "state.json");
+
+/**
+ * Chats on this PC you chose not to bring into Pigeon (its first screens write the file: _app's
+ * main/left-out.ts). Never uploaded by themselves; uploading one yourself (push) brings it in.
+ */
+const LEFT_OUT_PATH = path.join(SYNC_DIR, "left-out.json");
+function leftOut() {
+  const ids = readJson(LEFT_OUT_PATH, null)?.ids;
+  return new Set(Array.isArray(ids) ? ids.map((x) => String(x).toLowerCase()) : []);
+}
 export const LOG_PATH = path.join(SYNC_DIR, "sync.log");
 export const LOCK_PATH = path.join(SYNC_DIR, "repo.lock");
 export const BACKUP_DIR = path.join(SYNC_DIR, "backups");
@@ -2728,6 +2738,11 @@ export function pushSession(args, { hold = false } = {}) {
   const dryRun = !!args["dry-run"];
   const config = ensureRepo();
   const { id, transcript, guessed } = resolveSession({ session: args.session, transcript: args.transcript, cwd });
+  const left = leftOut();
+  if (left.has(id.toLowerCase())) {
+    if (auto) return;
+    if (!dryRun) writeJson(LEFT_OUT_PATH, { ids: [...left].filter((x) => x !== id.toLowerCase()) });
+  }
 
   sleep(Number(args.after) || 0); // trailing debounce: upload whatever the conversation looks like by then
 
@@ -3157,6 +3172,7 @@ export function drainPendingUploads() {
  */
 export function existingLocalChats() {
   const known = loadState().sessions || {};
+  const left = leftOut();
   const owned = cloudSyncedClaudeDir() ? knownOwnedNames() : null;
   const copies = new Map();
   let dirs = [];
@@ -3169,7 +3185,7 @@ export function existingLocalChats() {
     try { files = fs.readdirSync(dir); } catch { continue; }
     for (const f of files) {
       const id = f.endsWith(".jsonl") ? f.slice(0, -".jsonl".length) : null;
-      if (!isUuid(id)) continue;
+      if (!isUuid(id) || left.has(id.toLowerCase())) continue;
       const s = known[id];
       if (s?.pushedAt || s?.pulledAt || s?.skip) continue;
       copies.set(id, [...(copies.get(id) || []), path.join(dir, f)]);

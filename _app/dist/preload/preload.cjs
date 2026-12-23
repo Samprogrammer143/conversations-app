@@ -22,6 +22,7 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       toggleFlyout: () => invoke("app:toggleFlyout"),
       copyText: (text) => invoke("app:copyText", text),
       checkClaude: () => invoke("app:checkClaude"),
+      installClaude: () => invoke("app:installClaude"),
       finishWelcome: (acceptedTerms) => invoke("app:finishWelcome", acceptedTerms),
       windowKind: () => windowKind,
       platform: () => platform
@@ -31,6 +32,8 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       install: (only) => invoke("setup:install", only),
       cancel: () => invoke("setup:cancel"),
       next: () => invoke("setup:next"),
+      choose: (id, on2) => invoke("setup:choose", id, on2),
+      bringIn: (folders) => invoke("setup:bringIn", folders),
       makeRepo: () => invoke("setup:makeRepo"),
       connect: (remote) => invoke("setup:connect", remote),
       skipSync: () => invoke("setup:skipSync"),

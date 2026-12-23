@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { SetupState, SetupTool, SetupToolId } from "../../shared/types";
+import type { ChatToolId, SetupState, SetupTool, SetupToolId } from "../../shared/types";
 import { isStore } from "../../shared/dirs";
 import { log } from "../log";
 import { baseEngine, baseEnv, baseRepoDir, mainRemote } from "../workspace";
@@ -12,7 +12,8 @@ import { isRemote, runTool, setupError } from "../workspace-actions";
 import { makeRepository } from "./github";
 import { finishHooks, moveFromOther, openOther, otherHere } from "./move";
 import { ensureParts, partsHere } from "./parts";
-import { findTool, installTool, TOOLS } from "./tools";
+import type { Earlier } from "./earlier";
+import { findTool, installTool, isChatTool, TOOLS } from "./tools";
 
 export interface FirstRunHost {
   isDone(): boolean;
@@ -25,6 +26,8 @@ export interface FirstRunHost {
   refresh(): Promise<unknown>;
   /** Chats that are working now: a restart would cut them off. */
   working(): number;
+  /** The chats already on this PC, to bring in or not. */
+  earlier?: Earlier;
   github?: { api?: string; manager?: string };
 }
 
@@ -34,7 +37,7 @@ export class FirstRun {
   private made: string | null = null;
 
   constructor(private host: FirstRunHost) {
-    this.s = { screen: "done", tools: [], busy: null, error: null, progress: null, later: false };
+    this.s = { screen: "done", tools: [], chosen: [], earlier: null, busy: null, error: null, progress: null, later: false };
     if (!isStore()) return;
     // At every start: this also puts the ones missing from this app's PATH on it, for all it starts.
     this.s.tools = this.look();
@@ -63,24 +66,31 @@ export class FirstRun {
 
   private toTools() {
     const tools = this.look();
-    const missing = tools.some((t) => t.state === "missing");
     // Closed while it was connecting, which went on and finished: nothing is left to ask.
-    if (!missing && partsHere() && mainRemote()) {
+    if (tools.some((t) => isChatTool(t.id) && t.state === "here") && partsHere() && mainRemote()) {
       this.host.setDone();
       return;
     }
-    this.s = { ...this.s, screen: missing || !partsHere() ? "tools" : "sync", tools, error: null, busy: null };
-    // Nothing for you to choose: only Pigeon's own parts have to come.
-    if (!missing && !partsHere()) void this.install();
+    this.s = { ...this.s, screen: "tools", tools, error: null, busy: null };
   }
+
+  /** Whose models you want, of those this PC lacks. */
+  choose(id: unknown, on: unknown) {
+    if (typeof id !== "string" || !isChatTool(id) || this.stop) return;
+    this.set({ chosen: [...this.s.chosen.filter((x) => x !== id), ...(on === true ? [id] : [])] });
+  }
+  /** One that's still to be installed: what Pigeon itself needs, and whoever you chose. */
+  private wanted = (t: SetupTool) => t.state === "missing" && (!isChatTool(t.id) || this.s.chosen.includes(t.id as ChatToolId));
 
   /** "Install 2 tools", and "Try again" for the one that didn't. */
   async install(only?: SetupTool["id"]): Promise<void> {
     if (this.stop) return;
+    // Everything is here already: straight on.
+    if (this.s.screen === "tools" && partsHere() && !this.s.tools.some(this.wanted)) return this.next();
     const stop = (this.stop = new AbortController());
     const list = this.s.tools.filter((t) => t.id !== "parts");
     const parts: SetupTool = this.s.tools.find((t) => t.id === "parts") ?? { id: "parts", state: partsHere() ? "here" : "missing" };
-    const due = (t: SetupTool) => t.state === "missing" || (t.state === "failed" && (!only || only === t.id || t.id === "parts"));
+    const due = (t: SetupTool) => this.wanted(t) || (t.state === "failed" && (!only || only === t.id || t.id === "parts"));
     this.set({ screen: "installing", error: null, tools: [...list, parts].map((t) => (due(t) ? { id: t.id, state: "waiting" } : t)) });
     try {
       // One at a time, each with Windows' own prompt.
@@ -118,9 +128,35 @@ export class FirstRun {
   /** "Continue", "Continue without it", "I'll do it myself". */
   next() {
     if (this.stop) return;
+    const e = this.host.earlier;
+    if (!e || this.s.later || e.decided()) return this.toSync();
+    this.set({ screen: "import", earlier: null, busy: null, error: null });
+    void e
+      .find()
+      .catch((err) => (log("setup", `earlier chats couldn't be looked for: ${(err as Error).message}`), []))
+      .then((earlier) => {
+        if (this.s.screen !== "import" || this.s.earlier) return;
+        if (earlier.length) this.set({ earlier });
+        else this.toSync();
+      });
+  }
+
+  private toSync() {
     // Sync is git's work: without it there's nothing to choose yet.
     if (!findTool("git") || mainRemote()) return this.finish();
     this.set({ screen: "sync", busy: null, error: null });
+  }
+
+  /** The projects you want here (none: "Not now"). Nothing has been uploaded before this. */
+  async bringIn(folders: unknown) {
+    const all = this.s.earlier;
+    if (this.s.screen !== "import" || !all || !this.host.earlier) return;
+    const chosen = all.map((p) => p.folder).filter((f) => Array.isArray(folders) && folders.includes(f));
+    await this.work("import", {}, async () => {
+      await this.host.earlier!.choose(chosen);
+      log("setup", `earlier chats: ${chosen.length} of ${all.length} projects brought in`);
+      this.toSync();
+    });
   }
 
   /** Later, from Settings. */

@@ -174,7 +174,7 @@ function tx(db2, fn) {
 }
 
 // src/main/index/indexer.ts
-import fs2 from "node:fs";
+import fs3 from "node:fs";
 import path2 from "node:path";
 
 // src/shared/agent-call.ts
@@ -1236,14 +1236,26 @@ function parseTranscript(buf, ctx) {
   return { items, info, fts };
 }
 
-// src/main/sync/repo-read.ts
+// src/main/left-out.ts
 import fs from "node:fs";
+var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function readLeftOut(file) {
+  try {
+    const { ids } = JSON.parse(fs.readFileSync(file, "utf8"));
+    return new Set(Array.isArray(ids) ? ids.filter((x) => typeof x === "string" && UUID.test(x)) : []);
+  } catch {
+    return null;
+  }
+}
+
+// src/main/sync/repo-read.ts
+import fs2 from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 var NOT_PROJECTS = /* @__PURE__ */ new Set(["_sync", "_app", "_devices", "_state", "_tools", "_shared", "_browser"]);
 var isProjectFolder = (name) => !name.startsWith(".") && !name.startsWith("C--") && !name.startsWith("-") && !NOT_PROJECTS.has(name);
-var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-var isUuid = (id) => typeof id === "string" && UUID.test(id);
+var UUID2 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var isUuid = (id) => typeof id === "string" && UUID2.test(id);
 function normaliseRemote(url) {
   if (!url) return null;
   const s = String(url).trim();
@@ -1287,7 +1299,7 @@ function projectLabel(projectId) {
 }
 function readJson(p) {
   try {
-    return JSON.parse(fs.readFileSync(p, "utf8"));
+    return JSON.parse(fs2.readFileSync(p, "utf8"));
   } catch {
     return null;
   }
@@ -1297,7 +1309,7 @@ function listRemoteSessions(repoDir) {
   const out = [];
   let keys = [];
   try {
-    keys = fs.readdirSync(repoDir, { withFileTypes: true });
+    keys = fs2.readdirSync(repoDir, { withFileTypes: true });
   } catch {
     return out;
   }
@@ -1307,7 +1319,7 @@ function listRemoteSessions(repoDir) {
     const kdir = path.join(repoDir, d.name);
     let ids = [];
     try {
-      ids = fs.readdirSync(kdir);
+      ids = fs2.readdirSync(kdir);
     } catch {
       continue;
     }
@@ -1348,13 +1360,13 @@ function readEdits(repoDir) {
   const dir = path.join(repoDir, "_state");
   let files = [];
   try {
-    files = fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+    files = fs2.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
   } catch {
   }
   for (const f of files) {
     let text = "";
     try {
-      text = fs.readFileSync(path.join(dir, f), "utf8");
+      text = fs2.readFileSync(path.join(dir, f), "utf8");
     } catch {
       continue;
     }
@@ -1383,9 +1395,9 @@ function readEdits(repoDir) {
 function gitDirOf(dir) {
   const dotgit = path.join(dir, ".git");
   try {
-    const st = fs.statSync(dotgit);
+    const st = fs2.statSync(dotgit);
     if (st.isDirectory()) return dotgit;
-    const m = fs.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+)\s*$/m);
+    const m = fs2.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+)\s*$/m);
     if (m) return path.resolve(dir, m[1].trim());
   } catch {
   }
@@ -1398,13 +1410,13 @@ function gitInfo(start) {
     if (gd) {
       let configDir = gd;
       try {
-        const common = fs.readFileSync(path.join(gd, "commondir"), "utf8").trim();
+        const common = fs2.readFileSync(path.join(gd, "commondir"), "utf8").trim();
         if (common) configDir = path.resolve(gd, common);
       } catch {
       }
       let remote = null;
       try {
-        const cfg = fs.readFileSync(path.join(configDir, "config"), "utf8");
+        const cfg = fs2.readFileSync(path.join(configDir, "config"), "utf8");
         const sec = cfg.match(/\[remote "origin"\]([\s\S]*?)(?=\n\[|$)/);
         const url = sec?.[1].match(/^\s*url\s*=\s*(.+?)\s*$/m);
         remote = url ? url[1] : null;
@@ -1429,7 +1441,7 @@ var PARTS_FILE = "transcript.parts.json";
 var PART_FILE = /^transcript\.\d{3}\.jsonl$/;
 function lastPartFile(manifestPath) {
   try {
-    const parts = JSON.parse(fs.readFileSync(manifestPath, "utf8")).parts ?? [];
+    const parts = JSON.parse(fs2.readFileSync(manifestPath, "utf8")).parts ?? [];
     const name = String(parts[parts.length - 1]?.file ?? "");
     return PART_FILE.test(name) ? path.join(path.dirname(manifestPath), name) : null;
   } catch {
@@ -1439,17 +1451,17 @@ function lastPartFile(manifestPath) {
 var REPO_TRANSCRIPT_NAMES = [PARTS_FILE, "transcript.jsonl.gz", "transcript.jsonl"];
 function readRepoTranscript(file) {
   if (path.basename(file) === PARTS_FILE) {
-    const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+    const manifest = JSON.parse(fs2.readFileSync(file, "utf8"));
     const parts = Array.isArray(manifest.parts) ? manifest.parts : [];
     return Buffer.concat(
       parts.map((p) => {
         const name = String(p?.file ?? "");
         if (!PART_FILE.test(name)) throw new Error(`a part has a name it can't have: ${name}`);
-        return fs.readFileSync(path.join(path.dirname(file), name));
+        return fs2.readFileSync(path.join(path.dirname(file), name));
       })
     );
   }
-  const buf = fs.readFileSync(file);
+  const buf = fs2.readFileSync(file);
   return file.endsWith(".gz") ? zlib.gunzipSync(buf) : buf;
 }
 var isPackedTranscript = (file) => file.endsWith(".gz") || path.basename(file) === PARTS_FILE;
@@ -1486,7 +1498,7 @@ var Indexer = class {
     if (!this.longPrefix.has(p)) {
       let long2 = null;
       try {
-        long2 = fs2.realpathSync.native(p).toLowerCase();
+        long2 = fs3.realpathSync.native(p).toLowerCase();
       } catch {
       }
       this.longPrefix.set(p, long2);
@@ -1530,9 +1542,10 @@ var Indexer = class {
   }
   localSources() {
     const out = [];
+    const left = this.opts.leftOutFile ? readLeftOut(this.opts.leftOutFile) : null;
     let dirs = [];
     try {
-      dirs = fs2.readdirSync(this.opts.projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+      dirs = fs3.readdirSync(this.opts.projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
     } catch {
       return out;
     }
@@ -1540,14 +1553,15 @@ var Indexer = class {
       const dir = path2.join(this.opts.projectsDir, d);
       let files = [];
       try {
-        files = fs2.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+        files = fs3.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
       } catch {
         continue;
       }
       for (const f of files) {
+        if (left?.has(f.slice(0, -6).toLowerCase())) continue;
         const p = path2.join(dir, f);
         try {
-          const st = fs2.statSync(p);
+          const st = fs3.statSync(p);
           out.push({ path: p, id: f.slice(0, -6), kind: "local", size: st.size, mtimeMs: Math.floor(st.mtimeMs) });
         } catch {
         }
@@ -1561,7 +1575,7 @@ var Indexer = class {
       for (const name of REPO_TRANSCRIPT_NAMES) {
         const p = path2.join(s.dir, name);
         try {
-          const st = fs2.statSync(p);
+          const st = fs3.statSync(p);
           out.push({ path: p, id: s.sessionId, kind: "repo", size: st.size, mtimeMs: Math.floor(st.mtimeMs), meta: s });
           break;
         } catch {
@@ -1608,12 +1622,12 @@ var Indexer = class {
   lastTimestamp(file, gz) {
     try {
       if (gz) return "";
-      const fd = fs2.openSync(file, "r");
-      const size = fs2.fstatSync(fd).size;
+      const fd = fs3.openSync(file, "r");
+      const size = fs3.fstatSync(fd).size;
       const len = Math.min(size, 256 * 1024);
       const buf = Buffer.alloc(len);
-      fs2.readSync(fd, buf, 0, len, size - len);
-      fs2.closeSync(fd);
+      fs3.readSync(fd, buf, 0, len, size - len);
+      fs3.closeSync(fd);
       const all = [...buf.toString("utf8").matchAll(/"timestamp":"([^"]+)"/g)];
       return all.length ? all[all.length - 1][1] : "";
     } catch {
@@ -1630,7 +1644,7 @@ var Indexer = class {
       const rt = newest ? this.lastTimestamp(newest, false) : this.lastTimestamp(repo.path, isPackedTranscript(repo.path));
       if (rt > lt) primary = repo;
     }
-    const buf = primary.kind === "repo" ? readRepoTranscript(primary.path) : fs2.readFileSync(primary.path);
+    const buf = primary.kind === "repo" ? readRepoTranscript(primary.path) : fs3.readFileSync(primary.path);
     const parsed = parseTranscript(buf, { machineForCwd: this.machineForCwd, sourcePath: primary.path });
     const appOwned = !!this.db.prepare("SELECT 1 FROM app_sessions WHERE conversation_id = ? UNION ALL SELECT 1 FROM edits WHERE conversation_id = ? AND app = 1").get(id, id);
     if (parsed.info.prompts === 0 && !appOwned || parsed.info.headless && !appOwned) {
@@ -1644,7 +1658,7 @@ var Indexer = class {
     if (meta) projectId = meta.projectId;
     else {
       const cwd = parsed.info.cwd;
-      if (cwd && fs2.existsSync(cwd)) {
+      if (cwd && fs3.existsSync(cwd)) {
         const p = projectIdForCwd(cwd, this.opts.home);
         projectId = p.projectId;
         folderKey = p.folderKey;

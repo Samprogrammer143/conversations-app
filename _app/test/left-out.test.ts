@@ -1,0 +1,82 @@
+// "Bring in your earlier chats?": what is counted, and that the projects you turn off stay out of
+// the list until you bring them in after all.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { openDb } from "../src/main/index/db";
+import { Indexer } from "../src/main/index/indexer";
+import { bringBack, readLeftOut } from "../src/main/left-out";
+import { earlierChats } from "../src/main/first-run/earlier";
+
+const base = fs.mkdtempSync(path.join(os.tmpdir(), "left-out-"));
+afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
+const A = "11111111-2222-4333-8444-00000000000a";
+const B = "11111111-2222-4333-8444-00000000000b";
+const C = "11111111-2222-4333-8444-00000000000c";
+let n = 0;
+let dir = "";
+const chat = (folder: string, id: string, cwd: string) => {
+  const d = path.join(dir, ".claude", "projects", folder);
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, `${id}.jsonl`), JSON.stringify({ type: "user", cwd, sessionId: id, message: { role: "user", content: "hi" } }) + "\n");
+};
+const site = path.join(base, "site");
+const old = path.join(base, "old");
+const make = (isChat = (_: string) => true) => {
+  const changed = vi.fn();
+  return { changed, e: earlierChats({ claudeDir: path.join(dir, ".claude"), codexSessions: path.join(dir, "codex"), syncHome: path.join(dir, "sync"), version: "test", isChat, changed }) };
+};
+const file = () => path.join(dir, "sync", "left-out.json");
+
+beforeEach(() => {
+  dir = path.join(base, String(n++));
+  chat("site", A, site);
+  chat("site", B, site);
+  chat("old", C, old);
+});
+
+describe("Earlier chats", () => {
+  it("are counted by project, the fullest first, without files that aren't chats", async () => {
+    expect((await make().e.find()).map((p) => [p.name, p.claude, p.codex])).toEqual([["site", 2, 0], ["old", 1, 0]]);
+    expect((await make((id) => id !== C).e.find()).map((p) => p.name)).toEqual(["site"]);
+  });
+
+  it("stay out when you turn their project off, whatever files they're in", async () => {
+    const { e, changed } = make();
+    expect(e.decided()).toBe(false);
+    await e.choose([site]);
+    expect(e.decided()).toBe(true);
+    expect([...readLeftOut(file())!]).toEqual([C]);
+    expect(changed).toHaveBeenCalled();
+    bringBack(file(), [C]);
+    expect(readLeftOut(file())!.size).toBe(0);
+  });
+
+  it("all stay out with Not now, and all come in with every project on", async () => {
+    await make().e.choose([]);
+    expect([...readLeftOut(file())!].sort()).toEqual([A, B, C]);
+    await make().e.choose([site, old]);
+    expect(readLeftOut(file())!.size).toBe(0);
+  });
+
+  it("aren't listed, and are again once brought back", async () => {
+    await make().e.choose([site]);
+    const db = openDb(path.join(dir, "index.db"));
+    const ix = new Indexer(db, { projectsDir: path.join(dir, ".claude", "projects"), repoDir: path.join(dir, "repo"), home: dir, thisMachine: "This PC", leftOutFile: file() });
+    const ids = () => (ix.scan(), (db.prepare("SELECT id FROM conversations ORDER BY id").all() as { id: string }[]).map((r) => r.id));
+    expect(ids()).toEqual([A, B]);
+    bringBack(file(), [C]);
+    expect(ids()).toEqual([A, B, C]);
+    db.close();
+  });
+
+  it("no choice, or a damaged file, leaves nothing out", () => {
+    expect(readLeftOut(file())).toBeNull();
+    fs.mkdirSync(path.dirname(file()), { recursive: true });
+    fs.writeFileSync(file(), "{");
+    expect(readLeftOut(file())).toBeNull();
+    fs.writeFileSync(file(), JSON.stringify({ ids: ["../x", 3, A] }));
+    expect([...readLeftOut(file())!]).toEqual([A]);
+  });
+});

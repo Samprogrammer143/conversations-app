@@ -8,12 +8,18 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { SetupToolId } from "../../shared/types";
+import type { ChatToolId, SetupToolId } from "../../shared/types";
+import { installAgy } from "../antigravity/account";
+import { agyInstall } from "../antigravity/locate";
+import { installCodex } from "../codex/account";
+import { codexInstall } from "../codex/locate";
 import { findClaudeNow } from "../claude";
 import { log } from "../log";
 import { runOutside, runPowerShell, setupDir } from "./outside";
 
-export const TOOLS: SetupToolId[] = ["git", "node", "claude"];
+/** (In the order they're installed: Codex comes with Node's npm.) */
+export const TOOLS: SetupToolId[] = ["git", "node", "claude", "codex", "agy"];
+export const isChatTool = (id: string): id is ChatToolId => id === "claude" || id === "codex" || id === "agy";
 
 const isFile = (p: string) => {
   try {
@@ -38,6 +44,8 @@ export function findTool(id: SetupToolId): string | null {
   const local = process.env.LOCALAPPDATA || "";
   if (id === "git") return find("git.exe", [path.join(pf, "Git", "cmd"), path.join(local, "Programs", "Git", "cmd")]);
   if (id === "node") return find("node.exe", [path.join(pf, "nodejs"), path.join(local, "Programs", "nodejs")]);
+  if (id === "codex") return codexInstall(true).path;
+  if (id === "agy") return agyInstall(true).path;
   return findClaudeNow() ?? find("claude.exe", []) ?? find("claude.cmd", []);
 }
 
@@ -205,6 +213,13 @@ export async function installTool(id: SetupToolId, signal: AbortSignal): Promise
   if (standIn) {
     const code = await new Promise<number>((r) => execFile(process.execPath, [standIn!, id], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true }, (e) => r(e ? Number((e as { code?: unknown }).code) || 1 : 0)));
     return code === 0 ? { ok: true } : why(code === 3 ? REFUSED : code);
+  }
+  if (id === "codex" && !findTool("node")) return { ok: false, err: "It needs Node.js first." };
+  if (id === "codex" || id === "agy") {
+    const r = await (id === "codex" ? installCodex() : installAgy());
+    log("setup", r.ok ? `${id} is installed` : `${id} couldn't be installed: ${r.err}`);
+    await refreshPath();
+    return r;
   }
   let file: string | null = null;
   let code: number;

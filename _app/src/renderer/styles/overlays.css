@@ -794,7 +794,10 @@
 .first-run {
   padding: 0;
 }
-.first-run .fitted {
+.welcome-window:has(> .fitted) {
+  padding: 0;
+}
+.welcome-window > .fitted {
   padding: 52px 60px 40px;
 }
 .first-run h1 {
@@ -830,6 +833,26 @@
 }
 .first-run .checklist {
   padding: 0;
+}
+.first-run .also {
+  margin: -16px 0 6px 5px;
+  text-align: left;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+/* Many projects scroll in their box, so the buttons stay in sight. */
+.first-run .earlier {
+  max-height: 296px;
+  overflow-y: auto;
+}
+.check-row .icon.logo-claude {
+  color: var(--brand-assistant);
+}
+.check-row .icon.logo-gemini {
+  color: var(--brand-gemini);
+}
+.check-row .icon.logo-openai {
+  color: var(--label-primary);
 }
 .first-run .row-actions {
   gap: 8px;

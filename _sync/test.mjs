@@ -1549,6 +1549,20 @@ console.log(JSON.stringify({ ...r, asked }));`;
   const j2 = json(run(E, ["upload-existing", "--json"]));
   check("earlier chats: running it again uploads nothing more", j2?.ok && j2.uploaded === 0 && !j2.waiting, JSON.stringify(j2));
 
+  // Chats you chose not to bring in: never uploaded by themselves, at set-up or after a message.
+  const LO = pc("pcLeft63");
+  const LP = project("pcLeft63-work/notes", "https://github.com/Acme/Notes");
+  const oids = ["63636363-0000-4000-8000-0000000000a1", "63636363-0000-4000-8000-0000000000a2"];
+  oids.forEach((id, k) => write(LO, LP, id, line(`O chat ${k}`, LP, id), 40 - k));
+  fs.mkdirSync(LO.sync, { recursive: true });
+  fs.writeFileSync(path.join(LO.sync, "left-out.json"), JSON.stringify({ ids: [oids[0]] }));
+  run(LO, ["setup", "--remote", REMOTE, "--machine", "PC-LO"]);
+  const o1 = json(run(LO, ["upload-existing", "--json"]));
+  run(LO, ["push", "--session", oids[0], "--cwd", LP, "--auto"]);
+  check("left out: set-up uploads the others, never that one, and nor does a hook", o1?.ok && o1.total === 1 && !!remoteFile("notes", oids[1]) && !remoteFile("notes", oids[0]) && !stateOf63(LO).sessions[oids[0]]?.pending, JSON.stringify(o1));
+  run(LO, ["push", "--session", oids[0], "--cwd", LP]);
+  check("left out: uploading it yourself brings it in", !!remoteFile("notes", oids[0]) && json({ stdout: fs.readFileSync(path.join(LO.sync, "left-out.json"), "utf8").replace(/\s+/g, " ") })?.ids.length === 0);
+
   // GitHub refusing the push: they wait, and the next sync uploads them.
   const F = pc("pcF63");
   const PF = project("pcF63-work/notes", "https://github.com/Acme/Notes");

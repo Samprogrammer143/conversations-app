@@ -308,7 +308,11 @@ export const useStore = create<State>((set, get) => ({
     set({ info, settings, sidebar, sync, welcome: info.firstRun, composer: { drafts: { ...composer.drafts, ...get().composer.drafts }, prefs: { ...composer.prefs, ...get().composer.prefs } } });
     window.addEventListener("beforeunload", flushDrafts);
     void get().loadWorkspaces();
-    api.on("workspaces-changed", () => void get().loadWorkspaces());
+    api.on("workspaces-changed", () => {
+      void get().loadWorkspaces();
+      // (Claude Code may just have been installed from Settings.)
+      if (!get().info?.claude.found) void api.app.info().then((i) => set({ info: i }));
+    });
     window.addEventListener("blur", flushDrafts);
     const list = await api.list.conversations({ scope: get().scope, filter: get().filter });
     set({ list });

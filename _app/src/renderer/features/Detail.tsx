@@ -22,7 +22,7 @@ import { signInWorkspace } from "./Workspaces";
 import { slots } from "../lib/slots";
 import { LiveAgentCard, ModelMark, companyFor } from "./AgentCall";
 import { clock } from "../../shared/agent-call";
-import { allMenu, companyOfId, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, parseModel, shortMenu, type Company } from "../lib/models";
+import { LOGO, allMenu, companyOfId, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, parseModel, shortMenu, type Company } from "../lib/models";
 
 const MODES: { value: string; label: string; icon: string; hint: string }[] = [
   { value: "default", label: "Ask first", icon: "shield-check", hint: "Asks before each tool runs" },
@@ -469,7 +469,7 @@ function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value:
   );
 }
 
-const LOGO: Record<Company, string> = { Anthropic: "logo-claude", OpenAI: "logo-openai", Google: "logo-gemini" };
+
 
 /**
  * The model menu (Figma: "Codex (for review)" C2): each company's top three families grouped by
@@ -588,8 +588,9 @@ function ModelMenu({ models, value, onPick, onClose, anchor }: { models: ModelCh
 
 /** The models Claude Code offers, asked once per window and kept. */
 let modelCache: ModelChoice[] | null = null;
-function useModels(open: boolean) {
-  const [models, setModels] = useState<ModelChoice[]>(modelCache ?? FALLBACK_MODELS);
+const NO_MODELS: ModelChoice[] = [];
+function useModels(open: boolean, claude: boolean) {
+  const [models, setModels] = useState<ModelChoice[]>(modelCache ?? (claude ? FALLBACK_MODELS : NO_MODELS));
   useEffect(() => {
     void api.chat.models().then((m) => {
       if (m.length) {
@@ -597,7 +598,7 @@ function useModels(open: boolean) {
         setModels(m);
       }
     });
-  }, [open]);
+  }, [open, claude]);
   return models;
 }
 
@@ -625,7 +626,6 @@ function Composer({
   projectId,
   folder = null,
   status,
-  disabledReason,
   onSent,
   first = false,
   lastModel,
@@ -637,7 +637,6 @@ function Composer({
   /** A new chat in a folder you picked, rather than a known project. */
   folder?: string | null;
   status: ChatStatus | null;
-  disabledReason: string | null;
   onSent?: (conversationId: string) => void;
   /** The first chat of a project just made or opened. */
   first?: boolean;
@@ -651,13 +650,17 @@ function Composer({
   const key = composerKey(id, projectId ?? null, folder);
   const [text, setTextState] = useState(() => useStore.getState().composer.drafts[key] ?? "");
   const defaultMode = useStore((s) => s.settings?.defaultPermissionMode ?? "default");
+  /** (Until the app says otherwise, it's here.) */
+  const claudeHere = useStore((s) => s.info?.claude.found !== false);
   const prefs = useStore((s) => s.composer.prefs[key]);
   const setPrefs = useStore((s) => s.setPrefs);
   const setDraft = useStore((s) => s.setDraft);
-  const mode = prefs?.mode ?? null;
-  const model = prefs?.model ?? null;
-  const effort = prefs?.effort ?? null;
   const [menu, setMenu] = useState<{ kind: "model" | "mode" | "effort" | "works" | "handover"; at: DOMRect } | null>(null);
+  const mode = prefs?.mode ?? null;
+  const models = useModels(menu?.kind === "model", claudeHere);
+  // Without Claude Code, a new chat starts on the first model there is.
+  const model = prefs?.model ?? (!id && !claudeHere ? (cycleList(models)[0]?.value ?? null) : null);
+  const effort = prefs?.effort ?? null;
   // Switching to another company's model with Settings > Chats on Ask each time: how this switch hands over (for the next message).
   const handoffNext = useRef<boolean | undefined>(undefined);
   // A choice made for one chat never carries into another.
@@ -807,8 +810,8 @@ function Composer({
     let value = text.trim();
     const images = pending;
     if ((!value && !images.length) || sending) return;
-    if (disabledReason) {
-      toast({ text: disabledReason, icon: "alert" });
+    if (!claudeHere && (chosenCompany ?? "Anthropic") === "Anthropic") {
+      toast({ text: models.length ? `Claude Code isn't installed on this ${pcWord()}. Choose another model, or install it in Settings.` : `Install Claude Code, Codex or Antigravity on this ${pcWord()} to chat. Settings has them.`, icon: "alert" });
       return;
     }
     // Commands that are screens in the terminal get the app's own version here; the
@@ -900,9 +903,11 @@ function Composer({
     // Persistent mode: this message sets a goal (not a command, and not with images: Codex can't see them in a goal).
     const goalNow = persistent && chosenCompany === "OpenAI" && !shell && !images.length;
     if (persistent && chosenCompany === "OpenAI" && images.length) toast({ text: "Images can't go into a goal, so this went as a normal message. Persistent stays on for your next one.", icon: "alert" });
+    // A chat another company's model answered so far goes on with it, also when it was never chosen here.
+    const goesOn = model ?? (chosenCompany && chosenCompany !== "Anthropic" ? chosen : null);
     let r: Awaited<ReturnType<typeof api.chat.send>>;
     try {
-      r = await api.chat.send(id, shell ? command : value, { projectId, folder, asBranch: ownCopy && !shell ? true : undefined, permissionMode: mode ?? defaultMode, model, effort, shell, handoff: takeHandoff(), persistent: goalNow ? true : undefined, draftKey: id ? undefined : sentKey, attachments: images.map(({ name, mediaType, data }) => ({ name, mediaType, data })) });
+      r = await api.chat.send(id, shell ? command : value, { projectId, folder, asBranch: ownCopy && !shell ? true : undefined, permissionMode: mode ?? defaultMode, model: goesOn, effort, shell, handoff: takeHandoff(), persistent: goalNow ? true : undefined, draftKey: id ? undefined : sentKey, attachments: images.map(({ name, mediaType, data }) => ({ name, mediaType, data })) });
     } catch (e) {
       r = { ok: false, err: (e as Error).message };
     }
@@ -941,8 +946,7 @@ function Composer({
   // Your own choice shows at once; otherwise what the running session reports, or the setting.
   const modeValue = mode ?? status?.permissionMode ?? defaultMode;
   const modeInfo = MODES.find((m) => m.value === modeValue) ?? MODES[0];
-  const models = useModels(menu?.kind === "model");
-  const chosen = model ?? status?.model ?? lastModel;
+  const chosen = model ?? status?.model ?? (id || claudeHere ? lastModel : null);
   const chosenCompany: Company | null = chosen ? companyOfValue(chosen, models) : null;
   // The menu's own name for it ("Fable 5.1"); for a full id from a transcript, its short form.
   const shownModel = (chosen && models.find((m) => m.value === chosen)?.label) ?? modelLabel(chosen) ?? "Default model";
@@ -1236,7 +1240,9 @@ function SignInBanner() {
     const c = s.workspaces?.workspaces.find((w) => w.id === s.workspaces?.current);
     return c && c.setUp && !c.signedIn ? c : null;
   });
-  if (!signedOut) return null;
+  // (Not for someone who only uses the other companies' models.)
+  const claudeHere = useStore((s) => s.info?.claude.found !== false);
+  if (!signedOut || !claudeHere) return null;
   return (
     <div className="banner accent">
       <Icon name="info" />
@@ -1324,7 +1330,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
           </div>
         ) : null}
         <SignInBanner />
-        <Composer id={null} first={isNew} projectId={draft.projectId} folder={draft.folder ?? null} status={null} disabledReason={!info?.claude.found ? `Chat needs Claude Code on this ${pcWord()}` : null} onSent={(cid) => setWaitingFor(cid)} lastModel={resolveAlias(info?.claude.defaultModel ?? null)} />
+        <Composer id={null} first={isNew} projectId={draft.projectId} folder={draft.folder ?? null} status={null} onSent={(cid) => setWaitingFor(cid)} lastModel={resolveAlias(info?.claude.defaultModel ?? null)} />
       </div>
     </section>
   );
@@ -1419,7 +1425,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
     const r = await api.cli.open(row.id);
     toast({ text: r.message, icon: r.ok ? "terminal" : "alert" });
   };
-  const chatBlocked = !info?.claude.found ? `Chat needs Claude Code on this ${pcWord()}` : null;
+
   const running = !!status && BUSY.includes(status.state);
   // "Live on this PC · website · 6 prompts": the same words whether the
   // chat runs in this app or in a terminal here, with "Live" in medium weight.
@@ -1563,7 +1569,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
           id={row.id}
           projectId={row.projectId}
           status={status}
-          disabledReason={chatBlocked}
+
           lastModel={row.model}
           savedContextPercent={detail.contextPercent}
           onNewChatHere={(carry) => {

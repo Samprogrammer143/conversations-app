@@ -409,7 +409,18 @@ export interface Settings {
 
 // ------------------------------------------------------------------ first screens (the Store's version)
 
-export type SetupToolId = "git" | "node" | "claude";
+/** What a company's models run on; Pigeon needs one of them. */
+export type ChatToolId = "claude" | "codex" | "agy";
+export type SetupToolId = "git" | "node" | ChatToolId;
+/** Earlier chats on this PC, by the folder they were had in. */
+export interface EarlierProject {
+  folder: string;
+  name: string;
+  /** Its folder as it's shown ("Documents\Exclusive Gulets\project"). */
+  shown: string;
+  claude: number;
+  codex: number;
+}
 export interface SetupTool {
   /** "parts": Pigeon's own, which a Store package can't bring (its updates, Claude's Agent SDK). */
   id: SetupToolId | "parts";
@@ -418,9 +429,13 @@ export interface SetupTool {
   why?: string;
 }
 export interface SetupState {
-  screen: "other" | "tools" | "installing" | "failed" | "sync" | "done";
+  screen: "other" | "tools" | "installing" | "failed" | "import" | "sync" | "done";
   tools: SetupTool[];
-  busy: "make" | "connect" | "restart" | "move" | "open" | "stopping" | null;
+  /** Who you want to chat with, of those this PC lacks. */
+  chosen: ChatToolId[];
+  /** The chats already on this PC (null: still being looked for). */
+  earlier: EarlierProject[] | null;
+  busy: "make" | "connect" | "restart" | "move" | "open" | "stopping" | "import" | null;
   error: string | null;
   /** How far the move from the website's version is, in percent. */
   progress: number | null;

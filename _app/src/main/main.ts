@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
 import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, screen, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import type { EditField, EditValue } from "../shared/api";
-import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings } from "../shared/types";
+import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings, SetupToolId } from "../shared/types";
 import { IndexService } from "./index/service";
 import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sidebarData, type PendingEdits, type QueryContext } from "./index/queries";
 import { readDevices } from "./sync/repo-read";
@@ -30,9 +30,11 @@ import { keepTaskbarShortcut } from "./taskbar-shortcut";
 import { isStore } from "../shared/dirs";
 import { startedAgainstYourWish } from "./store";
 import { FirstRun } from "./first-run";
+import { earlierChats } from "./first-run/earlier";
+import { bringBack, LEFT_OUT, readLeftOut } from "./left-out";
 import { ensureParts, partsHere } from "./first-run/parts";
-import { findTool, useStandIn } from "./first-run/tools";
-import { claudeProjects, codexSessions, importChats, importPlan } from "./import-chats";
+import { findTool, installTool, TOOLS, useStandIn } from "./first-run/tools";
+import { claudeChats, claudeProjects, codexSessions, importChats, importPlan, sameFolder } from "./import-chats";
 import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
@@ -1151,6 +1153,15 @@ function startFirstRun() {
     restart: () => restart({ others: false }),
     quit: () => userQuit(),
     working: () => chat.workingIds().size,
+    earlier: earlierChats({
+      claudeDir: workspaceFolders("main").claudeDir,
+      codexSessions: codexSessions(baseEnv().CODEX_HOME || undefined),
+      syncHome: workspaceFolders("main").syncHome,
+      version: `conversations ${APP_VERSION}`,
+      // (One the index hasn't come to yet counts as a chat.)
+      isChat: (id) => !index.ready || (index.db.prepare("SELECT item_count AS n FROM conversations WHERE id = ?").get(id) as { n?: number } | undefined)?.n !== -1,
+      changed: () => index.scan("chosen"),
+    }),
     refresh: async () => {
       sdkTriedAt = 0;
       await Promise.all([refreshClaude(true), retrySdk()]);
@@ -1553,6 +1564,11 @@ function applySettings(s: Settings, patch: Partial<Settings>) {
   broadcast("settings-changed", s);
 }
 
+/** What Claude Code itself says; its files (which stay after a sign-out) only when it doesn't answer. */
+async function claudeSignedIn(c: { path: string | null; signedIn: boolean | null }, fresh = false): Promise<boolean | null> {
+  return (await authStatus(currentWorkspace(), c.path, fresh))?.loggedIn ?? c.signedIn;
+}
+
 async function appInfo(): Promise<AppInfo> {
   const claude = await refreshClaude();
   const cfg = readSyncConfig();
@@ -1560,7 +1576,8 @@ async function appInfo(): Promise<AppInfo> {
     version: APP_VERSION,
     machine: thisMachine(),
     platform: process.platform,
-    claude: { found: claude.found, version: claude.version, path: claude.path, signedIn: claude.signedIn, defaultModel: claudeDefaultModel() },
+    // (Only the welcome shows it, so only then is Claude Code itself asked.)
+    claude: { found: claude.found, version: claude.version, path: claude.path, signedIn: needsWelcome() ? await claudeSignedIn(claude) : claude.signedIn, defaultModel: claudeDefaultModel() },
     syncSetUp: !!cfg?.remote,
     // Shown in Settings: never the login a remote URL can carry.
     repo: displayRemote(cfg?.remote),
@@ -1933,10 +1950,17 @@ function registerIpc() {
   handle("workspace:importPlan", async (id: unknown) => {
     const w = codexWorkspace(id);
     if (!w) return { claude: null, codex: null };
-    const plan = await importPlan(importSources());
-    // The first workspace already lists this PC's Claude Code chats.
-    return w.id === "main" ? { ...plan, claude: null } : plan;
+    // The first workspace already lists this PC's Claude Code chats, but those you left out at first.
+    return importPlan(importSources(), w.id === "main" ? (readLeftOut(leftOutFile()) ?? new Set()) : undefined);
   });
+  const leftOutFile = () => path.join(workspaceFolders("main").syncHome, LEFT_OUT);
+  /** Left-out chats of these projects (all: null) are wanted after all; how many. */
+  const bringBackLeftOut = async (chosen: string[] | null) => {
+    const left = readLeftOut(leftOutFile()) ?? new Set();
+    const ids = !left.size ? [] : (await claudeChats(importSources().claudeProjects)).filter((c) => !chosen || chosen.some((f) => sameFolder(f, c.folder))).map((c) => path.basename(c.file, ".jsonl").toLowerCase()).filter((x) => left.has(x));
+    bringBack(leftOutFile(), ids);
+    return ids.length;
+  };
   const importing = new Set<string>();
   handle("workspace:importChats", async (id: unknown, opts: unknown) => {
     const w = codexWorkspace(id);
@@ -1947,6 +1971,8 @@ function registerIpc() {
     importing.add(w.id);
     try {
       const done = await importChats({ toClaudeDir: workspaceFolders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true, folders: chosen, version: `conversations ${APP_VERSION}`, from: importSources() });
+      if (o.claude === true && w.id === "main") done.claude = await bringBackLeftOut(chosen);
+      if (w.id === currentWorkspace().id) index.scan("imported");
       log("app", `imported ${done.claude} Claude Code and ${done.codex} Codex chats into workspace ${w.id}`);
       // Up to the workspace's repository, so its other PCs get them (its own sync folder), in the
       // background: a large upload never holds the sheet. Its own sync carries on if this one stops.
@@ -2167,7 +2193,15 @@ function registerIpc() {
   handle("app:copyText", (text: unknown) => clipboard.writeText(String(text ?? "")));
   handle("app:checkClaude", async () => {
     const c = await refreshClaude(true);
-    return { found: c.found, version: c.version, path: c.path, signedIn: c.signedIn, defaultModel: claudeDefaultModel() };
+    return { found: c.found, version: c.version, path: c.path, signedIn: await claudeSignedIn(c, true), defaultModel: claudeDefaultModel() };
+  });
+  // Settings > Installed on this PC, in the Store's version (the website's has its set-up program).
+  handle("app:installClaude", async () => {
+    if (!isStore()) return { ok: false, err: "Install it with npm install -g @anthropic-ai/claude-code" };
+    const r = await installTool("claude", new AbortController().signal);
+    await refreshClaude(true);
+    if (r.ok) broadcast("workspaces-changed", null);
+    return r;
   });
   handle("app:finishWelcome", (acceptedTerms: unknown) => {
     // Only with the box ticked: the welcome can't be finished without accepting.
@@ -2179,7 +2213,9 @@ function registerIpc() {
   });
 
   handle("setup:state", () => (isStore() ? (firstRun?.state() ?? null) : null));
-  handle("setup:install", (only: unknown) => firstRun?.install(only === "git" || only === "node" || only === "claude" || only === "parts" ? only : undefined));
+  handle("setup:install", (only: unknown) => firstRun?.install(only === "parts" || TOOLS.includes(only as SetupToolId) ? (only as SetupToolId | "parts") : undefined));
+  handle("setup:choose", (id: unknown, on: unknown) => firstRun?.choose(id, on));
+  handle("setup:bringIn", (folders: unknown) => firstRun?.bringIn(folders));
   handle("setup:cancel", () => firstRun?.cancel());
   handle("setup:next", () => firstRun?.next());
   handle("setup:makeRepo", () => firstRun?.makeRepo());
@@ -2966,6 +3002,7 @@ void app.whenReady().then(async () => {
     onDownloaded: () => index.scan("download"),
     appVersion: APP_VERSION,
     skipIds: () => [...chat.openIds()],
+    ready: () => !needsWelcome(),
   });
   scheduler.on("status", (st) => broadcast("sync-status", st));
   void scheduler.start();
@@ -2985,7 +3022,8 @@ void app.whenReady().then(async () => {
   });
   powerMonitor.on("on-ac", applyKeepAwake);
   powerMonitor.on("on-battery", applyKeepAwake);
-  setTimeout(() => void phoneLink?.start(), Number(process.env.CONVERSATIONS_PHONE_LINK_DELAY_MS) || 20_000).unref();
+  const startPhoneLink = (ms: number) => void setTimeout(() => (needsWelcome() ? startPhoneLink(5000) : void phoneLink?.start()), ms).unref();
+  startPhoneLink(Number(process.env.CONVERSATIONS_PHONE_LINK_DELAY_MS) || 20_000);
   // A download may have brought a newly allowed (or removed) phone.
   scheduler.on("status", () => phoneLink?.refresh());
   // The model menu's list, fetched quietly once the app has settled.

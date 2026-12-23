@@ -108,7 +108,10 @@ interface ClaudeChat {
   at: number;
 }
 
-async function claudeChats(projects: string): Promise<ClaudeChat[]> {
+/** The same folder, however it's written. */
+export const sameFolder = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+
+export async function claudeChats(projects: string): Promise<ClaudeChat[]> {
   const out: ClaudeChat[] = [];
   let dirs: fs.Dirent[] = [];
   try {
@@ -308,7 +311,7 @@ async function typedAnywhere(file: string, st: fs.Stats): Promise<boolean> {
  * "conversations"), not Codex's own helpers (subagents, reviews), and with a message you typed.
  * The start of each file is read, and the rest only when nothing typed shows there.
  */
-async function codexChats(root: string): Promise<CodexChat[]> {
+export async function codexChats(root: string): Promise<CodexChat[]> {
   const out: CodexChat[] = [];
   // Codex's own list (what its sidebar shows: names, archived, helpers) where there is one, and the
   // names in its index; the session files are what's read.
@@ -489,10 +492,10 @@ const summary = (items: { folder: string; at: string | number }[]): ChatSource |
   return { chats: items.length, projects: [...by].map(([folder, chats]) => ({ folder, chats })).sort((a, b) => b.chats - a.chats), since: since ? new Date(since).toISOString() : null };
 };
 
-/** What this PC has to bring over (null for a source with nothing). */
-export async function importPlan(from: { claudeProjects?: string; codexSessions?: string } = {}): Promise<ImportPlan> {
-  const [claude, codex] = await Promise.all([claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
-  return { claude: summary(claude), codex: summary(codex) };
+/** What this PC has to bring over (null for a source with nothing). `only`: just these Claude Code chats. */
+export async function importPlan(from: { claudeProjects?: string; codexSessions?: string } = {}, only?: Set<string>): Promise<ImportPlan> {
+  const [claude, codex] = await Promise.all([only && !only.size ? [] : claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
+  return { claude: summary(only ? claude.filter((c) => only.has(path.basename(c.file, ".jsonl").toLowerCase())) : claude), codex: summary(codex) };
 }
 
 const projectDir = (projects: string, folder: string) => {
@@ -594,7 +597,7 @@ async function nameIfUnnamed(file: string, sessionId: string, title: string) {
  */
 export async function importChats(opts: { toClaudeDir: string; claude: boolean; codex: boolean; folders: string[] | null; version: string; from?: { claudeProjects?: string; codexSessions?: string } }): Promise<{ claude: number; codex: number; skipped: number }> {
   const target = path.join(opts.toClaudeDir, "projects");
-  const want = (folder: string) => !opts.folders || opts.folders.some((f) => path.resolve(f).toLowerCase() === path.resolve(folder).toLowerCase());
+  const want = (folder: string) => !opts.folders || opts.folders.some((f) => sameFolder(f, folder));
   const done = { claude: 0, codex: 0, skipped: 0 };
   // One chat that can't be read (a file another program holds, say) is left out; the rest come over.
   const skip = (file: string, e: unknown) => {

@@ -140,6 +140,7 @@ export type SendResult = { ok: boolean; conversationId?: string; err?: string; r
 
 export const OPEN_IN_TERMINAL = `This conversation is open in a terminal on this ${PC}. Carry on there, or close it first.`;
 export const STILL_STARTING = "Claude Code is still starting for this conversation. Send it again in a moment.";
+export const NEEDS_CLAUDE = `Claude Code isn't installed on this ${PC}. Choose another model, or install it in Settings.`;
 export const STOPPED_BEFORE_START = "Stopped before Claude Code started.";
 
 const LIVE_MS = 2 * 60 * 1000;
@@ -285,8 +286,8 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
    * (no id) is started with the record.
    */
   async shell(args: StartArgs & { command: string; draftKey?: string }): Promise<SendResult> {
-    const claudePath = this.deps.claudePath();
-    if (!claudePath) return { ok: false, err: `Chat needs Claude Code on this ${PC}` };
+    const claudePath = this.claudeFor(args.id, args.model);
+    if (claudePath === null) return { ok: false, err: NEEDS_CLAUDE };
     const id = args.id;
     const key = id ?? draftShellKey(args.draftKey ?? args.cwd);
     // Checked before and after the await, and the command registered before the next one.
@@ -356,6 +357,15 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     return [...this.shells.values()].some((e) => !e.id && e.cwd.toLowerCase() === k);
   }
 
+  /** Claude Code's program for this chat; "" when another company's model answers and it isn't here; null when it's needed and missing. */
+  private claudeFor(id: string | null, model: string | null | undefined): string | null {
+    const found = this.deps.claudePath();
+    if (found) return found;
+    const s = id ? this.sessions.get(id) : undefined;
+    const engine = model ? engineFor(model) : s?.alive ? engineOf(s) : "claude";
+    return engine === "claude" ? null : "";
+  }
+
   /** Whether Codex answers this chat: the open session's engine, otherwise the model it would start on. */
   isCodex(id: string | null, model: string | null | undefined): boolean {
     const s = id ? this.sessions.get(id) : undefined;
@@ -367,8 +377,8 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
    * (they can be reconnected there), otherwise what a chat in its folder would have.
    */
   async mcp(id: string | null, cwd: string, opts: Pick<StartArgs, "model" | "effort" | "permissionMode"> = {}, look?: { noStart?: boolean }): Promise<McpPanelData> {
-    const claudePath = this.deps.claudePath();
-    if (!claudePath) throw new Error(`Claude Code isn't installed on this ${PC}`);
+    const claudePath = this.claudeFor(id, opts.model);
+    if (claudePath === null) throw new Error(`Claude Code isn't installed on this ${PC}`);
     let note: string | undefined;
     // Looking again while a sign-in waits: only the running Claude Code (a new one wouldn't be waiting for the browser).
     if (look?.noStart) {
@@ -382,6 +392,8 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       if (live.s?.mcpStatus) return { live: true, servers: await this.settledStatus(live.s, live.fresh) };
       note = live.err;
     }
+    // (What a chat in the folder would have is Claude Code's to say.)
+    if (!claudePath) return { live: false, servers: [], note: note ?? "The servers show once this chat has started." };
     // One look per folder at a time: asking again while it runs gets the same answer.
     const k = cwd.toLowerCase();
     let p = this.mcpProbes.get(k);
@@ -426,8 +438,8 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     let s = this.sessions.get(id);
     if (!s?.alive) {
       // It stopped since the panel opened (idle for a while): start it again for this.
-      const claudePath = this.deps.claudePath();
-      if (!claudePath) return { ok: false, err: `Chat needs Claude Code on this ${PC}` };
+      const claudePath = this.claudeFor(id, opts.model);
+      if (claudePath === null) return { ok: false, err: NEEDS_CLAUDE };
       const live = await this.ensureLive(id, s?.cwd ?? cwd, opts, claudePath);
       if (!live.s) return { ok: false, err: live.err ?? "Claude Code didn't start for this chat." };
       s = live.s;
@@ -498,8 +510,8 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
   private ownWrites = new Map<string, number>();
 
   async send(args: StartArgs): Promise<SendResult> {
-    const claudePath = this.deps.claudePath();
-    if (!claudePath) return { ok: false, err: `Chat needs Claude Code on this ${PC}` };
+    const claudePath = this.claudeFor(args.id, args.model);
+    if (claudePath === null) return { ok: false, err: NEEDS_CLAUDE };
     if (!args.id) return this.startNew(args, claudePath);
     const id = args.id;
     // While a "!" command runs here, a message would race its record into the conversation.
@@ -967,7 +979,8 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
         break;
       }
     }
-    if (!claude.length) claude = knownModels(this.deps.claudePath());
+    // (Without Claude Code, only the other companies' are offered.)
+    if (!claude.length && this.deps.claudePath()) claude = knownModels(this.deps.claudePath());
     // Codex's list as kept (instant); only the very first ask waits for it, briefly.
     const kept = knownCodexModels();
     const codex = kept.length ? kept : await Promise.race([codexModels(), new Promise<ModelChoice[]>((r) => setTimeout(() => r([]), 4000))]);
