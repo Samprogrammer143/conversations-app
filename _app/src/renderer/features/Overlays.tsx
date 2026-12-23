@@ -5,7 +5,7 @@ import { AppMark } from "../components/AppMark";
 import { Icon } from "../components/Icon";
 import { Button, IconButton, Kbd, Spinner, Tile } from "../components/controls";
 import { api } from "../lib/api";
-import { chooseDraftFolder } from "./Detail";
+import { openProjectFolder } from "./Projects";
 import { useStore } from "../lib/store";
 import { FirstRun, useSetup } from "./FirstRun";
 import { SignInSheet, signInWorkspace } from "./Workspaces";
@@ -60,7 +60,7 @@ export function SearchResults() {
       id: "new",
       icon: "plus",
       title: hits.length || !q ? `New chat${project ? ` in ${project}` : ""}` : `Start a chat about “${q}”`,
-      sub: `Starts Claude Code${folderName ? ` in ${folderName}` : ""} on this ${pcWord()}`,
+      sub: folderName ? `In ${folderName} on this ${pcWord()}` : `On this ${pcWord()}`,
       key: "Ctrl+N",
       run: () => useStore.getState().startDraft(detail?.row.projectId ?? null),
     });
@@ -76,7 +76,8 @@ export function SearchResults() {
           toast({ text: r.message, icon: r.ok ? "terminal" : "alert" });
         },
       });
-    list.push({ id: "folder", icon: "folder-open", title: "New chat in a folder…", sub: `Pick any folder on this ${pcWord()}; its project appears once the chat starts`, key: "", run: () => void chooseDraftFolder() });
+    list.push({ id: "folder", icon: "folder-open", title: "Open a folder…", sub: `Pick any folder on this ${pcWord()}; it becomes a project in the sidebar`, key: "", run: () => void openProjectFolder() });
+    list.push({ id: "project", icon: "plus", title: "New project…", sub: "Makes an empty folder for it", key: "", run: () => useStore.setState({ newProject: true }) });
     list.push({ id: "sync", icon: "refresh-cw", title: "Sync now", sub: hits.length ? `Last synced ${sync?.lastSyncAt ? agoLong(sync.lastSyncAt) : "a while ago"}` : "A chat from another PC may not be here yet", key: "Ctrl+Shift+S", run: () => void api.sync.now() });
     return list;
   }, [search.text, hits.length, detail, project, folderName, sync?.lastSyncAt]); // eslint-disable-line react-hooks/exhaustive-deps

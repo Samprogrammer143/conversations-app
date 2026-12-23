@@ -158,6 +158,21 @@ export interface ConversationsApi {
     /** The plan usage meters (the last reading; a fresh one follows as a "usage" event). */
     usage(): Promise<PlanUsage | null>;
   };
+  /** Projects: folders on this PC whose chats sit together (Figma A3 to A5). */
+  project: {
+    /** Where a new project's folder goes: the usual place, or one you choose (null: you cancelled). */
+    place(choose: boolean): Promise<{ parent: string; shown: string } | null>;
+    /** Makes the folder and adds the project. */
+    create(name: string, parent: string): Promise<{ ok: boolean; err?: string; id?: string }>;
+    /** Asks for a folder and adds its project. `folder`: set when a chat there must name it (another copy of a project this PC has). */
+    open(): Promise<{ id: string; folder: string | null } | null>;
+    /** Gives a project a name of its own here (empty: its folder's name again). */
+    rename(id: string, name: string): Promise<{ ok: boolean; err?: string }>;
+    /** Takes a project without chats out of the sidebar. Its folder stays. */
+    remove(id: string): Promise<void>;
+    /** Shows a project's folder in File Explorer. */
+    show(id: string): Promise<{ ok: boolean; err?: string }>;
+  };
   settings: {
     get(): Promise<Settings>;
     set(patch: Partial<Settings>): Promise<Settings>;
@@ -411,6 +426,12 @@ export const CHANNELS = [
   "chat:models",
   "chat:pending",
   "chat:usage",
+  "project:place",
+  "project:create",
+  "project:open",
+  "project:rename",
+  "project:remove",
+  "project:show",
   "settings:get",
   "settings:set",
   "workspace:list",

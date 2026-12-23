@@ -23,6 +23,7 @@ import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, Mc
 import { IndexService } from "./index/service";
 import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sidebarData, type PendingEdits, type QueryContext } from "./index/queries";
 import { readDevices } from "./sync/repo-read";
+import { createProject, projectFor, projectView, shownPath, type ProjectView } from "./projects";
 import { SyncScheduler } from "./sync/scheduler";
 import { detectEngineVersion, runEngine, runEngineSerial } from "./sync/engine-bridge";
 import { keepTaskbarShortcut } from "./taskbar-shortcut";
@@ -308,7 +309,15 @@ let scheduler: SyncScheduler;
 const ctx = (): QueryContext => {
   // Overlaid edits the index has caught up with stop masking it (and a later change from another PC).
   if (index.ready && overlay.pending.size) overlay.settleMatching((id) => storedEdits(index.db, id) as Overlay);
-  return { thisMachine: thisMachine(), now: Date.now(), running: chat.runningIds(), pending };
+  return { thisMachine: thisMachine(), now: Date.now(), running: chat.runningIds(), pending, projects: projects() };
+};
+/** The projects as this PC knows them, kept a few seconds (it looks at every project's folder). */
+let projectsSeen: { at: number; settings: Settings; view: ProjectView } | null = null;
+const projects = (): ProjectView => {
+  const s = settings.get();
+  if (!projectsSeen || projectsSeen.settings !== s || Date.now() - projectsSeen.at > 5000)
+    projectsSeen = { at: Date.now(), settings: s, view: projectView({ added: s.projects, names: s.projectNames, folders: folders(), generic: isGenericFolder }) };
+  return projectsSeen.view;
 };
 const devices = () => (index.ready ? deviceSummaries(index.db, ctx(), readDevices(repoDir())) : []);
 // (Downloads, the Desktop or home is never a repository's folder, however it got here. Chats
@@ -1726,6 +1735,7 @@ function validAttachments(raw: unknown): Attachment[] | null {
   return out;
 }
 const isProjectId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 400;
+const without = (o: Record<string, string>, key: string) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== key));
 
 /** A thumbnail's width: twice the chat's 480 px, for sharp pictures on high-DPI screens. */
 const THUMB_WIDTH = 960;
@@ -2069,14 +2079,64 @@ function registerIpc() {
     const w = listWorkspaces().workspaces.find((x) => x.id === id);
     if (w && w.remote) void shareWorkspace({ id: w.id, name: w.name, remote: w.remote });
   });
-  handle("app:pickFolder", async () => {
+  const pickFolder = async (opts: Electron.OpenDialogOptions): Promise<string | null> => {
     const win = BrowserWindow.getFocusedWindow() ?? mainWin;
-    const opts: Electron.OpenDialogOptions = { title: "New chat in which folder?", buttonLabel: "Chat here", properties: ["openDirectory"] };
     // (Often opened with Enter in the search box: see pointer.ts.)
     await showPointer();
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     const p = r.filePaths[0];
     return p && isUsableFolder(p) ? p : null;
+  };
+  handle("app:pickFolder", () => pickFolder({ title: "New chat in which folder?", buttonLabel: "Chat here", properties: ["openDirectory"] }));
+
+  // Projects (Figma A3 to A5). One is in the sidebar as soon as it's added, chats or not.
+  const addProject = (id: string, folder: string | null) => {
+    const s = settings.get();
+    settings.set({ projects: [id, ...s.projects.filter((x) => x !== id)].slice(0, 1000), ...(folder ? { folders: { ...s.folders, [id]: folder } } : {}) });
+    broadcast("index-changed", []);
+  };
+  handle("project:place", async (choose: unknown) => {
+    const usual = path.join(app.getPath("documents"), "Pigeon");
+    const parent = choose === true ? await pickFolder({ title: "Where should the project’s folder go?", buttonLabel: "Use this place", defaultPath: fs.existsSync(usual) ? usual : app.getPath("documents"), properties: ["openDirectory", "createDirectory"] }) : usual;
+    return parent ? { parent, shown: shownPath(parent) } : null;
+  });
+  handle("project:create", (name: unknown, parent: unknown) => {
+    if (typeof parent !== "string" || parent.length > 1000 || !path.isAbsolute(parent)) return { ok: false, err: "Choose where its folder goes." };
+    const r = createProject(parent, name, folders(), projects().labels);
+    if (!r.ok) return r;
+    // (A name given to an earlier project with the same id isn't this one's.)
+    if (settings.get().projectNames[r.id]) settings.set({ projectNames: without(settings.get().projectNames, r.id) });
+    addProject(r.id, r.folder);
+    return { ok: true, id: r.id };
+  });
+  handle("project:open", async () => {
+    const folder = await pickFolder({ title: "Open a folder as a project", buttonLabel: "Open", properties: ["openDirectory"] });
+    if (!folder) return null;
+    const known = folders();
+    const p = projectFor(folder, known);
+    // (A repository whose top is Downloads, the Desktop or home is never remembered as in there.)
+    const at = known[p.id] && fs.existsSync(known[p.id]) ? null : p.id.startsWith("folder:") || !isGenericFolder(p.top) ? p.top : null;
+    addProject(p.id, at);
+    return { id: p.id, folder: p.other ? folder : null };
+  });
+  handle("project:rename", (id: unknown, name: unknown) => {
+    if (!isProjectId(id) || typeof name !== "string") return { ok: false, err: "That name can’t be used." };
+    const n = name.replace(/\s+/g, " ").trim().slice(0, 80);
+    const names = without(settings.get().projectNames, id);
+    settings.set({ projectNames: n ? { ...names, [id]: n } : names });
+    broadcast("index-changed", []);
+    return { ok: true };
+  });
+  handle("project:remove", (id: unknown) => {
+    if (!isProjectId(id)) return;
+    settings.set({ projects: settings.get().projects.filter((x) => x !== id), projectNames: without(settings.get().projectNames, id) });
+    broadcast("index-changed", []);
+  });
+  handle("project:show", async (id: unknown) => {
+    const folder = isProjectId(id) ? folders()[id] : null;
+    if (!folder || !fs.existsSync(folder)) return { ok: false, err: "Its folder isn’t there any more." };
+    const err = await shell.openPath(folder);
+    return err ? { ok: false, err } : { ok: true };
   });
   handle("app:pickFiles", async () => {
     const win = BrowserWindow.getFocusedWindow() ?? mainWin;
@@ -2281,6 +2341,8 @@ function registerIpc() {
         cwd = await chooseFolder(mainWin, pid.split("/").pop() ?? "the project", false);
         if (cwd && !isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [pid]: cwd } });
       }
+      // Its folder was moved or deleted: said, never a chat somewhere else instead.
+      if (cwd && !fs.existsSync(cwd)) return { ok: false, err: `The folder ${cwd} isn’t there any more. Choose another with Change folder.` };
       cwd ??= app.getPath("home");
     }
     // Only the modes the app offers; anything else (bypassPermissions, dontAsk, auto) falls back to the setting.

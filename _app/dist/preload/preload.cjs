@@ -98,6 +98,14 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       get: () => invoke("settings:get"),
       set: (patch) => invoke("settings:set", patch)
     },
+    project: {
+      place: (choose) => invoke("project:place", choose),
+      create: (name, parent) => invoke("project:create", name, parent),
+      open: () => invoke("project:open"),
+      rename: (id, name) => invoke("project:rename", id, name),
+      remove: (id) => invoke("project:remove", id),
+      show: (id) => invoke("project:show", id)
+    },
     workspace: {
       list: () => invoke("workspace:list"),
       switch: (id, force) => invoke("workspace:switch", id, force === true),

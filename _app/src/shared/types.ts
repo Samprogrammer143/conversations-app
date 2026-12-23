@@ -13,6 +13,12 @@ export interface ProjectSummary {
   folder: string | null;
   /** Some of its conversations are in this PC's Claude folder. */
   onThisPc?: boolean;
+  /** Added here (New project, Open a folder), so it shows with no chats too. */
+  added: boolean;
+  /** The line under its name: the folder it's in ("Documents\Pigeon"), or that this PC doesn't have it. */
+  where: string | null;
+  /** Its own folder as it's shown ("Documents\Pigeon\Summer charters"). */
+  path: string | null;
 }
 
 export interface DeviceSummary {
@@ -388,6 +394,10 @@ export interface Settings {
   agentsStartOpenAI: boolean;
   agentsStartGoogle: boolean;
   folders: Record<string, string>;
+  /** Projects added on this PC (New project, Open a folder), newest first: in the sidebar before their first chat. */
+  projects: string[];
+  /** Names given to projects here (project id -> name); the folder keeps its own. */
+  projectNames: Record<string, string>;
   welcomed: boolean;
   /** When the licence and the Claude plan's terms were accepted on the welcome screen (null: not yet). */
   termsAcceptedAt: string | null;

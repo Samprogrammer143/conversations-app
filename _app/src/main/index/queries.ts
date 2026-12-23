@@ -3,8 +3,11 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { TAG_COLORS, type ConversationDetail, type ConversationRow, type DeviceSummary, type ItemsPage, type ListQuery, type ListResult, type ProjectSummary, type SearchHit, type SearchResult, type SidebarData, type TagColor, type TagInfo, type TranscriptItem } from "../../shared/types";
-import type { DeviceRecord } from "../sync/repo-read";
+import { projectLabel, type DeviceRecord } from "../sync/repo-read";
 import { PC } from "../words";
+import { isFolderId, shownPath, type ProjectView } from "../projects";
+import path from "node:path";
+import fs from "node:fs";
 
 export const LIVE_MS = 2 * 60 * 1000;
 
@@ -47,7 +50,12 @@ export interface QueryContext {
   now: number;
   running: Set<string>;
   pending: PendingEdits;
+  /** Projects as this PC knows them: added ones, names, and which folders have a row of their own. */
+  projects?: ProjectView;
 }
+
+/** A folder with no row of its own in the sidebar: under "Other folders". */
+const underOther = (id: string, ctx: QueryContext) => isFolderId(id) && !ctx.projects?.own.has(id);
 
 const BASE = `
   SELECT c.*, e.pinned AS e_pinned, e.title AS e_title, e.archived AS e_archived, e.deleted AS e_deleted, e.tags AS e_tags, s.seen_last_at
@@ -80,7 +88,7 @@ function toRow(r: Row, ctx: QueryContext): ConversationRow {
     title,
     preview: r.preview || r.last_prompt || r.first_prompt || "",
     projectId: r.project_id,
-    projectLabel: r.project_label,
+    projectLabel: ctx.projects?.labels[r.project_id] ?? r.project_label,
     folderLabel: r.folder_key && r.folder_key !== r.project_label && !r.folder_key.startsWith("_") ? r.folder_key : null,
     lastAt: r.last_at,
     startedAt: r.started_at,
@@ -113,7 +121,7 @@ export function listConversations(db: DatabaseSync, q: ListQuery, ctx: QueryCont
     rows = rows.filter((r) => !r.archived);
     if (scope.kind === "pinned") rows = rows.filter((r) => r.pinned);
     else if (scope.kind === "project") {
-      if (scope.id === "folder:*") rows = rows.filter((r) => r.projectId.startsWith("folder:") && r.projectId !== "folder:_home");
+      if (scope.id === "folder:*") rows = rows.filter((r) => underOther(r.projectId, ctx));
       else rows = rows.filter((r) => r.projectId === scope.id);
     } else if (scope.kind === "device") rows = rows.filter((r) => r.lastPc === scope.name || (!r.lastPc && scope.name === ctx.thisMachine));
     else if (scope.kind === "tag") rows = rows.filter((r) => r.tags.includes(scope.id));
@@ -122,6 +130,14 @@ export function listConversations(db: DatabaseSync, q: ListQuery, ctx: QueryCont
   if (q.filter === "updated") rows = rows.filter((r) => r.updated);
   else if (q.filter === "live") rows = rows.filter((r) => r.live || r.runningHere);
   return { rows, counts };
+}
+
+/** Where a project is, in words: the folder it's in, or the whole path when its name isn't the folder's. */
+function whereabouts(label: string, folder: string | null): { where: string; path: string | null } {
+  if (!folder) return { where: `Not on this ${PC}`, path: null };
+  if (!fs.existsSync(folder)) return { where: "Its folder is gone", path: shownPath(folder) };
+  const named = path.basename(path.resolve(folder)).toLowerCase() === label.toLowerCase();
+  return { where: shownPath(named ? path.dirname(path.resolve(folder)) : folder), path: shownPath(folder) };
 }
 
 export function sidebarData(db: DatabaseSync, ctx: QueryContext, devices: DeviceRecord[], folders: Record<string, string>): SidebarData {
@@ -137,18 +153,22 @@ export function sidebarData(db: DatabaseSync, ctx: QueryContext, devices: Device
   const projects: ProjectSummary[] = [];
   const otherIds: string[] = [];
   let otherCount = 0;
+  // Those added here show before their first chat (Figma A5).
+  const added = ctx.projects?.added ?? [];
+  for (const id of added) if (!byProject.has(id)) byProject.set(id, { label: ctx.projects?.labels[id] ?? projectLabel(id), count: 0 });
   for (const [id, p] of byProject) {
     if (id === "folder:_home") continue;
-    if (id.startsWith("folder:")) {
+    if (underOther(id, ctx)) {
       otherIds.push(id);
       otherCount += p.count;
       continue;
     }
-    projects.push({ id, label: p.label, kind: "repo", count: p.count, folder: folders[id] ?? null, onThisPc: local.has(id) });
+    projects.push({ id, label: p.label, kind: isFolderId(id) ? "folder" : "repo", count: p.count, folder: folders[id] ?? null, onThisPc: local.has(id), added: added.includes(id), ...whereabouts(p.label, folders[id] ?? null) });
   }
-  projects.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  // The newest one with no chats yet first (you've just made it), then the busiest.
+  projects.sort((a, b) => Number(!b.count) - Number(!a.count) || (!a.count ? added.indexOf(a.id) - added.indexOf(b.id) : b.count - a.count) || a.label.localeCompare(b.label));
   const home = byProject.get("folder:_home");
-  if (home) projects.push({ id: "folder:_home", label: "Home folder", kind: "home", count: home.count, folder: folders["folder:_home"] ?? null });
+  if (home) projects.push({ id: "folder:_home", label: "Home folder", kind: "home", count: home.count, folder: folders["folder:_home"] ?? null, added: added.includes("folder:_home"), where: null, path: null });
   return {
     total: visible.length,
     pinned: visible.filter((r) => r.pinned).length,

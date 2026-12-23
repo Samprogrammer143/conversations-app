@@ -29,6 +29,8 @@ export const DEFAULT_SETTINGS: Settings = {
   agentsStartOpenAI: true,
   agentsStartGoogle: true,
   folders: {},
+  projects: [],
+  projectNames: {},
   welcomed: false,
   termsAcceptedAt: null,
   storeSetupDone: false,
@@ -43,6 +45,15 @@ function isFolders(v: unknown): boolean {
   if (!v || typeof v !== "object" || Array.isArray(v)) return false;
   const entries = Object.entries(v as Record<string, unknown>);
   return entries.length <= 1000 && entries.every(([k, p]) => k.length > 0 && k.length <= 400 && typeof p === "string" && p.length <= 1000 && path.isAbsolute(p));
+}
+
+const isId = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 400;
+
+/** Project id -> the name it was given. */
+function isNames(v: unknown): boolean {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const entries = Object.entries(v as Record<string, unknown>);
+  return entries.length <= 1000 && entries.every(([k, n]) => isId(k) && typeof n === "string" && n.length > 0 && n.length <= 80);
 }
 
 // What each setting accepts. A setting not listed here can't be set from the window.
@@ -69,6 +80,8 @@ const CHECKS: { [K in keyof Settings]: (v: unknown) => boolean } = {
   agentsStartOpenAI: isBool,
   agentsStartGoogle: isBool,
   folders: isFolders,
+  projects: (v) => Array.isArray(v) && v.length <= 1000 && v.every(isId),
+  projectNames: isNames,
   welcomed: isBool,
   storeSetupDone: isBool,
   removeOther: isBool,

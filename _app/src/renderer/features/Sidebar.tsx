@@ -6,7 +6,7 @@ import { useStore } from "../lib/store";
 import { api } from "../lib/api";
 import { keyLabel, mod } from "../lib/keys";
 import { pcWord } from "../lib/platform";
-import { chooseDraftFolder } from "./Detail";
+import { ProjectRenameInput } from "./Projects";
 import { WorkspaceSwitcher } from "./Workspaces";
 import { TagDot, TagRenameInput } from "./Tags";
 import { ago, resetDay, time24 } from "../lib/format";
@@ -211,6 +211,8 @@ function Item({
   status,
   onContextMenu,
   editor,
+  sub,
+  title,
 }: {
   scope: Scope;
   label: string;
@@ -220,22 +222,32 @@ function Item({
   onContextMenu?: (e: React.MouseEvent) => void;
   /** Shown instead of the label (renaming a tag). */
   editor?: React.ReactNode;
+  /** A second line under the label (a project's folder). */
+  sub?: string | null;
+  title?: string;
 }) {
   const current = useStore((s) => !s.automations && sameScope(s.scope, scope));
   const setScope = useStore((s) => s.setScope);
   // Renaming: a text box, so not inside a button.
   if (editor)
     return (
-      <div className="sb-item" aria-current={current}>
+      <div className={`sb-item${sub ? " two-line" : ""}`} aria-current={current}>
         {lead}
         {editor}
         {trail != null && <span className="sb-trail">{trail}</span>}
       </div>
     );
   return (
-    <button type="button" className="sb-item" aria-current={current} onClick={() => setScope(scope)} onContextMenu={onContextMenu}>
+    <button type="button" className={`sb-item${sub ? " two-line" : ""}`} title={title} aria-current={current} onClick={() => setScope(scope)} onContextMenu={onContextMenu}>
       {lead}
-      <span className="sb-label ellipsis">{label}</span>
+      {sub ? (
+        <span className="sb-lines">
+          <span className="sb-label ellipsis">{label}</span>
+          <span className="sb-sub ellipsis">{sub}</span>
+        </span>
+      ) : (
+        <span className="sb-label ellipsis">{label}</span>
+      )}
       {status && <span className={`status-dot ${status}`} aria-label={status === "warning" ? "Needs attention" : undefined} />}
       {trail != null && <span className="sb-trail">{trail}</span>}
     </button>
@@ -319,6 +331,8 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
   const setPopover = useStore((s) => s.setPopover);
   const machine = useStore((s) => s.info?.machine);
   const renamingTag = useStore((s) => s.renamingTag);
+  const renamingProject = useStore((s) => s.renamingProject);
+  const menuOpen = useStore((s) => !!s.projectMenu && !s.projectMenu.id);
   const glyph = syncGlyph(sync);
 
   return (
@@ -338,10 +352,37 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
 
         <div className="sb-header with-action">
           <span>Projects</span>
-          <IconButton icon="plus" label="New chat in a folder…" size={14} className="sb-header-action" onClick={() => void chooseDraftFolder()} />
+          <IconButton
+            icon="plus"
+            label="Add a project"
+            size={14}
+            className="sb-header-action"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            // (A press outside the menu closes it: on its own button that would only open it again.)
+            onMouseDown={(e) => menuOpen && e.stopPropagation()}
+            onClick={(e) => {
+              if (menuOpen) return useStore.setState({ projectMenu: null });
+              const r = e.currentTarget.getBoundingClientRect();
+              useStore.setState({ projectMenu: { id: null, x: r.left - 12, y: r.bottom + 4 } });
+            }}
+          />
         </div>
         {sidebar?.projects.map((p) => (
-          <Item key={p.id} scope={{ kind: "project", id: p.id }} label={p.label} lead={<Tile size={16} glyphSize={13} glyph={p.kind === "home" ? "house" : p.folder || p.onThisPc ? "folder" : "folder-git-2"} />} trail={p.count} />
+          <Item
+            key={p.id}
+            scope={{ kind: "project", id: p.id }}
+            label={p.label}
+            sub={p.where}
+            title={p.folder ?? undefined}
+            lead={<Tile size={16} glyphSize={13} glyph={p.kind === "home" ? "house" : p.folder || p.onThisPc ? "folder" : "folder-git-2"} />}
+            trail={p.count || null}
+            editor={renamingProject === p.id ? <ProjectRenameInput project={p} /> : undefined}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              useStore.setState({ projectMenu: { id: p.id, x: e.clientX, y: e.clientY } });
+            }}
+          />
         ))}
         {!!sidebar?.otherFolders.count && <Item scope={{ kind: "project", id: "folder:*" }} label="Other folders" lead={<Tile size={16} glyphSize={13} glyph="folder" />} trail={sidebar.otherFolders.count} />}
 

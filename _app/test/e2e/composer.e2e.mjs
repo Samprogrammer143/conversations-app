@@ -91,7 +91,7 @@ try {
   const calls = await app.evaluate(() => globalThis.__dialogCalls);
   check("the + button opens the file dialog", calls === 1, `${calls} call(s)`);
 
-  // New chat in a folder: the picker is replaced with a temp folder.
+  // Open a folder: the picker is replaced with a temp folder, which becomes a project.
   const tmpFolder = fs.mkdtempSync(path.join(os.tmpdir(), "conv-folder-"));
   await app.evaluate(({ dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
@@ -99,14 +99,14 @@ try {
   await win.evaluate(() => window.dispatchEvent(new Event("app:focus-search")));
   await win.keyboard.type("folder", { delay: 20 });
   await win.waitForTimeout(400);
-  const row = await win.evaluate(() => [...document.querySelectorAll(".palette-row")].findIndex((b) => /New chat in a folder/.test(b.textContent)));
-  check("the search palette offers New chat in a folder", row >= 0);
+  const row = await win.evaluate(() => [...document.querySelectorAll(".palette-row")].findIndex((b) => /Open a folder/.test(b.textContent)));
+  check("the search palette offers Open a folder", row >= 0);
   if (row >= 0) await win.locator(".palette-row").nth(row).click();
   await win.waitForTimeout(600);
   const draftTitle = await win.evaluate(() => document.querySelector(".detail .empty .title")?.textContent ?? "");
-  check("the draft runs in the picked folder", draftTitle === `New chat in ${path.basename(tmpFolder)}`, draftTitle);
+  check("the draft runs in the picked folder", draftTitle === `${path.basename(tmpFolder)} is ready`, draftTitle);
   const draftLine = await win.evaluate(() => document.querySelector(".detail .empty .line")?.textContent ?? "");
-  check("and says where", draftLine.includes(tmpFolder), draftLine.slice(0, 80));
+  check("and says where", draftLine.includes(path.basename(tmpFolder)), draftLine.slice(0, 160));
   await win.screenshot({ path: path.join(out, "new-chat-folder.png") });
   await win.keyboard.press("Escape");
 

@@ -8,6 +8,8 @@ import { ContextMenu, SearchResults, ShortcutOverlay, SyncPopover, Toasts, Welco
 import { AddWorkspaceSheet, DisconnectWorkspaceSheet, RenameWorkspaceSheet, SignInSheet, SwitchingOverlay, switchWorkspace } from "./features/Workspaces";
 import { useStore } from "./lib/store";
 import { TagMenu, TagPicker } from "./features/Tags";
+import { NewProjectSheet, ProjectMenu } from "./features/Projects";
+import { ImportEarlierChats } from "./features/ImportChats";
 import { api } from "./lib/api";
 import { isBack, isDelete, mod, modKey } from "./lib/keys";
 
@@ -232,6 +234,9 @@ export function App() {
       <ContextMenu />
       <TagPicker />
       <TagMenu />
+      <ProjectMenu />
+      <NewProjectSheet />
+      <ImportEarlierChats />
       <Toasts />
       <AddWorkspaceSheet />
       <RenameWorkspaceSheet />

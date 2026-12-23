@@ -83,6 +83,14 @@ interface State {
   tagMenu: { id: string; x: number; y: number } | null;
   /** The tag being renamed in the sidebar. */
   renamingTag: string | null;
+  /** The + menu beside Projects (id null), or one project's own menu. */
+  projectMenu: { id: string | null; x: number; y: number } | null;
+  renamingProject: string | null;
+  /** The New project sheet, and the one that brings in earlier chats. */
+  newProject: boolean;
+  importingChats: boolean;
+  /** Shows a project just added, with a new chat ready in it (`folder`: the folder it must run in, when that isn't the project's own). */
+  openProject(id: string, folder: string | null): Promise<void>;
   welcome: boolean;
   /** A new chat being written, before Claude Code has given it an id. */
   draft: { projectId: string | null; label: string; folder?: string | null } | null;
@@ -203,6 +211,10 @@ export const useStore = create<State>((set, get) => ({
   tagPicker: null,
   tagMenu: null,
   renamingTag: null,
+  projectMenu: null,
+  renamingProject: null,
+  newProject: false,
+  importingChats: false,
   welcome: false,
   draft: null,
   sent: {},
@@ -385,10 +397,23 @@ export const useStore = create<State>((set, get) => ({
     set({ automationId: id });
   },
 
+  async openProject(id, folder) {
+    const scope: Scope = { kind: "project", id };
+    set({ scope, filter: "all", sidebarOpen: false, automations: false });
+    const [sidebar, list] = await Promise.all([api.list.sidebar(), api.list.conversations({ scope, filter: "all" })]);
+    set({ sidebar });
+    if (get().scope !== scope) return;
+    set({ list });
+    get().startDraft(id, folder);
+  },
+
   setScope(scope) {
     set({ scope, sidebarOpen: false, automations: false });
     void api.list.conversations({ scope, filter: get().filter }).then((list) => {
+      if (get().scope !== scope) return;
       set({ list });
+      // A project with no chats yet: a new one, ready to type in (Figma A5).
+      if (scope.kind === "project" && scope.id !== "folder:*" && !list.counts.all && document.body.dataset.platform !== "android") return get().startDraft(scope.id);
       const sel = get().selectedId;
       if (!sel || !list.rows.some((r) => r.id === sel)) void get().select(list.rows[0]?.id ?? null);
     });

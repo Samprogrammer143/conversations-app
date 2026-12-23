@@ -122,7 +122,7 @@ export async function deleteTag(id: string) {
 // ------------------------------------------------------------------ the picker
 
 /** Click-away, Escape and window blur close a floating panel. */
-function useDismiss(ref: React.RefObject<HTMLElement | null>, open: boolean, close: () => void) {
+export function useDismiss(ref: React.RefObject<HTMLElement | null>, open: boolean, close: () => void) {
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && close();

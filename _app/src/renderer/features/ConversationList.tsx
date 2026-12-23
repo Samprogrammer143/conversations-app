@@ -176,6 +176,8 @@ export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarTog
     useStore.getState().startDraft(projectId);
   };
   const counts = list?.counts ?? { all: 0, updated: 0, live: 0 };
+  // An empty project with its first chat open beside the list: that says all there is to say (Figma A5).
+  const draftHere = useStore((s) => !!s.draft && filter === "all" && scope.kind === "project" && s.draft.projectId === scope.id) && !counts.all;
 
   return (
     <section className="list-col" aria-label="Conversations">
@@ -187,7 +189,7 @@ export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarTog
           <div className="list-title">
             <span className="t1 ellipsis">{title}</span>
             <span className="t2 ellipsis">
-              {plural(counts.all, "conversation")}
+              {!counts.all && scope.kind === "project" ? "No chats yet" : plural(counts.all, "conversation")}
               {pcCount > 1 ? `${SEP}${pcCount} ${computerWord()}s` : ""}
             </span>
           </div>
@@ -286,7 +288,7 @@ export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarTog
           } else if (e.key === "Enter") onOpen?.();
         }}
       >
-        {!rows.length && list ? (
+        {!rows.length && list && draftHere ? null : !rows.length && list ? (
           <div className="empty">
             <span className="empty-tile" aria-hidden>
               <Icon name={filter === "live" ? "terminal" : filter === "updated" ? "cloud-download" : scope.kind === "pinned" ? "pin" : "message-square"} size={16} />

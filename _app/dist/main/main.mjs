@@ -977,10 +977,10 @@ function writeLauncher(w) {
 }
 
 // src/main/main.ts
-import fs62 from "node:fs";
+import fs64 from "node:fs";
 import { execFile as execFile12, spawn as spawn16 } from "node:child_process";
-import os30 from "node:os";
-import path61 from "node:path";
+import os31 from "node:os";
+import path63 from "node:path";
 import { randomUUID as randomUUID15 } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
@@ -1190,6 +1190,47 @@ function safeAll(db, sql) {
 // src/main/sync/repo-read.ts
 import fs11 from "node:fs";
 import path11 from "node:path";
+function normaliseRemote(url) {
+  if (!url) return null;
+  const s = String(url).trim();
+  if (!s) return null;
+  let host = null;
+  let rest = null;
+  const scheme = s.match(/^([a-z][a-z0-9+.-]*):\/\/(.*)$/i);
+  if (scheme && scheme[1].toLowerCase() !== "file") {
+    const m = scheme[2].match(/^(?:[^@/]*@)?([^/:?#]+)(?::\d+)?(\/[^?#]*)?/);
+    if (m) {
+      host = m[1];
+      rest = m[2] || "";
+    }
+  } else if (!scheme) {
+    const m = s.match(/^(?:[^@/\\\s]+@)?([A-Za-z0-9.-]+\.[A-Za-z]{2,}|[A-Za-z0-9-]{2,}):(?!\\|\/\/)(.+)$/);
+    if (m && !/^[A-Za-z]$/.test(m[1])) {
+      host = m[1];
+      rest = m[2];
+    }
+  }
+  if (host === null) return s.toLowerCase();
+  host = host.toLowerCase().replace(/^www\./, "");
+  let parts = String(rest).split("/").filter(Boolean);
+  if (parts.length) parts[parts.length - 1] = parts[parts.length - 1].replace(/\.git$/i, "");
+  parts = parts.filter(Boolean);
+  if (host === "ssh.dev.azure.com" || host === "vs-ssh.visualstudio.com") {
+    host = "dev.azure.com";
+    if (parts[0]?.toLowerCase() === "v3") parts = parts.slice(1);
+  } else if (host.endsWith(".visualstudio.com")) {
+    parts = [host.slice(0, -".visualstudio.com".length), ...parts.filter((p) => p.toLowerCase() !== "defaultcollection")];
+    host = "dev.azure.com";
+  }
+  if (host === "dev.azure.com") parts = parts.filter((p) => p.toLowerCase() !== "_git");
+  if (!parts.length) return host;
+  return `${host}/${parts.join("/")}`.toLowerCase();
+}
+function projectLabel(projectId) {
+  if (projectId === "folder:_home") return "Home folder";
+  if (projectId.startsWith("folder:")) return projectId.slice("folder:".length);
+  return projectId.split("/").pop() || projectId;
+}
 function readJson(p) {
   try {
     return JSON.parse(fs11.readFileSync(p, "utf8"));
@@ -1209,6 +1250,51 @@ function readDevices(repoDir2) {
   } catch {
   }
   return out;
+}
+function gitDirOf(dir) {
+  const dotgit = path11.join(dir, ".git");
+  try {
+    const st = fs11.statSync(dotgit);
+    if (st.isDirectory()) return dotgit;
+    const m = fs11.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+)\s*$/m);
+    if (m) return path11.resolve(dir, m[1].trim());
+  } catch {
+  }
+  return null;
+}
+function gitInfo(start) {
+  let dir = path11.resolve(start);
+  for (let i = 0; i < 40; i++) {
+    const gd = gitDirOf(dir);
+    if (gd) {
+      let configDir = gd;
+      try {
+        const common = fs11.readFileSync(path11.join(gd, "commondir"), "utf8").trim();
+        if (common) configDir = path11.resolve(gd, common);
+      } catch {
+      }
+      let remote = null;
+      try {
+        const cfg = fs11.readFileSync(path11.join(configDir, "config"), "utf8");
+        const sec = cfg.match(/\[remote "origin"\]([\s\S]*?)(?=\n\[|$)/);
+        const url = sec?.[1].match(/^\s*url\s*=\s*(.+?)\s*$/m);
+        remote = url ? url[1] : null;
+      } catch {
+      }
+      return { top: dir, remote };
+    }
+    const up = path11.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return null;
+}
+function projectIdForCwd(cwd, home) {
+  const g = gitInfo(cwd);
+  const top = g?.top ?? path11.resolve(cwd);
+  const key = path11.resolve(top).toLowerCase() === path11.resolve(home).toLowerCase() ? "_home" : path11.basename(top).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "_root";
+  const remote = normaliseRemote(g?.remote);
+  return { projectId: remote ?? `folder:${key}`, folderKey: key, top };
 }
 var PARTS_FILE = "transcript.parts.json";
 var PART_FILE = /^transcript\.\d{3}\.jsonl$/;
@@ -1530,8 +1616,68 @@ var IndexService = class _IndexService extends EventEmitter {
 // src/shared/types.ts
 var TAG_COLORS = ["blue", "orange", "green", "purple", "red", "teal", "yellow", "grey"];
 
+// src/main/projects.ts
+import fs13 from "node:fs";
+import os8 from "node:os";
+import path13 from "node:path";
+var isFolderId = (id) => id.startsWith("folder:") && id !== "folder:_home";
+var same = (a, b) => path13.resolve(a).toLowerCase() === path13.resolve(b).toLowerCase();
+var inside = (p, dir) => {
+  const rel = path13.relative(path13.resolve(dir), path13.resolve(p));
+  return !!rel && !rel.startsWith("..") && !path13.isAbsolute(rel);
+};
+function shownPath(p, home = os8.homedir()) {
+  if (same(p, home)) return "Your home folder";
+  return inside(p, home) ? path13.relative(path13.resolve(home), path13.resolve(p)) : path13.resolve(p);
+}
+var isTemp = (p) => same(p, os8.tmpdir()) || inside(p, os8.tmpdir());
+function projectView(a) {
+  const exists3 = a.exists ?? ((p) => fs13.existsSync(p));
+  const own = new Set(a.added.filter(isFolderId));
+  const labels = {};
+  for (const [id, f] of Object.entries(a.folders)) {
+    if (!isFolderId(id)) continue;
+    labels[id] = path13.basename(path13.resolve(f)) || id.slice("folder:".length);
+    if (!own.has(id) && !a.generic(f) && !isTemp(f) && exists3(f)) own.add(id);
+  }
+  return { added: a.added, own, labels: { ...labels, ...a.names } };
+}
+function nameProblem(name) {
+  if (!name) return "Give it a name.";
+  if (name.length > 80) return "That name is too long.";
+  if (/[<>:"/\\|?*\u0000-\u001f]/.test(name)) return 'A name can\u2019t have any of these: \\ / : * ? " < > |';
+  if (/^\.+$/.test(name) || /[. ]$/.test(name)) return "A name can\u2019t end with a dot.";
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(name)) return "Windows keeps that name for itself. Choose another.";
+  return null;
+}
+function createProject(parent, rawName, known, labels, home = os8.homedir()) {
+  const name = String(rawName ?? "").replace(/\s+/g, " ").trim();
+  const problem = nameProblem(name);
+  if (problem) return { ok: false, err: problem };
+  const folder = path13.join(parent, name);
+  if (fs13.existsSync(folder)) return { ok: false, err: `There\u2019s already a folder called \u201C${name}\u201D there. Choose another name, or open that folder instead.` };
+  const at = projectIdForCwd(folder, home);
+  if (!same(at.top, folder)) return { ok: false, err: `That place is part of another project (${path13.basename(at.top)}). Choose another.` };
+  if (known[at.projectId] && !same(known[at.projectId], folder)) return { ok: false, err: `There\u2019s already a project with that name, \u201C${labels[at.projectId] ?? path13.basename(known[at.projectId])}\u201D. Choose another name.` };
+  try {
+    fs13.mkdirSync(folder, { recursive: true });
+  } catch (e) {
+    return { ok: false, err: `The folder couldn\u2019t be made: ${e.code === "EACCES" || e.code === "EPERM" ? "there\u2019s no permission to write there" : e.message}.` };
+  }
+  return { ok: true, id: at.projectId, folder };
+}
+function projectFor(folder, known, home = os8.homedir()) {
+  const { projectId, top } = projectIdForCwd(folder, home);
+  const at = known[projectId];
+  const there = at && fs13.existsSync(at) ? at : top;
+  return { id: projectId, top, other: !same(there, folder) };
+}
+
 // src/main/index/queries.ts
+import path14 from "node:path";
+import fs14 from "node:fs";
 var LIVE_MS = 2 * 60 * 1e3;
+var underOther = (id, ctx2) => isFolderId(id) && !ctx2.projects?.own.has(id);
 var BASE2 = `
   SELECT c.*, e.pinned AS e_pinned, e.title AS e_title, e.archived AS e_archived, e.deleted AS e_deleted, e.tags AS e_tags, s.seen_last_at
   FROM conversations c
@@ -1564,7 +1710,7 @@ function toRow(r, ctx2) {
     title,
     preview: r.preview || r.last_prompt || r.first_prompt || "",
     projectId: r.project_id,
-    projectLabel: r.project_label,
+    projectLabel: ctx2.projects?.labels[r.project_id] ?? r.project_label,
     folderLabel: r.folder_key && r.folder_key !== r.project_label && !r.folder_key.startsWith("_") ? r.folder_key : null,
     lastAt: r.last_at,
     startedAt: r.started_at,
@@ -1595,7 +1741,7 @@ function listConversations(db, q, ctx2) {
     rows = rows.filter((r) => !r.archived);
     if (scope.kind === "pinned") rows = rows.filter((r) => r.pinned);
     else if (scope.kind === "project") {
-      if (scope.id === "folder:*") rows = rows.filter((r) => r.projectId.startsWith("folder:") && r.projectId !== "folder:_home");
+      if (scope.id === "folder:*") rows = rows.filter((r) => underOther(r.projectId, ctx2));
       else rows = rows.filter((r) => r.projectId === scope.id);
     } else if (scope.kind === "device") rows = rows.filter((r) => r.lastPc === scope.name || !r.lastPc && scope.name === ctx2.thisMachine);
     else if (scope.kind === "tag") rows = rows.filter((r) => r.tags.includes(scope.id));
@@ -1604,6 +1750,12 @@ function listConversations(db, q, ctx2) {
   if (q.filter === "updated") rows = rows.filter((r) => r.updated);
   else if (q.filter === "live") rows = rows.filter((r) => r.live || r.runningHere);
   return { rows, counts };
+}
+function whereabouts(label, folder) {
+  if (!folder) return { where: `Not on this ${PC}`, path: null };
+  if (!fs14.existsSync(folder)) return { where: "Its folder is gone", path: shownPath(folder) };
+  const named = path14.basename(path14.resolve(folder)).toLowerCase() === label.toLowerCase();
+  return { where: shownPath(named ? path14.dirname(path14.resolve(folder)) : folder), path: shownPath(folder) };
 }
 function sidebarData(db, ctx2, devices2, folders3) {
   const rows = allRows(db, ctx2);
@@ -1615,26 +1767,28 @@ function sidebarData(db, ctx2, devices2, folders3) {
     byProject.set(r.projectId, p);
   }
   const local2 = new Set(db.prepare("SELECT DISTINCT project_id FROM conversations WHERE local_path IS NOT NULL AND item_count >= 0").all().map((r) => r.project_id));
-  const projects = [];
+  const projects2 = [];
   const otherIds = [];
   let otherCount = 0;
+  const added = ctx2.projects?.added ?? [];
+  for (const id of added) if (!byProject.has(id)) byProject.set(id, { label: ctx2.projects?.labels[id] ?? projectLabel(id), count: 0 });
   for (const [id, p] of byProject) {
     if (id === "folder:_home") continue;
-    if (id.startsWith("folder:")) {
+    if (underOther(id, ctx2)) {
       otherIds.push(id);
       otherCount += p.count;
       continue;
     }
-    projects.push({ id, label: p.label, kind: "repo", count: p.count, folder: folders3[id] ?? null, onThisPc: local2.has(id) });
+    projects2.push({ id, label: p.label, kind: isFolderId(id) ? "folder" : "repo", count: p.count, folder: folders3[id] ?? null, onThisPc: local2.has(id), added: added.includes(id), ...whereabouts(p.label, folders3[id] ?? null) });
   }
-  projects.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  projects2.sort((a, b) => Number(!b.count) - Number(!a.count) || (!a.count ? added.indexOf(a.id) - added.indexOf(b.id) : b.count - a.count) || a.label.localeCompare(b.label));
   const home = byProject.get("folder:_home");
-  if (home) projects.push({ id: "folder:_home", label: "Home folder", kind: "home", count: home.count, folder: folders3["folder:_home"] ?? null });
+  if (home) projects2.push({ id: "folder:_home", label: "Home folder", kind: "home", count: home.count, folder: folders3["folder:_home"] ?? null, added: added.includes("folder:_home"), where: null, path: null });
   return {
     total: visible.length,
     pinned: visible.filter((r) => r.pinned).length,
     archived: rows.filter((r) => r.archived).length,
-    projects,
+    projects: projects2,
     otherFolders: { count: otherCount, ids: otherIds },
     devices: deviceSummaries(db, ctx2, devices2, rows),
     tags: tagList(db, ctx2, visible),
@@ -1850,16 +2004,16 @@ function storedEdits(db, id) {
 }
 
 // src/main/sync/scheduler.ts
-import fs17 from "node:fs";
-import os8 from "node:os";
-import path15 from "node:path";
+import fs19 from "node:fs";
+import os9 from "node:os";
+import path17 from "node:path";
 import { EventEmitter as EventEmitter3 } from "node:events";
 import { spawn as spawn4 } from "node:child_process";
 import { net } from "electron";
 
 // src/main/sync/public-watch.ts
-import fs13 from "node:fs";
-import path13 from "node:path";
+import fs15 from "node:fs";
+import path15 from "node:path";
 var PUBLIC_MARKER = "repo-public.json";
 var EVERY_MS = 6 * 60 * 6e4;
 function githubRepoOf(remote) {
@@ -1889,12 +2043,12 @@ var PublicWatch = class {
   checkedAt = 0;
   remote = "";
   marker() {
-    return path13.join(this.syncDir(), PUBLIC_MARKER);
+    return path15.join(this.syncDir(), PUBLIC_MARKER);
   }
   /** The repository the marker was left for (null: none, or one that can't be read). */
   marked() {
     try {
-      const m = JSON.parse(fs13.readFileSync(this.marker(), "utf8"));
+      const m = JSON.parse(fs15.readFileSync(this.marker(), "utf8"));
       return typeof m.repo === "string" ? m.repo : null;
     } catch {
       return null;
@@ -1904,8 +2058,8 @@ var PublicWatch = class {
   async isPublic(remote) {
     const repo = githubRepoOf(remote);
     const markedFor = this.marked();
-    if (!repo || fs13.existsSync(this.marker()) && markedFor !== repo) {
-      fs13.rmSync(this.marker(), { force: true });
+    if (!repo || fs15.existsSync(this.marker()) && markedFor !== repo) {
+      fs15.rmSync(this.marker(), { force: true });
       if (!repo) return false;
     }
     const marked = this.marked() === repo;
@@ -1915,17 +2069,17 @@ var PublicWatch = class {
     this.remote = remote;
     this.checkedAt = seen === "unknown" ? this.now() - (marked ? 0 : EVERY_MS - 10 * 6e4) : this.now();
     if (seen === "public") {
-      fs13.writeFileSync(this.marker(), JSON.stringify({ repo, at: new Date(this.now()).toISOString() }));
+      fs15.writeFileSync(this.marker(), JSON.stringify({ repo, at: new Date(this.now()).toISOString() }));
       return true;
     }
-    if (seen === "private") fs13.rmSync(this.marker(), { force: true });
+    if (seen === "private") fs15.rmSync(this.marker(), { force: true });
     return seen === "private" ? false : marked;
   }
 };
 
 // src/main/settings.ts
-import fs14 from "node:fs";
-import path14 from "node:path";
+import fs16 from "node:fs";
+import path16 from "node:path";
 import { EventEmitter as EventEmitter2 } from "node:events";
 
 // src/main/validate.ts
@@ -1995,6 +2149,8 @@ var DEFAULT_SETTINGS = {
   agentsStartOpenAI: true,
   agentsStartGoogle: true,
   folders: {},
+  projects: [],
+  projectNames: {},
   welcomed: false,
   termsAcceptedAt: null,
   storeSetupDone: false,
@@ -2005,7 +2161,13 @@ var isInt = (v, min, max) => typeof v === "number" && Number.isInteger(v) && v >
 function isFolders(v) {
   if (!v || typeof v !== "object" || Array.isArray(v)) return false;
   const entries = Object.entries(v);
-  return entries.length <= 1e3 && entries.every(([k, p]) => k.length > 0 && k.length <= 400 && typeof p === "string" && p.length <= 1e3 && path14.isAbsolute(p));
+  return entries.length <= 1e3 && entries.every(([k, p]) => k.length > 0 && k.length <= 400 && typeof p === "string" && p.length <= 1e3 && path16.isAbsolute(p));
+}
+var isId = (v) => typeof v === "string" && v.length > 0 && v.length <= 400;
+function isNames(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const entries = Object.entries(v);
+  return entries.length <= 1e3 && entries.every(([k, n]) => isId(k) && typeof n === "string" && n.length > 0 && n.length <= 80);
 }
 var CHECKS = {
   theme: (v) => v === "system" || v === "light" || v === "dark",
@@ -2030,6 +2192,8 @@ var CHECKS = {
   agentsStartOpenAI: isBool,
   agentsStartGoogle: isBool,
   folders: isFolders,
+  projects: (v) => Array.isArray(v) && v.length <= 1e3 && v.every(isId),
+  projectNames: isNames,
   welcomed: isBool,
   storeSetupDone: isBool,
   removeOther: isBool,
@@ -2051,9 +2215,9 @@ var SettingsStore = class extends EventEmitter2 {
   value = { ...DEFAULT_SETTINGS };
   file = "";
   load() {
-    this.file = path14.join(appDataDir(), "settings.json");
+    this.file = path16.join(appDataDir(), "settings.json");
     try {
-      const raw = JSON.parse(fs14.readFileSync(this.file, "utf8"));
+      const raw = JSON.parse(fs16.readFileSync(this.file, "utf8"));
       this.value = { ...DEFAULT_SETTINGS, ...sanitizeSettingsPatch(raw).patch };
     } catch {
       this.value = { ...DEFAULT_SETTINGS };
@@ -2066,8 +2230,8 @@ var SettingsStore = class extends EventEmitter2 {
   set(patch) {
     this.value = { ...this.value, ...patch };
     const tmp = `${this.file}.${process.pid}.tmp`;
-    fs14.writeFileSync(tmp, JSON.stringify(this.value, null, 2));
-    fs14.renameSync(tmp, this.file);
+    fs16.writeFileSync(tmp, JSON.stringify(this.value, null, 2));
+    fs16.renameSync(tmp, this.file);
     this.emit("change", this.value, patch);
     return this.value;
   }
@@ -2104,7 +2268,7 @@ function displayRemote(remote) {
 
 // src/main/sync/engine-bridge.ts
 import { spawn as spawn3 } from "node:child_process";
-import fs15 from "node:fs";
+import fs17 from "node:fs";
 function killTree(child) {
   if (!child.pid) return;
   const plain2 = () => {
@@ -2135,7 +2299,7 @@ function runEngine(args, { timeoutMs = 10 * 6e4, env = {} } = {}) {
   const script = engineScript();
   const t0 = Date.now();
   return new Promise((resolve) => {
-    if (!fs15.existsSync(script)) {
+    if (!fs17.existsSync(script)) {
       resolve({ ok: false, code: null, json: null, stderr: `Sync engine not found at ${script}`, stdout: "", ms: 0 });
       return;
     }
@@ -2192,7 +2356,7 @@ var KILL_GRACE_MS = 1e4;
 async function detectEngineVersion(force = false) {
   if (engineVersion !== null && !force) return engineVersion;
   const script = engineScript();
-  if (!fs15.existsSync(script)) {
+  if (!fs17.existsSync(script)) {
     engineVersion = null;
     return 0;
   }
@@ -2210,7 +2374,7 @@ function runEngineSerial(args, opts) {
 }
 
 // src/main/sync/pull-decision.ts
-import fs16 from "node:fs";
+import fs18 from "node:fs";
 var RETRY_SKIPPED_MS = 15e4;
 function shouldPull(a) {
   if (a.force) return true;
@@ -2225,7 +2389,7 @@ var HeadStore = class {
   file;
   get() {
     try {
-      const v = JSON.parse(fs16.readFileSync(this.file, "utf8"));
+      const v = JSON.parse(fs18.readFileSync(this.file, "utf8"));
       return typeof v?.head === "string" ? v.head : null;
     } catch {
       return null;
@@ -2234,8 +2398,8 @@ var HeadStore = class {
   set(head) {
     try {
       const tmp = `${this.file}.${process.pid}.tmp`;
-      fs16.writeFileSync(tmp, JSON.stringify({ head, at: (/* @__PURE__ */ new Date()).toISOString() }));
-      fs16.renameSync(tmp, this.file);
+      fs18.writeFileSync(tmp, JSON.stringify({ head, at: (/* @__PURE__ */ new Date()).toISOString() }));
+      fs18.renameSync(tmp, this.file);
     } catch {
     }
   }
@@ -2270,9 +2434,9 @@ var SyncScheduler = class extends EventEmitter3 {
   constructor(opts) {
     super();
     this.opts = opts;
-    this.heads = new HeadStore(path15.join(appDataDir(), "sync-head.json"));
+    this.heads = new HeadStore(path17.join(appDataDir(), "sync-head.json"));
     try {
-      this.recent = JSON.parse(fs17.readFileSync(path15.join(appDataDir(), "activity.json"), "utf8"));
+      this.recent = JSON.parse(fs19.readFileSync(path17.join(appDataDir(), "activity.json"), "utf8"));
     } catch {
     }
   }
@@ -2348,7 +2512,7 @@ var SyncScheduler = class extends EventEmitter3 {
     this.recent.unshift({ ...a, at: (/* @__PURE__ */ new Date()).toISOString() });
     this.recent = this.recent.slice(0, 20);
     try {
-      fs17.writeFileSync(path15.join(appDataDir(), "activity.json"), JSON.stringify(this.recent));
+      fs19.writeFileSync(path17.join(appDataDir(), "activity.json"), JSON.stringify(this.recent));
     } catch {
     }
   }
@@ -2385,7 +2549,7 @@ var SyncScheduler = class extends EventEmitter3 {
       if (this.engineVersion < 3) {
         if (Date.now() - this.lastEngineRefresh > 10 * 6e4) {
           this.lastEngineRefresh = Date.now();
-          await runEngineSerial(["pull", "list", "--cwd", os8.homedir()], { timeoutMs: 5 * 6e4 });
+          await runEngineSerial(["pull", "list", "--cwd", os9.homedir()], { timeoutMs: 5 * 6e4 });
           this.opts.onDownloaded();
         }
         this.engineVersion = await detectEngineVersion(true);
@@ -2588,9 +2752,9 @@ var SyncScheduler = class extends EventEmitter3 {
 };
 
 // src/main/taskbar-shortcut.ts
-import path16 from "node:path";
+import path18 from "node:path";
 function keepTaskbarShortcut(d) {
-  const same = (a, b) => path16.resolve(a).toLowerCase() === path16.resolve(b).toLowerCase();
+  const same2 = (a, b) => path18.resolve(a).toLowerCase() === path18.resolve(b).toLowerCase();
   const leadsTo = (link) => {
     try {
       return d.target(link) || null;
@@ -2598,13 +2762,13 @@ function keepTaskbarShortcut(d) {
       return null;
     }
   };
-  const pigeon = path16.join(d.dir, "Pigeon.lnk");
+  const pigeon = path18.join(d.dir, "Pigeon.lnk");
   const opens = d.exists(pigeon) ? leadsTo(pigeon) : null;
-  if (!opens || !same(opens, d.exe)) return null;
-  const file4 = path16.join(d.dir, `${path16.basename(d.exe, path16.extname(d.exe))}.lnk`);
-  if (path16.basename(file4).toLowerCase() === "pigeon.lnk") return null;
+  if (!opens || !same2(opens, d.exe)) return null;
+  const file4 = path18.join(d.dir, `${path18.basename(d.exe, path18.extname(d.exe))}.lnk`);
+  if (path18.basename(file4).toLowerCase() === "pigeon.lnk") return null;
   const now = d.exists(file4) ? leadsTo(file4) : null;
-  if (now && same(now, d.exe)) {
+  if (now && same2(now, d.exe)) {
     d.hide(file4);
     return "hidden";
   }
@@ -2615,9 +2779,9 @@ function keepTaskbarShortcut(d) {
 }
 
 // src/main/first-run/index.ts
-import fs22 from "node:fs";
-import os9 from "node:os";
-import path21 from "node:path";
+import fs24 from "node:fs";
+import os10 from "node:os";
+import path23 from "node:path";
 
 // src/main/first-run/github.ts
 import { spawn as spawn5 } from "node:child_process";
@@ -2679,13 +2843,13 @@ password=${token2}
 
 // src/main/first-run/move.ts
 import { execFile as execFile3 } from "node:child_process";
-import fs19 from "node:fs";
-import path18 from "node:path";
+import fs21 from "node:fs";
+import path20 from "node:path";
 
 // src/main/first-run/outside.ts
 import { execFile as execFile2 } from "node:child_process";
-import fs18 from "node:fs";
-import path17 from "node:path";
+import fs20 from "node:fs";
+import path19 from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 var HELPER = `
 $ErrorActionPreference = 'Stop'
@@ -2714,11 +2878,11 @@ public static class Outside {
 "@
 exit [Outside]::Run($env:PIGEON_RUN)
 `;
-var powershell2 = () => path17.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+var powershell2 = () => path19.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 var FLAGS = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"];
 function setupDir() {
-  const d = path17.join(localBase(), "setup");
-  fs18.mkdirSync(d, { recursive: true });
+  const d = path19.join(localBase(), "setup");
+  fs20.mkdirSync(d, { recursive: true });
   return d;
 }
 function runPowerShell(script, env = {}, timeoutMs = 6e4) {
@@ -2736,14 +2900,14 @@ var runToolOutside = (script, timeoutMs, env = {}) => {
 };
 function runOutside(script, env = {}) {
   const dir = setupDir();
-  const helper2 = path17.join(dir, `${randomUUID2()}.ps1`);
-  const file4 = path17.join(dir, `${randomUUID2()}.ps1`);
-  fs18.writeFileSync(helper2, `\uFEFF${HELPER}`);
-  fs18.writeFileSync(file4, `\uFEFF${script}`);
+  const helper2 = path19.join(dir, `${randomUUID2()}.ps1`);
+  const file4 = path19.join(dir, `${randomUUID2()}.ps1`);
+  fs20.writeFileSync(helper2, `\uFEFF${HELPER}`);
+  fs20.writeFileSync(file4, `\uFEFF${script}`);
   const inner = `"${powershell2()}" ${FLAGS.join(" ")} -File "${file4}"`;
   return new Promise((resolve) => {
     execFile2(powershell2(), [...FLAGS, "-File", helper2], { windowsHide: true, env: { ...process.env, ...env, PIGEON_RUN: inner }, encoding: "utf8" }, (err) => {
-      for (const f of [helper2, file4]) fs18.rmSync(f, { force: true });
+      for (const f of [helper2, file4]) fs20.rmSync(f, { force: true });
       const code = err?.code;
       resolve(!err ? 0 : typeof code === "number" ? code : -1);
     });
@@ -2753,8 +2917,8 @@ function runOutside(script, env = {}) {
 // src/main/first-run/move.ts
 var oldLocal = () => process.env.PIGEON_OLD_LOCAL || process.env.LOCALAPPDATA || "";
 var oldRoaming = () => process.env.PIGEON_OLD_ROAMING || process.env.APPDATA || "";
-var oldExe = () => path18.join(oldLocal(), "Programs", "Conversations", "Conversations.exe");
-var otherHere = () => fs19.existsSync(oldExe()) && fs19.existsSync(path18.join(oldLocal(), "Conversations", "settings.json"));
+var oldExe = () => path20.join(oldLocal(), "Programs", "Conversations", "Conversations.exe");
+var otherHere = () => fs21.existsSync(oldExe()) && fs21.existsSync(path20.join(oldLocal(), "Conversations", "settings.json"));
 var openOther = async () => await runOutside("try { Start-Process -FilePath $env:PIGEON_OTHER -ErrorAction Stop; exit 0 } catch { exit 1 }", { PIGEON_OTHER: oldExe() }) === 0;
 async function otherOpen() {
   const out = await runPowerShell("@(Get-Process Conversations -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:PIGEON_OTHER }).Count", { PIGEON_OTHER: oldExe() });
@@ -2766,7 +2930,7 @@ var gone = (e) => e.code === "ENOENT";
 var INDEX_LOCK = /(^|[\\/])\.git[\\/]index\.lock$/;
 var gitAtWork = (lock) => {
   try {
-    return Date.now() - fs19.statSync(lock).mtimeMs < 6e4;
+    return Date.now() - fs21.statSync(lock).mtimeMs < 6e4;
   } catch {
     return false;
   }
@@ -2780,14 +2944,14 @@ function plan(from, to, skip, rel = "", out = []) {
       throw e;
     }
   };
-  for (const e of there(() => fs19.readdirSync(path18.join(from, rel), { withFileTypes: true })) ?? []) {
-    const r = path18.join(rel, e.name);
+  for (const e of there(() => fs21.readdirSync(path20.join(from, rel), { withFileTypes: true })) ?? []) {
+    const r = path20.join(rel, e.name);
     if (skip(r)) continue;
     if (e.isDirectory()) plan(from, to, skip, r, out);
     else if (e.isFile()) {
-      const st = there(() => fs19.statSync(path18.join(from, r)));
+      const st = there(() => fs21.statSync(path20.join(from, r)));
       if (!st) continue;
-      out.push({ from: path18.join(from, r), to: path18.join(to, r), size: st.size, mtime: st.mtime, link: /(^|[\\/])\.git[\\/]objects[\\/]/.test(r) });
+      out.push({ from: path20.join(from, r), to: path20.join(to, r), size: st.size, mtime: st.mtime, link: /(^|[\\/])\.git[\\/]objects[\\/]/.test(r) });
     }
   }
   return out;
@@ -2800,19 +2964,19 @@ async function run3(jobs, onProgress) {
   const worker = async () => {
     while (next < jobs.length) {
       const j = jobs[next++];
-      const dir = path18.dirname(j.to);
+      const dir = path20.dirname(j.to);
       if (!made.has(dir)) {
-        await fs19.promises.mkdir(dir, { recursive: true });
+        await fs21.promises.mkdir(dir, { recursive: true });
         made.add(dir);
       }
-      const linked = j.link && await fs19.promises.link(j.from, j.to).then(() => true, () => false);
+      const linked = j.link && await fs21.promises.link(j.from, j.to).then(() => true, () => false);
       if (!linked) {
-        const here = await fs19.promises.copyFile(j.from, j.to).then(() => true, (e) => {
-          if (gone(e) && !fs19.existsSync(j.from)) return false;
+        const here = await fs21.promises.copyFile(j.from, j.to).then(() => true, (e) => {
+          if (gone(e) && !fs21.existsSync(j.from)) return false;
           throw e;
         });
         if (!here) continue;
-        await fs19.promises.utimes(j.to, j.mtime, j.mtime).catch(() => {
+        await fs21.promises.utimes(j.to, j.mtime, j.mtime).catch(() => {
         });
       }
       done += j.size;
@@ -2827,24 +2991,24 @@ async function moveFromOther(onProgress) {
   if (open2) return { ok: false, err: "The other Pigeon is still open. Right-click its icon by the clock, choose Quit, then try again." };
   const base = localBase();
   const L = oldLocal();
-  const temp = path18.join(base, "moving-now");
+  const temp = path20.join(base, "moving-now");
   let inPlace = false;
   try {
-    const syncs = fs19.readdirSync(L).filter((n) => n === "claude-conversation-sync" || n.startsWith("claude-conversation-sync-") && isWorkspaceId(n.slice(25)) && fs19.existsSync(path18.join(L, n, "config.json")));
-    const whole = [...syncs, "conversations-app", "conversations-app-runtime"].filter((n) => fs19.existsSync(path18.join(L, n)));
-    fs19.rmSync(temp, { recursive: true, force: true });
+    const syncs = fs21.readdirSync(L).filter((n) => n === "claude-conversation-sync" || n.startsWith("claude-conversation-sync-") && isWorkspaceId(n.slice(25)) && fs21.existsSync(path20.join(L, n, "config.json")));
+    const whole = [...syncs, "conversations-app", "conversations-app-runtime"].filter((n) => fs21.existsSync(path20.join(L, n)));
+    fs21.rmSync(temp, { recursive: true, force: true });
     const inWorkspace = /^workspaces[\\/][^\\/]+[\\/]/;
     const all = () => {
-      const jobs2 = whole.flatMap((n) => plan(path18.join(L, n), path18.join(temp, n), (r) => r === "repo.lock" || INDEX_LOCK.test(r)));
-      jobs2.push(...plan(path18.join(L, "Conversations"), path18.join(temp, "moving", "Conversations"), (r) => LEFT.test(r) || LEFT.test(r.replace(inWorkspace, "")) || CACHES.test(path18.basename(r))));
-      const roaming = path18.join(oldRoaming(), "Conversations");
-      if (fs19.existsSync(roaming)) jobs2.push(...plan(roaming, path18.join(temp, "moving", "Conversations", "electron"), (r) => CACHES.test(path18.basename(r))));
+      const jobs2 = whole.flatMap((n) => plan(path20.join(L, n), path20.join(temp, n), (r) => r === "repo.lock" || INDEX_LOCK.test(r)));
+      jobs2.push(...plan(path20.join(L, "Conversations"), path20.join(temp, "moving", "Conversations"), (r) => LEFT.test(r) || LEFT.test(r.replace(inWorkspace, "")) || CACHES.test(path20.basename(r))));
+      const roaming = path20.join(oldRoaming(), "Conversations");
+      if (fs21.existsSync(roaming)) jobs2.push(...plan(roaming, path20.join(temp, "moving", "Conversations", "electron"), (r) => CACHES.test(path20.basename(r))));
       return jobs2;
     };
     let jobs = all();
     const need = jobs.reduce((n, j) => n + (j.link ? 0 : j.size), 0);
-    fs19.mkdirSync(temp, { recursive: true });
-    const disk = fs19.statfsSync(temp);
+    fs21.mkdirSync(temp, { recursive: true });
+    const disk = fs21.statfsSync(temp);
     if (disk.bavail * disk.bsize < need + 1024 ** 3) return { ok: false, err: `This needs ${(need / 1024 ** 3 + 1).toFixed(0)} GB free on the disk, and there isn't that much. Nothing was changed.` };
     await run3(jobs, onProgress);
     for (let i = 0; ; i++) {
@@ -2853,28 +3017,28 @@ async function moveFromOther(onProgress) {
       const news = now.filter((j) => was.get(j.from)?.size !== j.size || was.get(j.from)?.mtime.getTime() !== j.mtime.getTime());
       const left = new Set(now.map((j) => j.from));
       const away = jobs.filter((j) => !left.has(j.from));
-      const busy = whole.some((n) => gitAtWork(path18.join(L, n, "repo", ".git", "index.lock")));
+      const busy = whole.some((n) => gitAtWork(path20.join(L, n, "repo", ".git", "index.lock")));
       if (!news.length && !away.length && !busy) break;
       if (i === 60) return { ok: false, err: "Chats in a terminal keep syncing. Wait until they are done, then try again. Nothing was changed." };
-      for (const j of away) fs19.rmSync(j.to, { force: true });
-      for (const j of news) fs19.rmSync(j.to, { force: true });
+      for (const j of away) fs21.rmSync(j.to, { force: true });
+      for (const j of news) fs21.rmSync(j.to, { force: true });
       await run3(news, () => {
       });
       jobs = now;
       if (busy) await new Promise((r) => setTimeout(r, 1e3));
     }
     for (const n of whole) {
-      const to = path18.join(base, n);
-      if (fs19.existsSync(to)) fs19.renameSync(to, `${to}.before-move-${Date.now()}`);
-      fs19.renameSync(path18.join(temp, n), to);
+      const to = path20.join(base, n);
+      if (fs21.existsSync(to)) fs21.renameSync(to, `${to}.before-move-${Date.now()}`);
+      fs21.renameSync(path20.join(temp, n), to);
     }
-    fs19.rmSync(waitingDir(), { recursive: true, force: true });
-    fs19.renameSync(path18.join(temp, "moving"), waitingDir());
-    settle(path18.join(waitingDir(), "Conversations"));
-    fs19.writeFileSync(hooksDue(), "");
-    fs19.writeFileSync(path18.join(waitingDir(), READY), JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString() }));
+    fs21.rmSync(waitingDir(), { recursive: true, force: true });
+    fs21.renameSync(path20.join(temp, "moving"), waitingDir());
+    settle(path20.join(waitingDir(), "Conversations"));
+    fs21.writeFileSync(hooksDue(), "");
+    fs21.writeFileSync(path20.join(waitingDir(), READY), JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString() }));
     inPlace = true;
-    await repointAll(path18.join(waitingDir(), "Conversations"));
+    await repointAll(path20.join(waitingDir(), "Conversations"));
     log("setup", `moved here from the website's version: ${whole.join(", ")}`);
     return { ok: true };
   } catch (e) {
@@ -2886,21 +3050,21 @@ async function moveFromOther(onProgress) {
     return { ok: false, err: "Not everything could be copied. The other Pigeon is as it was; try again, or keep using it." };
   } finally {
     try {
-      fs19.rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+      fs21.rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
     } catch (e) {
       log("setup", `what was copied couldn't be cleared away yet: ${e.message}`);
     }
   }
 }
-var hooksDue = () => path18.join(localBase(), "hooks-due");
+var hooksDue = () => path20.join(localBase(), "hooks-due");
 async function repointAll(data) {
-  const extra = workspaces(path18.join(data, "workspaces.json"));
+  const extra = workspaces(path20.join(data, "workspaces.json"));
   let ok = true;
   for (const id of ["main", ...extra.map((w) => w.id)]) ok = await repoint(id, extra.find((w) => w.id === id)?.name ?? "Main") && ok;
-  if (ok) fs19.rmSync(hooksDue(), { force: true });
+  if (ok) fs21.rmSync(hooksDue(), { force: true });
 }
 async function finishHooks() {
-  if (!fs19.existsSync(hooksDue()) || fs19.existsSync(path18.join(waitingDir(), READY))) return;
+  if (!fs21.existsSync(hooksDue()) || fs21.existsSync(path20.join(waitingDir(), READY))) return;
   try {
     await repointAll(defaultDataDir());
   } catch (e) {
@@ -2909,65 +3073,65 @@ async function finishHooks() {
 }
 function workspaces(file4) {
   try {
-    const r = JSON.parse(fs19.readFileSync(file4, "utf8"));
+    const r = JSON.parse(fs21.readFileSync(file4, "utf8"));
     return (r.extra ?? []).filter((w) => isWorkspaceId(w?.id) && w.id !== "main" && typeof w.name === "string");
   } catch {
     return [];
   }
 }
 function settle(data) {
-  const f = path18.join(data, "settings.json");
-  fs19.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs19.readFileSync(f, "utf8")), storeSetupDone: true, removeOther: true }, null, 2));
+  const f = path20.join(data, "settings.json");
+  fs21.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs21.readFileSync(f, "utf8")), storeSetupDone: true, removeOther: true }, null, 2));
 }
 async function repoint(id, name) {
   const w = folders(id);
-  if (!fs19.existsSync(path18.join(w.syncHome, "config.json"))) return true;
-  const from = path18.join(oldLocal(), path18.basename(w.syncHome));
+  if (!fs21.existsSync(path20.join(w.syncHome, "config.json"))) return true;
+  const from = path20.join(oldLocal(), path20.basename(w.syncHome));
   const env = id === "main" ? baseEnv() : { ...baseEnv(), CLAUDE_CONFIG_DIR: w.claudeDir, CLAUDE_SYNC_HOME: w.syncHome };
-  const installer = path18.join(localBase(), "conversations-app", "_sync", "install.mjs");
+  const installer = path20.join(localBase(), "conversations-app", "_sync", "install.mjs");
   const ok = await new Promise(
     (done) => execFile3(process.execPath, [installer, "--moved-from", from, "--upload-later"], { env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, timeout: 10 * 6e4, encoding: "utf8" }, (e, out, err) => {
       if (e) log("setup", `${id}'s hooks still use the website's version: ${`${out}${err}`.trim().slice(-400)}`);
       done(!e);
     })
   );
-  const cmd = path18.join(oldLocal(), "Microsoft", "WindowsApps", `claude-${id}.cmd`);
-  if (!fs19.existsSync(cmd)) return ok;
-  const exe = /^"([^"]+\.exe)" %\*/m.exec(fs19.readFileSync(cmd, "utf8"))?.[1]?.replace(/%%/g, "%") ?? "claude";
-  const made = path18.join(setupDir(), `claude-${id}.cmd`);
-  fs19.writeFileSync(made, launcherScript("win32", exe, { CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR, CLAUDE_SYNC_HOME: env.CLAUDE_SYNC_HOME }, name));
+  const cmd = path20.join(oldLocal(), "Microsoft", "WindowsApps", `claude-${id}.cmd`);
+  if (!fs21.existsSync(cmd)) return ok;
+  const exe = /^"([^"]+\.exe)" %\*/m.exec(fs21.readFileSync(cmd, "utf8"))?.[1]?.replace(/%%/g, "%") ?? "claude";
+  const made = path20.join(setupDir(), `claude-${id}.cmd`);
+  fs21.writeFileSync(made, launcherScript("win32", exe, { CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR, CLAUDE_SYNC_HOME: env.CLAUDE_SYNC_HOME }, name));
   const code = await runOutside("try { Copy-Item -LiteralPath $env:PIGEON_FROM -Destination $env:PIGEON_TO -Force -ErrorAction Stop; exit 0 } catch { exit 1 }", { PIGEON_FROM: made, PIGEON_TO: cmd });
-  fs19.rmSync(made, { force: true });
+  fs21.rmSync(made, { force: true });
   if (code) log("setup", `claude-${id} still starts with the website version's folders`);
   return ok && !code;
 }
 
 // src/main/first-run/parts.ts
 import { execFile as execFile4 } from "node:child_process";
-import fs20 from "node:fs";
-import path19 from "node:path";
+import fs22 from "node:fs";
+import path21 from "node:path";
 var APP_REPO_URL = () => process.env.CONVERSATIONS_APP_REPO_URL || "https://github.com/Samprogrammer143/conversations-app.git";
 var git2 = (args, cwd) => new Promise((resolve) => execFile4("git", args, { cwd, windowsHide: true, timeout: 10 * 6e4, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" } }, (e, _out, err) => resolve({ ok: !e, err: String(err || e?.message || "").trim() })));
-var partsHere = () => fs20.existsSync(path19.join(appRepoDir(), ".git"));
+var partsHere = () => fs22.existsSync(path21.join(appRepoDir(), ".git"));
 var running = null;
 var ensureParts = () => running ??= bring().finally(() => running = null);
 async function bring() {
   const dir = appRepoDir();
   if (!partsHere()) {
-    const parent = path19.dirname(dir);
-    fs20.mkdirSync(parent, { recursive: true });
+    const parent = path21.dirname(dir);
+    fs22.mkdirSync(parent, { recursive: true });
     const tmp = `${dir}.${process.pid}.tmp`;
-    fs20.rmSync(tmp, { recursive: true, force: true });
+    fs22.rmSync(tmp, { recursive: true, force: true });
     const c = await git2(["-c", "core.longpaths=true", "-c", "core.autocrlf=false", "clone", "--quiet", APP_REPO_URL(), tmp], parent);
     if (!c.ok) {
-      fs20.rmSync(tmp, { recursive: true, force: true });
+      fs22.rmSync(tmp, { recursive: true, force: true });
       log("setup", `the app's repository couldn't be copied: ${c.err.slice(-300)}`);
       return { ok: false, err: "They couldn't be downloaded. Check the internet connection, then try again." };
     }
     for (const kv of [["core.autocrlf", "false"], ["core.longpaths", "true"]]) await git2(["config", ...kv], tmp);
     for (let i = 0; ; i++) {
       try {
-        fs20.renameSync(tmp, dir);
+        fs22.renameSync(tmp, dir);
         break;
       } catch (e) {
         if (i === 20) throw e;
@@ -2977,7 +3141,7 @@ async function bring() {
     log("setup", "copied the app's repository");
   }
   return new Promise(
-    (resolve) => execFile4(process.execPath, [path19.join(dir, "_sync", "sync.mjs"), "app", "--json"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, timeout: 15 * 6e4, encoding: "utf8" }, (_e, out) => {
+    (resolve) => execFile4(process.execPath, [path21.join(dir, "_sync", "sync.mjs"), "app", "--json"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, timeout: 15 * 6e4, encoding: "utf8" }, (_e, out) => {
       let r = null;
       try {
         r = JSON.parse(String(out).trim().split("\n").pop() || "null");
@@ -2993,29 +3157,29 @@ async function bring() {
 // src/main/first-run/tools.ts
 import { execFile as execFile5 } from "node:child_process";
 import { createHash } from "node:crypto";
-import fs21 from "node:fs";
-import path20 from "node:path";
+import fs23 from "node:fs";
+import path22 from "node:path";
 var TOOLS = ["git", "node", "claude"];
 var isFile2 = (p) => {
   try {
-    return fs21.statSync(p).isFile();
+    return fs23.statSync(p).isFile();
   } catch {
     return false;
   }
 };
 function find(name, usual) {
-  const dirs = (process.env.PATH ?? "").split(path20.delimiter).filter(Boolean);
-  for (const d2 of dirs) if (isFile2(path20.join(d2, name))) return path20.join(d2, name);
-  const d = usual.find((u) => isFile2(path20.join(u, name)));
+  const dirs = (process.env.PATH ?? "").split(path22.delimiter).filter(Boolean);
+  for (const d2 of dirs) if (isFile2(path22.join(d2, name))) return path22.join(d2, name);
+  const d = usual.find((u) => isFile2(path22.join(u, name)));
   if (!d) return null;
-  process.env.PATH = [...dirs, d].join(path20.delimiter);
-  return path20.join(d, name);
+  process.env.PATH = [...dirs, d].join(path22.delimiter);
+  return path22.join(d, name);
 }
 function findTool(id) {
   const pf = programFiles ?? (process.env.ProgramFiles || "C:\\Program Files");
   const local2 = process.env.LOCALAPPDATA || "";
-  if (id === "git") return find("git.exe", [path20.join(pf, "Git", "cmd"), path20.join(local2, "Programs", "Git", "cmd")]);
-  if (id === "node") return find("node.exe", [path20.join(pf, "nodejs"), path20.join(local2, "Programs", "nodejs")]);
+  if (id === "git") return find("git.exe", [path22.join(pf, "Git", "cmd"), path22.join(local2, "Programs", "Git", "cmd")]);
+  if (id === "node") return find("node.exe", [path22.join(pf, "nodejs"), path22.join(local2, "Programs", "nodejs")]);
   return findClaudeNow() ?? find("claude.exe", []) ?? find("claude.cmd", []);
 }
 async function refreshPath() {
@@ -3058,10 +3222,10 @@ async function whichDownload(id, signal) {
   return d;
 }
 async function download(id, d, signal) {
-  const file4 = path20.join(setupDir(), d.file);
+  const file4 = path22.join(setupDir(), d.file);
   const stalled = new AbortController();
   let timer = setTimeout(() => stalled.abort(), 6e4);
-  const out = fs21.createWriteStream(file4);
+  const out = fs23.createWriteStream(file4);
   const failed = new Promise((_, no) => out.once("error", no));
   failed.catch(() => {
   });
@@ -3082,7 +3246,7 @@ async function download(id, d, signal) {
     return file4;
   } catch (e) {
     out.destroy();
-    fs21.rmSync(file4, { force: true });
+    fs23.rmSync(file4, { force: true });
     throw e;
   } finally {
     clearTimeout(timer);
@@ -3146,7 +3310,7 @@ async function installTool(id, signal) {
     log("setup", `${id} couldn't be downloaded: ${e.message}`);
     return { ok: false, err: offline(e) ? NO_INTERNET : "Its download couldn't be checked, so it wasn't installed. Try again in a little while." };
   } finally {
-    if (file4) fs21.rmSync(file4, { force: true });
+    if (file4) fs23.rmSync(file4, { force: true });
   }
   log("setup", `${id}'s installer ended with ${code}`);
   await refreshPath();
@@ -3282,16 +3446,16 @@ var FirstRun = class {
     await this.work("connect", {}, () => this.connectTo(at));
   }
   async connectTo(remote) {
-    const claude = process.env.CLAUDE_CONFIG_DIR || path21.join(os9.homedir(), ".claude");
+    const claude = process.env.CLAUDE_CONFIG_DIR || path23.join(os10.homedir(), ".claude");
     if (inOneDrive(claude)) return this.set({ busy: null, error: "Claude Code's folder is inside OneDrive, which would copy every PC's chats over each other. Move it out of OneDrive first." });
     const parts = await ensureParts();
     if (!partsHere()) return this.set({ busy: null, error: parts.err ?? "Pigeon's own parts couldn't be downloaded." });
     const repo = baseRepoDir();
-    const fresh2 = !fs22.existsSync(repo);
-    const r = await runTool([path21.join(path21.dirname(baseEngine()), "install.mjs"), "--remote", remote, "--machine", os9.hostname(), "--upload-later"], baseEnv(), 2 * 60 * 6e4);
+    const fresh2 = !fs24.existsSync(repo);
+    const r = await runTool([path23.join(path23.dirname(baseEngine()), "install.mjs"), "--remote", remote, "--machine", os10.hostname(), "--upload-later"], baseEnv(), 2 * 60 * 6e4);
     if (r.code !== 0) {
       log("setup", `connecting the repository didn't work: ${r.out.trim().slice(-600)}`);
-      if (fresh2 && !mainRemote()) fs22.rmSync(repo, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+      if (fresh2 && !mainRemote()) fs24.rmSync(repo, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
       return this.set({ busy: null, error: setupError(r.out) });
     }
     log("setup", "sync is set up");
@@ -3330,26 +3494,26 @@ function inOneDrive(dir) {
   if (!one) return false;
   let real2 = dir;
   try {
-    real2 = fs22.realpathSync.native(dir);
+    real2 = fs24.realpathSync.native(dir);
   } catch {
   }
-  const rel = path21.relative(one, real2);
-  return !rel.startsWith("..") && !path21.isAbsolute(rel);
+  const rel = path23.relative(one, real2);
+  return !rel.startsWith("..") && !path23.isAbsolute(rel);
 }
 
 // src/main/import-chats.ts
-import fs25 from "node:fs";
+import fs27 from "node:fs";
 import { randomUUID as randomUUID4 } from "node:crypto";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 import fsp from "node:fs/promises";
-import os10 from "node:os";
-import path23 from "node:path";
+import os11 from "node:os";
+import path25 from "node:path";
 import readline from "node:readline";
 import { Readable } from "node:stream";
 import { createZstdDecompress } from "node:zlib";
 
 // src/main/codex/history.ts
-import fs23 from "node:fs";
+import fs25 from "node:fs";
 import { randomUUID as randomUUID3 } from "node:crypto";
 
 // src/shared/summary.ts
@@ -3361,7 +3525,7 @@ var READ_ENDS = [64 * 1024 * 1024, 256 * 1024 * 1024, READ_WHOLE_MAX];
 function readEntries(file4, wholeMax = READ_WHOLE_MAX, ends = READ_ENDS) {
   let text;
   try {
-    if (fs23.statSync(file4).size > wholeMax) {
+    if (fs25.statSync(file4).size > wholeMax) {
       let tail = [];
       for (const end of ends) {
         tail = tailEntries(file4, end);
@@ -3369,7 +3533,7 @@ function readEntries(file4, wholeMax = READ_WHOLE_MAX, ends = READ_ENDS) {
       }
       return [{ type: "user", message: { role: "user", content: "[Pigeon app: this chat is very long; its start is left out here. What follows is its newest part.]" } }, ...tail];
     }
-    text = fs23.readFileSync(file4, "utf8");
+    text = fs25.readFileSync(file4, "utf8");
   } catch {
     return [];
   }
@@ -3498,11 +3662,11 @@ var HANDOVER_READ_MAX = 16 * 1024 * 1024;
 function tailEntries(file4, max) {
   let fd = null;
   try {
-    fd = fs23.openSync(file4, "r");
-    const size = fs23.fstatSync(fd).size;
+    fd = fs25.openSync(file4, "r");
+    const size = fs25.fstatSync(fd).size;
     const len = Math.min(size, max);
     const buf = Buffer.alloc(len);
-    fs23.readSync(fd, buf, 0, len, size - len);
+    fs25.readSync(fd, buf, 0, len, size - len);
     const lines = buf.toString("utf8").split("\n");
     if (len < size) lines.shift();
     const out = [];
@@ -3517,7 +3681,7 @@ function tailEntries(file4, max) {
   } catch {
     return [];
   } finally {
-    if (fd !== null) fs23.closeSync(fd);
+    if (fd !== null) fs25.closeSync(fd);
   }
 }
 function lastReplyIsCodex(file4) {
@@ -3654,7 +3818,7 @@ var EntryWriter = class {
 };
 function appendEntries(file4, entries) {
   if (!entries.length) return;
-  fs23.appendFileSync(file4, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  fs25.appendFileSync(file4, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
 }
 var MAX_KEPT_IMAGE = 400 * 1024;
 var MAX_KEPT_PER_CHAT = 20;
@@ -3773,15 +3937,15 @@ function unwrapShell(command) {
 }
 
 // src/main/resume-folder.ts
-import fs24 from "node:fs";
-import path22 from "node:path";
+import fs26 from "node:fs";
+import path24 from "node:path";
 function safeFolderName(label) {
   const name = label.replace(/[^\p{L}\p{N} ._-]/gu, "").trim().replace(/[. ]+$/, "");
   if (!name || /^\.+$/.test(name) || /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(name)) return "Conversations project";
   return name;
 }
 function encodeCwd(cwd) {
-  return path22.resolve(cwd).replace(/[^A-Za-z0-9]/g, "-");
+  return path24.resolve(cwd).replace(/[^A-Za-z0-9]/g, "-");
 }
 function cwdMatchesFolder(cwd, folderName) {
   const enc2 = encodeCwd(cwd).toLowerCase();
@@ -3790,7 +3954,7 @@ function cwdMatchesFolder(cwd, folderName) {
 }
 var isDir = (p) => {
   try {
-    return fs24.statSync(p).isDirectory();
+    return fs26.statSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -3798,17 +3962,17 @@ var isDir = (p) => {
 function recordedCwds(transcript, bytes = 256 * 1024) {
   let text = "";
   try {
-    const fd = fs24.openSync(transcript, "r");
+    const fd = fs26.openSync(transcript, "r");
     try {
-      const size = fs24.fstatSync(fd).size;
+      const size = fs26.fstatSync(fd).size;
       const head = Buffer.alloc(Math.min(bytes, size));
-      text = head.toString("utf8", 0, fs24.readSync(fd, head, 0, head.length, 0));
+      text = head.toString("utf8", 0, fs26.readSync(fd, head, 0, head.length, 0));
       if (size > bytes) {
         const tail = Buffer.alloc(Math.min(bytes, size - head.length));
-        text += "\n" + tail.toString("utf8", 0, fs24.readSync(fd, tail, 0, tail.length, size - tail.length));
+        text += "\n" + tail.toString("utf8", 0, fs26.readSync(fd, tail, 0, tail.length, size - tail.length));
       }
     } finally {
-      fs24.closeSync(fd);
+      fs26.closeSync(fd);
     }
   } catch {
     return [];
@@ -3824,7 +3988,7 @@ function recordedCwds(transcript, bytes = 256 * 1024) {
   return out;
 }
 function folderForTranscript(transcript, candidates, exists3 = isDir) {
-  const name = path22.basename(path22.dirname(transcript));
+  const name = path24.basename(path24.dirname(transcript));
   const fits = (c) => !!c && cwdMatchesFolder(c, name) && exists3(c);
   for (const c of candidates) if (fits(c)) return c;
   const all = [...candidates, ...recordedCwds(transcript)];
@@ -3833,9 +3997,9 @@ function folderForTranscript(transcript, candidates, exists3 = isDir) {
   return null;
 }
 function ancestors(p) {
-  if (!p || !path22.isAbsolute(p)) return [];
+  if (!p || !path24.isAbsolute(p)) return [];
   const out = [];
-  for (let dir = path22.dirname(path22.resolve(p)); dir !== path22.dirname(dir); dir = path22.dirname(dir)) out.push(dir);
+  for (let dir = path24.dirname(path24.resolve(p)); dir !== path24.dirname(dir); dir = path24.dirname(dir)) out.push(dir);
   return out;
 }
 
@@ -3843,9 +4007,9 @@ function ancestors(p) {
 var PACKED = /\.zst$/i;
 var ROLLOUT = /^rollout-.*\.jsonl(\.zst)?$/;
 function textOf(file4, maxBytes = Infinity) {
-  if (!PACKED.test(file4)) return fs25.createReadStream(file4, { encoding: "utf8", ...maxBytes < Infinity ? { end: maxBytes - 1 } : {} });
+  if (!PACKED.test(file4)) return fs27.createReadStream(file4, { encoding: "utf8", ...maxBytes < Infinity ? { end: maxBytes - 1 } : {} });
   const chunks = async function* () {
-    const raw = fs25.createReadStream(file4);
+    const raw = fs27.createReadStream(file4);
     const text = createZstdDecompress();
     raw.on("error", (e) => text.destroy(e));
     let left = maxBytes;
@@ -3879,7 +4043,7 @@ async function* linesOf(stream) {
 async function* headLines(file4, maxBytes = 4 * 1024 * 1024) {
   yield* linesOf(textOf(file4, maxBytes));
 }
-var claudeProjects = (claudeDir2 = path23.join(os10.homedir(), ".claude")) => path23.join(claudeDir2, "projects");
+var claudeProjects = (claudeDir2 = path25.join(os11.homedir(), ".claude")) => path25.join(claudeDir2, "projects");
 async function cwdOf(file4) {
   try {
     for await (const line of headLines(file4, 256 * 1024)) {
@@ -3890,22 +4054,22 @@ async function cwdOf(file4) {
   }
   return null;
 }
-async function claudeChats(projects) {
+async function claudeChats(projects2) {
   const out = [];
   let dirs = [];
   try {
-    dirs = await fsp.readdir(projects, { withFileTypes: true });
+    dirs = await fsp.readdir(projects2, { withFileTypes: true });
   } catch {
     return out;
   }
   for (const d of dirs) {
     if (!d.isDirectory()) continue;
-    const dir = path23.join(projects, d.name);
+    const dir = path25.join(projects2, d.name);
     let folder = null;
     try {
       for (const f of await fsp.readdir(dir, { withFileTypes: true })) {
         if (!f.isFile() || !/^[0-9a-f-]{36}\.jsonl$/i.test(f.name)) continue;
-        const file4 = path23.join(dir, f.name);
+        const file4 = path25.join(dir, f.name);
         const st = await fsp.stat(file4).catch(() => null);
         if (!st || !st.size) continue;
         folder ??= await cwdOf(file4) ?? d.name;
@@ -3916,7 +4080,7 @@ async function claudeChats(projects) {
   }
   return out;
 }
-var codexSessions = (codexHome = path23.join(os10.homedir(), ".codex")) => path23.join(codexHome, "sessions");
+var codexSessions = (codexHome = path25.join(os11.homedir(), ".codex")) => path25.join(codexHome, "sessions");
 function cleanTitle(raw) {
   if (typeof raw !== "string") return "";
   const t = raw.replace(/<\/?[a-z_][a-z0-9_-]*>/gi, " ").replace(/\s+/g, " ").trim();
@@ -3927,7 +4091,7 @@ function codexThreads(codexHome) {
   const out = /* @__PURE__ */ new Map();
   let names = [];
   try {
-    names = fs25.readdirSync(codexHome).filter((n) => /^state_\d+\.sqlite$/.test(n));
+    names = fs27.readdirSync(codexHome).filter((n) => /^state_\d+\.sqlite$/.test(n));
   } catch {
     return out;
   }
@@ -3935,14 +4099,14 @@ function codexThreads(codexHome) {
   if (!newest) return out;
   let db = null;
   try {
-    db = new DatabaseSync2(path23.join(codexHome, newest), { readOnly: true, timeout: 2e3 });
+    db = new DatabaseSync2(path25.join(codexHome, newest), { readOnly: true, timeout: 2e3 });
     for (const r of db.prepare("SELECT * FROM threads").all()) {
       if (typeof r.id !== "string") continue;
       const source2 = `${r.thread_source ?? ""} ${typeof r.source === "string" ? r.source : ""}`;
       const file4 = typeof r.rollout_path === "string" ? r.rollout_path : "";
       out.set(r.id.toLowerCase(), {
         // Only a Codex session file on this PC (never a network path, never another kind of file).
-        file: path23.isAbsolute(file4) && !/^[\\/]{2}/.test(file4) && ROLLOUT.test(path23.basename(file4)) ? file4 : null,
+        file: path25.isAbsolute(file4) && !/^[\\/]{2}/.test(file4) && ROLLOUT.test(path25.basename(file4)) ? file4 : null,
         title: cleanTitle(r.name) || cleanTitle(r.title),
         archived: !!r.archived,
         helper: /subagent|guardian/i.test(source2),
@@ -3964,7 +4128,7 @@ function codexNames(codexHome) {
   const out = /* @__PURE__ */ new Map();
   let text = "";
   try {
-    text = fs25.readFileSync(path23.join(codexHome, "session_index.jsonl"), "utf8");
+    text = fs27.readFileSync(path25.join(codexHome, "session_index.jsonl"), "utf8");
   } catch {
     return out;
   }
@@ -3995,7 +4159,7 @@ async function rollouts(root) {
       return;
     }
     for (const e of entries) {
-      const p = path23.join(d, e.name);
+      const p = path25.join(d, e.name);
       if (e.isDirectory()) await walk(p, depth + 1);
       else if (e.isFile() && ROLLOUT.test(e.name)) out.push(p);
     }
@@ -4036,20 +4200,20 @@ async function typedAnywhere(file4, st) {
 }
 async function codexChats(root) {
   const out = [];
-  const home = path23.dirname(root);
+  const home = path25.dirname(root);
   const threads = codexThreads(home);
   const names = codexNames(home);
   const files2 = await rollouts(root);
   const real2 = (f) => {
     try {
-      return fs25.realpathSync.native(f).toLowerCase();
+      return fs27.realpathSync.native(f).toLowerCase();
     } catch {
-      return path23.resolve(f).toLowerCase();
+      return path25.resolve(f).toLowerCase();
     }
   };
   const seen = new Set(files2.map(real2));
   for (const t of threads.values()) {
-    const at = t.file && [t.file, `${t.file}.zst`].find((f) => fs25.existsSync(f));
+    const at = t.file && [t.file, `${t.file}.zst`].find((f) => fs27.existsSync(f));
     if (at && !seen.has(real2(at))) files2.push(at);
   }
   const counted = /* @__PURE__ */ new Set();
@@ -4087,7 +4251,7 @@ async function codexChats(root) {
       if (listed && (listed.archived || listed.helper || listed.originator === "conversations")) continue;
       if (!typed && !listed?.typed && !await typedAnywhere(file4, st)) continue;
       const title = names.get(id) || listed?.title || void 0;
-      out.push({ file: file4, id, folder: typeof meta.cwd === "string" ? meta.cwd : os10.homedir(), at: typeof meta.timestamp === "string" ? meta.timestamp : (/* @__PURE__ */ new Date(0)).toISOString(), ...title ? { title } : {} });
+      out.push({ file: file4, id, folder: typeof meta.cwd === "string" ? meta.cwd : os11.homedir(), at: typeof meta.timestamp === "string" ? meta.timestamp : (/* @__PURE__ */ new Date(0)).toISOString(), ...title ? { title } : {} });
     } catch {
     }
   }
@@ -4116,7 +4280,7 @@ function resultOf(output) {
   return { text: raw, isError: !!code && Number(code[1]) !== 0 };
 }
 async function* codexEntries(file4, sessionId, version) {
-  let cwd = os10.homedir();
+  let cwd = os11.homedir();
   let model = "codex";
   let n = 0;
   for await (const line of headLines(file4)) {
@@ -4189,25 +4353,25 @@ async function importPlan(from = {}) {
   const [claude, codex] = await Promise.all([claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
   return { claude: summary(claude), codex: summary(codex) };
 }
-var projectDir = (projects, folder) => {
+var projectDir = (projects2, folder) => {
   const enc2 = encodeCwd(folder);
-  return path23.join(projects, enc2.length > 200 ? enc2.slice(0, 200) : enc2);
+  return path25.join(projects2, enc2.length > 200 ? enc2.slice(0, 200) : enc2);
 };
 var exists = (e) => e.code === "EEXIST";
 async function copyFolder(from, to) {
   const entries = await fsp.readdir(from, { withFileTypes: true }).catch(() => []);
   await fsp.mkdir(to, { recursive: true });
   for (const e of entries) {
-    const a = path23.join(from, e.name);
-    const b = path23.join(to, e.name);
+    const a = path25.join(from, e.name);
+    const b = path25.join(to, e.name);
     if (e.isDirectory()) await copyFolder(a, b);
-    else if (e.isFile()) await fsp.copyFile(a, b, fs25.constants.COPYFILE_EXCL).catch((err) => {
+    else if (e.isFile()) await fsp.copyFile(a, b, fs27.constants.COPYFILE_EXCL).catch((err) => {
       if (!exists(err)) log("app", `import left out ${e.name}: ${err.message}`);
     });
   }
 }
 async function writeCodexChat(c, dest, version) {
-  await fsp.mkdir(path23.dirname(dest), { recursive: true });
+  await fsp.mkdir(path25.dirname(dest), { recursive: true });
   const tmp = `${dest}.${randomUUID4()}.tmp`;
   try {
     const fh = await fsp.open(tmp, "wx");
@@ -4232,7 +4396,7 @@ async function writeCodexChat(c, dest, version) {
     } catch (e) {
       if (exists(e)) throw e;
       try {
-        await fsp.copyFile(tmp, dest, fs25.constants.COPYFILE_EXCL);
+        await fsp.copyFile(tmp, dest, fs27.constants.COPYFILE_EXCL);
       } catch (err) {
         if (!exists(err)) await fsp.rm(dest, { force: true }).catch(() => {
         });
@@ -4241,7 +4405,7 @@ async function writeCodexChat(c, dest, version) {
     }
     return true;
   } finally {
-    await fsp.rm(tmp, { force: true, maxRetries: 3 }).catch((e) => log("app", `import: ${path23.basename(tmp)} left behind: ${e.message}`));
+    await fsp.rm(tmp, { force: true, maxRetries: 3 }).catch((e) => log("app", `import: ${path25.basename(tmp)} left behind: ${e.message}`));
   }
 }
 var titleEntry = (sessionId, title) => ({ type: "ai-title", aiTitle: title, sessionId });
@@ -4266,37 +4430,37 @@ async function nameIfUnnamed(file4, sessionId, title) {
   await fsp.appendFile(file4, (last2 === "\n" ? "" : "\n") + JSON.stringify(titleEntry(sessionId, title)) + "\n");
 }
 async function importChats(opts) {
-  const target = path23.join(opts.toClaudeDir, "projects");
-  const want = (folder) => !opts.folders || opts.folders.some((f) => path23.resolve(f).toLowerCase() === path23.resolve(folder).toLowerCase());
+  const target = path25.join(opts.toClaudeDir, "projects");
+  const want = (folder) => !opts.folders || opts.folders.some((f) => path25.resolve(f).toLowerCase() === path25.resolve(folder).toLowerCase());
   const done = { claude: 0, codex: 0, skipped: 0 };
   const skip = (file4, e) => {
     done.skipped++;
-    log("app", `import left out ${path23.basename(file4)}: ${e.message}`);
+    log("app", `import left out ${path25.basename(file4)}: ${e.message}`);
   };
   const source2 = opts.from?.claudeProjects ?? claudeProjects();
-  if (opts.claude && path23.resolve(source2).toLowerCase() !== path23.resolve(target).toLowerCase()) {
+  if (opts.claude && path25.resolve(source2).toLowerCase() !== path25.resolve(target).toLowerCase()) {
     for (const c of await claudeChats(source2)) {
       if (!want(c.folder)) continue;
-      const dest = path23.join(target, c.project, path23.basename(c.file));
+      const dest = path25.join(target, c.project, path25.basename(c.file));
       try {
-        await fsp.mkdir(path23.dirname(dest), { recursive: true });
-        await fsp.copyFile(c.file, dest, fs25.constants.COPYFILE_EXCL);
+        await fsp.mkdir(path25.dirname(dest), { recursive: true });
+        await fsp.copyFile(c.file, dest, fs27.constants.COPYFILE_EXCL);
       } catch (e) {
         if (!exists(e)) skip(c.file, e);
         continue;
       }
       const extra = c.file.replace(/\.jsonl$/, "");
       const st = await fsp.lstat(extra).catch(() => null);
-      if (st?.isDirectory()) await copyFolder(extra, dest.replace(/\.jsonl$/, "")).catch((e) => log("app", `import: part of ${path23.basename(extra)} left out: ${e.message}`));
+      if (st?.isDirectory()) await copyFolder(extra, dest.replace(/\.jsonl$/, "")).catch((e) => log("app", `import: part of ${path25.basename(extra)} left out: ${e.message}`));
       done.claude++;
     }
   }
   if (opts.codex) {
     for (const c of await codexChats(opts.from?.codexSessions ?? codexSessions())) {
       if (!want(c.folder)) continue;
-      const dest = path23.join(projectDir(target, c.folder), `${c.id}.jsonl`);
+      const dest = path25.join(projectDir(target, c.folder), `${c.id}.jsonl`);
       if (await fsp.access(dest).then(() => true, () => false)) {
-        if (c.title) await nameIfUnnamed(dest, c.id, c.title).catch((e) => log("app", `import: ${path23.basename(dest)} kept its title: ${e.message}`));
+        if (c.title) await nameIfUnnamed(dest, c.id, c.title).catch((e) => log("app", `import: ${path25.basename(dest)} kept its title: ${e.message}`));
         continue;
       }
       try {
@@ -4312,17 +4476,17 @@ async function importChats(opts) {
 }
 
 // src/main/antigravity/locate.ts
-import fs26 from "node:fs";
-import os11 from "node:os";
-import path24 from "node:path";
+import fs28 from "node:fs";
+import os12 from "node:os";
+import path26 from "node:path";
 import { execFile as execFile6 } from "node:child_process";
 var isWin = process.platform === "win32";
 var exeName = isWin ? "agy.exe" : "agy";
 function agyCandidates(env = process.env) {
   const out = [];
-  if (isWin) out.push(path24.join(env.LOCALAPPDATA ?? path24.join(os11.homedir(), "AppData", "Local"), "agy", "bin", exeName));
-  else out.push(path24.join(os11.homedir(), ".local", "bin", exeName), path24.join(os11.homedir(), ".agy", "bin", exeName), "/usr/local/bin/agy", "/opt/homebrew/bin/agy");
-  for (const dir of (env.PATH ?? env.Path ?? "").split(path24.delimiter)) if (dir) out.push(path24.join(dir, exeName));
+  if (isWin) out.push(path26.join(env.LOCALAPPDATA ?? path26.join(os12.homedir(), "AppData", "Local"), "agy", "bin", exeName));
+  else out.push(path26.join(os12.homedir(), ".local", "bin", exeName), path26.join(os12.homedir(), ".agy", "bin", exeName), "/usr/local/bin/agy", "/opt/homebrew/bin/agy");
+  for (const dir of (env.PATH ?? env.Path ?? "").split(path26.delimiter)) if (dir) out.push(path26.join(dir, exeName));
   return out;
 }
 var found = null;
@@ -4330,7 +4494,7 @@ function agyInstall(fresh2 = false) {
   if (found?.path && !fresh2) return found;
   const p = agyCandidates().find((c) => {
     try {
-      return fs26.statSync(c).isFile();
+      return fs28.statSync(c).isFile();
     } catch {
       return false;
     }
@@ -4397,7 +4561,7 @@ async function agyUsage(fresh2 = false) {
 }
 
 // src/main/agents/agy-agent.ts
-import path35 from "node:path";
+import path37 from "node:path";
 
 // src/main/antigravity/acp.ts
 import { spawn as spawn6 } from "node:child_process";
@@ -4538,8 +4702,8 @@ var AcpProcess = class extends EventEmitter4 {
 import { randomUUID as randomUUID6 } from "node:crypto";
 
 // src/main/browser/preferences.ts
-import fs27 from "node:fs";
-import path25 from "node:path";
+import fs29 from "node:fs";
+import path27 from "node:path";
 import { randomUUID as randomUUID5 } from "node:crypto";
 var DEFAULT_BROWSER_PREFERENCES = {
   enabled: true,
@@ -4596,7 +4760,7 @@ function browserSiteAccess(preferences2, url) {
 function readBrowserPreferences(dataDir) {
   const preferences2 = { ...DEFAULT_BROWSER_PREFERENCES };
   try {
-    const saved = JSON.parse(fs27.readFileSync(path25.join(dataDir, "browser.json"), "utf8"));
+    const saved = JSON.parse(fs29.readFileSync(path27.join(dataDir, "browser.json"), "utf8"));
     for (const setting of SETTINGS) if (typeof saved[setting] === "boolean") preferences2[setting] = saved[setting];
     const sites = /* @__PURE__ */ new Map();
     if (Array.isArray(saved.sites)) for (const site of saved.sites) {
@@ -4625,13 +4789,13 @@ function updateBrowserPreferences(dataDir, change) {
     if (patch.access) preferences2.sites.push({ origin, access: patch.access });
     preferences2.sites.sort((a, b) => a.origin.localeCompare(b.origin));
   }
-  const file4 = path25.join(dataDir, "browser.json"), temporary = file4 + "." + randomUUID5() + ".tmp";
-  fs27.mkdirSync(dataDir, { recursive: true });
-  fs27.writeFileSync(temporary, JSON.stringify(preferences2, null, 2));
+  const file4 = path27.join(dataDir, "browser.json"), temporary = file4 + "." + randomUUID5() + ".tmp";
+  fs29.mkdirSync(dataDir, { recursive: true });
+  fs29.writeFileSync(temporary, JSON.stringify(preferences2, null, 2));
   try {
-    fs27.renameSync(temporary, file4);
+    fs29.renameSync(temporary, file4);
   } catch (error) {
-    fs27.rmSync(temporary, { force: true });
+    fs29.rmSync(temporary, { force: true });
     throw error;
   }
   return preferences2;
@@ -5203,13 +5367,13 @@ async function writeHandoff(args) {
 }
 
 // src/main/antigravity/session.ts
-import fs34 from "node:fs";
-import path34 from "node:path";
+import fs36 from "node:fs";
+import path36 from "node:path";
 import { EventEmitter as EventEmitter9 } from "node:events";
 import { randomUUID as randomUUID9 } from "node:crypto";
 
 // src/main/chat/destructive.ts
-import path26 from "node:path";
+import path28 from "node:path";
 var SAFE = { destructive: false, deletesFiles: false, consequence: null };
 function serverName(tool) {
   const s = tool.split("__")[1] ?? tool;
@@ -5261,7 +5425,7 @@ function splitCommands(line) {
   endCommand();
   return out;
 }
-var commandName = (w) => path26.win32.basename(w).toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, "");
+var commandName = (w) => path28.win32.basename(w).toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, "");
 var PREFIXES = /* @__PURE__ */ new Set(["sudo", "time", "nohup", "exec", "command", "call", "start", "xargs", "env", "npx", "bunx", "pnpx", "!"]);
 var KEYWORDS = /* @__PURE__ */ new Set(["if", "then", "else", "elif", "do", "while", "until", "for", "foreach", "where-object", "foreach-object", "%", "?"]);
 var KNOWN = /* @__PURE__ */ new Set(["rm", "unlink", "shred", "rimraf", "del", "erase", "rd", "rmdir", "remove-item", "ri", "clear-content", "clc", "set-content", "out-file", "git", "find", "format", "format-volume", "dd", "robocopy", "reg", "powershell", "pwsh", "cmd", "bash", "sh", "zsh", "wsl", "iex", "invoke-expression"]);
@@ -5270,7 +5434,7 @@ var CLOUD_CLIS = { az: "Azure", aws: "AWS", gcloud: "Google Cloud", gsutil: "Goo
 var CLOUD_VERB = /^(delete|destroy|remove|rm|rb|purge|uninstall|wipe|drop|truncate)$|^(delete|remove|destroy)-|:(destroy|reset|delete|remove)$/;
 function shortTarget(t, cwd) {
   const clean = t.replace(/^["']|["']$/g, "").replace(/[\\/]+$/, "");
-  if (["", ".", "*", "./*", ".\\*", "*.*"].includes(clean)) return `everything in ${path26.win32.basename(cwd) || cwd}`;
+  if (["", ".", "*", "./*", ".\\*", "*.*"].includes(clean)) return `everything in ${path28.win32.basename(cwd) || cwd}`;
   const parts = clean.split(/[\\/]+/).filter(Boolean);
   const s = parts.length > 2 ? parts.slice(-2).join("/") : parts.join("/");
   return s.length > 56 ? `${s.slice(0, 26)}\u2026${s.slice(-26)}` : s;
@@ -5365,7 +5529,7 @@ function existsHere(target, ctx2) {
   const absolute = posix ? t.startsWith("/") : /^[a-z]:[\\/]/i.test(t) || t.startsWith("\\\\");
   if (!absolute && ctx2.movesAround) return true;
   try {
-    return ctx2.exists(absolute ? t : (posix ? path26.posix : path26.win32).resolve(ctx2.cwd, t));
+    return ctx2.exists(absolute ? t : (posix ? path28.posix : path28.win32).resolve(ctx2.cwd, t));
   } catch {
     return true;
   }
@@ -5781,7 +5945,7 @@ var MOVES = /* @__PURE__ */ new Set(["cd", "chdir", "pushd", "popd", "set-locati
 function classifyCommand(command, cwd, opts = {}) {
   const fx = newEffects();
   const commands = splitCommands(command);
-  const ctx2 = { cwd, folder: path26.win32.basename(cwd) || cwd, movesAround: commands.some((c) => MOVES.has(commandName(c[0] ?? ""))), exists: opts.exists };
+  const ctx2 = { cwd, folder: path28.win32.basename(cwd) || cwd, movesAround: commands.some((c) => MOVES.has(commandName(c[0] ?? ""))), exists: opts.exists };
   for (const words of commands) analyse(words, ctx2, fx, 0);
   if (commands.some((c) => c.some((w) => SQL_CLIENTS.has(commandName(w))))) sqlEffects(command, fx);
   const destructive = fx.deletes.length > 0 || fx.deletesUnnamed || fx.sentences.length > 0;
@@ -5825,13 +5989,13 @@ function destructiveFallback(description) {
 }
 
 // src/main/agents/codex-agent.ts
-import os15 from "node:os";
-import path31 from "node:path";
+import os16 from "node:os";
+import path33 from "node:path";
 
 // src/main/codex/server.ts
-import fs29 from "node:fs";
-import os13 from "node:os";
-import path28 from "node:path";
+import fs31 from "node:fs";
+import os14 from "node:os";
+import path30 from "node:path";
 import { EventEmitter as EventEmitter6 } from "node:events";
 
 // src/main/codex/rpc.ts
@@ -5955,9 +6119,9 @@ var AppServer = class extends EventEmitter5 {
 };
 
 // src/main/codex/locate.ts
-import fs28 from "node:fs";
-import os12 from "node:os";
-import path27 from "node:path";
+import fs30 from "node:fs";
+import os13 from "node:os";
+import path29 from "node:path";
 import { execFileSync as execFileSync2 } from "node:child_process";
 var isWin2 = process.platform === "win32";
 var exeName2 = isWin2 ? "codex.exe" : "codex";
@@ -5965,35 +6129,35 @@ function vendorDirs() {
   const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
   const pkg = process.platform === "win32" ? `codex-win32-${process.arch}` : process.platform === "darwin" ? `codex-darwin-${process.arch}` : `codex-linux-${process.arch}`;
   const triple = process.platform === "win32" ? `${arch}-pc-windows-msvc` : process.platform === "darwin" ? `${arch}-apple-darwin` : `${arch}-unknown-linux-musl`;
-  return [pkg, triple].length ? [path27.join("node_modules", "@openai", pkg, "vendor", triple, "bin", exeName2), path27.join("vendor", triple, "bin", exeName2)] : [];
+  return [pkg, triple].length ? [path29.join("node_modules", "@openai", pkg, "vendor", triple, "bin", exeName2), path29.join("vendor", triple, "bin", exeName2)] : [];
 }
 function packageFolders(env = process.env) {
   const out = [];
-  const home = env.USERPROFILE ?? env.HOME ?? os12.homedir();
+  const home = env.USERPROFILE ?? env.HOME ?? os13.homedir();
   if (isWin2) {
-    const appData = env.APPDATA ?? path27.join(home, "AppData", "Roaming");
-    const local2 = env.LOCALAPPDATA ?? path27.join(home, "AppData", "Local");
-    out.push(path27.join(appData, "npm", "node_modules", "@openai", "codex"));
-    out.push(path27.join(local2, "Volta", "tools", "image", "packages", "@openai", "codex", "node_modules", "@openai", "codex"));
+    const appData = env.APPDATA ?? path29.join(home, "AppData", "Roaming");
+    const local2 = env.LOCALAPPDATA ?? path29.join(home, "AppData", "Local");
+    out.push(path29.join(appData, "npm", "node_modules", "@openai", "codex"));
+    out.push(path29.join(local2, "Volta", "tools", "image", "packages", "@openai", "codex", "node_modules", "@openai", "codex"));
   } else {
-    for (const prefix of ["/usr/local", "/opt/homebrew", path27.join(home, ".npm-global"), path27.join(home, ".volta", "tools", "image", "packages", "@openai", "codex")]) {
-      out.push(path27.join(prefix, "lib", "node_modules", "@openai", "codex"));
+    for (const prefix of ["/usr/local", "/opt/homebrew", path29.join(home, ".npm-global"), path29.join(home, ".volta", "tools", "image", "packages", "@openai", "codex")]) {
+      out.push(path29.join(prefix, "lib", "node_modules", "@openai", "codex"));
     }
   }
   return out;
 }
 function programIn(folder) {
   for (const rel of vendorDirs()) {
-    const p = path27.join(folder, rel);
-    if (fs28.existsSync(p)) return p;
+    const p = path29.join(folder, rel);
+    if (fs30.existsSync(p)) return p;
   }
   return null;
 }
 function onPath2(env) {
-  for (const dir of (env.PATH ?? env.Path ?? "").split(path27.delimiter)) {
+  for (const dir of (env.PATH ?? env.Path ?? "").split(path29.delimiter)) {
     if (!dir) continue;
-    const p = path27.join(dir, exeName2);
-    if (fs28.existsSync(p)) return p;
+    const p = path29.join(dir, exeName2);
+    if (fs30.existsSync(p)) return p;
   }
   return null;
 }
@@ -6001,7 +6165,7 @@ var cached2 = null;
 function codexInstall(fresh2 = false, env = process.env) {
   const using2 = (own2) => ({ ...!own2 ? { path: null, version: null } : env.CONVERSATIONS_CODEX ? own2 : newestOf("codex", own2, programIn), own: own2 });
   if (!fresh2 && cached2 && Date.now() - cached2.at < 6e4) return using2(cached2.own);
-  let found2 = env.CONVERSATIONS_CODEX && fs28.existsSync(env.CONVERSATIONS_CODEX) ? env.CONVERSATIONS_CODEX : null;
+  let found2 = env.CONVERSATIONS_CODEX && fs30.existsSync(env.CONVERSATIONS_CODEX) ? env.CONVERSATIONS_CODEX : null;
   for (const f of found2 ? [] : packageFolders(env)) {
     found2 = programIn(f);
     if (found2) break;
@@ -6020,7 +6184,7 @@ function codexInstall(fresh2 = false, env = process.env) {
   return using2(own);
 }
 function codexHomeFor(w) {
-  return w.id === "main" ? null : path27.join(w.dataDir, "codex");
+  return w.id === "main" ? null : path29.join(w.dataDir, "codex");
 }
 
 // src/main/chat-keys.ts
@@ -6129,10 +6293,10 @@ function parseEnvFile(text) {
 }
 
 // src/main/codex/server.ts
-var linksFile = () => path28.join(appDataDir(), "codex-threads.json");
+var linksFile = () => path30.join(appDataDir(), "codex-threads.json");
 function readLinks() {
   try {
-    const v = JSON.parse(fs29.readFileSync(linksFile(), "utf8"));
+    const v = JSON.parse(fs31.readFileSync(linksFile(), "utf8"));
     return v && typeof v === "object" ? v : {};
   } catch {
     return {};
@@ -6147,8 +6311,8 @@ function saveLink(conversationId, link) {
   if (link) all[conversationId] = link;
   else delete all[conversationId];
   try {
-    fs29.mkdirSync(path28.dirname(linksFile()), { recursive: true });
-    fs29.writeFileSync(linksFile(), JSON.stringify(all));
+    fs31.mkdirSync(path30.dirname(linksFile()), { recursive: true });
+    fs31.writeFileSync(linksFile(), JSON.stringify(all));
   } catch (e) {
     log("codex", `couldn't save the thread links: ${e.message}`);
   }
@@ -6204,7 +6368,7 @@ var CodexHub = class extends EventEmitter6 {
   /** Starts one, and hands it over once it has answered. */
   launch(exe, env) {
     this.exe = exe;
-    const s = new AppServer(exe, env, os13.homedir(), this.command?.args);
+    const s = new AppServer(exe, env, os14.homedir(), this.command?.args);
     s.on("notification", (method, params) => this.onNote(method, params ?? {}));
     s.on("request", (id, method, params) => {
       const t = typeof params?.threadId === "string" ? this.handlersFor(params.threadId) : void 0;
@@ -6309,7 +6473,7 @@ var CodexHub = class extends EventEmitter6 {
 };
 var codexHub = new CodexHub();
 async function codexWorks(exe) {
-  const home = fs29.mkdtempSync(path28.join(os13.tmpdir(), "pigeon-codex-"));
+  const home = fs31.mkdtempSync(path30.join(os14.tmpdir(), "pigeon-codex-"));
   const env = { ...codexHub.env, CODEX_HOME: home };
   delete env.ELECTRON_RUN_AS_NODE;
   const s = new AppServer(exe, env, home);
@@ -6322,14 +6486,14 @@ async function codexWorks(exe) {
     s.close();
     await new Promise((r) => setTimeout(r, 500));
     try {
-      fs29.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+      fs31.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
     } catch {
     }
   }
 }
 function configChanged(env) {
   try {
-    return fs29.statSync(path28.join(env.CODEX_HOME ?? path28.join(os13.homedir(), ".codex"), "config.toml")).mtimeMs;
+    return fs31.statSync(path30.join(env.CODEX_HOME ?? path30.join(os14.homedir(), ".codex"), "config.toml")).mtimeMs;
   } catch {
     return null;
   }
@@ -6369,13 +6533,13 @@ function stepOf(item, cwd) {
 var itemFailed = (item) => ["declined", "failed", "error"].includes(String(item.status ?? "")) || !!item.error;
 
 // src/main/codex/mcp.ts
-import fs30 from "node:fs";
-import os14 from "node:os";
-import path29 from "node:path";
+import fs32 from "node:fs";
+import os15 from "node:os";
+import path31 from "node:path";
 var strings2 = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
 var stringMap = (v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter((e) => typeof e[1] === "string")) : {};
 function claudeConfigFile(env = process.env) {
-  return env.CLAUDE_CONFIG_DIR ? path29.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path29.join(os14.homedir(), ".claude.json");
+  return env.CLAUDE_CONFIG_DIR ? path31.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path31.join(os15.homedir(), ".claude.json");
 }
 var MissingVar = class extends Error {
 };
@@ -6388,12 +6552,12 @@ function expandVars(v, env = process.env) {
   });
 }
 var expandAll = (m, env) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, expandVars(v, env)]));
-function windowsCommand(command, args, env = process.env, platform = process.platform, exists3 = fs30.existsSync) {
+function windowsCommand(command, args, env = process.env, platform = process.platform, exists3 = fs32.existsSync) {
   if (platform !== "win32") return { command, args };
   if (/\.(exe|com)$/i.test(command)) return { command, args };
-  if (path29.isAbsolute(command) && !/\.(cmd|bat)$/i.test(command)) return { command, args };
+  if (path31.isAbsolute(command) && !/\.(cmd|bat)$/i.test(command)) return { command, args };
   const dirs = (env.PATH ?? env.Path ?? "").split(";").filter(Boolean);
-  if (!/\.(cmd|bat)$/i.test(command) && dirs.some((d) => exists3(path29.join(d, `${command}.exe`)))) return { command, args };
+  if (!/\.(cmd|bat)$/i.test(command) && dirs.some((d) => exists3(path31.join(d, `${command}.exe`)))) return { command, args };
   return { command: "cmd", args: ["/c", command, ...args] };
 }
 function toCodexServer(c, env = process.env, platform = process.platform) {
@@ -6414,45 +6578,45 @@ function toCodexServer(c, env = process.env, platform = process.platform) {
   return null;
 }
 function projectRoot(cwd) {
-  let dir = path29.resolve(cwd);
+  let dir = path31.resolve(cwd);
   for (let i = 0; i < 40; i++) {
-    const dotgit = path29.join(dir, ".git");
+    const dotgit = path31.join(dir, ".git");
     try {
-      if (fs30.statSync(dotgit).isFile()) {
-        const m = fs30.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
+      if (fs32.statSync(dotgit).isFile()) {
+        const m = fs32.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
         if (m) {
-          const gitdir = path29.resolve(dir, m[1]);
-          const commondir = path29.join(gitdir, "commondir");
-          if (!fs30.existsSync(commondir)) return dir;
-          return path29.dirname(path29.resolve(gitdir, fs30.readFileSync(commondir, "utf8").trim()));
+          const gitdir = path31.resolve(dir, m[1]);
+          const commondir = path31.join(gitdir, "commondir");
+          if (!fs32.existsSync(commondir)) return dir;
+          return path31.dirname(path31.resolve(gitdir, fs32.readFileSync(commondir, "utf8").trim()));
         }
       }
       return dir;
     } catch {
     }
-    const up = path29.dirname(dir);
+    const up = path31.dirname(dir);
     if (up === dir) break;
     dir = up;
   }
-  return path29.resolve(cwd);
+  return path31.resolve(cwd);
 }
 var sameFolder = (a, b) => {
-  const n = (p) => path29.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
+  const n = (p) => path31.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
   return process.platform === "win32" ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
 };
 function pluginServers(claudeDir2, cwd) {
   const readJson3 = (file4) => {
     try {
-      return JSON.parse(fs30.readFileSync(file4, "utf8"));
+      return JSON.parse(fs32.readFileSync(file4, "utf8"));
     } catch {
       return null;
     }
   };
   const root = cwd ? projectRoot(cwd) : null;
-  const layers = [path29.join(claudeDir2, "settings.json"), ...root ? [path29.join(root, ".claude", "settings.json"), path29.join(root, ".claude", "settings.local.json")] : []];
+  const layers = [path31.join(claudeDir2, "settings.json"), ...root ? [path31.join(root, ".claude", "settings.json"), path31.join(root, ".claude", "settings.local.json")] : []];
   const enabled = {};
   for (const f of layers) Object.assign(enabled, readJson3(f)?.enabledPlugins ?? {});
-  const installed = readJson3(path29.join(claudeDir2, "plugins", "installed_plugins.json"))?.plugins ?? {};
+  const installed = readJson3(path31.join(claudeDir2, "plugins", "installed_plugins.json"))?.plugins ?? {};
   const listIn = (x) => {
     if (!x || typeof x !== "object" || Array.isArray(x)) return {};
     const inner = x.mcpServers;
@@ -6463,12 +6627,12 @@ function pluginServers(claudeDir2, cwd) {
     if (enabled[id] !== true || !Array.isArray(entries)) continue;
     const mine = entries.filter((e) => e && typeof e.installPath === "string" && (e.scope === "project" || e.scope === "local" ? !!root && typeof e.projectPath === "string" && sameFolder(e.projectPath, root) : true));
     const at = mine.map((e) => e.installPath).at(-1);
-    if (!at || !path29.isAbsolute(at)) continue;
-    const manifest = readJson3(path29.join(at, ".claude-plugin", "plugin.json"));
-    const listFile = typeof manifest?.mcpServers === "string" ? path29.resolve(at, manifest.mcpServers) : null;
-    const inside = !!listFile && !path29.relative(at, listFile).startsWith("..") && !path29.isAbsolute(path29.relative(at, listFile));
-    const fromManifest = listFile ? inside ? listIn(readJson3(listFile)) : {} : listIn(manifest?.mcpServers);
-    const list = { ...fromManifest, ...listIn(readJson3(path29.join(at, ".mcp.json"))) };
+    if (!at || !path31.isAbsolute(at)) continue;
+    const manifest = readJson3(path31.join(at, ".claude-plugin", "plugin.json"));
+    const listFile = typeof manifest?.mcpServers === "string" ? path31.resolve(at, manifest.mcpServers) : null;
+    const inside2 = !!listFile && !path31.relative(at, listFile).startsWith("..") && !path31.isAbsolute(path31.relative(at, listFile));
+    const fromManifest = listFile ? inside2 ? listIn(readJson3(listFile)) : {} : listIn(manifest?.mcpServers);
+    const list = { ...fromManifest, ...listIn(readJson3(path31.join(at, ".mcp.json"))) };
     const folder = JSON.stringify(at).slice(1, -1);
     for (const [name, raw] of Object.entries(list)) {
       if (!raw || typeof raw !== "object" || out[name]) continue;
@@ -6483,7 +6647,7 @@ function pluginServers(claudeDir2, cwd) {
 function sharedServers(cwd, configFile = claudeConfigFile(), env = process.env, { plugins = false } = {}) {
   let cfg = {};
   try {
-    cfg = JSON.parse(fs30.readFileSync(configFile, "utf8"));
+    cfg = JSON.parse(fs32.readFileSync(configFile, "utf8"));
   } catch {
   }
   const root = projectRoot(cwd);
@@ -6491,19 +6655,19 @@ function sharedServers(cwd, configFile = claudeConfigFile(), env = process.env, 
   const project = (entries.find(([k]) => sameFolder(k, cwd)) ?? entries.find(([k]) => sameFolder(k, root)))?.[1];
   const readJson3 = (file4) => {
     try {
-      return JSON.parse(fs30.readFileSync(file4, "utf8"));
+      return JSON.parse(fs32.readFileSync(file4, "utf8"));
     } catch {
       return null;
     }
   };
-  const projectFile = readJson3(path29.join(cwd, ".mcp.json"))?.mcpServers ?? readJson3(path29.join(root, ".mcp.json"))?.mcpServers ?? {};
-  const settings2 = [path29.join(root, ".claude", "settings.json"), path29.join(root, ".claude", "settings.local.json")].map(readJson3).filter(Boolean);
+  const projectFile = readJson3(path31.join(cwd, ".mcp.json"))?.mcpServers ?? readJson3(path31.join(root, ".mcp.json"))?.mcpServers ?? {};
+  const settings2 = [path31.join(root, ".claude", "settings.json"), path31.join(root, ".claude", "settings.local.json")].map(readJson3).filter(Boolean);
   const all3 = [project ?? {}, ...settings2];
   const allowAll = all3.some((a) => a.enableAllProjectMcpServers === true);
   const enabled = new Set(all3.flatMap((a) => a.enabledMcpjsonServers ?? []));
   const disabled = new Set(all3.flatMap((a) => a.disabledMcpjsonServers ?? []));
   const approved = Object.fromEntries(Object.entries(projectFile).filter(([n]) => !disabled.has(n) && (allowAll || enabled.has(n))));
-  const claudeDir2 = env.CLAUDE_CONFIG_DIR ?? path29.join(path29.dirname(configFile), ".claude");
+  const claudeDir2 = env.CLAUDE_CONFIG_DIR ?? path31.join(path31.dirname(configFile), ".claude");
   const all = { ...plugins ? pluginServers(claudeDir2, cwd) : {}, ...cfg.mcpServers ?? {}, ...approved, ...project?.mcpServers ?? {} };
   const off = new Set(project?.disabledMcpServers ?? []);
   const out = { servers: {}, claudeOnly: [] };
@@ -6530,7 +6694,7 @@ function withShared(rows, shared) {
 }
 function codexOwnServers(codexHome) {
   try {
-    const toml = fs30.readFileSync(path29.join(codexHome, "config.toml"), "utf8");
+    const toml = fs32.readFileSync(path31.join(codexHome, "config.toml"), "utf8");
     const names = /* @__PURE__ */ new Set();
     for (const m of toml.matchAll(/^\s*\[?\s*mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))[\].]/gm)) names.add(m[1] ?? m[2]);
     const at = toml.search(/^\s*mcp_servers\s*=\s*\{/m);
@@ -6565,10 +6729,10 @@ function toPanelRows(list) {
 }
 
 // src/main/mcp-hub/hub.ts
-import fs31 from "node:fs";
+import fs33 from "node:fs";
 import http from "node:http";
 import https2 from "node:https";
-import path30 from "node:path";
+import path32 from "node:path";
 import { createHash as createHash3, randomBytes as randomBytes4, randomUUID as randomUUID7 } from "node:crypto";
 import { EventEmitter as EventEmitter7 } from "node:events";
 
@@ -6615,9 +6779,9 @@ async function discover(serverUrl) {
   }
   const issuer = Array.isArray(prm?.authorization_servers) && https(prm.authorization_servers[0], allowLocal) ? prm.authorization_servers[0] : url.origin;
   const is = new URL(issuer);
-  const path62 = is.pathname === "/" ? "" : is.pathname.replace(/\/$/, "");
+  const path64 = is.pathname === "/" ? "" : is.pathname.replace(/\/$/, "");
   let meta = null;
-  for (const candidate of [`${is.origin}/.well-known/oauth-authorization-server${path62}`, `${is.origin}/.well-known/openid-configuration${path62}`, `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`]) {
+  for (const candidate of [`${is.origin}/.well-known/oauth-authorization-server${path64}`, `${is.origin}/.well-known/openid-configuration${path64}`, `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`]) {
     meta = await json(candidate, void 0, allowLocal).catch(() => null);
     if (meta) break;
   }
@@ -6763,11 +6927,11 @@ var McpHub = class extends EventEmitter7 {
   }
   // ------------------------------------------------------------ sign-ins, sealed on this PC
   file() {
-    return path30.join(this.dataDir(), FILE);
+    return path32.join(this.dataDir(), FILE);
   }
   stored() {
     try {
-      const raw = JSON.parse(fs31.readFileSync(this.file(), "utf8"));
+      const raw = JSON.parse(fs33.readFileSync(this.file(), "utf8"));
       return raw && typeof raw === "object" && raw.servers ? raw : { v: 1, servers: {} };
     } catch {
       return { v: 1, servers: {} };
@@ -6787,10 +6951,10 @@ var McpHub = class extends EventEmitter7 {
   write(change) {
     const raw = this.stored();
     change(raw);
-    fs31.mkdirSync(this.dataDir(), { recursive: true });
+    fs33.mkdirSync(this.dataDir(), { recursive: true });
     const tmp = `${this.file()}.${randomUUID7()}.tmp`;
-    fs31.writeFileSync(tmp, JSON.stringify(raw), { mode: 384 });
-    fs31.renameSync(tmp, this.file());
+    fs33.writeFileSync(tmp, JSON.stringify(raw), { mode: 384 });
+    fs33.renameSync(tmp, this.file());
   }
   save(url, saved) {
     if (saved && !this.protector.available()) throw new Error("This PC can't keep sign-ins encrypted right now.");
@@ -6993,7 +7157,7 @@ function codexEngine() {
     let settle2 = null;
     let answer = null;
     const who = shortName(a.model.label);
-    const folder = path31.basename(a.cwd);
+    const folder = path33.basename(a.cwd);
     const asks = /* @__PURE__ */ new Set();
     const changes = /* @__PURE__ */ new Map();
     const seen = /* @__PURE__ */ new Set();
@@ -7093,7 +7257,7 @@ function codexEngine() {
         if (acct.account === null) return end({ status: "failed", answer: null, error: { kind: "missing", message: "ChatGPT isn't signed in on this PC" } });
         const p = codexPolicy(a.mode);
         const servers = {
-          ...codexSharing.tools ? throughHub(withoutOwn(sharedServers(a.cwd, void 0, void 0, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path31.join(os15.homedir(), ".codex"))), a.cwd) : {},
+          ...codexSharing.tools ? throughHub(withoutOwn(sharedServers(a.cwd, void 0, void 0, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path33.join(os16.homedir(), ".codex"))), a.cwd) : {},
           ...a.agentsUrl ? { [AGENTS_SERVER]: { url: a.agentsUrl, tool_timeout_sec: AGENT_TOOL_TIMEOUT_SEC } } : {}
         };
         const r = await s.request("thread/start", {
@@ -7387,9 +7551,9 @@ var CodexSubAgents = class {
 };
 
 // src/main/codex/session.ts
-import fs32 from "node:fs";
-import os16 from "node:os";
-import path32 from "node:path";
+import fs34 from "node:fs";
+import os17 from "node:os";
+import path34 from "node:path";
 import { EventEmitter as EventEmitter8 } from "node:events";
 import { randomUUID as randomUUID8 } from "node:crypto";
 var CODEX_NOTE = [
@@ -7424,34 +7588,34 @@ function turnPolicy(mode) {
 function readInstructions(file4, home) {
   let text;
   try {
-    text = fs32.readFileSync(file4, "utf8").trim();
+    text = fs34.readFileSync(file4, "utf8").trim();
   } catch {
     return "";
   }
   return text.split("\n").map((line) => {
     const m = /^@(\S+)\s*$/.exec(line.trim());
     if (!m) return line;
-    const target = m[1].startsWith("~") ? path32.join(home, m[1].slice(1)) : path32.resolve(path32.dirname(file4), m[1]);
+    const target = m[1].startsWith("~") ? path34.join(home, m[1].slice(1)) : path34.resolve(path34.dirname(file4), m[1]);
     try {
-      return fs32.readFileSync(target, "utf8").trim().slice(0, 2e4);
+      return fs34.readFileSync(target, "utf8").trim().slice(0, 2e4);
     } catch {
       return line;
     }
   }).join("\n");
 }
 var codexSharing = { instructions: true, tools: true };
-function sharedInstructions(cwd, home = os16.homedir()) {
+function sharedInstructions(cwd, home = os17.homedir()) {
   const parts = [];
   for (const [label, file4] of [
-    ["Your instructions for every project (~/.claude/CLAUDE.md)", path32.join(process.env.CLAUDE_CONFIG_DIR ?? path32.join(home, ".claude"), "CLAUDE.md")],
-    ["This project's instructions (CLAUDE.md)", path32.join(cwd, "CLAUDE.md")]
+    ["Your instructions for every project (~/.claude/CLAUDE.md)", path34.join(process.env.CLAUDE_CONFIG_DIR ?? path34.join(home, ".claude"), "CLAUDE.md")],
+    ["This project's instructions (CLAUDE.md)", path34.join(cwd, "CLAUDE.md")]
   ]) {
     const t = readInstructions(file4, home);
     if (t) parts.push(`## ${label}
 ${t.slice(0, 4e4)}`);
   }
-  const memory = path32.join(process.env.CLAUDE_CONFIG_DIR ?? path32.join(home, ".claude"), "projects", encodeCwd(cwd), "memory");
-  const index2 = readInstructions(path32.join(memory, "MEMORY.md"), home);
+  const memory = path34.join(process.env.CLAUDE_CONFIG_DIR ?? path34.join(home, ".claude"), "projects", encodeCwd(cwd), "memory");
+  const index2 = readInstructions(path34.join(memory, "MEMORY.md"), home);
   if (index2) parts.push(`## What Claude remembers about this project (index of ${memory}; read a file there when it's relevant)
 ${index2.slice(0, 3e4)}`);
   return parts.length ? `The user keeps these instructions for Claude Code; follow them too.
@@ -7719,9 +7883,9 @@ ${m.context}` : m.text) === first);
     try {
       if (!this.id) {
         this.id = randomUUID8();
-        this.file = path32.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
-        fs32.mkdirSync(path32.dirname(this.file), { recursive: true });
-      } else if (!this.file) this.file = path32.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+        this.file = path34.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+        fs34.mkdirSync(path34.dirname(this.file), { recursive: true });
+      } else if (!this.file) this.file = path34.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
       const server = await codexHub.get();
       if (token2.cancelled) return this.cancelledStart();
       await this.checkSignedIn(server);
@@ -7819,7 +7983,7 @@ ${context}` : text).slice(0, 4e3);
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
       developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
-      config: threadConfig(this.effort, { ...codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd, void 0, void 0, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path32.join(os16.homedir(), ".codex"))), this.cwd) : {}, ...this.browserServer(), ...this.agentsServer() })
+      config: threadConfig(this.effort, { ...codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd, void 0, void 0, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path34.join(os17.homedir(), ".codex"))), this.cwd) : {}, ...this.browserServer(), ...this.agentsServer() })
     };
     if (link) {
       try {
@@ -8031,7 +8195,7 @@ ${context}` : text).slice(0, 4e3);
   }
   // ------------------------------------------------------------ approvals
   onRequest(server, rpcId, method, params) {
-    const folder = path32.basename(this.cwd);
+    const folder = path34.basename(this.cwd);
     const who = this.model ? labelFor2(this.model) : "Codex";
     const policy = codexPolicy(this.mode);
     let request = null;
@@ -8097,7 +8261,7 @@ ${context}` : text).slice(0, 4e3);
       conversationId: this.id ?? "",
       toolName: "Browser",
       title: "Allow Codex to " + approval.title[0].toLowerCase() + approval.title.slice(1),
-      context: ["Browser", `in ${path32.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
+      context: ["Browser", `in ${path34.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
       consequence: approval.why ?? "Codex acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
@@ -8307,19 +8471,19 @@ function insideFolder(file4, folder) {
     const rest = [];
     for (; ; ) {
       try {
-        return path32.join(fs32.realpathSync.native(cur), ...rest.reverse());
+        return path34.join(fs34.realpathSync.native(cur), ...rest.reverse());
       } catch {
-        const up = path32.dirname(cur);
+        const up = path34.dirname(cur);
         if (up === cur) return p;
-        rest.push(path32.basename(cur));
+        rest.push(path34.basename(cur));
         cur = up;
       }
     }
   };
-  const root = real2(path32.resolve(folder));
-  const target = real2(path32.resolve(folder, file4));
-  const rel = path32.relative(root, target);
-  return !!rel && !rel.startsWith("..") && !path32.isAbsolute(rel);
+  const root = real2(path34.resolve(folder));
+  const target = real2(path34.resolve(folder, file4));
+  const rel = path34.relative(root, target);
+  return !!rel && !rel.startsWith("..") && !path34.isAbsolute(rel);
 }
 function threadConfig(effort, servers, keys = chatKeys()) {
   const c = {};
@@ -8408,12 +8572,12 @@ var GOOGLE_MODEL = /^gemini/i;
 var isAgyModel = (model) => !!model && GOOGLE_MODEL.test(model);
 
 // src/main/antigravity/links.ts
-import fs33 from "node:fs";
-import path33 from "node:path";
-var linksFile2 = () => path33.join(appDataDir(), "antigravity-sessions.json");
+import fs35 from "node:fs";
+import path35 from "node:path";
+var linksFile2 = () => path35.join(appDataDir(), "antigravity-sessions.json");
 function readAll() {
   try {
-    const v = JSON.parse(fs33.readFileSync(linksFile2(), "utf8"));
+    const v = JSON.parse(fs35.readFileSync(linksFile2(), "utf8"));
     return v && typeof v === "object" ? v : {};
   } catch {
     return {};
@@ -8428,8 +8592,8 @@ function saveAgyLink(conversationId, link) {
   if (link) all[conversationId] = link;
   else delete all[conversationId];
   try {
-    fs33.mkdirSync(path33.dirname(linksFile2()), { recursive: true });
-    fs33.writeFileSync(linksFile2(), JSON.stringify(all));
+    fs35.mkdirSync(path35.dirname(linksFile2()), { recursive: true });
+    fs35.writeFileSync(linksFile2(), JSON.stringify(all));
   } catch (e) {
     log("antigravity", `couldn't save the session links: ${e.message}`);
   }
@@ -8730,9 +8894,9 @@ var AgyChatSession = class extends EventEmitter9 {
     try {
       if (!this.id) {
         this.id = randomUUID9();
-        this.file = path34.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
-        fs34.mkdirSync(path34.dirname(this.file), { recursive: true });
-      } else if (!this.file) this.file = path34.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+        this.file = path36.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+        fs36.mkdirSync(path36.dirname(this.file), { recursive: true });
+      } else if (!this.file) this.file = path36.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
       const proc = await this.process();
       if (token2.cancelled) return this.cancelledStart();
       const before = readEntries(this.file);
@@ -8978,7 +9142,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
     }
     if (mcp && (this.mode === "auto" || mcp.named && this.alwaysMcp.has(`${mcp.server}/${mcp.tool}`)) && allowNow()) return;
     const who = this.model ? agyLabel(this.model) : "Gemini";
-    const folder = path34.basename(this.cwd);
+    const folder = path36.basename(this.cwd);
     const args = call.args ?? call.rawInput ?? {};
     const base = { requestId: `agy-${String(rpcId)}-${randomUUID9().slice(0, 8)}`, conversationId: this.id ?? "", createdAt: (/* @__PURE__ */ new Date()).toISOString() };
     const canAlways = options.some((o) => o.kind === "allow_always");
@@ -9085,7 +9249,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
       conversationId: this.id ?? "",
       toolName: "Browser",
       title: "Allow Gemini to " + approval.title[0].toLowerCase() + approval.title.slice(1),
-      context: ["Browser", `in ${path34.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
+      context: ["Browser", `in ${path36.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
       consequence: approval.why ?? "Gemini acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
@@ -9275,7 +9439,7 @@ function agyEngine() {
     let answer = "";
     let lastMessage = null;
     const who = shortName(a.model.label);
-    const folder = path35.basename(a.cwd);
+    const folder = path37.basename(a.cwd);
     const asks = /* @__PURE__ */ new Set();
     const calls = /* @__PURE__ */ new Map();
     const seen = /* @__PURE__ */ new Set();
@@ -9409,13 +9573,13 @@ ${[AGENT_NOTE, codexSharing.instructions ? sharedInstructions(a.cwd) : ""].filte
 }
 
 // src/main/antigravity/account.ts
-import os19 from "node:os";
+import os20 from "node:os";
 import { spawn as spawn11 } from "node:child_process";
 
 // src/main/cli.ts
-import fs37 from "node:fs";
+import fs39 from "node:fs";
 import { execFile as execFile8, spawn as spawn10 } from "node:child_process";
-import path39 from "node:path";
+import path41 from "node:path";
 import { app as app2, dialog as dialog2 } from "electron";
 
 // src/main/launch.ts
@@ -9475,9 +9639,9 @@ function focusScript(pid) {
 }
 
 // src/main/mac.ts
-import fs35 from "node:fs";
-import os17 from "node:os";
-import path36 from "node:path";
+import fs37 from "node:fs";
+import os18 from "node:os";
+import path38 from "node:path";
 import { execFile as execFile7 } from "node:child_process";
 import { app, dialog, Menu } from "electron";
 var isMac = process.platform === "darwin";
@@ -9486,7 +9650,7 @@ function trayIconFile(badge, platform = process.platform) {
   return badge ? "tray-badge.ico" : "tray.ico";
 }
 var AGENT = "com.samcan.conversations.login";
-var launchAgentFile = (home = os17.homedir()) => path36.join(home, "Library", "LaunchAgents", `${AGENT}.plist`);
+var launchAgentFile = (home = os18.homedir()) => path38.join(home, "Library", "LaunchAgents", `${AGENT}.plist`);
 function appBundle(exe = process.execPath) {
   const m = exe.match(/^(.*?\.app)\/Contents\/MacOS\/[^/]+$/);
   return m ? m[1] : null;
@@ -9522,19 +9686,19 @@ function setStartAtLogin(on) {
   const bundle = appBundle();
   try {
     if (on && bundle) {
-      fs35.mkdirSync(path36.dirname(file4), { recursive: true });
-      fs35.writeFileSync(file4, launchAgentPlist(bundle));
-    } else fs35.rmSync(file4, { force: true });
+      fs37.mkdirSync(path38.dirname(file4), { recursive: true });
+      fs37.writeFileSync(file4, launchAgentPlist(bundle));
+    } else fs37.rmSync(file4, { force: true });
   } catch (e) {
     log("app", `could not ${on ? "set" : "clear"} start at login: ${e.message}`);
   }
 }
 function findGh(envPath = process.env.PATH ?? "", dataDir = defaultDataDir()) {
-  const dirs = [...envPath.split(":").filter((d) => d.startsWith("/")), "/opt/homebrew/bin", "/usr/local/bin", path36.posix.join(dataDir, "gh")];
+  const dirs = [...envPath.split(":").filter((d) => d.startsWith("/")), "/opt/homebrew/bin", "/usr/local/bin", path38.posix.join(dataDir, "gh")];
   for (const d of dirs) {
-    const p = path36.posix.join(d, "gh");
+    const p = path38.posix.join(d, "gh");
     try {
-      if (fs35.statSync(p).isFile()) return p;
+      if (fs37.statSync(p).isFile()) return p;
     } catch {
     }
   }
@@ -9591,7 +9755,7 @@ function macAppMenu(actions) {
 
 // src/main/pointer.ts
 import { spawn as spawn8 } from "node:child_process";
-import path37 from "node:path";
+import path39 from "node:path";
 var NUDGE = [
   "Add-Type -AssemblyName System.Windows.Forms",
   "$p = [System.Windows.Forms.Cursor]::Position",
@@ -9599,7 +9763,7 @@ var NUDGE = [
   "if ([System.Windows.Forms.Cursor]::Position.X -eq $p.X) { [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(($p.X - 1), $p.Y) }",
   "[System.Windows.Forms.Cursor]::Position = $p"
 ].join("\n");
-var powershell3 = () => path37.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+var powershell3 = () => path39.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 function showPointer(timeoutMs = 800, platform = process.platform, run5 = spawn8) {
   if (platform !== "win32") return Promise.resolve();
   return new Promise((resolve) => {
@@ -9671,21 +9835,21 @@ async function handOver(id, where, deps) {
 }
 
 // src/main/chat/terminals.ts
-import fs36 from "node:fs";
-import os18 from "node:os";
-import path38 from "node:path";
+import fs38 from "node:fs";
+import os19 from "node:os";
+import path40 from "node:path";
 import { spawn as spawn9 } from "node:child_process";
 function thisPidDomain() {
-  return `${process.platform}:${os18.hostname().toLowerCase()}`;
+  return `${process.platform}:${os19.hostname().toLowerCase()}`;
 }
 function registryDir() {
-  return path38.join(claudeDir(), "sessions");
+  return path40.join(claudeDir(), "sessions");
 }
 var str = (v) => typeof v === "string" ? v : null;
 function readRegistry2(dir = registryDir()) {
   let names;
   try {
-    names = fs36.readdirSync(dir);
+    names = fs38.readdirSync(dir);
   } catch {
     return null;
   }
@@ -9693,7 +9857,7 @@ function readRegistry2(dir = registryDir()) {
   for (const n of names) {
     if (!/^\d+\.json$/.test(n)) continue;
     try {
-      const v = JSON.parse(fs36.readFileSync(path38.join(dir, n), "utf8"));
+      const v = JSON.parse(fs38.readFileSync(path40.join(dir, n), "utf8"));
       if (typeof v?.pid !== "number" || typeof v?.sessionId !== "string") continue;
       out.push({ pid: v.pid, sessionId: v.sessionId, cwd: str(v.cwd), kind: str(v.kind), entrypoint: str(v.entrypoint), pidDomain: str(v.pidDomain), status: str(v.status) });
     } catch {
@@ -9802,12 +9966,12 @@ async function sessionProcesses(id, opts = {}) {
 }
 
 // src/main/cli.ts
-async function chooseFolder(win, projectLabel, fromOtherPc = true) {
+async function chooseFolder(win, projectLabel2, fromOtherPc = true) {
   const ask = {
     type: "question",
     title: "Pigeon",
     message: `Where should Claude work on this ${PC}?`,
-    detail: fromOtherPc ? `This chat ran in ${projectLabel} on another PC, and this ${PC} doesn't know that folder. Pick your copy of the project, or start with a new empty folder. The whole conversation comes along, but files that are only on the other PC don't.` : `This ${PC} doesn't know where ${projectLabel} is yet. Pick your copy of the project, or start with a new empty folder.`,
+    detail: fromOtherPc ? `This chat ran in ${projectLabel2} on another PC, and this ${PC} doesn't know that folder. Pick your copy of the project, or start with a new empty folder. The whole conversation comes along, but files that are only on the other PC don't.` : `This ${PC} doesn't know where ${projectLabel2} is yet. Pick your copy of the project, or start with a new empty folder.`,
     buttons: ["Pick my copy", "New empty folder", "Cancel"],
     defaultId: 0,
     cancelId: 2,
@@ -9817,25 +9981,25 @@ async function chooseFolder(win, projectLabel, fromOtherPc = true) {
   const { response } = win ? await dialog2.showMessageBox(win, ask) : await dialog2.showMessageBox(ask);
   if (response === 2) return null;
   if (response === 1) {
-    const base = path39.join(app2.getPath("documents"), safeFolderName(projectLabel));
+    const base = path41.join(app2.getPath("documents"), safeFolderName(projectLabel2));
     let dir = base;
     try {
-      for (let i = 2; fs37.existsSync(dir) && (!fs37.statSync(dir).isDirectory() || fs37.readdirSync(dir).length); i++) dir = `${base} ${i}`;
-      fs37.mkdirSync(dir, { recursive: true });
+      for (let i = 2; fs39.existsSync(dir) && (!fs39.statSync(dir).isDirectory() || fs39.readdirSync(dir).length); i++) dir = `${base} ${i}`;
+      fs39.mkdirSync(dir, { recursive: true });
       return dir;
     } catch (e) {
       log("cli", `could not make ${dir}: ${e.message}`);
       return null;
     }
   }
-  const opts = { title: `Your copy of ${projectLabel}`, properties: ["openDirectory"], buttonLabel: "Use this folder" };
+  const opts = { title: `Your copy of ${projectLabel2}`, properties: ["openDirectory"], buttonLabel: "Use this folder" };
   await showPointer();
   const r = win ? await dialog2.showOpenDialog(win, opts) : await dialog2.showOpenDialog(opts);
   return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
 }
 function isGenericFolder(p) {
-  const same = (a, b) => path39.resolve(a).toLowerCase() === path39.resolve(b).toLowerCase();
-  return ["downloads", "desktop", "home"].some((n) => same(p, app2.getPath(n)));
+  const same2 = (a, b) => path41.resolve(a).toLowerCase() === path41.resolve(b).toLowerCase();
+  return ["downloads", "desktop", "home"].some((n) => same2(p, app2.getPath(n)));
 }
 var isMac2 = process.platform === "darwin";
 var TERMINAL = isMac2 ? "Terminal" : "Windows Terminal";
@@ -9873,7 +10037,7 @@ function focusOnMac(pid) {
 }
 var isDir2 = (p) => {
   try {
-    return !!p && fs37.statSync(p).isDirectory();
+    return !!p && fs39.statSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -9918,7 +10082,7 @@ async function openInCli(args) {
         appLastWriteAt: args.appLastWriteAt,
         mtimeOf: (f) => {
           try {
-            return fs37.statSync(f).mtimeMs;
+            return fs39.statSync(f).mtimeMs;
           } catch {
             return null;
           }
@@ -9986,7 +10150,7 @@ async function startAgySignIn(done) {
   const exe = agyInstall().path ?? agyInstall(true).path;
   if (!exe) return { ok: false, err: "Antigravity isn't installed yet." };
   cancelAgySignIn();
-  launchInTerminal(os19.homedir(), exe, ["login"]);
+  launchInTerminal(os20.homedir(), exe, ["login"]);
   const t0 = Date.now();
   let asking3 = false;
   const finish2 = (signedIn4) => {
@@ -10031,8 +10195,8 @@ async function updateAgy(timeoutMs = 20 * 6e4) {
 }
 
 // src/main/windows.ts
-import fs38 from "node:fs";
-import path40 from "node:path";
+import fs40 from "node:fs";
+import path42 from "node:path";
 import { BrowserWindow, nativeTheme, screen, shell } from "electron";
 var isMac3 = process.platform === "darwin";
 var TRAFFIC_LIGHTS = { x: 18, y: 19 };
@@ -10040,11 +10204,11 @@ var LIGHT = { window: "#f3f3f6", content: "#ffffff", symbols: "#1d1d1f" };
 var DARK = { window: "#18181a", content: "#1e1e1e", symbols: "#f5f5f7" };
 var themeColors = () => nativeTheme.shouldUseDarkColors ? DARK : LIGHT;
 function boundsFile() {
-  return path40.join(appDataDir(), "window.json");
+  return path42.join(appDataDir(), "window.json");
 }
 function savedBounds() {
   try {
-    const v = JSON.parse(fs38.readFileSync(boundsFile(), "utf8"));
+    const v = JSON.parse(fs40.readFileSync(boundsFile(), "utf8"));
     const area = screen.getDisplayMatching(v.bounds).workArea;
     if (v.bounds.x < area.x - 50 || v.bounds.y < area.y - 50 || v.bounds.x > area.x + area.width - 100) return { maximized: v.maximized };
     return v;
@@ -10104,7 +10268,7 @@ function createMainWindow(files2, { show }) {
   });
   const persist = () => {
     try {
-      fs38.writeFileSync(boundsFile(), JSON.stringify({ bounds: win.getNormalBounds(), maximized: win.isMaximized() }));
+      fs40.writeFileSync(boundsFile(), JSON.stringify({ bounds: win.getNormalBounds(), maximized: win.isMaximized() }));
     } catch {
     }
   };
@@ -10221,41 +10385,41 @@ function flyoutBounds(area, screenBounds, trayBounds, height) {
 }
 
 // src/main/chat/manager.ts
-import path47 from "node:path";
+import path49 from "node:path";
 import { EventEmitter as EventEmitter11 } from "node:events";
-import fs45 from "node:fs";
+import fs47 from "node:fs";
 
 // src/main/chat/mcp.ts
-import os20 from "node:os";
+import os21 from "node:os";
 
 // src/main/chat/sdk.ts
 import crypto from "node:crypto";
-import fs39 from "node:fs";
-import path41 from "node:path";
+import fs41 from "node:fs";
+import path43 from "node:path";
 import { pathToFileURL } from "node:url";
-var PKG = path41.join("node_modules", "@anthropic-ai", "claude-agent-sdk");
+var PKG = path43.join("node_modules", "@anthropic-ai", "claude-agent-sdk");
 var mod = null;
 var loadedFrom = null;
-var hasSdk = (dir) => fs39.existsSync(path41.join(dir, "package.json")) && fs39.existsSync(path41.join(dir, "sdk.mjs"));
+var hasSdk = (dir) => fs41.existsSync(path43.join(dir, "package.json")) && fs41.existsSync(path43.join(dir, "sdk.mjs"));
 function sdkCandidates(installDir, resourcesDir = null) {
   const out = [];
   if (process.env.CONVERSATIONS_SDK_DIR) out.push(process.env.CONVERSATIONS_SDK_DIR);
-  if (installDir && !resourcesDir) out.push(path41.join(installDir, PKG));
+  if (installDir && !resourcesDir) out.push(path43.join(installDir, PKG));
   const appDir = appRepoDir();
   const root = `${appDir}-runtime`;
   try {
-    const lock = fs39.readFileSync(path41.join(appDir, "_app", "runtime", "package-lock.json"));
+    const lock = fs41.readFileSync(path43.join(appDir, "_app", "runtime", "package-lock.json"));
     const hash = crypto.createHash("sha256").update(lock).digest("hex").slice(0, 12);
-    if (fs39.existsSync(path41.join(root, hash, ".ready"))) out.push(path41.join(root, hash, PKG));
+    if (fs41.existsSync(path43.join(root, hash, ".ready"))) out.push(path43.join(root, hash, PKG));
   } catch {
   }
   try {
-    const dirs = fs39.readdirSync(root).map((n) => path41.join(root, n)).filter((d) => fs39.existsSync(path41.join(d, ".ready"))).sort((a, b) => fs39.statSync(b).mtimeMs - fs39.statSync(a).mtimeMs);
-    for (const d of dirs) out.push(path41.join(d, PKG));
+    const dirs = fs41.readdirSync(root).map((n) => path43.join(root, n)).filter((d) => fs41.existsSync(path43.join(d, ".ready"))).sort((a, b) => fs41.statSync(b).mtimeMs - fs41.statSync(a).mtimeMs);
+    for (const d of dirs) out.push(path43.join(d, PKG));
   } catch {
   }
-  if (resourcesDir) out.push(path41.join(resourcesDir, "sdk", PKG));
-  if (installDir) out.push(path41.join(installDir, PKG));
+  if (resourcesDir) out.push(path43.join(resourcesDir, "sdk", PKG));
+  if (installDir) out.push(path43.join(installDir, PKG));
   return [...new Set(out)];
 }
 async function loadSdk(installDir, resourcesDir = null) {
@@ -10264,7 +10428,7 @@ async function loadSdk(installDir, resourcesDir = null) {
   for (const dir of sdkCandidates(installDir, resourcesDir)) {
     if (!hasSdk(dir)) continue;
     try {
-      mod = await import(pathToFileURL(path41.join(dir, "sdk.mjs")).href);
+      mod = await import(pathToFileURL(path43.join(dir, "sdk.mjs")).href);
       loadedFrom = dir;
       return { ok: true, from: dir };
     } catch (e) {
@@ -10300,7 +10464,7 @@ async function* nothing() {
 async function probeMcp(claudePath, cwd, waitMs = 8e3) {
   const env = { ...process.env, CLAUDE_SYNC_DISABLE: "1" };
   delete env.ELECTRON_RUN_AS_NODE;
-  const q = query({ prompt: nothing(), options: { cwd: cwd || os20.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user", "project", "local"], extraArgs: { chrome: null }, env } });
+  const q = query({ prompt: nothing(), options: { cwd: cwd || os21.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user", "project", "local"], extraArgs: { chrome: null }, env } });
   const timer = setTimeout(() => q.close(), waitMs + 2e4);
   try {
     const t0 = Date.now();
@@ -10320,11 +10484,11 @@ async function probeMcp(claudePath, cwd, waitMs = 8e3) {
 }
 
 // src/main/chat/models.ts
-import fs40 from "node:fs";
-import os21 from "node:os";
-import path42 from "node:path";
+import fs42 from "node:fs";
+import os22 from "node:os";
+import path44 from "node:path";
 var MAX_AGE_MS3 = 12 * 60 * 60 * 1e3;
-var file2 = () => path42.join(appDataDir(), "models.json");
+var file2 = () => path44.join(appDataDir(), "models.json");
 function toChoices3(list) {
   return list.filter((m) => m.value && m.displayName).map((m) => ({
     value: m.value,
@@ -10385,7 +10549,7 @@ var refreshing2 = null;
 function load() {
   if (cache3) return cache3;
   try {
-    const v = JSON.parse(fs40.readFileSync(file2(), "utf8"));
+    const v = JSON.parse(fs42.readFileSync(file2(), "utf8"));
     if (Array.isArray(v.models)) cache3 = { at: Number(v.at) || 0, models: v.models };
   } catch {
   }
@@ -10395,14 +10559,14 @@ function remember(models) {
   if (!models.length) return;
   cache3 = { at: Date.now(), models };
   try {
-    fs40.writeFileSync(file2(), JSON.stringify(cache3));
+    fs42.writeFileSync(file2(), JSON.stringify(cache3));
   } catch {
   }
 }
 function claudeInstalledAt(claudePath) {
   if (!claudePath) return 0;
   try {
-    return Math.min(fs40.statSync(claudePath).mtimeMs, Date.now());
+    return Math.min(fs42.statSync(claudePath).mtimeMs, Date.now());
   } catch {
     return 0;
   }
@@ -10428,7 +10592,7 @@ async function claudeWorks(claudePath) {
   let q = null;
   let timer;
   try {
-    q = query({ prompt: nothing2(), options: { cwd: os21.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
+    q = query({ prompt: nothing2(), options: { cwd: os22.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
     const running2 = q;
     timer = setTimeout(() => running2.close(), 6e4);
     return (await q.supportedModels()).length > 0;
@@ -10460,7 +10624,7 @@ function refresh2(claudePath) {
     let q = null;
     let timer;
     try {
-      q = query({ prompt: nothing2(), options: { cwd: os21.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
+      q = query({ prompt: nothing2(), options: { cwd: os22.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
       const running2 = q;
       timer = setTimeout(() => running2.close(), 3e4);
       remember(toChoices3(await q.supportedModels()));
@@ -10476,14 +10640,14 @@ function refresh2(claudePath) {
 }
 
 // src/main/chat/session.ts
-import fs43 from "node:fs";
-import path45 from "node:path";
+import fs45 from "node:fs";
+import path47 from "node:path";
 import { randomUUID as randomUUID10 } from "node:crypto";
 import { EventEmitter as EventEmitter10 } from "node:events";
 
 // src/main/chat/agents.ts
-import fs41 from "node:fs";
-import path43 from "node:path";
+import fs43 from "node:fs";
+import path45 from "node:path";
 
 // src/shared/inline-images.ts
 var IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
@@ -10936,7 +11100,7 @@ function mergeAgentLogs(parts) {
   const steps = parts.flatMap((p, i) => i < parts.length - 1 ? p.steps.map((s) => ({ ...s, pending: false })) : p.steps);
   return { brief: parts.find((p) => p.brief)?.brief ?? null, report: [...parts].reverse().find((p) => p.report)?.report ?? null, total: parts.reduce((n, p) => n + p.total, 0), steps: steps.slice(-MAX_STEPS3) };
 }
-var agentLogFile = (transcript, agentId) => path43.join(path43.dirname(transcript), path43.basename(transcript, ".jsonl"), "subagents", `agent-${agentId}.jsonl`);
+var agentLogFile = (transcript, agentId) => path45.join(path45.dirname(transcript), path45.basename(transcript, ".jsonl"), "subagents", `agent-${agentId}.jsonl`);
 var logs = /* @__PURE__ */ new Map();
 function applyLines(st, buf) {
   const end = buf.lastIndexOf(10);
@@ -10958,7 +11122,7 @@ async function readOnce(file4) {
   let size;
   let mtimeMs;
   try {
-    ({ size, mtimeMs } = await fs41.promises.stat(file4));
+    ({ size, mtimeMs } = await fs43.promises.stat(file4));
   } catch {
     logs.delete(file4);
     return null;
@@ -10966,7 +11130,7 @@ async function readOnce(file4) {
   let c = logs.get(file4);
   if (c && c.size === size && c.mtimeMs === mtimeMs) return snapshot(c.state);
   try {
-    const h = await fs41.promises.open(file4, "r");
+    const h = await fs43.promises.open(file4, "r");
     try {
       if (!c || size < c.offset) {
         c = { size: 0, mtimeMs: 0, offset: 0, state: newLog() };
@@ -10998,17 +11162,17 @@ async function readOnce(file4) {
 
 // src/main/chat/refs.ts
 import { createHash as createHash4 } from "node:crypto";
-import fs42 from "node:fs";
-import os22 from "node:os";
-import path44 from "node:path";
+import fs44 from "node:fs";
+import os23 from "node:os";
+import path46 from "node:path";
 function refsDir() {
   const account = process.env.CLAUDE_CONFIG_DIR;
   const key = account ? createHash4("sha1").update(account).digest("hex").slice(0, 12) : "main";
-  return path44.join(longPath(os22.tmpdir()), "conversations-chats", key);
+  return path46.join(longPath(os23.tmpdir()), "conversations-chats", key);
 }
 function longPath(p) {
   try {
-    return fs42.realpathSync.native(p);
+    return fs44.realpathSync.native(p);
   } catch {
     return p;
   }
@@ -11079,7 +11243,7 @@ ${body}`;
 function prepareRefs(text, self, lookup, dir = refsDir(), now = Date.now()) {
   const ids = refsIn(text, self);
   if (!ids.length) return void 0;
-  fs42.mkdirSync(dir, { recursive: true });
+  fs44.mkdirSync(dir, { recursive: true });
   prune(dir, now);
   const lines = [];
   for (const id of ids.slice(0, MAX_REFS)) {
@@ -11088,8 +11252,8 @@ function prepareRefs(text, self, lookup, dir = refsDir(), now = Date.now()) {
       lines.push(`chat:${id}: not available here (deleted, in another workspace, or not on this computer yet).`);
       continue;
     }
-    const file4 = path44.join(dir, `${id}.md`);
-    fs42.writeFileSync(file4, chatAsText(id, chat2.title, chat2.items, chat2.cut));
+    const file4 = path46.join(dir, `${id}.md`);
+    fs44.writeFileSync(file4, chatAsText(id, chat2.title, chat2.items, chat2.cut));
     lines.push(`chat:${id} ("${cleanTitle2(chat2.title)}"): ${file4}`);
   }
   if (ids.length > MAX_REFS) lines.push(`(Only the first ${MAX_REFS} chats linked were saved.)`);
@@ -11102,10 +11266,10 @@ function prepareRefs(text, self, lookup, dir = refsDir(), now = Date.now()) {
 }
 function prune(dir, now) {
   try {
-    for (const name of fs42.readdirSync(dir)) {
-      const p = path44.join(dir, name);
+    for (const name of fs44.readdirSync(dir)) {
+      const p = path46.join(dir, name);
       try {
-        if (now - fs42.statSync(p).mtimeMs > KEEP_MS2) fs42.rmSync(p, { force: true });
+        if (now - fs44.statSync(p).mtimeMs > KEEP_MS2) fs44.rmSync(p, { force: true });
       } catch {
       }
     }
@@ -11302,7 +11466,7 @@ var ChatSession = class extends EventEmitter10 {
         callerName: "Claude",
         mode: this.status.permissionMode === "bypassPermissions" ? "auto" : this.status.permissionMode,
         confirm: (request, signal) => this.confirmAgent(request, signal),
-        transcript: () => this.id ? path45.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`) : null
+        transcript: () => this.id ? path47.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`) : null
       }
     );
     this.agentLink.onChange(() => this.set({ agents: this.allAgents() }));
@@ -11334,7 +11498,7 @@ var ChatSession = class extends EventEmitter10 {
     const env = { ...process.env, ...chatKeys(), CLAUDE_SYNC_INCLUDE_HEADLESS: "1", CLAUDE_SYNC_IN_APP: "1" };
     delete env.ELECTRON_RUN_AS_NODE;
     try {
-      fs43.mkdirSync(refsDir(), { recursive: true });
+      fs45.mkdirSync(refsDir(), { recursive: true });
     } catch {
     }
     if (!this.browserLink?.url) {
@@ -11693,7 +11857,7 @@ var ChatSession = class extends EventEmitter10 {
         conversationId: this.id ?? "",
         toolName,
         title: questions.length === 1 ? "Claude has a question" : `Claude has ${questions.length} questions`,
-        context: [`in ${path45.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
+        context: [`in ${path47.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
         body: questions[0].question.trim().slice(0, 1e3),
         consequence: null,
         destructive: false,
@@ -11709,9 +11873,9 @@ var ChatSession = class extends EventEmitter10 {
       });
     }
     const command = typeof input.command === "string" ? input.command : null;
-    const verdict = classifyTool(toolName, input, this.cwd, { exists: (p) => fs43.existsSync(p) });
+    const verdict = classifyTool(toolName, input, this.cwd, { exists: (p) => fs45.existsSync(p) });
     const destructive = verdict.destructive || !!o.defaultToNo;
-    const folder = path45.basename(this.cwd);
+    const folder = path47.basename(this.cwd);
     const shell3 = SHELLS[toolName];
     const file4 = String(input.file_path ?? input.notebook_path ?? input.path ?? "");
     let title = o.title || `Allow ${o.displayName ?? toolName}?`;
@@ -11775,7 +11939,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
       conversationId: this.id ?? "",
       toolName: "Browser",
       title: "Allow Claude to " + approval.title[0].toLowerCase() + approval.title.slice(1),
-      context: ["Browser", `in ${path45.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
+      context: ["Browser", `in ${path47.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
       consequence: approval.why ?? "Claude acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
@@ -12086,15 +12250,15 @@ function plainError(msg) {
 
 // src/main/chat/shell.ts
 import crypto2 from "node:crypto";
-import fs44 from "node:fs";
-import os23 from "node:os";
-import path46 from "node:path";
+import fs46 from "node:fs";
+import os24 from "node:os";
+import path48 from "node:path";
 import { spawn as spawn12 } from "node:child_process";
 var MAX_OUTPUT = 3e4;
 var TIME_LIMIT_MS = 10 * 6e4;
 var exists2 = (p) => {
   try {
-    return !!p && fs44.statSync(p).isFile();
+    return !!p && fs46.statSync(p).isFile();
   } catch {
     return false;
   }
@@ -12106,18 +12270,18 @@ function findShell(env = process.env, platform = process.platform) {
   }
   const candidates = [];
   if (env.CLAUDE_CODE_GIT_BASH_PATH) candidates.push(env.CLAUDE_CODE_GIT_BASH_PATH);
-  for (const dir of (env.PATH ?? env.Path ?? "").split(path46.delimiter)) {
+  for (const dir of (env.PATH ?? env.Path ?? "").split(path48.delimiter)) {
     if (!dir) continue;
-    if (exists2(path46.join(dir, "git.exe"))) {
-      candidates.push(path46.join(dir, "..", "bin", "bash.exe"), path46.join(dir, "bash.exe"));
+    if (exists2(path48.join(dir, "git.exe"))) {
+      candidates.push(path48.join(dir, "..", "bin", "bash.exe"), path48.join(dir, "bash.exe"));
     }
   }
-  for (const root of [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA && path46.join(env.LOCALAPPDATA, "Programs")]) {
-    if (root) candidates.push(path46.join(root, "Git", "bin", "bash.exe"));
+  for (const root of [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA && path48.join(env.LOCALAPPDATA, "Programs")]) {
+    if (root) candidates.push(path48.join(root, "Git", "bin", "bash.exe"));
   }
-  const bash = candidates.map((c) => path46.resolve(c)).find(exists2);
+  const bash = candidates.map((c) => path48.resolve(c)).find(exists2);
   if (bash) return { file: bash, args: (c) => ["-c", c], name: "bash" };
-  const ps = path46.join(env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const ps = path48.join(env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   if (exists2(ps)) return { file: ps, args: (c) => ["-NoProfile", "-NonInteractive", "-Command", c], name: "powershell" };
   return null;
 }
@@ -12193,7 +12357,7 @@ async function killTree2(child, bashGroup) {
   }
   let msysPid = "";
   try {
-    msysPid = bashGroup ? fs44.readFileSync(bashGroup.pidFile, "utf8").trim() : "";
+    msysPid = bashGroup ? fs46.readFileSync(bashGroup.pidFile, "utf8").trim() : "";
   } catch {
   }
   if (bashGroup && /^\d+$/.test(msysPid)) {
@@ -12212,7 +12376,7 @@ function runShell(command, cwd, opts = {}) {
   env.CHERE_INVOKING = "1";
   let stopped = null;
   let child;
-  const bashGroup = shell3.name === "bash" && process.platform === "win32" ? { bash: shell3.file, pidFile: path46.join(os23.tmpdir(), `conversations-shell-${process.pid}-${crypto2.randomUUID()}.pid`) } : null;
+  const bashGroup = shell3.name === "bash" && process.platform === "win32" ? { bash: shell3.file, pidFile: path48.join(os24.tmpdir(), `conversations-shell-${process.pid}-${crypto2.randomUUID()}.pid`) } : null;
   let args = shell3.args(command);
   if (bashGroup) {
     env.CONVERSATIONS_SHELL_COMMAND = command;
@@ -12244,7 +12408,7 @@ function runShell(command, cwd, opts = {}) {
       if (settledFlag) return;
       settledFlag = true;
       clearTimeout(timer);
-      if (bashGroup) setTimeout(() => fs44.rm(bashGroup.pidFile, { force: true }, () => {
+      if (bashGroup) setTimeout(() => fs46.rm(bashGroup.pidFile, { force: true }, () => {
       }), 1e4).unref?.();
       const errText = err.text();
       resolve({ stdout: out.text(), stderr: extraErr ? `${errText}${errText && !errText.endsWith("\n") ? "\n" : ""}${extraErr}` : errText, code, stopped });
@@ -12260,13 +12424,13 @@ function runShell(command, cwd, opts = {}) {
   });
   return { done, stop: () => settledFlag ? void 0 : end("you") };
 }
-function sweepPidFiles(dir = os23.tmpdir(), olderThanMs = 6e4) {
+function sweepPidFiles(dir = os24.tmpdir(), olderThanMs = 6e4) {
   try {
-    for (const name of fs44.readdirSync(dir)) {
+    for (const name of fs46.readdirSync(dir)) {
       if (!/^conversations-shell-\d+-[0-9a-f-]{36}\.pid$/.test(name)) continue;
-      const f = path46.join(dir, name);
+      const f = path48.join(dir, name);
       try {
-        if (Date.now() - fs44.statSync(f).mtimeMs > olderThanMs) fs44.rmSync(f, { force: true });
+        if (Date.now() - fs46.statSync(f).mtimeMs > olderThanMs) fs46.rmSync(f, { force: true });
       } catch {
       }
     }
@@ -12555,7 +12719,7 @@ var ChatManager = class extends EventEmitter11 {
     const p = this.deps.localTranscript(id);
     if (!p) return false;
     try {
-      const mtime = fs45.statSync(p).mtimeMs;
+      const mtime = fs47.statSync(p).mtimeMs;
       const ours = Math.max(this.sessions.get(id)?.lastWriteAt ?? 0, this.ownWrites.get(id) ?? 0);
       return Date.now() - mtime < LIVE_MS2 && mtime > ours + 3e3;
     } catch {
@@ -12609,9 +12773,9 @@ var ChatManager = class extends EventEmitter11 {
    * minutes), the switch goes ahead with the whole chat, and says so.
    */
   async handOff(id, args, cwd, start) {
-    const resumed = path47.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
-    const file4 = fs45.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
-    if (!this.deps.writeHandoff || !file4 || !fs45.existsSync(file4)) return;
+    const resumed = path49.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
+    const file4 = fs47.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
+    if (!this.deps.writeHandoff || !file4 || !fs47.existsSync(file4)) return;
     const tail = readForHandover(file4);
     const from = lastReplyModel(tail);
     if (!from || engineFor(from) === engineFor(args.model)) return;
@@ -12634,16 +12798,16 @@ var ChatManager = class extends EventEmitter11 {
       }
       const add = handoffEntries(readForHandover(file4), r.brief, { model: from, label: r.label }, { model: args.model, label: toLabel });
       if (!add.length) return;
-      const fd = fs45.openSync(file4, "r");
+      const fd = fs47.openSync(file4, "r");
       const last2 = Buffer.alloc(1);
       let cut3 = false;
       try {
-        const { size } = fs45.fstatSync(fd);
-        cut3 = size > 0 && fs45.readSync(fd, last2, 0, 1, size - 1) === 1 && last2[0] !== 10;
+        const { size } = fs47.fstatSync(fd);
+        cut3 = size > 0 && fs47.readSync(fd, last2, 0, 1, size - 1) === 1 && last2[0] !== 10;
       } finally {
-        fs45.closeSync(fd);
+        fs47.closeSync(fd);
       }
-      if (cut3) fs45.appendFileSync(file4, "\n");
+      if (cut3) fs47.appendFileSync(file4, "\n");
       appendEntries(file4, add);
       this.ownWrites.set(id, Date.now());
       log("chat", `${id}: ${from} wrote a handoff for ${args.model} (${r.brief.length} characters)`);
@@ -12663,7 +12827,7 @@ var ChatManager = class extends EventEmitter11 {
       status: {
         conversationId: id,
         state: "starting",
-        activity: "Starting Claude Code",
+        activity: `Starting ${ENGINE_NAME[engineFor(args.model)]}`,
         model: null,
         permissionMode: args.permissionMode ?? "default",
         contextPercent: null,
@@ -12727,21 +12891,21 @@ var ChatManager = class extends EventEmitter11 {
    * than fits, the app writes the summary it would otherwise thrash over (codex/history.ts).
    */
   fitForClaude(id, cwd) {
-    const resumed = path47.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
-    const file4 = fs45.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
+    const resumed = path49.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
+    const file4 = fs47.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
     if (!file4 || !lastReplyIsCodex(file4)) return;
     try {
       const add = claudeHandover(readForHandover(file4));
       if (!add.length) return;
-      const fd = fs45.openSync(file4, "r");
+      const fd = fs47.openSync(file4, "r");
       const end = Buffer.alloc(1);
       try {
-        const size = fs45.fstatSync(fd).size;
-        if (size) fs45.readSync(fd, end, 0, 1, size - 1);
+        const size = fs47.fstatSync(fd).size;
+        if (size) fs47.readSync(fd, end, 0, 1, size - 1);
       } finally {
-        fs45.closeSync(fd);
+        fs47.closeSync(fd);
       }
-      if (end[0] && end[0] !== 10) fs45.appendFileSync(file4, "\n");
+      if (end[0] && end[0] !== 10) fs47.appendFileSync(file4, "\n");
       appendEntries(file4, add);
       this.ownWrites.set(id, Date.now());
       log("chat", `${id}: Codex's part was too long for Claude to read whole: summarised before Claude takes over`);
@@ -12787,8 +12951,8 @@ var ChatManager = class extends EventEmitter11 {
   }
   create(opts) {
     if (this.deps.createSession) return this.deps.createSession(opts);
-    if (engineFor(opts.model) === "codex") return new CodexChatSession({ ...opts, transcript: opts.resume ? this.deps.localTranscript(opts.resume) ?? path47.join(projectsDir(), encodeCwd(opts.cwd), `${opts.resume}.jsonl`) : void 0 });
-    if (engineFor(opts.model) === "agy") return new AgyChatSession({ ...opts, transcript: opts.resume ? this.deps.localTranscript(opts.resume) ?? path47.join(projectsDir(), encodeCwd(opts.cwd), `${opts.resume}.jsonl`) : void 0 });
+    if (engineFor(opts.model) === "codex") return new CodexChatSession({ ...opts, transcript: opts.resume ? this.deps.localTranscript(opts.resume) ?? path49.join(projectsDir(), encodeCwd(opts.cwd), `${opts.resume}.jsonl`) : void 0 });
+    if (engineFor(opts.model) === "agy") return new AgyChatSession({ ...opts, transcript: opts.resume ? this.deps.localTranscript(opts.resume) ?? path49.join(projectsDir(), encodeCwd(opts.cwd), `${opts.resume}.jsonl`) : void 0 });
     return new ChatSession(opts);
   }
   /** When each session's Claude Code started, and in what order (`seq`): the latest runs the newest installed. */
@@ -12895,7 +13059,7 @@ var ChatManager = class extends EventEmitter11 {
     if (own) return own;
     const parts = [];
     for (const x of [...s?.pastIds ?? [], id]) {
-      for (const t of [this.deps.localTranscript(x), s ? path47.join(projectsDir(), encodeCwd(s.cwd), `${x}.jsonl`) : null]) {
+      for (const t of [this.deps.localTranscript(x), s ? path49.join(projectsDir(), encodeCwd(s.cwd), `${x}.jsonl`) : null]) {
         const d2 = t ? await readAgentLog(agentLogFile(t, agentId)) : null;
         if (d2) {
           parts.push(d2);
@@ -12987,7 +13151,7 @@ var ENGINE_NAME = { codex: "Codex", agy: "Antigravity", claude: "Claude Code" };
 async function waitQuiet(file4, quietMs = 500, capMs = 1e4) {
   const look = () => {
     try {
-      const st = fs45.statSync(file4);
+      const st = fs47.statSync(file4);
       return `${st.size}:${st.mtimeMs}`;
     } catch {
       return "none";
@@ -13009,9 +13173,9 @@ async function waitQuiet(file4, quietMs = 500, capMs = 1e4) {
 // src/main/tool-updates.ts
 import { execFile as execFile9, execFileSync as execFileSync3 } from "node:child_process";
 import { createHash as createHash5 } from "node:crypto";
-import fs46 from "node:fs";
-import os24 from "node:os";
-import path48 from "node:path";
+import fs48 from "node:fs";
+import os25 from "node:os";
+import path50 from "node:path";
 import { Readable as Readable2, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 var HOUR = 60 * 6e4;
@@ -13056,7 +13220,7 @@ async function fetchTo(r, file4) {
         next(null, chunk);
       }
     });
-    await pipeline(Readable2.fromWeb(res.body), watch, fs46.createWriteStream(file4));
+    await pipeline(Readable2.fromWeb(res.body), watch, fs48.createWriteStream(file4));
   } finally {
     clearTimeout(timer);
   }
@@ -13073,20 +13237,20 @@ var alive2 = (pid) => {
     return e.code === "EPERM";
   }
 };
-function channelOf(pkg, env, home = os24.homedir()) {
+function channelOf(pkg, env, home = os25.homedir()) {
   if (!pkg.endsWith("/claude-code")) return "latest";
   try {
-    return JSON.parse(fs46.readFileSync(path48.join(env.CLAUDE_CONFIG_DIR || path48.join(home, ".claude"), "settings.json"), "utf8")).autoUpdatesChannel === "stable" ? "stable" : "latest";
+    return JSON.parse(fs48.readFileSync(path50.join(env.CLAUDE_CONFIG_DIR || path50.join(home, ".claude"), "settings.json"), "utf8")).autoUpdatesChannel === "stable" ? "stable" : "latest";
   } catch {
     return "latest";
   }
 }
-var MANAGED = isWin3 ? path48.join(process.env.ProgramFiles || "C:\\Program Files", "ClaudeCode", "managed-settings.json") : process.platform === "darwin" ? "/Library/Application Support/ClaudeCode/managed-settings.json" : "/etc/claude-code/managed-settings.json";
-function updatesOff(id, env, home = os24.homedir(), managed = MANAGED) {
+var MANAGED = isWin3 ? path50.join(process.env.ProgramFiles || "C:\\Program Files", "ClaudeCode", "managed-settings.json") : process.platform === "darwin" ? "/Library/Application Support/ClaudeCode/managed-settings.json" : "/etc/claude-code/managed-settings.json";
+function updatesOff(id, env, home = os25.homedir(), managed = MANAGED) {
   const on = (v) => typeof v === "string" && /^(1|true|yes|on)$/i.test(v.trim());
   const read = (f) => {
     try {
-      return fs46.readFileSync(f, "utf8");
+      return fs48.readFileSync(f, "utf8");
     } catch {
       return "";
     }
@@ -13098,13 +13262,13 @@ function updatesOff(id, env, home = os24.homedir(), managed = MANAGED) {
       return {};
     }
   };
-  if (id === "claude" && !isWin3 && [".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bashrc", ".profile"].some((f) => /^\s*export\s+DISABLE_(AUTOUPDATER|UPDATES)=["']?(1|true|yes|on)\b/im.test(read(path48.join(home, f))))) return true;
+  if (id === "claude" && !isWin3 && [".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bashrc", ".profile"].some((f) => /^\s*export\s+DISABLE_(AUTOUPDATER|UPDATES)=["']?(1|true|yes|on)\b/im.test(read(path50.join(home, f))))) return true;
   if (id === "agy") return on(env.AGY_CLI_DISABLE_AUTO_UPDATE);
-  if (id === "codex") return /^\s*check_for_update_on_startup\s*=\s*false\b/m.test(read(path48.join(env.CODEX_HOME || path48.join(home, ".codex"), "config.toml")));
-  const dir = env.CLAUDE_CONFIG_DIR || path48.join(home, ".claude");
-  const set = [path48.join(dir, "settings.json"), managed].map((f) => json2(f).env ?? {});
+  if (id === "codex") return /^\s*check_for_update_on_startup\s*=\s*false\b/m.test(read(path50.join(env.CODEX_HOME || path50.join(home, ".codex"), "config.toml")));
+  const dir = env.CLAUDE_CONFIG_DIR || path50.join(home, ".claude");
+  const set = [path50.join(dir, "settings.json"), managed].map((f) => json2(f).env ?? {});
   if ([env, ...set].some((e) => on(e.DISABLE_AUTOUPDATER) || on(e.DISABLE_UPDATES))) return true;
-  const own = json2(env.CLAUDE_CONFIG_DIR ? path48.join(dir, ".claude.json") : path48.join(home, ".claude.json"));
+  const own = json2(env.CLAUDE_CONFIG_DIR ? path50.join(dir, ".claude.json") : path50.join(home, ".claude.json"));
   return own.autoUpdates === false && own.autoUpdatesProtectedForNative !== true;
 }
 var ToolUpdater = class {
@@ -13113,31 +13277,31 @@ var ToolUpdater = class {
   }
   d;
   running = null;
-  file = (name) => path48.join(this.d.root, name);
+  file = (name) => path50.join(this.d.root, name);
   state() {
     try {
-      return JSON.parse(fs46.readFileSync(this.file("state.json"), "utf8")) ?? {};
+      return JSON.parse(fs48.readFileSync(this.file("state.json"), "utf8")) ?? {};
     } catch {
       return {};
     }
   }
   keep(id, k) {
     const all = this.state();
-    fs46.writeFileSync(this.file("state.json"), JSON.stringify({ ...all, [id]: { ...all[id], ...k } }));
+    fs48.writeFileSync(this.file("state.json"), JSON.stringify({ ...all, [id]: { ...all[id], ...k } }));
   }
   /** One copy of the app at a time (each workspace's window is one); one that has ended holds nothing. */
   claim() {
     const lock = this.file("lock");
     for (let i = 0; i < 2; i++) {
       try {
-        fs46.writeFileSync(lock, String(process.pid), { flag: "wx" });
+        fs48.writeFileSync(lock, String(process.pid), { flag: "wx" });
         return true;
       } catch {
       }
       try {
-        const pid = Number(fs46.readFileSync(lock, "utf8"));
-        if (pid && pid !== process.pid && alive2(pid) && Date.now() - fs46.statSync(lock).mtimeMs < 12 * HOUR) return false;
-        fs46.rmSync(lock, { force: true });
+        const pid = Number(fs48.readFileSync(lock, "utf8"));
+        if (pid && pid !== process.pid && alive2(pid) && Date.now() - fs48.statSync(lock).mtimeMs < 12 * HOUR) return false;
+        fs48.rmSync(lock, { force: true });
       } catch {
       }
     }
@@ -13148,7 +13312,7 @@ var ToolUpdater = class {
     return this.running ??= this.all(minAgeMs).catch((e) => this.d.log(`updates couldn't be looked for: ${e.message}`)).finally(() => this.running = null);
   }
   async all(minAgeMs) {
-    fs46.mkdirSync(this.d.root, { recursive: true });
+    fs48.mkdirSync(this.d.root, { recursive: true });
     if (!this.claim()) return;
     try {
       const due = (id) => !this.d.off(id) && Date.now() - (this.state()[id]?.checkedAt ?? 0) >= minAgeMs;
@@ -13168,14 +13332,14 @@ var ToolUpdater = class {
         }
       }
     } finally {
-      fs46.rmSync(this.file("lock"), { force: true });
+      fs48.rmSync(this.file("lock"), { force: true });
     }
   }
   async one(t) {
     const own = await t.own();
     if (!own?.version) return;
     const dir = this.file(t.id);
-    fs46.mkdirSync(dir, { recursive: true });
+    fs48.mkdirSync(dir, { recursive: true });
     const usable = () => versionsIn(dir).filter((v) => newerThan(v, own.version) && !asideReason(t.id, v, this.d.root));
     const best = (list) => list.reduce((a, b) => !a || newerThan(b, a) ? b : a, null);
     this.tidy(t.id, best(usable()));
@@ -13193,26 +13357,26 @@ var ToolUpdater = class {
     if (seen?.failed?.version === newest.version && Date.now() - seen.failed.at < 24 * HOUR) return;
     if (Date.now() - (seen?.gotAt ?? 0) < 12 * HOUR) return;
     if (t.works && !await t.works(own.path)) return this.d.log(`${t.id} ${newest.version} is out, but yours doesn't answer now: another time`);
-    const disk = fs46.statfsSync(dir);
+    const disk = fs48.statfsSync(dir);
     if (disk.bavail * disk.bsize < newest.bytes * 2 + 2 * 1024 ** 3) return this.d.log(`${t.id} ${newest.version} is out, but the disk is too full for it`);
-    const part = path48.join(dir, `${process.pid}.part`);
-    fs46.rmSync(part, { recursive: true, force: true });
-    fs46.mkdirSync(part);
+    const part = path50.join(dir, `${process.pid}.part`);
+    fs48.rmSync(part, { recursive: true, force: true });
+    fs48.mkdirSync(part);
     try {
-      const packed = path48.join(part, "package.tgz");
+      const packed = path50.join(part, "package.tgz");
       await (this.d.fetchTo ?? fetchTo)(newest, packed);
-      const tar = isWin3 ? path48.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "/usr/bin/tar";
-      const u = await run4(fs46.existsSync(tar) ? tar : "tar", ["-xzf", packed, "-C", part], process.env, 10 * 6e4);
+      const tar = isWin3 ? path50.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "/usr/bin/tar";
+      const u = await run4(fs48.existsSync(tar) ? tar : "tar", ["-xzf", packed, "-C", part], process.env, 10 * 6e4);
       if (!u.ok) throw new Error(`it couldn't be unpacked: ${u.out.slice(-200)}`);
-      const whole = path48.join(part, "package");
+      const whole = path50.join(part, "package");
       const exe = t.exeIn(whole);
       if (!exe) throw new Error("its program isn't where it was expected");
       const says = await (this.d.versionOf ?? ((e) => versionOf(e, this.d.env())))(exe);
       if (says !== newest.version) throw new Error(`it doesn't start (${says ?? "no answer"})`);
       if (t.works && !await t.works(exe)) throw new Error("it starts, but doesn't answer");
       const now = /* @__PURE__ */ new Date();
-      fs46.utimesSync(exe, now, now);
-      await rename2(whole, path48.join(dir, newest.version));
+      fs48.utimesSync(exe, now, now);
+      await rename2(whole, path50.join(dir, newest.version));
       this.keep(t.id, { checkedAt: Date.now(), gotAt: Date.now() });
       this.tidy(t.id, newest.version);
       this.d.log(`${t.id} ${newest.version} is here (yours is ${own.version}): chats use it from now on`);
@@ -13221,7 +13385,7 @@ var ToolUpdater = class {
       throw e;
     } finally {
       try {
-        fs46.rmSync(part, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+        fs48.rmSync(part, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
       } catch {
       }
     }
@@ -13229,17 +13393,17 @@ var ToolUpdater = class {
   /** Copies nobody needs: two days after another took over (a chat may be running on one), and never one that is running. */
   tidy(id, used) {
     const dir = this.file(id);
-    if (!fs46.existsSync(dir)) return;
+    if (!fs48.existsSync(dir)) return;
     const before = this.state()[id]?.old ?? {};
     const old = {};
-    for (const name of fs46.readdirSync(dir)) {
-      const at = path48.join(dir, name);
+    for (const name of fs48.readdirSync(dir)) {
+      const at = path50.join(dir, name);
       try {
-        if (/^\d+\.part$/.test(name)) fs46.rmSync(at, { recursive: true, force: true });
+        if (/^\d+\.part$/.test(name)) fs48.rmSync(at, { recursive: true, force: true });
         if (!/^\d+\.\d+\.\d+$/.test(name) || name === used) continue;
         old[name] = before[name] ?? Date.now();
         if (Date.now() - old[name] < 48 * HOUR || this.busy(at)) continue;
-        fs46.rmSync(at, { recursive: true, force: true });
+        fs48.rmSync(at, { recursive: true, force: true });
         delete old[name];
       } catch {
       }
@@ -13249,9 +13413,9 @@ var ToolUpdater = class {
   /** Whether a program in this folder is running. */
   busy(dir) {
     try {
-      if (!isWin3) return execFileSync3("ps", ["-axww", "-o", "args="], { encoding: "utf8", timeout: 1e4, maxBuffer: 32 * 1024 * 1024 }).includes(dir + path48.sep);
+      if (!isWin3) return execFileSync3("ps", ["-axww", "-o", "args="], { encoding: "utf8", timeout: 1e4, maxBuffer: 32 * 1024 * 1024 }).includes(dir + path50.sep);
       const exe = this.d.tools.map((t) => t.exeIn(dir)).find(Boolean);
-      if (exe) fs46.closeSync(fs46.openSync(exe, "r+"));
+      if (exe) fs48.closeSync(fs48.openSync(exe, "r+"));
       return false;
     } catch {
       return true;
@@ -13266,7 +13430,7 @@ async function versionOf(exe, base) {
 async function rename2(from, to) {
   for (let i = 0; ; i++) {
     try {
-      return fs46.renameSync(from, to);
+      return fs48.renameSync(from, to);
     } catch (e) {
       if (i === 20) throw e;
       await new Promise((r) => setTimeout(r, 500));
@@ -13275,10 +13439,10 @@ async function rename2(from, to) {
 }
 
 // src/main/chat/usage.ts
-import fs47 from "node:fs";
-import os25 from "node:os";
-import path49 from "node:path";
-var file3 = () => path49.join(appDataDir(), "usage.json");
+import fs49 from "node:fs";
+import os26 from "node:os";
+import path51 from "node:path";
+var file3 = () => path51.join(appDataDir(), "usage.json");
 var clamp = (n) => Math.max(0, Math.min(100, Math.round(n)));
 function meter(key, label, w) {
   if (!w || typeof w.utilization !== "number" || !Number.isFinite(w.utilization)) return null;
@@ -13308,7 +13472,7 @@ var lastAskAt = 0;
 function lastUsage2() {
   if (last === void 0) {
     try {
-      const saved = JSON.parse(fs47.readFileSync(file3(), "utf8"));
+      const saved = JSON.parse(fs49.readFileSync(file3(), "utf8"));
       last = saved && Array.isArray(saved.meters) && typeof saved.at === "number" ? saved : null;
     } catch {
       last = null;
@@ -13327,7 +13491,7 @@ function refreshUsage(claudePath, minGapMs = 6e4) {
   inflight = (async () => {
     const env = { ...process.env, CLAUDE_SYNC_DISABLE: "1" };
     delete env.ELECTRON_RUN_AS_NODE;
-    const q = query({ prompt: nothing3(), options: { cwd: os25.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: [], env } });
+    const q = query({ prompt: nothing3(), options: { cwd: os26.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: [], env } });
     const timer = setTimeout(() => q.close(), 3e4);
     try {
       const qq = q;
@@ -13347,8 +13511,8 @@ function refreshUsage(claudePath, minGapMs = 6e4) {
       if (words(next) !== words(lastUsage2())) log("chat", `usage: ${words(next)}`);
       last = next;
       try {
-        if (next) fs47.writeFileSync(file3(), JSON.stringify(next));
-        else fs47.rmSync(file3(), { force: true });
+        if (next) fs49.writeFileSync(file3(), JSON.stringify(next));
+        else fs49.rmSync(file3(), { force: true });
       } catch {
       }
       return next;
@@ -13366,8 +13530,8 @@ function refreshUsage(claudePath, minGapMs = 6e4) {
 }
 
 // src/main/composer-state.ts
-import fs48 from "node:fs";
-import path50 from "node:path";
+import fs50 from "node:fs";
+import path52 from "node:path";
 var MAX_KEYS = 400;
 var MAX_DRAFT = 1e5;
 var RESERVED2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
@@ -13393,7 +13557,7 @@ function put(map, key, value) {
   return next;
 }
 var ComposerStore = class {
-  constructor(file4 = path50.join(appDataDir(), "composer.json")) {
+  constructor(file4 = path52.join(appDataDir(), "composer.json")) {
     this.file = file4;
   }
   file;
@@ -13404,7 +13568,7 @@ var ComposerStore = class {
     if (!this.loaded) {
       this.loaded = true;
       try {
-        const raw = JSON.parse(fs48.readFileSync(this.file, "utf8"));
+        const raw = JSON.parse(fs50.readFileSync(this.file, "utf8"));
         let drafts = {};
         let prefs = {};
         for (const [k, v] of Object.entries(raw.drafts ?? {})) if (isComposerKey(k) && typeof v === "string" && v) drafts = put(drafts, k, v.slice(0, MAX_DRAFT));
@@ -13452,13 +13616,13 @@ var ComposerStore = class {
     if (!this.loaded) return;
     const tmp = `${this.file}.${process.pid}.tmp`;
     try {
-      fs48.mkdirSync(path50.dirname(this.file), { recursive: true });
-      fs48.writeFileSync(tmp, JSON.stringify(this.state));
-      fs48.renameSync(tmp, this.file);
+      fs50.mkdirSync(path52.dirname(this.file), { recursive: true });
+      fs50.writeFileSync(tmp, JSON.stringify(this.state));
+      fs50.renameSync(tmp, this.file);
     } catch (e) {
       log("app", `could not save the composer's drafts: ${e.message}`);
       try {
-        fs48.rmSync(tmp, { force: true });
+        fs50.rmSync(tmp, { force: true });
       } catch {
       }
     }
@@ -13466,14 +13630,14 @@ var ComposerStore = class {
 };
 
 // src/main/chat/notify.ts
-import path51 from "node:path";
+import path53 from "node:path";
 import { app as app3, Notification } from "electron";
 var PROTOCOL = appProtocol();
 var xmlEscape = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function registerProtocol() {
   if (isStore()) return;
   if (app3.isPackaged) app3.setAsDefaultProtocolClient(PROTOCOL);
-  else if (process.env.CONVERSATIONS_REGISTER_PROTOCOL === "1") app3.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [path51.resolve(process.argv[1] ?? ".")]);
+  else if (process.env.CONVERSATIONS_REGISTER_PROTOCOL === "1") app3.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [path53.resolve(process.argv[1] ?? ".")]);
 }
 function parseProtocolArgs(argv) {
   const url = argv.find((a) => a.startsWith(`${PROTOCOL}://`));
@@ -13601,8 +13765,8 @@ var StartupQueue = class {
 };
 
 // src/shell/stages.ts
-import fs49 from "node:fs";
-import path52 from "node:path";
+import fs51 from "node:fs";
+import path54 from "node:path";
 var RUNNING_MARK = "running.json";
 var processAlive2 = (pid) => {
   try {
@@ -13614,24 +13778,24 @@ var processAlive2 = (pid) => {
 };
 var ownMark = (pid) => `running-${pid}.json`;
 function writeRunningMark(root, stage, pid = process.pid) {
-  fs49.mkdirSync(root, { recursive: true });
+  fs51.mkdirSync(root, { recursive: true });
   const body = JSON.stringify({ pid, stage, at: (/* @__PURE__ */ new Date()).toISOString() });
   for (const name of [ownMark(pid), RUNNING_MARK]) {
-    const tmp = path52.join(root, `${name}.${pid}.tmp`);
-    fs49.writeFileSync(tmp, body);
-    fs49.renameSync(tmp, path52.join(root, name));
+    const tmp = path54.join(root, `${name}.${pid}.tmp`);
+    fs51.writeFileSync(tmp, body);
+    fs51.renameSync(tmp, path54.join(root, name));
   }
 }
 var markerNames = (root) => {
   try {
-    return fs49.readdirSync(root).filter((f) => f === RUNNING_MARK || /^running-\d+\.json$/.test(f));
+    return fs51.readdirSync(root).filter((f) => f === RUNNING_MARK || /^running-\d+\.json$/.test(f));
   } catch {
     return [];
   }
 };
 var readMarker = (root, f) => {
   try {
-    const m = JSON.parse(fs49.readFileSync(path52.join(root, f), "utf8"));
+    const m = JSON.parse(fs51.readFileSync(path54.join(root, f), "utf8"));
     return typeof m?.pid === "number" && typeof m?.stage === "string" ? m : null;
   } catch {
     return null;
@@ -13644,9 +13808,9 @@ function readRunningMarks(root, alive3 = processAlive2) {
 function stagesToRemove(root, inUse, alive3 = processAlive2, keepAlso = []) {
   let names;
   try {
-    names = fs49.readdirSync(root).filter((d) => {
+    names = fs51.readdirSync(root).filter((d) => {
       try {
-        return fs49.statSync(path52.join(root, d)).isDirectory();
+        return fs51.statSync(path54.join(root, d)).isDirectory();
       } catch {
         return false;
       }
@@ -13654,21 +13818,21 @@ function stagesToRemove(root, inUse, alive3 = processAlive2, keepAlso = []) {
   } catch {
     return [];
   }
-  const keep = /* @__PURE__ */ new Set([path52.basename(inUse)]);
-  for (const mark of readRunningMarks(root, alive3)) keep.add(path52.basename(mark.stage));
-  for (const k of keepAlso) keep.add(path52.basename(k));
-  const older = names.filter((d) => !keep.has(d) && !d.endsWith(".tmp")).map((d) => ({ d, t: fs49.statSync(path52.join(root, d)).mtimeMs })).sort((a, b) => b.t - a.t);
-  return older.slice(1).map((o) => path52.join(root, o.d));
+  const keep = /* @__PURE__ */ new Set([path54.basename(inUse)]);
+  for (const mark of readRunningMarks(root, alive3)) keep.add(path54.basename(mark.stage));
+  for (const k of keepAlso) keep.add(path54.basename(k));
+  const older = names.filter((d) => !keep.has(d) && !d.endsWith(".tmp")).map((d) => ({ d, t: fs51.statSync(path54.join(root, d)).mtimeMs })).sort((a, b) => b.t - a.t);
+  return older.slice(1).map((o) => path54.join(root, o.d));
 }
 function cleanStages(root, inUse, alive3 = processAlive2, keepAlso = []) {
   const gone2 = [];
   for (const f of markerNames(root)) {
     const m = readMarker(root, f);
-    if (f !== RUNNING_MARK && (!m || !alive3(m.pid))) fs49.rmSync(path52.join(root, f), { force: true });
+    if (f !== RUNNING_MARK && (!m || !alive3(m.pid))) fs51.rmSync(path54.join(root, f), { force: true });
   }
   for (const p of stagesToRemove(root, inUse, alive3, keepAlso)) {
     try {
-      fs49.rmSync(p, { recursive: true, force: true });
+      fs51.rmSync(p, { recursive: true, force: true });
       gone2.push(p);
     } catch {
     }
@@ -13678,8 +13842,8 @@ function cleanStages(root, inUse, alive3 = processAlive2, keepAlso = []) {
 
 // src/main/inline-images.ts
 import { createHash as createHash6 } from "node:crypto";
-import fs50 from "node:fs";
-import path53 from "node:path";
+import fs52 from "node:fs";
+import path55 from "node:path";
 var MAX_THUMB_BYTES = 2 * 1024 * 1024;
 function sniffImage(buf) {
   if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
@@ -13691,7 +13855,7 @@ function sniffImage(buf) {
 var digestOf = (buf) => createHash6("sha1").update(buf).digest("hex").slice(0, 20);
 function real(p) {
   try {
-    return fs50.realpathSync.native(p);
+    return fs52.realpathSync.native(p);
   } catch {
     return null;
   }
@@ -13701,7 +13865,7 @@ function chatImageRoots(c) {
   const known = [...trusted, ...c.knownFolders.filter((f) => !!f && !!normalisePath(f))];
   const out = [...trusted];
   if (c.cwd && normalisePath(c.cwd) && known.some((k) => isInside(c.cwd, k))) out.push(c.cwd);
-  if (c.codexHome && normalisePath(c.codexHome)) out.push(path53.join(c.codexHome, "generated_images"));
+  if (c.codexHome && normalisePath(c.codexHome)) out.push(path55.join(c.codexHome, "generated_images"));
   return [...new Set(out)];
 }
 function linksStayInside(p, roots) {
@@ -13709,29 +13873,29 @@ function linksStayInside(p, roots) {
   for (let hops = 0; at && hops <= 16; hops++) {
     const root = roots.map((r) => normalisePath(r)).filter((r) => !!r && isInside(at, r)).sort((a, b) => b.length - a.length)[0];
     if (!root) return false;
-    const rest = path53.relative(root, at).split(/[\\/]/).filter(Boolean);
+    const rest = path55.relative(root, at).split(/[\\/]/).filter(Boolean);
     let cur = root;
     let followed = null;
     for (let i = 0; i < rest.length; i++) {
-      cur = path53.join(cur, rest[i]);
+      cur = path55.join(cur, rest[i]);
       let st;
       try {
-        st = fs50.lstatSync(cur);
+        st = fs52.lstatSync(cur);
       } catch {
         return false;
       }
       if (!st.isSymbolicLink()) continue;
       let target;
       try {
-        target = fs50.readlinkSync(cur);
+        target = fs52.readlinkSync(cur);
       } catch {
         return false;
       }
       target = target.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
       if (!isSafeLocalPath(target)) return false;
-      const whole = path53.isAbsolute(target) ? target : path53.join(path53.dirname(cur), target);
+      const whole = path55.isAbsolute(target) ? target : path55.join(path55.dirname(cur), target);
       if (!normalisePath(whole) || !roots.some((r) => isInside(whole, r))) return false;
-      followed = path53.join(whole, ...rest.slice(i + 1));
+      followed = path55.join(whole, ...rest.slice(i + 1));
       break;
     }
     if (!followed) return true;
@@ -13779,8 +13943,8 @@ function decodable(buf) {
   return !!s && s.width > 0 && s.height > 0 && s.width <= MAX_SIDE && s.height <= MAX_SIDE && s.width * s.height <= MAX_PIXELS;
 }
 function allowedImagePath(p, roots) {
-  if (typeof p !== "string" || !p || p.length > 4e3 || !IMAGE_EXT.test(p) || !normalisePath(p) || !path53.isAbsolute(p)) return null;
-  const safeRoots = roots.filter((r) => !!r && !!normalisePath(r) && path53.isAbsolute(r));
+  if (typeof p !== "string" || !p || p.length > 4e3 || !IMAGE_EXT.test(p) || !normalisePath(p) || !path55.isAbsolute(p)) return null;
+  const safeRoots = roots.filter((r) => !!r && !!normalisePath(r) && path55.isAbsolute(r));
   const rootForms = safeRoots.map((r) => ({ given: r, real: real(r) }));
   if (!rootForms.some((r) => isInside(p, r.given) || r.real && isInside(p, r.real))) return null;
   if (!linksStayInside(p, rootForms.flatMap((r) => [r.given, r.real]).filter((r) => !!r))) return null;
@@ -13793,12 +13957,12 @@ async function readFileImage(p, roots, thumbnail2) {
   if (!file4) return null;
   let fh = null;
   try {
-    fh = await fs50.promises.open(file4, "r");
+    fh = await fs52.promises.open(file4, "r");
     const st = await fh.stat();
     if (!st.isFile() || st.size === 0 || st.size > MAX_IMAGE_BYTES) return null;
     const again = real(file4);
     if (!again || again !== file4) return null;
-    const there = fs50.statSync(again);
+    const there = fs52.statSync(again);
     if (there.ino !== st.ino || there.dev !== st.dev) return null;
     const buf = Buffer.alloc(st.size);
     let at = 0;
@@ -14001,7 +14165,7 @@ data: ${JSON.stringify(body)}
 }
 
 // src/main/agents/claude-agent.ts
-import fs51 from "node:fs";
+import fs53 from "node:fs";
 var WRITES = /* @__PURE__ */ new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 function claudeEngine(deps) {
   return (a) => {
@@ -14013,7 +14177,7 @@ function claudeEngine(deps) {
     const canUseTool = async (toolName, input, o) => {
       if (toolName.startsWith(`mcp__${AGENTS_SERVER}__`)) return { behavior: "allow", updatedInput: input };
       if (toolName === "AskUserQuestion") return { behavior: "deny", message: "Nobody can answer questions here: you are an agent working for another model. Decide yourself, or say what you need in your answer." };
-      const verdict = classifyTool(toolName, input, a.cwd, { exists: (p) => fs51.existsSync(p) });
+      const verdict = classifyTool(toolName, input, a.cwd, { exists: (p) => fs53.existsSync(p) });
       const destructive = verdict.destructive || !!o.defaultToNo;
       const call = describeCall(toolName, input);
       const command = typeof input.command === "string" ? input.command : null;
@@ -14147,8 +14311,8 @@ function claudeEngine(deps) {
 }
 
 // src/main/codex/account.ts
-import fs52 from "node:fs";
-import os26 from "node:os";
+import fs54 from "node:fs";
+import os27 from "node:os";
 import { spawn as spawn13 } from "node:child_process";
 function isChatGptSignInUrl(u) {
   try {
@@ -14223,11 +14387,11 @@ function otherCodex(key, codexHome) {
   if (had?.server.alive) return had.ready;
   const exe = codexInstall().path;
   if (!exe) return Promise.reject(new Error("Codex isn't installed on this PC"));
-  if (codexHome) fs52.mkdirSync(codexHome, { recursive: true });
+  if (codexHome) fs54.mkdirSync(codexHome, { recursive: true });
   const env = { ...process.env, ...codexHome ? { CODEX_HOME: codexHome } : {} };
   if (!codexHome) delete env.CODEX_HOME;
   delete env.ELECTRON_RUN_AS_NODE;
-  const server = new AppServer(exe, env, os26.homedir());
+  const server = new AppServer(exe, env, os27.homedir());
   const ready = server.ready.then(() => server);
   others.set(key, { server, ready, timer: null });
   server.on("exit", () => {
@@ -14397,9 +14561,9 @@ function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "npm", ti
 // src/main/chat/own-copy.ts
 import { execFile as execFile10 } from "node:child_process";
 import { randomUUID as randomUUID11 } from "node:crypto";
-import fs53 from "node:fs";
-import os27 from "node:os";
-import path54 from "node:path";
+import fs55 from "node:fs";
+import os28 from "node:os";
+import path56 from "node:path";
 var GitError = class extends Error {
   constructor(message, code, stdout) {
     super(message);
@@ -14421,15 +14585,15 @@ function git3(cwd, args, opts = {}) {
 }
 async function gitTop(cwd) {
   try {
-    return path54.resolve((await git3(cwd, ["rev-parse", "--show-toplevel"])).trim());
+    return path56.resolve((await git3(cwd, ["rev-parse", "--show-toplevel"])).trim());
   } catch {
     return null;
   }
 }
-var storeFile = () => path54.join(appDataDir(), "own-copies.json");
+var storeFile = () => path56.join(appDataDir(), "own-copies.json");
 function readCopies() {
   try {
-    const v = JSON.parse(fs53.readFileSync(storeFile(), "utf8"));
+    const v = JSON.parse(fs55.readFileSync(storeFile(), "utf8"));
     return v && typeof v === "object" && !Array.isArray(v) ? v : {};
   } catch {
     return {};
@@ -14440,15 +14604,15 @@ function copyFor(conversationId) {
 }
 function openCopy(conversationId) {
   const c = copyFor(conversationId);
-  return c?.state === "open" && fs53.existsSync(c.path) ? c : null;
+  return c?.state === "open" && fs55.existsSync(c.path) ? c : null;
 }
 function saveCopy(conversationId, copy) {
   try {
     const all = readCopies();
     if (copy) all[conversationId] = copy;
     else delete all[conversationId];
-    fs53.mkdirSync(path54.dirname(storeFile()), { recursive: true });
-    fs53.writeFileSync(storeFile(), JSON.stringify(all, null, 2));
+    fs55.mkdirSync(path56.dirname(storeFile()), { recursive: true });
+    fs55.writeFileSync(storeFile(), JSON.stringify(all, null, 2));
   } catch (e) {
     log("copy", `couldn't save the own copies: ${e.message}`);
   }
@@ -14472,7 +14636,7 @@ async function cannotCopy(cwd) {
   }
   return null;
 }
-async function createCopy(cwd, firstWords, root = path54.join(appDataDir(), "copies")) {
+async function createCopy(cwd, firstWords, root = path56.join(appDataDir(), "copies")) {
   const why2 = await cannotCopy(cwd);
   if (why2) throw new Error(why2);
   const repo = await gitTop(cwd);
@@ -14484,13 +14648,13 @@ async function createCopy(cwd, firstWords, root = path54.join(appDataDir(), "cop
   );
   let branch = `claude/${slug}`;
   for (let n = 2; taken.has(branch); n++) branch = `claude/${slug}-${n}`;
-  fs53.mkdirSync(root, { recursive: true });
-  const holder = fs53.mkdtempSync(path54.join(root, `${slug.slice(0, 20)}-`));
-  const dir = path54.join(holder, path54.basename(repo));
+  fs55.mkdirSync(root, { recursive: true });
+  const holder = fs55.mkdtempSync(path56.join(root, `${slug.slice(0, 20)}-`));
+  const dir = path56.join(holder, path56.basename(repo));
   try {
     await git3(repo, ["worktree", "add", "-b", branch, dir, baseCommit], { timeoutMs: 18e4 });
   } catch (e) {
-    fs53.rmSync(holder, { recursive: true, force: true });
+    fs55.rmSync(holder, { recursive: true, force: true });
     throw new Error(`Couldn't make its own copy: ${e.message}`);
   }
   await copyEnvFiles(repo, dir);
@@ -14498,15 +14662,15 @@ async function createCopy(cwd, firstWords, root = path54.join(appDataDir(), "cop
 }
 async function copyEnvFiles(repo, dir) {
   try {
-    for (const name of fs53.readdirSync(repo)) {
-      if (!/^\.env(\..+)?$/.test(name) || fs53.existsSync(path54.join(dir, name))) continue;
-      const from = path54.join(repo, name);
-      if (!fs53.statSync(from).isFile()) continue;
+    for (const name of fs55.readdirSync(repo)) {
+      if (!/^\.env(\..+)?$/.test(name) || fs55.existsSync(path56.join(dir, name))) continue;
+      const from = path56.join(repo, name);
+      if (!fs55.statSync(from).isFile()) continue;
       const ignored = await git3(repo, ["check-ignore", "-q", "--", name]).then(
         () => true,
         () => false
       );
-      if (ignored) fs53.copyFileSync(from, path54.join(dir, name));
+      if (ignored) fs55.copyFileSync(from, path56.join(dir, name));
     }
   } catch (e) {
     log("copy", `couldn't copy the .env files: ${e.message}`);
@@ -14525,7 +14689,7 @@ function snapshot2(copy, fresh2 = false) {
   return entry.tip;
 }
 async function takeSnapshot(copy) {
-  const index2 = path54.join(os27.tmpdir(), `conversations-copy-${randomUUID11()}.index`);
+  const index2 = path56.join(os28.tmpdir(), `conversations-copy-${randomUUID11()}.index`);
   const env = { ...process.env, GIT_INDEX_FILE: index2 };
   try {
     await git3(copy.path, ["read-tree", "HEAD"], { env });
@@ -14535,7 +14699,7 @@ async function takeSnapshot(copy) {
     if ((await git3(copy.path, ["rev-parse", "HEAD^{tree}"])).trim() === tree) return head;
     return (await withName((e) => git3(copy.path, ["commit-tree", tree, "-p", head, "-m", "Conversations: changes not yet committed"], { env: { ...e, GIT_INDEX_FILE: index2 } }))).trim();
   } finally {
-    fs53.rmSync(index2, { force: true });
+    fs55.rmSync(index2, { force: true });
   }
 }
 async function withName(step) {
@@ -14578,7 +14742,7 @@ async function checkMerge(copy, fresh2 = false) {
 }
 async function mergeCopy(copy, title) {
   const on = (await git3(copy.repo, ["symbolic-ref", "-q", "--short", "HEAD"]).catch(() => "")).trim();
-  if (on !== copy.base) return { ok: false, err: `${path54.basename(copy.repo)} is on ${on || "no branch"} now, not ${copy.base}. Switch it back to ${copy.base} to merge.` };
+  if (on !== copy.base) return { ok: false, err: `${path56.basename(copy.repo)} is on ${on || "no branch"} now, not ${copy.base}. Switch it back to ${copy.base} to merge.` };
   const files2 = (await copyChanges(copy, true)).length;
   if (!files2) return { ok: false, err: "Its own copy has no changes to merge." };
   if ((await git3(copy.path, ["status", "--porcelain"])).trim()) {
@@ -14596,18 +14760,18 @@ async function mergeCopy(copy, title) {
     await withName((env) => git3(copy.repo, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${copy.branch} (its own copy)`, copy.branch], { env, timeoutMs: 10 * 6e4 }));
   } catch (e) {
     const mergeHead = (await git3(copy.repo, ["rev-parse", "--git-path", "MERGE_HEAD"]).catch(() => "")).trim();
-    if (mergeHead && fs53.existsSync(path54.resolve(copy.repo, mergeHead))) await git3(copy.repo, ["merge", "--abort"]).catch(() => {
+    if (mergeHead && fs55.existsSync(path56.resolve(copy.repo, mergeHead))) await git3(copy.repo, ["merge", "--abort"]).catch(() => {
     });
     const msg = e.message;
     if (/CONFLICT/.test(msg)) return { ok: false, err: `Can't merge by itself: files changed on ${copy.base} too. Nothing has been merged.`, conflicts: [] };
-    if (/would be overwritten|commit your changes or stash/i.test(msg)) return { ok: false, err: `${path54.basename(copy.repo)} has changes not yet committed in the same files. Commit or set them aside, then merge.` };
+    if (/would be overwritten|commit your changes or stash/i.test(msg)) return { ok: false, err: `${path56.basename(copy.repo)} has changes not yet committed in the same files. Commit or set them aside, then merge.` };
     return { ok: false, err: `Couldn't merge: ${msg}` };
   }
   await removeCopy(copy, "merged");
   return { ok: true, files: files2 };
 }
 async function discardCopy(copy) {
-  if (fs53.existsSync(copy.path)) {
+  if (fs55.existsSync(copy.path)) {
     try {
       const tip = await snapshot2(copy, true);
       await git3(copy.repo, ["update-ref", `refs/heads/${copy.branch}`, tip]);
@@ -14624,25 +14788,25 @@ async function removeCopy(copy, branch) {
       await git3(copy.repo, ["worktree", "remove", "--force", copy.path], { timeoutMs: 12e4 });
       break;
     } catch (e) {
-      if (i < 4 && fs53.existsSync(copy.path) && !/is not a working tree/.test(e.message)) {
+      if (i < 4 && fs55.existsSync(copy.path) && !/is not a working tree/.test(e.message)) {
         await new Promise((r) => setTimeout(r, 750));
         continue;
       }
       if (!/is not a working tree/.test(e.message)) log("copy", `couldn't remove ${copy.path}: ${e.message}`);
-      fs53.rmSync(copy.path, { recursive: true, force: true, maxRetries: 3 });
+      fs55.rmSync(copy.path, { recursive: true, force: true, maxRetries: 3 });
       await git3(copy.repo, ["worktree", "prune"]).catch(() => {
       });
       break;
     }
   }
   try {
-    fs53.rmdirSync(path54.dirname(copy.path));
+    fs55.rmdirSync(path56.dirname(copy.path));
   } catch {
   }
   if (branch !== "keep") await git3(copy.repo, ["branch", branch === "delete" ? "-D" : "-d", copy.branch]).catch((e) => log("copy", `branch ${copy.branch} kept: ${e.message}`));
 }
 async function tidyCopies() {
-  for (const c of Object.values(readCopies())) if (c.state !== "open" && fs53.existsSync(c.path)) await removeCopy(c, c.state === "discarded" ? "keep" : "merged").catch(() => {
+  for (const c of Object.values(readCopies())) if (c.state !== "open" && fs55.existsSync(c.path)) await removeCopy(c, c.state === "discarded" ? "keep" : "merged").catch(() => {
   });
 }
 
@@ -14800,14 +14964,14 @@ var LimitSwitcher = class {
 // src/main/browser/pane.ts
 import { app as app4, WebContentsView, session as electronSession } from "electron";
 import { EventEmitter as EventEmitter12 } from "node:events";
-import fs55 from "node:fs";
-import os28 from "node:os";
-import path56 from "node:path";
+import fs57 from "node:fs";
+import os29 from "node:os";
+import path58 from "node:path";
 import { createHash as createHash8, randomBytes as randomBytes8 } from "node:crypto";
 
 // src/main/browser/vault.ts
-import fs54 from "node:fs";
-import path55 from "node:path";
+import fs56 from "node:fs";
+import path57 from "node:path";
 import { constants, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash as createHash7, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, privateDecrypt, publicEncrypt, randomBytes as randomBytes7, randomUUID as randomUUID12, timingSafeEqual } from "node:crypto";
 
 // src/main/browser/words.ts
@@ -17198,7 +17362,7 @@ var Vault = class {
     return this.protector.available();
   }
   file() {
-    return path55.join(this.dataDir, FILE2);
+    return path57.join(this.dataDir, FILE2);
   }
   // ------------------------------------------------------------ the local file
   /** This PC's passwords, or null when it has none (no file, or only a waiting PC's id and key). */
@@ -17210,7 +17374,7 @@ var Vault = class {
     if (!this.protector.available()) throw new VaultUnavailable("This PC can't keep passwords encrypted for you right now.");
     let text;
     try {
-      text = fs54.readFileSync(this.file(), "utf8");
+      text = fs56.readFileSync(this.file(), "utf8");
     } catch (e) {
       if (e.code === "ENOENT") return null;
       throw new VaultUnavailable("The saved passwords couldn't be read.");
@@ -17250,7 +17414,7 @@ var Vault = class {
     for (const a of Object.values(f.answering ?? {})) a.priv = again(a.priv) ?? a.priv;
     if (!changed) return;
     try {
-      if (fs54.readFileSync(this.file(), "utf8") === text) this.write(f);
+      if (fs56.readFileSync(this.file(), "utf8") === text) this.write(f);
     } catch {
     }
   }
@@ -17269,21 +17433,21 @@ var Vault = class {
    * (antivirus) is tried again.
    */
   write(f, { backup = true } = {}) {
-    fs54.mkdirSync(this.dataDir, { recursive: true });
+    fs56.mkdirSync(this.dataDir, { recursive: true });
     const tmp = `${this.file()}.${randomUUID12()}.tmp`;
-    const fd = fs54.openSync(tmp, "w");
+    const fd = fs56.openSync(tmp, "w");
     try {
-      fs54.writeSync(fd, JSON.stringify(f));
-      fs54.fsyncSync(fd);
+      fs56.writeSync(fd, JSON.stringify(f));
+      fs56.fsyncSync(fd);
     } finally {
-      fs54.closeSync(fd);
+      fs56.closeSync(fd);
     }
     try {
-      if (backup && fs54.existsSync(this.file())) fs54.copyFileSync(this.file(), `${this.file()}.bak`);
-      else fs54.rmSync(`${this.file()}.bak`, { force: true });
+      if (backup && fs56.existsSync(this.file())) fs56.copyFileSync(this.file(), `${this.file()}.bak`);
+      else fs56.rmSync(`${this.file()}.bak`, { force: true });
       for (let attempt = 0; ; attempt++) {
         try {
-          fs54.renameSync(tmp, this.file());
+          fs56.renameSync(tmp, this.file());
           return;
         } catch (e) {
           if (attempt >= 4 || !["EPERM", "EBUSY", "EACCES"].includes(e.code ?? "")) throw e;
@@ -17291,7 +17455,7 @@ var Vault = class {
         }
       }
     } catch (e) {
-      fs54.rmSync(tmp, { force: true });
+      fs56.rmSync(tmp, { force: true });
       throw e;
     }
   }
@@ -17746,7 +17910,7 @@ var Vault = class {
     this.write(f);
   }
   reset() {
-    if (!fs54.existsSync(this.file())) return fs54.rmSync(`${this.file()}.bak`, { force: true });
+    if (!fs56.existsSync(this.file())) return fs56.rmSync(`${this.file()}.bak`, { force: true });
     let opens = false;
     try {
       const f = this.read();
@@ -17755,9 +17919,9 @@ var Vault = class {
     } catch {
     }
     if (opens) {
-      fs54.rmSync(this.file(), { force: true });
-      fs54.rmSync(`${this.file()}.bak`, { force: true });
-    } else fs54.renameSync(this.file(), `${this.file()}.reset-${Date.now()}`);
+      fs56.rmSync(this.file(), { force: true });
+      fs56.rmSync(`${this.file()}.bak`, { force: true });
+    } else fs56.renameSync(this.file(), `${this.file()}.reset-${Date.now()}`);
   }
   // ------------------------------------------------------------ between the workspace's PCs
   /** Whether the shared keys are exactly this PC's (all of them, not only their id). */
@@ -18757,34 +18921,34 @@ function inPlan(url, domains) {
 }
 var VIEW_STATE = "[Math.round(scrollX), Math.round(scrollY), innerWidth, innerHeight].join(',')";
 var MAX_UPLOAD = 2 * 1024 ** 3;
-var SNAPSHOTS = path56.join(os28.tmpdir(), "conversations-uploads");
+var SNAPSHOTS = path58.join(os29.tmpdir(), "conversations-uploads");
 function fileHash(file4) {
   return new Promise((ok, no) => {
     const h = createHash8("sha256");
-    fs55.createReadStream(file4).on("data", (c) => h.update(c)).on("error", no).on("end", () => ok(h.digest("hex")));
+    fs57.createReadStream(file4).on("data", (c) => h.update(c)).on("error", no).on("end", () => ok(h.digest("hex")));
   });
 }
 async function uploadSnapshot(real2) {
   try {
-    for (const d of fs55.readdirSync(SNAPSHOTS)) {
-      const full = path56.join(SNAPSHOTS, d);
-      if (Date.now() - fs55.statSync(full).mtimeMs > 864e5) fs55.rmSync(full, { recursive: true, force: true });
+    for (const d of fs57.readdirSync(SNAPSHOTS)) {
+      const full = path58.join(SNAPSHOTS, d);
+      if (Date.now() - fs57.statSync(full).mtimeMs > 864e5) fs57.rmSync(full, { recursive: true, force: true });
     }
   } catch {
   }
-  const dir = path56.join(SNAPSHOTS, randomBytes8(8).toString("hex"));
-  await fs55.promises.mkdir(dir, { recursive: true });
-  const file4 = path56.join(dir, path56.basename(real2));
+  const dir = path58.join(SNAPSHOTS, randomBytes8(8).toString("hex"));
+  await fs57.promises.mkdir(dir, { recursive: true });
+  const file4 = path58.join(dir, path58.basename(real2));
   const drop = () => {
     try {
-      fs55.chmodSync(file4, 384);
+      fs57.chmodSync(file4, 384);
     } catch {
     }
-    fs55.rmSync(dir, { recursive: true, force: true });
+    fs57.rmSync(dir, { recursive: true, force: true });
   };
   try {
-    await fs55.promises.copyFile(real2, file4, fs55.constants.COPYFILE_EXCL);
-    await fs55.promises.chmod(file4, 256);
+    await fs57.promises.copyFile(real2, file4, fs57.constants.COPYFILE_EXCL);
+    await fs57.promises.chmod(file4, 256);
     return { file: file4, hash: await fileHash(file4), drop };
   } catch (e) {
     drop();
@@ -18802,19 +18966,19 @@ function uploadPathRefused(file4, platform = process.platform) {
 }
 var realDir = (d) => {
   try {
-    return fs55.realpathSync.native(d);
+    return fs57.realpathSync.native(d);
   } catch {
     return d;
   }
 };
-function uploadRefused(real2, appData, home = os28.homedir()) {
-  const lower = path56.resolve(real2).toLowerCase();
+function uploadRefused(real2, appData, home = os29.homedir()) {
+  const lower = path58.resolve(real2).toLowerCase();
   const h = home.toLowerCase();
-  const inside = (dir) => {
+  const inside2 = (dir) => {
     const d = dir.toLowerCase();
-    return lower === d || lower.startsWith(d + path56.sep);
+    return lower === d || lower.startsWith(d + path58.sep);
   };
-  const under = (...parts) => path56.join(h, ...parts);
+  const under = (...parts) => path58.join(h, ...parts);
   const folders3 = [
     under(".ssh"),
     under(".gnupg"),
@@ -18846,7 +19010,7 @@ function uploadRefused(real2, appData, home = os28.homedir()) {
     under("appdata", "local", "conversations-app-runtime"),
     under(".pigeon"),
     // the Store version's (shared/dirs.ts)
-    realDir(path56.join(home, ".pigeon")),
+    realDir(path58.join(home, ".pigeon")),
     // (it may be a link to another disk)
     under("library", "keychains"),
     under("library", "application support", "google", "chrome"),
@@ -18854,8 +19018,8 @@ function uploadRefused(real2, appData, home = os28.homedir()) {
     under("library", "cookies"),
     appData
   ];
-  if (folders3.some(inside) || /[\\/]\.claude-[^\\/]+([\\/]|$)/i.test(lower)) return "it is in a folder that holds keys, sign-ins or the app's own data";
-  const name = path56.basename(lower);
+  if (folders3.some(inside2) || /[\\/]\.claude-[^\\/]+([\\/]|$)/i.test(lower)) return "it is in a folder that holds keys, sign-ins or the app's own data";
+  const name = path58.basename(lower);
   if (/^(\.env(\..*)?|\.npmrc|\.netrc|\.pypirc|\.pgpass|\.vault-token|\.git-credentials|\.claude\.json|id_[a-z0-9]+(\.pub)?|known_hosts|wallet\.dat|login data|cookies|.*credential.*|.*secret.*|.*\.(pem|key|p12|pfx|kdbx|keychain|ppk|asc|gpg|ovpn))$/.test(name))
     return "its name says it holds a key or secret";
   return null;
@@ -20289,7 +20453,7 @@ ${script}`,
     if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
     await this.freshAfterScript(id, wc, "handing it your files");
     if (!files2.length || files2.length > 20 || files2.some((f) => typeof f !== "string" || !f || f.length > 1e3)) throw new AgentRefused("Give the files' full paths on this PC (up to 20).");
-    const home = fs55.realpathSync.native(os28.homedir());
+    const home = fs57.realpathSync.native(os29.homedir());
     const picked = [];
     for (const file4 of files2) {
       const bad = uploadPathRefused(file4);
@@ -20297,15 +20461,15 @@ ${script}`,
       let real2;
       let st;
       try {
-        real2 = fs55.realpathSync.native(file4);
-        st = fs55.statSync(real2);
+        real2 = fs57.realpathSync.native(file4);
+        st = fs57.statSync(real2);
       } catch {
         throw new AgentRefused(`There's no such file on this PC: ${file4}`);
       }
       if (!st.isFile()) throw new AgentRefused(`${file4} is a folder, not a file.`);
       if (st.size > MAX_UPLOAD) throw new AgentRefused(`${file4} is larger than 2 GB.`);
       const no = uploadPathRefused(real2) ?? [appDataDir(), app4.getPath("userData")].map((d) => uploadRefused(real2, realDir(d), home)).find(Boolean);
-      if (no) throw new AgentRefused(`The app never uploads ${path56.basename(real2)}: ${no}. Ask the user to upload it themselves if they mean to.`);
+      if (no) throw new AgentRefused(`The app never uploads ${path58.basename(real2)}: ${no}. Ask the user to upload it themselves if they mean to.`);
       picked.push({ real: real2, st });
     }
     await this.prepareTarget(wc, ref);
@@ -20321,15 +20485,15 @@ ${script}`,
         try {
           snaps.push(await uploadSnapshot(p.real));
         } catch (e) {
-          throw new AgentRefused(`${path56.basename(p.real)} couldn't be read (${e.message}).`);
+          throw new AgentRefused(`${path58.basename(p.real)} couldn't be read (${e.message}).`);
         }
       }
       const size = (n) => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
       const total = picked.reduce((s, p) => s + p.st.size, 0);
-      const shelf = picked.every(({ real: real2 }) => ["documents", "downloads", "desktop"].some((d) => real2.toLowerCase().startsWith(path56.join(home, d).toLowerCase() + path56.sep) || real2.toLowerCase().startsWith(path56.join(home, d).toLowerCase() + " ")));
+      const shelf = picked.every(({ real: real2 }) => ["documents", "downloads", "desktop"].some((d) => real2.toLowerCase().startsWith(path58.join(home, d).toLowerCase() + path58.sep) || real2.toLowerCase().startsWith(path58.join(home, d).toLowerCase() + " ")));
       const url = wc.getURL();
       await this.gate(key, owner, signal, {
-        title: picked.length === 1 ? `Upload ${shownName(path56.basename(picked[0].real))} (${size(total)}) to ${hostOf(url)}?` : `Upload ${picked.length} files (${size(total)}) to ${hostOf(url)}?`,
+        title: picked.length === 1 ? `Upload ${shownName(path58.basename(picked[0].real))} (${size(total)}) to ${hostOf(url)}?` : `Upload ${picked.length} files (${size(total)}) to ${hostOf(url)}?`,
         body: `${picked.map((p) => shownName(p.real)).join("\n")}
 
 ${url}`,
@@ -21023,8 +21187,8 @@ function helloSign(challenge, reason) {
 }
 
 // src/main/browser/vault-sync.ts
-import fs56 from "node:fs";
-import path57 from "node:path";
+import fs58 from "node:fs";
+import path59 from "node:path";
 import { randomUUID as randomUUID13 } from "node:crypto";
 import { EventEmitter as EventEmitter13 } from "node:events";
 var EVERY_MS2 = 5 * 6e4;
@@ -21083,16 +21247,16 @@ var PasswordSync = class extends EventEmitter13 {
   }
   async write(changes, message) {
     if (!changes.length) return true;
-    const dir = path57.join(this.dataDir(), "tmp");
-    fs56.mkdirSync(dir, { recursive: true });
-    const file4 = path57.join(dir, `browser-${randomUUID13()}.json`);
-    fs56.writeFileSync(file4, JSON.stringify(changes), { mode: 384 });
+    const dir = path59.join(this.dataDir(), "tmp");
+    fs58.mkdirSync(dir, { recursive: true });
+    const file4 = path59.join(dir, `browser-${randomUUID13()}.json`);
+    fs58.writeFileSync(file4, JSON.stringify(changes), { mode: 384 });
     try {
       const r = await runEngineSerial(["browser-write", "--file", file4, "--message", message, "--json"], { timeoutMs: 2 * 6e4 });
       if (!r.json?.ok) log("browser", `saved passwords didn't sync: ${r.json?.err ?? r.stderr.slice(0, 200)}`);
       return !!r.json?.ok;
     } finally {
-      fs56.rmSync(file4, { force: true });
+      fs58.rmSync(file4, { force: true });
     }
   }
   /** One sync: this PC's request moved on (if it's asking), then saves and removals both ways. One at a time. `byYou`: you acted in Settings. */
@@ -21202,7 +21366,7 @@ var PasswordSync = class extends EventEmitter13 {
 };
 
 // src/main/browser/import.ts
-import fs57 from "node:fs";
+import fs59 from "node:fs";
 import { createHash as createHash10 } from "node:crypto";
 var MAX_ROWS = 5e4;
 function parseCsv(text) {
@@ -21297,21 +21461,21 @@ function readExport(text) {
 }
 var fileStamp = (st) => [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs].join(":");
 function unchangedExport(file4, stamp) {
-  const current2 = fs57.lstatSync(file4, { throwIfNoEntry: false });
+  const current2 = fs59.lstatSync(file4, { throwIfNoEntry: false });
   return !!current2?.isFile() && fileStamp(current2) === stamp;
 }
 function readFile(file4, expected) {
-  if (!fs57.statSync(file4).isFile()) throw new Error("Choose a regular CSV file.");
-  const fd = fs57.openSync(file4, fs57.constants.O_RDONLY | (fs57.constants.O_NONBLOCK ?? 0));
+  if (!fs59.statSync(file4).isFile()) throw new Error("Choose a regular CSV file.");
+  const fd = fs59.openSync(file4, fs59.constants.O_RDONLY | (fs59.constants.O_NONBLOCK ?? 0));
   try {
-    const st = fs57.fstatSync(fd);
+    const st = fs59.fstatSync(fd);
     if (!st.isFile()) throw new Error("Choose a regular CSV file.");
     if (st.size > 20 * 1024 * 1024) throw new Error("That file is too large to be an exported password file.");
     const buffer = Buffer.alloc(st.size + 1);
     try {
       let used = 0;
       while (used < buffer.length) {
-        const n = fs57.readSync(fd, buffer, used, buffer.length - used, null);
+        const n = fs59.readSync(fd, buffer, used, buffer.length - used, null);
         if (!n) break;
         used += n;
       }
@@ -21326,7 +21490,7 @@ function readFile(file4, expected) {
       buffer.fill(0);
     }
   } finally {
-    fs57.closeSync(fd);
+    fs59.closeSync(fd);
   }
 }
 function previewExport(file4, vault) {
@@ -21427,8 +21591,8 @@ async function openCallback(url, fetcher = fetch, timeoutMs = 15e3) {
 }
 
 // src/main/automations/runner.ts
-import fs58 from "node:fs";
-import path58 from "node:path";
+import fs60 from "node:fs";
+import path60 from "node:path";
 import { randomUUID as randomUUID14 } from "node:crypto";
 
 // src/shared/schedule.ts
@@ -21513,7 +21677,7 @@ var AutomationRunner = class {
   }
   load() {
     try {
-      const v = JSON.parse(fs58.readFileSync(this.d.file, "utf8"));
+      const v = JSON.parse(fs60.readFileSync(this.d.file, "utf8"));
       const runs = Array.isArray(v.runs) ? v.runs : [];
       for (const r of runs)
         if (r.state === "running" || r.state === "waiting") Object.assign(r, { state: "failed", endedAt: r.endedAt ?? (/* @__PURE__ */ new Date()).toISOString(), summary: "Stopped: the app closed during the run" });
@@ -21525,10 +21689,10 @@ var AutomationRunner = class {
   save() {
     this.data.runs = this.data.runs.slice(-KEEP_RUNS);
     try {
-      fs58.mkdirSync(path58.dirname(this.d.file), { recursive: true });
+      fs60.mkdirSync(path60.dirname(this.d.file), { recursive: true });
       const tmp = `${this.d.file}.${process.pid}.tmp`;
-      fs58.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
-      fs58.renameSync(tmp, this.d.file);
+      fs60.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
+      fs60.renameSync(tmp, this.d.file);
     } catch (e) {
       this.d.log(`couldn't save the automations: ${e.message}`);
     }
@@ -21711,21 +21875,21 @@ var AutomationRunner = class {
 };
 
 // src/main/automations/last-reply.ts
-import fs59 from "node:fs";
+import fs61 from "node:fs";
 var TAIL = 256 * 1024;
 function lastReplyLine(file4) {
   if (!file4) return null;
   let text;
   try {
-    const fd = fs59.openSync(file4, "r");
+    const fd = fs61.openSync(file4, "r");
     try {
-      const size = fs59.fstatSync(fd).size;
+      const size = fs61.fstatSync(fd).size;
       const start = Math.max(0, size - TAIL);
       const buf = Buffer.alloc(size - start);
-      fs59.readSync(fd, buf, 0, buf.length, start);
+      fs61.readSync(fd, buf, 0, buf.length, start);
       text = buf.toString("utf8");
     } finally {
-      fs59.closeSync(fd);
+      fs61.closeSync(fd);
     }
   } catch {
     return null;
@@ -21964,12 +22128,12 @@ function logout(w, claudePath, timeoutMs = 15e3, argv = ["auth", "logout"]) {
 
 // src/shared/login-path.ts
 import { spawn as spawn15 } from "node:child_process";
-import fs60 from "node:fs";
-import os29 from "node:os";
-import path59 from "node:path";
+import fs62 from "node:fs";
+import os30 from "node:os";
+import path61 from "node:path";
 var MARK = "__CONVERSATIONS_PATH__";
-function usualMacFolders(home = os29.homedir()) {
-  return ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", path59.posix.join(home, ".local", "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+function usualMacFolders(home = os30.homedir()) {
+  return ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", path61.posix.join(home, ".local", "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 }
 function parseShellPath(out) {
   const start = out.indexOf(MARK);
@@ -21982,7 +22146,7 @@ function mergePath2(shellPath, current2, usual) {
   const parts = [...(shellPath ?? "").split(":"), ...(current2 ?? "").split(":"), ...usual];
   return [...new Set(parts.map((p) => p.trim()).filter(Boolean))].join(":");
 }
-function readLoginShellPath(shell3 = process.env.SHELL && fs60.existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/zsh", timeoutMs = 1e4) {
+function readLoginShellPath(shell3 = process.env.SHELL && fs62.existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/zsh", timeoutMs = 1e4) {
   return new Promise((resolve) => {
     let out = "";
     let done = false;
@@ -22027,7 +22191,7 @@ function useLoginShellPath(cacheFile) {
   const given = process.env.PATH;
   let remembered = null;
   try {
-    if (cacheFile) remembered = JSON.parse(fs60.readFileSync(cacheFile, "utf8"))?.path ?? null;
+    if (cacheFile) remembered = JSON.parse(fs62.readFileSync(cacheFile, "utf8"))?.path ?? null;
   } catch {
   }
   process.env.PATH = mergePath2(remembered, given, usualMacFolders());
@@ -22036,16 +22200,16 @@ function useLoginShellPath(cacheFile) {
     process.env.PATH = mergePath2(fresh2, given, usualMacFolders());
     if (!cacheFile) return;
     try {
-      fs60.mkdirSync(path59.dirname(cacheFile), { recursive: true });
-      fs60.writeFileSync(cacheFile, JSON.stringify({ path: fresh2, at: (/* @__PURE__ */ new Date()).toISOString() }));
+      fs62.mkdirSync(path61.dirname(cacheFile), { recursive: true });
+      fs62.writeFileSync(cacheFile, JSON.stringify({ path: fresh2, at: (/* @__PURE__ */ new Date()).toISOString() }));
     } catch {
     }
   });
 }
 
 // src/main/remote/phone-link.ts
-import fs61 from "node:fs";
-import path60 from "node:path";
+import fs63 from "node:fs";
+import path62 from "node:path";
 
 // src/shared/relay-crypto.ts
 var subtle = () => globalThis.crypto.subtle;
@@ -22448,29 +22612,29 @@ function remoteRefusal(channel, args) {
 }
 var REMOTE_EVENTS = /* @__PURE__ */ new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed", "codex-usage", "codex-account", "agy-account", "chat-resume", "model-switched", "copy-changed"]);
 var phoneVersion = (channel) => `${channel}#phone`;
-var settingsPath = () => path60.join(appDataDir(), "phone-link-settings.json");
+var settingsPath = () => path62.join(appDataDir(), "phone-link-settings.json");
 function readJson2(p) {
   try {
-    return JSON.parse(fs61.readFileSync(p, "utf8"));
+    return JSON.parse(fs63.readFileSync(p, "utf8"));
   } catch {
     return null;
   }
 }
 function thisPc() {
-  const c = readJson2(path60.join(syncDir(), "config.json")) ?? {};
+  const c = readJson2(path62.join(syncDir(), "config.json")) ?? {};
   return { name: c.machine || (process.env.COMPUTERNAME ?? "This PC"), slug: c.slug ?? null };
 }
-var devicesDir = () => path60.join(repoDir(), "_devices");
+var devicesDir = () => path62.join(repoDir(), "_devices");
 function readRelayConfig() {
-  const c = readJson2(path60.join(devicesDir(), "relay.json"));
+  const c = readJson2(path62.join(devicesDir(), "relay.json"));
   return c && typeof c.url === "string" && typeof c.room === "string" ? c : null;
 }
 function readPhones() {
-  const dir = path60.join(devicesDir(), "phones");
+  const dir = path62.join(devicesDir(), "phones");
   const out = [];
   try {
-    for (const f of fs61.readdirSync(dir)) {
-      const r = f.endsWith(".json") ? readJson2(path60.join(dir, f)) : null;
+    for (const f of fs63.readdirSync(dir)) {
+      const r = f.endsWith(".json") ? readJson2(path62.join(dir, f)) : null;
       if (r && typeof r.id === "string" && typeof r.key === "string" && f === `${r.id}.json`) out.push(r);
     }
   } catch {
@@ -22486,24 +22650,24 @@ async function readRequestFresh(id) {
   const r = await runEngineSerial(["devices-read", "--json", "--fresh", "--path", `requests/${id}.json`]);
   return r.json?.ok ? r.json.value ?? null : null;
 }
-var trustPath = () => path60.join(appDataDir(), "phone-link-trust.json");
+var trustPath = () => path62.join(appDataDir(), "phone-link-trust.json");
 function loadTrust() {
   const t = readJson2(trustPath());
   return { trusted: Array.isArray(t?.trusted) ? t.trusted : [], removed: Array.isArray(t?.removed) ? t.removed : [] };
 }
 function saveTrust(t) {
-  fs61.writeFileSync(trustPath(), JSON.stringify(t, null, 2));
+  fs63.writeFileSync(trustPath(), JSON.stringify(t, null, 2));
 }
 function cleanName(name) {
   const s = String(name ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
   return s || "Phone";
 }
 async function identity() {
-  const p = path60.join(appDataDir(), "phone-link-key.json");
+  const p = path62.join(appDataDir(), "phone-link-key.json");
   let s = readJson2(p);
   if (!s || s.v !== 1) {
     s = await newIdentity();
-    fs61.writeFileSync(p, JSON.stringify(s), { mode: 384 });
+    fs63.writeFileSync(p, JSON.stringify(s), { mode: 384 });
   }
   return loadIdentity(s);
 }
@@ -22554,7 +22718,7 @@ var PhoneLink = class {
   async request(id) {
     if ((this.noRequestUntil.get(id) ?? 0) > Date.now()) return null;
     let req;
-    if (Date.now() - this.lastRequestFetch < 15e3) req = readJson2(path60.join(devicesDir(), "requests", `${id}.json`));
+    if (Date.now() - this.lastRequestFetch < 15e3) req = readJson2(path62.join(devicesDir(), "requests", `${id}.json`));
     else {
       this.lastRequestFetch = Date.now();
       req = await readRequestFresh(id);
@@ -22585,7 +22749,7 @@ var PhoneLink = class {
   }
   setKeepAwake(on) {
     this.settings = { ...this.settings, keepAwake: on };
-    fs61.writeFileSync(settingsPath(), JSON.stringify(this.settings, null, 2));
+    fs63.writeFileSync(settingsPath(), JSON.stringify(this.settings, null, 2));
     this.o.onKeepAwake?.(on);
   }
   async start() {
@@ -22602,7 +22766,7 @@ var PhoneLink = class {
         writes.push({ path: "relay.json", value: cfg });
       }
       if (pc.slug) {
-        const mine = readJson2(path60.join(devicesDir(), "keys", `${pc.slug}.json`));
+        const mine = readJson2(path62.join(devicesDir(), "keys", `${pc.slug}.json`));
         if (mine?.key !== this.me.publicKey) writes.push({ path: `keys/${pc.slug}.json`, value: { name: pc.name, key: this.me.publicKey, device: this.me.id } });
       }
       if (writes.length) {
@@ -22776,29 +22940,29 @@ var PhoneLink = class {
 };
 
 // src/main/main.ts
-void useLoginShellPath(path61.join(appDataDir(), "login-path.json"));
+void useLoginShellPath(path63.join(appDataDir(), "login-path.json"));
 process.on("uncaughtException", (e) => log("app", `uncaught exception: ${e?.stack || e}`));
 process.on("unhandledRejection", (e) => log("app", `unhandled rejection: ${e?.stack || e}`));
-var HERE = path61.dirname(fileURLToPath(import.meta.url));
-var DIST = path61.resolve(HERE, "..");
+var HERE = path63.dirname(fileURLToPath(import.meta.url));
+var DIST = path63.resolve(HERE, "..");
 var files = {
-  preload: path61.join(DIST, "preload", "preload.cjs"),
-  page: process.env.CONVERSATIONS_DEV_URL || path61.join(DIST, "renderer", "index.html")
+  preload: path63.join(DIST, "preload", "preload.cjs"),
+  page: process.env.CONVERSATIONS_DEV_URL || path63.join(DIST, "renderer", "index.html")
 };
-var RESOURCES = app5.isPackaged ? process.resourcesPath : path61.resolve(DIST, "..", "resources");
+var RESOURCES = app5.isPackaged ? process.resourcesPath : path63.resolve(DIST, "..", "resources");
 var iconFile = (name) => {
-  const own = path61.join(DIST, "icons", name);
-  return !DIST.includes("app.asar") && fs62.existsSync(own) ? own : path61.join(RESOURCES, name);
+  const own = path63.join(DIST, "icons", name);
+  return !DIST.includes("app.asar") && fs64.existsSync(own) ? own : path63.join(RESOURCES, name);
 };
 files.icon = iconFile("icon.ico");
 var APP_VERSION = (() => {
   try {
-    return JSON.parse(fs62.readFileSync(path61.join(DIST, "app.json"), "utf8")).version || app5.getVersion();
+    return JSON.parse(fs64.readFileSync(path63.join(DIST, "app.json"), "utf8")).version || app5.getVersion();
   } catch {
     return app5.getVersion();
   }
 })();
-if (process.env.CONVERSATIONS_DATA_DIR || isMac || isStore()) app5.setPath("userData", path61.join(appDataDir(), "electron"));
+if (process.env.CONVERSATIONS_DATA_DIR || isMac || isStore()) app5.setPath("userData", path63.join(appDataDir(), "electron"));
 if (!app5.requestSingleInstanceLock()) {
   app5.quit();
   process.exit(0);
@@ -22813,7 +22977,7 @@ markOpen(currentWorkspace().id);
   const home = codexHomeFor(currentWorkspace());
   if (home) {
     try {
-      fs62.mkdirSync(home, { recursive: true });
+      fs64.mkdirSync(home, { recursive: true });
     } catch {
     }
   }
@@ -22839,16 +23003,16 @@ var pending = overlay.pending;
 function localTranscript(id) {
   if (!index.ready) return null;
   const p = index.db.prepare("SELECT local_path FROM conversations WHERE id = ?").get(id)?.local_path ?? null;
-  if (p && fs62.existsSync(p)) return p;
+  if (p && fs64.existsSync(p)) return p;
   const c = copyFor(id);
-  const moved = c ? path61.join(projectsDir(), encodeCwd(c.repo), `${id}.jsonl`) : null;
-  return moved && fs62.existsSync(moved) ? moved : p;
+  const moved = c ? path63.join(projectsDir(), encodeCwd(c.repo), `${id}.jsonl`) : null;
+  return moved && fs64.existsSync(moved) ? moved : p;
 }
 function recordedCwdOnThisPc(id) {
   if (!index.ready) return null;
   const cwd = index.db.prepare("SELECT cwd FROM conversations WHERE id = ?").get(id)?.cwd ?? null;
   try {
-    return cwd && fs62.statSync(cwd).isDirectory() ? cwd : null;
+    return cwd && fs64.statSync(cwd).isDirectory() ? cwd : null;
   } catch {
     return null;
   }
@@ -22885,13 +23049,13 @@ var chat = new ChatManager({
   syncBeforeResume: prepareResume,
   terminalHas: (id) => isOpenInTerminal(id)
 });
-var ownedFile = () => path61.join(appDataDir(), "app-owned.json");
+var ownedFile = () => path63.join(appDataDir(), "app-owned.json");
 var ownedMarked = null;
 var ownedMarking = /* @__PURE__ */ new Set();
 async function markAppOwned(id) {
   if (!ownedMarked) {
     try {
-      const v = JSON.parse(fs62.readFileSync(ownedFile(), "utf8"));
+      const v = JSON.parse(fs64.readFileSync(ownedFile(), "utf8"));
       ownedMarked = new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
     } catch {
       ownedMarked = /* @__PURE__ */ new Set();
@@ -22905,8 +23069,8 @@ async function markAppOwned(id) {
     if (r.ok && !r.json?.nothing) {
       ownedMarked.add(id);
       const tmp = `${ownedFile()}.${process.pid}.tmp`;
-      fs62.writeFileSync(tmp, JSON.stringify([...ownedMarked]));
-      fs62.renameSync(tmp, ownedFile());
+      fs64.writeFileSync(tmp, JSON.stringify([...ownedMarked]));
+      fs64.renameSync(tmp, ownedFile());
     } else log("chat", `couldn't mark ${id.slice(0, 8)} as an app conversation: ${r.json?.nothing ? "the sync engine doesn't know the field yet" : r.stderr.split("\n")[0]}`);
   } catch (e) {
     log("chat", `marking ${id.slice(0, 8)} failed: ${e.message}`);
@@ -22931,7 +23095,14 @@ function quickWrite(what, fn, retries = 2) {
 var scheduler;
 var ctx = () => {
   if (index.ready && overlay.pending.size) overlay.settleMatching((id) => storedEdits(index.db, id));
-  return { thisMachine: thisMachine(), now: Date.now(), running: chat.runningIds(), pending };
+  return { thisMachine: thisMachine(), now: Date.now(), running: chat.runningIds(), pending, projects: projects() };
+};
+var projectsSeen = null;
+var projects = () => {
+  const s = settings.get();
+  if (!projectsSeen || projectsSeen.settings !== s || Date.now() - projectsSeen.at > 5e3)
+    projectsSeen = { at: Date.now(), settings: s, view: projectView({ added: s.projects, names: s.projectNames, folders: folders2(), generic: isGenericFolder }) };
+  return projectsSeen.view;
 };
 var devices = () => index.ready ? deviceSummaries(index.db, ctx(), readDevices(repoDir())) : [];
 var folders2 = () => Object.fromEntries(Object.entries({ ...inferredFolders(), ...readSyncConfig()?.folders ?? {}, ...settings.get().folders }).filter(([id, f]) => id.startsWith("folder:") || !isGenericFolder(f)));
@@ -22944,7 +23115,7 @@ function inferredFolders() {
     for (const r of rows) {
       if (map[r.p]) continue;
       try {
-        if (fs62.statSync(r.cwd).isDirectory()) map[r.p] = r.cwd;
+        if (fs64.statSync(r.cwd).isDirectory()) map[r.p] = r.cwd;
       } catch {
       }
     }
@@ -23005,7 +23176,7 @@ function withOwnCopy(d) {
   const c = d ? openCopy(d.row.id) : null;
   if (!d || !c) return d;
   const parts = d.subtitle.split("  \xB7  ");
-  parts.splice(1, 1, `Own copy of ${path61.basename(c.repo)}`, `branch ${c.branch}`);
+  parts.splice(1, 1, `Own copy of ${path63.basename(c.repo)}`, `branch ${c.branch}`);
   return { ...d, row: { ...d.row, ownCopy: true }, subtitle: parts.join("  \xB7  "), folder: c.path, canContinue: true };
 }
 var WORKING2 = /* @__PURE__ */ new Set(["starting", "thinking", "running-tool", "writing", "waiting-approval"]);
@@ -23022,16 +23193,16 @@ async function withCopyHeld(id, busy, step) {
   }
 }
 function moveTranscriptHome(id, c) {
-  const from = path61.join(projectsDir(), encodeCwd(c.path));
-  const to = path61.join(projectsDir(), encodeCwd(c.repo));
+  const from = path63.join(projectsDir(), encodeCwd(c.path));
+  const to = path63.join(projectsDir(), encodeCwd(c.repo));
   try {
-    fs62.mkdirSync(to, { recursive: true });
+    fs64.mkdirSync(to, { recursive: true });
     for (const name of [`${id}.jsonl`, id]) {
-      const src = path61.join(from, name);
-      if (!fs62.existsSync(src) || fs62.existsSync(path61.join(to, name))) continue;
-      fs62.renameSync(src, path61.join(to, name));
+      const src = path63.join(from, name);
+      if (!fs64.existsSync(src) || fs64.existsSync(path63.join(to, name))) continue;
+      fs64.renameSync(src, path63.join(to, name));
     }
-    if (fs62.existsSync(from) && !fs62.readdirSync(from).length) fs62.rmdirSync(from);
+    if (fs64.existsSync(from) && !fs64.readdirSync(from).length) fs64.rmdirSync(from);
   } catch (e) {
     log("copy", `couldn't move ${id.slice(0, 8)}'s transcript to ${c.repo}: ${e.message}`);
   }
@@ -23053,8 +23224,8 @@ function registerOwnCopy() {
     if (!isUuid(id)) return null;
     const c = copyFor(id);
     if (!c) return null;
-    const base = { state: c.state, branch: c.branch, base: c.base, project: path61.basename(c.repo), endedAt: c.endedAt ?? null, fileCount: c.files ?? null };
-    if (c.state !== "open" || !fs62.existsSync(c.path)) return { ...base, files: null, mergesCleanly: null, conflicts: [] };
+    const base = { state: c.state, branch: c.branch, base: c.base, project: path63.basename(c.repo), endedAt: c.endedAt ?? null, fileCount: c.files ?? null };
+    if (c.state !== "open" || !fs64.existsSync(c.path)) return { ...base, files: null, mergesCleanly: null, conflicts: [] };
     try {
       const [files2, check] = await Promise.all([copyChanges(c), checkMerge(c)]);
       return { ...base, files: files2, mergesCleanly: check.clean, conflicts: check.conflicts };
@@ -23206,7 +23377,7 @@ function registerBrowser() {
     const token2 = randomUUID15();
     pendingImports.set(token2, { workspaceId: workspace.id, file: file4, fingerprint, stamp, timer: setTimeout(() => pendingImports.delete(token2), 10 * 6e4) });
     if (settingsWin && !settingsWin.listeners("closed").includes(dropImports)) settingsWin.once("closed", dropImports);
-    return { token: token2, fileName: path61.basename(file4), folder: path61.basename(path61.dirname(file4)), ...preview };
+    return { token: token2, fileName: path63.basename(file4), folder: path63.basename(path63.dirname(file4)), ...preview };
   });
   ipcMain.handle("browser:importRun", async (event, id, token2, options) => {
     const workspace = settingsWorkspace(event, id);
@@ -23249,12 +23420,12 @@ function registerBrowser() {
   ipcMain.handle("browser:exportPasswords", async (event, id) => {
     const workspace = settingsWorkspace(event, id);
     const safeName = workspace.name.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 60) || "Workspace";
-    const picked = await dialog3.showSaveDialog(settingsWin, { title: "Export saved passwords", defaultPath: path61.join(app5.getPath("downloads"), `${safeName} passwords.csv`), filters: [{ name: "CSV", extensions: ["csv"] }] });
+    const picked = await dialog3.showSaveDialog(settingsWin, { title: "Export saved passwords", defaultPath: path63.join(app5.getPath("downloads"), `${safeName} passwords.csv`), filters: [{ name: "CSV", extensions: ["csv"] }] });
     if (picked.canceled || !picked.filePath) return null;
     const out = await vaultFor(workspace.dataDir).exportCsv();
-    fs62.writeFileSync(picked.filePath, out.csv);
+    fs64.writeFileSync(picked.filePath, out.csv);
     out.csv = "";
-    return { count: out.count, damaged: out.damaged, fileName: path61.basename(picked.filePath) };
+    return { count: out.count, damaged: out.damaged, fileName: path63.basename(picked.filePath) };
   });
   setChatKeys(() => readBrowserPreferences(currentWorkspace().dataDir).keysToChats ? vaultFor(currentWorkspace().dataDir).chatSecrets() : {});
   const keysChanged = (workspaceId) => {
@@ -23310,9 +23481,9 @@ function registerBrowser() {
     const picked = await dialog3.showOpenDialog(settingsWin, { title: "Choose a .env file", properties: ["openFile", "showHiddenFiles"], filters: [{ name: "Environment files", extensions: ["env", "txt", "*"] }] });
     const file4 = picked.filePaths[0];
     if (picked.canceled || !file4) return null;
-    const st = fs62.statSync(file4);
+    const st = fs64.statSync(file4);
     if (!st.isFile() || st.size > 1024 * 1024) throw new Error("That file is too large to be a .env file.");
-    const pairs = parseEnvFile(fs62.readFileSync(file4, "utf8"));
+    const pairs = parseEnvFile(fs64.readFileSync(file4, "utf8"));
     const vault = vaultFor(workspace.dataDir);
     const preferHello = readBrowserPreferences(workspace.dataDir).helloFirst;
     const had = new Map(vault.secretList().map((k) => [k.name.toLowerCase(), k.chats]));
@@ -23325,7 +23496,7 @@ function registerBrowser() {
       saved++;
     }
     if (saved) keysChanged(workspace.id);
-    return { saved, added, fileName: path61.basename(file4) };
+    return { saved, added, fileName: path63.basename(file4) };
   });
   ipcMain.handle("browser:googleAccounts", async (event, id) => {
     const accounts = await googleAccounts(settingsWorkspace(event, id).id);
@@ -23522,7 +23693,7 @@ function registerBrowser() {
 }
 async function startAutomation(a) {
   let cwd = a.folder && isUsableFolder(a.folder) ? a.folder : a.projectId ? folders2()[a.projectId] ?? null : null;
-  if (!cwd || !fs62.existsSync(cwd)) return { ok: false, err: `${a.projectId?.split("/").pop() ?? "Its project"} has no folder on this ${PC}` };
+  if (!cwd || !fs64.existsSync(cwd)) return { ok: false, err: `${a.projectId?.split("/").pop() ?? "Its project"} has no folder on this ${PC}` };
   let copy = null;
   if (a.ownCopy) {
     try {
@@ -23561,7 +23732,7 @@ function notifyRun(title, body, conversationId) {
 }
 var automations = {
   runner: new AutomationRunner({
-    file: path61.join(appDataDir(), "automations.json"),
+    file: path63.join(appDataDir(), "automations.json"),
     machine: () => thisMachine(),
     start: (a) => startAutomation(a),
     status: (id) => chat.status(id),
@@ -23749,7 +23920,7 @@ function makeMain(show) {
 }
 function appIcon(name) {
   const p = iconFile(name);
-  return fs62.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
+  return fs64.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
 }
 function toggleFlyout() {
   if (!tray) return;
@@ -23817,9 +23988,9 @@ var newer = (a, b) => {
   return false;
 };
 var appRefreshAt = 0;
-var manualUpdatesFile = () => path61.join(appRepoDir(), ".git", "conversations-manual-updates");
-var autoUpdates = () => !fs62.existsSync(manualUpdatesFile());
-var updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs62.existsSync(path61.join(appRepoDir(), ".git"));
+var manualUpdatesFile = () => path63.join(appRepoDir(), ".git", "conversations-manual-updates");
+var autoUpdates = () => !fs64.existsSync(manualUpdatesFile());
+var updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs64.existsSync(path63.join(appRepoDir(), ".git"));
 var updatesState = () => ({ on: autoUpdates(), available: updatesHere() });
 var toolsOff = (id) => !autoUpdates() || updatesOff(id, baseEnv());
 var offNow = /* @__PURE__ */ new Map();
@@ -23906,7 +24077,7 @@ async function retrySdk() {
 function checkForUpdate() {
   refreshAppRepo();
   void retrySdk();
-  const source2 = fs62.existsSync(path61.join(appRepoDir(), ".git")) ? appRepoDir() : baseRepoDir();
+  const source2 = fs64.existsSync(path63.join(appRepoDir(), ".git")) ? appRepoDir() : baseRepoDir();
   return new Promise(
     (done) => execFile12("git", ["-C", source2, "show", "HEAD:_app/dist/app.json"], { windowsHide: true, timeout: 2e4 }, (err, stdout) => {
       done();
@@ -23966,7 +24137,7 @@ function quit() {
 var loginChoiceFile = () => sharedDataFile("start-at-login.json");
 function sharedStartAtLogin() {
   try {
-    const v = JSON.parse(fs62.readFileSync(loginChoiceFile(), "utf8"))?.on;
+    const v = JSON.parse(fs64.readFileSync(loginChoiceFile(), "utf8"))?.on;
     return typeof v === "boolean" ? v : null;
   } catch {
     return null;
@@ -23976,8 +24147,8 @@ function saveStartAtLogin(on) {
   try {
     const f = loginChoiceFile();
     const tmp = `${f}.${process.pid}.tmp`;
-    fs62.writeFileSync(tmp, JSON.stringify({ on }));
-    fs62.renameSync(tmp, f);
+    fs64.writeFileSync(tmp, JSON.stringify({ on }));
+    fs64.renameSync(tmp, f);
   } catch (e) {
     log("app", `could not keep the start-at-login choice: ${e.message}`);
   }
@@ -24131,7 +24302,7 @@ Only allow your own phone, and only if it shows the same code.`,
 var BAD_ID = "That conversation id isn't valid";
 function isUsableFolder(p) {
   try {
-    return path61.isAbsolute(p) && fs62.statSync(p).isDirectory();
+    return path63.isAbsolute(p) && fs64.statSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -24153,6 +24324,7 @@ function validAttachments(raw) {
   return out;
 }
 var isProjectId = (v) => typeof v === "string" && v.length > 0 && v.length <= 400;
+var without = (o, key) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== key));
 var THUMB_WIDTH = 960;
 function smaller(img, width, maxBytes, png) {
   if (img.isEmpty()) return null;
@@ -24182,7 +24354,7 @@ function registerIpc() {
   handle("app:openExternal", (url) => typeof url === "string" && /^https?:\/\//.test(url) ? shell2.openExternal(url) : void 0);
   handle("app:openPath", (p) => {
     try {
-      if (typeof p === "string" && path61.isAbsolute(p) && fs62.statSync(p).isDirectory()) return shell2.openPath(p);
+      if (typeof p === "string" && path63.isAbsolute(p) && fs64.statSync(p).isDirectory()) return shell2.openPath(p);
     } catch {
     }
     return "Only folders can be opened";
@@ -24192,8 +24364,8 @@ function registerIpc() {
   handle("app:setAutoUpdates", (on) => {
     if (typeof on !== "boolean" || !updatesHere()) return updatesState();
     try {
-      if (on) fs62.rmSync(manualUpdatesFile(), { force: true });
-      else fs62.writeFileSync(manualUpdatesFile(), (/* @__PURE__ */ new Date()).toISOString());
+      if (on) fs64.rmSync(manualUpdatesFile(), { force: true });
+      else fs64.writeFileSync(manualUpdatesFile(), (/* @__PURE__ */ new Date()).toISOString());
     } catch (e) {
       log("app", `could not change automatic updates: ${e.message}`);
     }
@@ -24376,7 +24548,7 @@ function registerIpc() {
     return r;
   });
   handle("agy:usage", () => agyUsage());
-  handle("codex:claudeOnly", () => sharedServers(os30.homedir()).claudeOnly);
+  handle("codex:claudeOnly", () => sharedServers(os31.homedir()).claudeOnly);
   const signingOut = /* @__PURE__ */ new Set();
   handle("workspace:signOut", async (id, confirmed) => {
     if (!isWorkspaceId(id)) return { ok: false, err: "There's no such workspace" };
@@ -24406,7 +24578,7 @@ function registerIpc() {
     const forWindow = workspacesForWindow().workspaces;
     const next = all.find((w) => w.id !== id && !w.disconnected && forWindow.some((f) => f.id === w.id && f.setUp));
     if (!next) return { ok: false, err: "Add another workspace first: Pigeon needs one to show" };
-    if (id === "main" && !fs62.existsSync(path61.join(appRepoDir(), ".git"))) return { ok: false, err: `This ${PC} still gets the app's updates through this workspace: it can be disconnected after its next update` };
+    if (id === "main" && !fs64.existsSync(path63.join(appRepoDir(), ".git"))) return { ok: false, err: `This ${PC} still gets the app's updates through this workspace: it can be disconnected after its next update` };
     if (id !== currentWorkspace().id) {
       if (openElsewhere(id)) return { ok: false, err: `${target.name} is open in another window. Quit it there first: right-click its tray icon, then Quit ${target.name}.` };
       setDisconnected(id, true);
@@ -24435,7 +24607,7 @@ function registerIpc() {
     log("app", `reconnected workspace ${id}`);
     broadcast("workspaces-changed", null);
     const w = listWorkspaces().workspaces.find((x) => x.id === id);
-    return { ok: true, synced: !!w && fs62.existsSync(path61.join(w.syncHome, "config.json")) };
+    return { ok: true, synced: !!w && fs64.existsSync(path63.join(w.syncHome, "config.json")) };
   });
   handle("workspace:rename", (id, name) => {
     if (!isWorkspaceId(id) || typeof name !== "string" || !name.trim()) return;
@@ -24445,13 +24617,59 @@ function registerIpc() {
     const w = listWorkspaces().workspaces.find((x) => x.id === id);
     if (w && w.remote) void shareWorkspace({ id: w.id, name: w.name, remote: w.remote });
   });
-  handle("app:pickFolder", async () => {
+  const pickFolder = async (opts) => {
     const win = BrowserWindow3.getFocusedWindow() ?? mainWin;
-    const opts = { title: "New chat in which folder?", buttonLabel: "Chat here", properties: ["openDirectory"] };
     await showPointer();
     const r = win ? await dialog3.showOpenDialog(win, opts) : await dialog3.showOpenDialog(opts);
     const p = r.filePaths[0];
     return p && isUsableFolder(p) ? p : null;
+  };
+  handle("app:pickFolder", () => pickFolder({ title: "New chat in which folder?", buttonLabel: "Chat here", properties: ["openDirectory"] }));
+  const addProject = (id, folder) => {
+    const s = settings.get();
+    settings.set({ projects: [id, ...s.projects.filter((x) => x !== id)].slice(0, 1e3), ...folder ? { folders: { ...s.folders, [id]: folder } } : {} });
+    broadcast("index-changed", []);
+  };
+  handle("project:place", async (choose) => {
+    const usual = path63.join(app5.getPath("documents"), "Pigeon");
+    const parent = choose === true ? await pickFolder({ title: "Where should the project\u2019s folder go?", buttonLabel: "Use this place", defaultPath: fs64.existsSync(usual) ? usual : app5.getPath("documents"), properties: ["openDirectory", "createDirectory"] }) : usual;
+    return parent ? { parent, shown: shownPath(parent) } : null;
+  });
+  handle("project:create", (name, parent) => {
+    if (typeof parent !== "string" || parent.length > 1e3 || !path63.isAbsolute(parent)) return { ok: false, err: "Choose where its folder goes." };
+    const r = createProject(parent, name, folders2(), projects().labels);
+    if (!r.ok) return r;
+    if (settings.get().projectNames[r.id]) settings.set({ projectNames: without(settings.get().projectNames, r.id) });
+    addProject(r.id, r.folder);
+    return { ok: true, id: r.id };
+  });
+  handle("project:open", async () => {
+    const folder = await pickFolder({ title: "Open a folder as a project", buttonLabel: "Open", properties: ["openDirectory"] });
+    if (!folder) return null;
+    const known = folders2();
+    const p = projectFor(folder, known);
+    const at = known[p.id] && fs64.existsSync(known[p.id]) ? null : p.id.startsWith("folder:") || !isGenericFolder(p.top) ? p.top : null;
+    addProject(p.id, at);
+    return { id: p.id, folder: p.other ? folder : null };
+  });
+  handle("project:rename", (id, name) => {
+    if (!isProjectId(id) || typeof name !== "string") return { ok: false, err: "That name can\u2019t be used." };
+    const n = name.replace(/\s+/g, " ").trim().slice(0, 80);
+    const names = without(settings.get().projectNames, id);
+    settings.set({ projectNames: n ? { ...names, [id]: n } : names });
+    broadcast("index-changed", []);
+    return { ok: true };
+  });
+  handle("project:remove", (id) => {
+    if (!isProjectId(id)) return;
+    settings.set({ projects: settings.get().projects.filter((x) => x !== id), projectNames: without(settings.get().projectNames, id) });
+    broadcast("index-changed", []);
+  });
+  handle("project:show", async (id) => {
+    const folder = isProjectId(id) ? folders2()[id] : null;
+    if (!folder || !fs64.existsSync(folder)) return { ok: false, err: "Its folder isn\u2019t there any more." };
+    const err = await shell2.openPath(folder);
+    return err ? { ok: false, err } : { ok: true };
   });
   handle("app:pickFiles", async () => {
     const win = BrowserWindow3.getFocusedWindow() ?? mainWin;
@@ -24460,14 +24678,14 @@ function registerIpc() {
     const images = [];
     const paths = [];
     for (const p of r.filePaths) {
-      const type = IMAGE_TYPES[path61.extname(p).toLowerCase()];
+      const type = IMAGE_TYPES[path63.extname(p).toLowerCase()];
       let size = 0;
       try {
-        size = fs62.statSync(p).size;
+        size = fs64.statSync(p).size;
       } catch {
         continue;
       }
-      if (type && size <= MAX_PICKED_IMAGE_BYTES) images.push({ name: path61.basename(p), mediaType: type, data: fs62.readFileSync(p).toString("base64") });
+      if (type && size <= MAX_PICKED_IMAGE_BYTES) images.push({ name: path63.basename(p), mediaType: type, data: fs64.readFileSync(p).toString("base64") });
       else paths.push(p);
     }
     return { images, paths };
@@ -24548,7 +24766,7 @@ function registerIpc() {
       ownCopy: copy?.state === "open" ? copy.path : null,
       cwd: row.cwd,
       knownFolders: Object.values(known),
-      codexHome: codexHub.env.CODEX_HOME ?? path61.join(os30.homedir(), ".codex")
+      codexHome: codexHub.env.CODEX_HOME ?? path63.join(os31.homedir(), ".codex")
     });
     return readFileImage(file4, roots, thumb);
   });
@@ -24573,7 +24791,7 @@ function registerIpc() {
   handle("sync:now", () => scheduler.syncNow());
   handle("sync:signIn", () => isMac ? macGitHubSignIn() : scheduler.signIn());
   handle("sync:setPaused", (paused) => scheduler.setPaused(paused === true));
-  handle("sync:openLog", () => shell2.openPath(path61.join(syncDir(), "sync.log")));
+  handle("sync:openLog", () => shell2.openPath(path63.join(syncDir(), "sync.log")));
   handle("sync:setUploadQuiet", (seconds) => scheduler.setUploadQuiet(typeof seconds === "number" ? seconds : NaN));
   handle("cli:open", async (id) => {
     if (!isUuid(id)) return { ok: false, message: BAD_ID };
@@ -24616,12 +24834,12 @@ function registerIpc() {
       const d = conversationDetail(index.db, id, ctx(), folders2());
       if (!d) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
       const own = copyFor(id);
-      cwd = openCopy(id)?.path ?? (own && fs62.existsSync(own.repo) ? own.repo : d.folder);
-      if (!cwd || !fs62.existsSync(cwd)) {
+      cwd = openCopy(id)?.path ?? (own && fs64.existsSync(own.repo) ? own.repo : d.folder);
+      if (!cwd || !fs64.existsSync(cwd)) {
         const local2 = localTranscript(id);
         cwd = local2 ? folderForTranscript(local2, []) : null;
       }
-      if (!cwd || !fs62.existsSync(cwd)) {
+      if (!cwd || !fs64.existsSync(cwd)) {
         cwd = await chooseFolder(mainWin, d.row.projectLabel);
         if (!cwd) return { ok: false, err: `Chat needs a folder to work in on this ${PC}` };
         pickedFolder = { id, folder: cwd, at: Date.now() };
@@ -24637,6 +24855,7 @@ function registerIpc() {
         cwd = await chooseFolder(mainWin, pid.split("/").pop() ?? "the project", false);
         if (cwd && !isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [pid]: cwd } });
       }
+      if (cwd && !fs64.existsSync(cwd)) return { ok: false, err: `The folder ${cwd} isn\u2019t there any more. Choose another with Change folder.` };
       cwd ??= app5.getPath("home");
     }
     const askedMode = opts?.permissionMode;
@@ -24720,7 +24939,7 @@ function registerIpc() {
       const d = conversationDetail(index.db, id, ctx(), folders2());
       cwd = d?.folder ?? d?.row.cwd ?? null;
     } else if (isProjectId(projectId)) cwd = folders2()[projectId] ?? null;
-    if (!cwd || !fs62.existsSync(cwd)) cwd = app5.getPath("home");
+    if (!cwd || !fs64.existsSync(cwd)) cwd = app5.getPath("home");
     return { id, cwd };
   };
   handle("chat:commands", (rawId, projectId, folder) => {
@@ -25058,22 +25277,22 @@ var forwarderStage = process.env.CONVERSATIONS_FORWARDER_STAGE || null;
 delete process.env.CONVERSATIONS_FORWARDER_STAGE;
 function tidyShortcuts() {
   try {
-    const dir = path61.join(app5.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
-    const stray = path61.join(dir, "Electron.lnk");
-    if (fs62.existsSync(stray) && /[\\/]conversations-app[\\/]_app[\\/]node_modules[\\/]electron[\\/]dist[\\/]electron\.exe$/i.test(shell2.readShortcutLink(stray).target)) {
-      fs62.rmSync(stray, { force: true });
+    const dir = path63.join(app5.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    const stray = path63.join(dir, "Electron.lnk");
+    if (fs64.existsSync(stray) && /[\\/]conversations-app[\\/]_app[\\/]node_modules[\\/]electron[\\/]dist[\\/]electron\.exe$/i.test(shell2.readShortcutLink(stray).target)) {
+      fs64.rmSync(stray, { force: true });
       log("app", "removed the Electron shortcut left by a run from the source");
     }
   } catch (e) {
     log("app", `could not check the Electron shortcut: ${e.message}`);
   }
   try {
-    const dir = path61.join(app5.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    const dir = path63.join(app5.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
     const kept = keepTaskbarShortcut({
       dir,
       exe: process.execPath,
       appId: APP_ID,
-      exists: fs62.existsSync,
+      exists: fs64.existsSync,
       target: (f) => shell2.readShortcutLink(f).target,
       create: (f, link) => {
         const made = shell2.writeShortcutLink(f, "create", link);
@@ -25081,7 +25300,7 @@ function tidyShortcuts() {
         return made;
       },
       // (attrib says what went wrong on its output, and still ends as if all went well.)
-      hide: (f) => execFile12(path61.join(process.env.SystemRoot || "C:\\Windows", "System32", "attrib.exe"), ["+h", f], { windowsHide: true }, (e, out) => {
+      hide: (f) => execFile12(path63.join(process.env.SystemRoot || "C:\\Windows", "System32", "attrib.exe"), ["+h", f], { windowsHide: true }, (e, out) => {
         if (e || out.trim()) log("app", `could not hide ${f}: ${e?.message ?? out.trim()}`);
       })
     });
@@ -25126,7 +25345,7 @@ void app5.whenReady().then(async () => {
   registerIpc();
   log("app", `starting ${APP_VERSION} on ${thisMachine()}; data in ${appDataDir()}`);
   try {
-    await index.start(path61.join(HERE, "index-worker.mjs"));
+    await index.start(path63.join(HERE, "index-worker.mjs"));
     index.watchLive(liveConversationIds);
   } catch (e) {
     log("index", `the index is not available: ${e.stack || e}`);
@@ -25174,7 +25393,7 @@ void app5.whenReady().then(async () => {
   setTimeout(checkForUpdate, 15e3).unref();
   setInterval(checkForUpdate, 2 * 6e4).unref();
   const mainHere = listWorkspaces().workspaces[0];
-  if (currentWorkspace().id !== "main" && !mainHere.disconnected && fs62.existsSync(path61.join(mainHere.syncHome, "config.json"))) {
+  if (currentWorkspace().id !== "main" && !mainHere.disconnected && fs64.existsSync(path63.join(mainHere.syncHome, "config.json"))) {
     const keepMainCurrent = () => {
       const open2 = openNow();
       if (open2.includes("main") || open2.some((id) => id < currentWorkspace().id)) return;
@@ -25281,7 +25500,7 @@ void app5.whenReady().then(async () => {
   }
   secondInstances.finish();
   powerMonitor.on("resume", () => markingOpen && markOpen(currentWorkspace().id));
-  fs62.watchFile(registryPath(), { interval: 2e3 }, () => {
+  fs64.watchFile(registryPath(), { interval: 2e3 }, () => {
     broadcast("workspaces-changed", null);
     refreshLabels();
   });

@@ -6,6 +6,7 @@ import type { AgentRun, Attachment, ChatStatus, ClaudeQuestion, ComposerPrefs, E
 import { Icon } from "../components/Icon";
 import { Button, GlassCircle, IconButton, Spinner, Toggle, ToolbarButton } from "../components/controls";
 import { api } from "../lib/api";
+import { openProjectFolder, showProjectFolder } from "./Projects";
 import { sentLabel, useStore } from "../lib/store";
 import { SEP, modelLabel } from "../lib/format";
 import { fitImage, fromBase64, MAX_BASE64 } from "../lib/images";
@@ -626,6 +627,7 @@ function Composer({
   status,
   disabledReason,
   onSent,
+  first = false,
   lastModel,
   savedContextPercent = null,
   onNewChatHere,
@@ -637,6 +639,8 @@ function Composer({
   status: ChatStatus | null;
   disabledReason: string | null;
   onSent?: (conversationId: string) => void;
+  /** The first chat of a project just made or opened. */
+  first?: boolean;
   lastModel?: string | null;
   /** From the transcript, for a conversation that isn't running here. */
   savedContextPercent?: number | null;
@@ -981,7 +985,7 @@ function Composer({
   // Named after whoever answers: Claude, or the OpenAI model chosen ("Reply to GPT-6 Luna…").
   const chosenModel = chosen ? models.find((m) => m.value === chosen) : null;
   const who = chosenModel && parseModel(chosenModel)?.company !== "Anthropic" ? chosenModel.label : "Claude";
-  const placeholder = !id ? `Ask ${who}… (/ for commands and skills, ! for the shell)` : running ? `Message ${who} while it works…` : `Reply to ${who}…`;
+  const placeholder = first ? "What would you like to do?" : !id ? `Ask ${who}… (/ for commands and skills, ! for the shell)` : running ? `Message ${who} while it works…` : `Reply to ${who}…`;
   const contextPercent = status?.contextPercent ?? savedContextPercent;
   // "!" at the start: the message is a shell command for this chat's folder.
   const shellMode = text.trimStart().startsWith("!");
@@ -1225,11 +1229,6 @@ function resolveAlias(model: string | null): string | null {
   return seen[0]?.model ?? model;
 }
 
-/** "New chat in a folder…": pick any folder on this PC and start a draft there. */
-export async function chooseDraftFolder() {
-  const folder = await api.app.pickFolder();
-  if (folder) useStore.getState().startDraft(null, folder);
-}
 
 /** Above the message box, new chat or not: the workspace this window is in isn't signed in to Claude. */
 function SignInBanner() {
@@ -1257,6 +1256,10 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
   const draft = useStore((s) => s.draft)!;
   const info = useStore((s) => s.info);
   const select = useStore((s) => s.select);
+  const project = useStore((s) => (s.draft?.projectId ? s.sidebar?.projects.find((p) => p.id === s.draft!.projectId) : undefined));
+  // A project just made or opened, before its first chat (Figma A5).
+  const isNew = !!project && !project.count && !!project.path && !draft.folder && project.kind !== "home";
+  const onPhone = document.body.dataset.platform === "android";
   const [waitingFor, setWaitingFor] = useState<string | null>(null);
 
   // The conversation appears in the index a moment after Claude Code creates it.
@@ -1285,22 +1288,33 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
           </span>
         </div>
         {/* (On the phone there's no folder picker: the phone offers the PC's projects instead.) */}
-        {document.body.dataset.platform === "android" ? (
+        {onPhone ? (
           <ToolbarButton icon="folder-open" title="Choose the project this chat runs in" onClick={() => window.dispatchEvent(new Event("app:pick-project"))}>
             Project
           </ToolbarButton>
         ) : (
-          <ToolbarButton icon="folder-open" title="Choose the folder this chat runs in" onClick={() => void chooseDraftFolder()}>
+          <ToolbarButton icon="folder-open" title="Choose the folder this chat runs in" onClick={() => void openProjectFolder()}>
             {narrow ? "Folder" : "Change folder"}
           </ToolbarButton>
         )}
       </div>
       <div className="empty" style={{ paddingBottom: 140 }}>
-        <span className="empty-tile" aria-hidden>
-          <Icon name="square-pen" size={16} />
-        </span>
-        <div className="title">New chat in {draft.label}</div>
-        <div className="line">{draft.folder ? `Claude Code runs in ${draft.folder}, with that folder’s CLAUDE.md, tools and MCP servers.` : `Claude Code runs in this project’s folder on this ${pcWord()}, with its CLAUDE.md, tools and MCP servers.`}</div>
+        {isNew ? (
+          <>
+            <Icon name="folder-open" size={24} className="glyph" />
+            <div className="title">{draft.label} is ready</div>
+            <div className="line">Chats you start here stay together, and any files they make go into {project.path}.</div>
+            {!onPhone && <Button onClick={() => void showProjectFolder(project.id)}>Open folder</Button>}
+          </>
+        ) : (
+          <>
+            <span className="empty-tile" aria-hidden>
+              <Icon name="square-pen" size={16} />
+            </span>
+            <div className="title">New chat in {draft.label}</div>
+            <div className="line">{draft.folder || project?.path ? `It runs in ${draft.folder ?? project!.path}, with that folder’s instructions, tools and MCP servers.` : `It runs in this project’s folder on this ${pcWord()}, with its instructions, tools and MCP servers.`}</div>
+          </>
+        )}
       </div>
       <div className="composer-wrap">
         {waitingFor ? (
@@ -1310,7 +1324,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
           </div>
         ) : null}
         <SignInBanner />
-        <Composer id={null} projectId={draft.projectId} folder={draft.folder ?? null} status={null} disabledReason={!info?.claude.found ? `Chat needs Claude Code on this ${pcWord()}` : null} onSent={(cid) => setWaitingFor(cid)} lastModel={resolveAlias(info?.claude.defaultModel ?? null)} />
+        <Composer id={null} first={isNew} projectId={draft.projectId} folder={draft.folder ?? null} status={null} disabledReason={!info?.claude.found ? `Chat needs Claude Code on this ${pcWord()}` : null} onSent={(cid) => setWaitingFor(cid)} lastModel={resolveAlias(info?.claude.defaultModel ?? null)} />
       </div>
     </section>
   );
