@@ -35,9 +35,9 @@ import { agySignOut, cancelAgySignIn, installAgy, startAgySignIn } from "./antig
 import { createFlyout, createMainWindow, createSettingsWindow, createWelcomeWindow, placeFlyout, setBrowserCaption, setTitleBarColors, themeColors, type WindowFiles } from "./windows";
 import { chooseFolder, isGenericFolder, launchInTerminal, newChatInCli, openInCli, pullConversation } from "./cli";
 import { ChatManager, type McpAction, type ResumePrep } from "./chat/manager";
-import { knownModels, refresh as refreshModels } from "./chat/models";
-import { claudeIn, copiesRoot } from "./tool-copies";
-import { ToolUpdater, updatesOff } from "./tool-updates";
+import { claudeWorks, knownModels, refresh as refreshModels } from "./chat/models";
+import { allowCopies, claudeIn, copiesRoot } from "./tool-copies";
+import { ToolUpdater, updatesOff, type ToolId } from "./tool-updates";
 import { prepareRefs } from "./chat/refs";
 import { lastUsage, refreshUsage } from "./chat/usage";
 import { ComposerStore, isComposerKey } from "./composer-state";
@@ -54,7 +54,7 @@ import { StartupQueue } from "./startup-queue";
 import { cleanStages, writeRunningMark } from "../shell/stages";
 import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
-import { codexHub } from "./codex/server";
+import { codexHub, codexWorks } from "./codex/server";
 import { chatImageRoots, decodable, keptImage, MAX_THUMB_BYTES, readFileImage, type Thumbnail } from "./inline-images";
 import { imageShrink, MAX_KEPT_IMAGE } from "./codex/history";
 import { codexInstall, programIn } from "./codex/locate";
@@ -1288,20 +1288,32 @@ const autoUpdates = () => !fs.existsSync(manualUpdatesFile());
 const updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs.existsSync(path.join(appRepoDir(), ".git"));
 const updatesState = () => ({ on: autoUpdates(), available: updatesHere() });
 /** Claude Code, Codex and Antigravity: their newest models come only with their newest versions. */
+const toolsOff = (id: ToolId) => !autoUpdates() || updatesOff(id, baseEnv() as NodeJS.ProcessEnv);
+// (Asked every time a program is chosen: the answer is kept a few seconds.)
+const offNow = new Map<ToolId, { at: number; off: boolean }>();
+allowCopies((id) => {
+  let o = offNow.get(id);
+  if (!o || Date.now() - o.at > 5_000) offNow.set(id, (o = { at: Date.now(), off: toolsOff(id) }));
+  return !o.off;
+});
 const toolUpdater = new ToolUpdater({
   root: copiesRoot(),
   env: () => baseEnv() as NodeJS.ProcessEnv,
-  off: (id) => updatesOff(id, baseEnv() as NodeJS.ProcessEnv),
+  off: toolsOff,
   log: (text) => log("tools", text),
-  agy: () => (!agyInstall().path || chat.workingIds().size ? null : runAgy(["update"], 20 * 60_000).then(() => (agyInstall(true), forgetAgyModels()))),
+  agy: () => (!agyInstall().path || chat.workingIds().size ? null : runAgy(["update"], 20 * 60_000).then((r) => {
+    if (r.code !== 0) log("tools", `Antigravity couldn't update itself: ${(r.err || r.out).trim().slice(-300)}`);
+    agyInstall(true);
+    forgetAgyModels();
+  })),
   tools: [
-    { id: "claude", pkg: "@anthropic-ai/claude-code", own: async () => (await refreshClaude()).own, exeIn: claudeIn },
-    { id: "codex", pkg: "@openai/codex", own: async () => codexInstall().own, exeIn: programIn },
+    { id: "claude", pkg: "@anthropic-ai/claude-code", own: async () => (await refreshClaude()).own, exeIn: claudeIn, works: claudeWorks },
+    { id: "codex", pkg: "@openai/codex", own: async () => codexInstall().own, exeIn: programIn, works: codexWorks },
   ],
 });
-/** Only where the app keeps itself current too (not while developing or testing, nor with automatic updates off). */
+/** Only where the app keeps itself current too (not while developing or testing); with updates off it only clears old copies. */
 async function updateTools(minAgeMs?: number) {
-  if (!updatesHere() || !autoUpdates() || quitting) return;
+  if (!updatesHere() || quitting) return;
   const before = claudeInstall().path;
   await toolUpdater.check(minAgeMs);
   // A newer one is here (this window brought it, or another did): its models, for the next time the menu opens.

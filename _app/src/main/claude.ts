@@ -126,16 +126,17 @@ function signedInNow(): boolean | null {
 }
 
 function toInstall(exe: string | null, version: string | null): ClaudeInstall {
-  if (!exe) return { found: false, path: null, version: null, own: null, signedIn: signedInNow() };
-  const own = { path: exe, version };
+  return using({ found: !!exe, path: exe, version, own: exe ? { path: exe, version } : null, signedIn: signedInNow() });
+}
+/** With the program chats use now: asked each time, as a copy can come, be set aside or be turned off at any moment. */
+function using(i: ClaudeInstall): ClaudeInstall {
   // (Tests name the program to use: that one, then.)
-  const used = process.env.CONVERSATIONS_CLAUDE_PATH ? own : newestOf("claude", own, claudeIn);
-  return { found: true, ...used, own, signedIn: signedInNow() };
+  return !i.own || process.env.CONVERSATIONS_CLAUDE_PATH ? i : { ...i, ...newestOf("claude", i.own, claudeIn) };
 }
 
 /** The last known install, at once. Before the first full look: the usual places only, version unknown. */
 export function claudeInstall(): ClaudeInstall {
-  if (cached) return cached.value;
+  if (cached) return using(cached.value);
   return toInstall(findClaudeNow(), null);
 }
 
@@ -169,7 +170,7 @@ export async function repairNpmInstall(pkg = path.join(process.env.APPDATA || pa
 
 /** Looks again (PATH and version) in the background; kept for a minute unless forced. */
 export function refreshClaude(force = false): Promise<ClaudeInstall> {
-  if (!force && cached && Date.now() - cached.at < KEEP_MS) return Promise.resolve(cached.value);
+  if (!force && cached && Date.now() - cached.at < KEEP_MS) return Promise.resolve(using(cached.value));
   refreshing ??= (async () => {
     let exe = knownCandidates().find(isFile) ?? null;
     if (!exe) exe = (await pathCandidates()).find(isFile) ?? null;

@@ -6,16 +6,17 @@
 // installers, npm, Volta, Homebrew, a folder that needs an administrator), and replacing a program
 // that is in use can break it. Instead the app keeps a copy of the newest Claude Code and Codex of
 // its own, from the same official packages, and its chats use whichever is newer. Terminals keep
-// using yours. Antigravity replaces itself safely (`agy update`), so it is only asked to.
+// using yours. A copy is used only once it has answered as a chat would ask it, and is set aside if
+// it stops working later (tool-copies.ts). Antigravity replaces itself safely (`agy update`), so it is only asked to.
 
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { newerThan, versionsIn, type Program } from "./tool-copies";
+import { asideReason, newerThan, setAside, versionsIn, type Program } from "./tool-copies";
 
 export type ToolId = "claude" | "codex" | "agy";
 const HOUR = 60 * 60_000;
@@ -30,6 +31,8 @@ export interface CopiedTool {
   own(): Promise<Program | null>;
   /** The program in a copy's folder. */
   exeIn(dir: string): string | null;
+  /** Starts it as a chat would and waits for its first answer (no message is sent). */
+  works?(exe: string): Promise<boolean>;
 }
 export interface Release {
   version: string;
@@ -132,8 +135,15 @@ export function channelOf(pkg: string, env: NodeJS.ProcessEnv, home = os.homedir
   }
 }
 
+/** Where an organisation's own settings for Claude Code are. */
+const MANAGED = isWin
+  ? path.join(process.env.ProgramFiles || "C:\\Program Files", "ClaudeCode", "managed-settings.json")
+  : process.platform === "darwin"
+    ? "/Library/Application Support/ClaudeCode/managed-settings.json"
+    : "/etc/claude-code/managed-settings.json";
+
 /** Whether you turned a tool's own updates off (its documented settings). */
-export function updatesOff(id: ToolId, env: NodeJS.ProcessEnv, home = os.homedir()): boolean {
+export function updatesOff(id: ToolId, env: NodeJS.ProcessEnv, home = os.homedir(), managed = MANAGED): boolean {
   const on = (v: unknown) => typeof v === "string" && /^(1|true|yes|on)$/i.test(v.trim());
   const read = (f: string) => {
     try {
@@ -149,11 +159,13 @@ export function updatesOff(id: ToolId, env: NodeJS.ProcessEnv, home = os.homedir
       return {};
     }
   };
+  // A Mac app isn't given what your shell sets, so its files are read for it.
+  if (id === "claude" && !isWin && [".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bashrc", ".profile"].some((f) => /^\s*export\s+DISABLE_(AUTOUPDATER|UPDATES)=["']?(1|true|yes|on)\b/im.test(read(path.join(home, f))))) return true;
   if (id === "agy") return on(env.AGY_CLI_DISABLE_AUTO_UPDATE);
   if (id === "codex") return /^\s*check_for_update_on_startup\s*=\s*false\b/m.test(read(path.join(env.CODEX_HOME || path.join(home, ".codex"), "config.toml")));
   const dir = env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
-  const set = (json(path.join(dir, "settings.json")).env ?? {}) as Record<string, unknown>;
-  if ([env, set].some((e) => on(e.DISABLE_AUTOUPDATER) || on(e.DISABLE_UPDATES))) return true;
+  const set = [path.join(dir, "settings.json"), managed].map((f) => (json(f).env ?? {}) as Record<string, unknown>);
+  if ([env, ...set].some((e) => on(e.DISABLE_AUTOUPDATER) || on(e.DISABLE_UPDATES))) return true;
   const own = json(env.CLAUDE_CONFIG_DIR ? path.join(dir, ".claude.json") : path.join(home, ".claude.json"));
   // (Claude Code's own installer writes false there itself, and says so beside it.)
   return own.autoUpdates === false && own.autoUpdatesProtectedForNative !== true;
@@ -166,6 +178,8 @@ interface Kept {
   gotAt?: number;
   /** A version that couldn't be used, and when: not downloaded again for a day. */
   failed?: { version: string; at: number };
+  /** Copies no longer used, and since when: a chat may still be running on one. */
+  old?: Record<string, number>;
 }
 
 export class ToolUpdater {
@@ -226,6 +240,7 @@ export class ToolUpdater {
       for (const t of this.d.tools) {
         try {
           if (due(t.id)) await this.one(t);
+          else if (this.d.off(t.id)) this.tidy(t.id, null);
         } catch (e) {
           this.d.log(`${t.id} couldn't be updated: ${(e as Error).message}`);
         }
@@ -240,14 +255,23 @@ export class ToolUpdater {
     if (!own?.version) return;
     const dir = this.file(t.id);
     fs.mkdirSync(dir, { recursive: true });
-    this.tidy(dir, own.version);
-    const have = [own.version, ...versionsIn(dir)].reduce((a, b) => (newerThan(b, a) ? b : a));
+    const usable = () => versionsIn(dir).filter((v) => newerThan(v, own.version!) && !asideReason(t.id, v, this.d.root));
+    const best = (list: string[]) => list.reduce<string | null>((a, b) => (!a || newerThan(b, a) ? b : a), null);
+    this.tidy(t.id, best(usable()));
     const newest = await (this.d.latest ?? latestOnNpm)(t.pkg, channelOf(t.pkg, this.d.env()));
     if (!newest) return;
+    // Its maker went back to an older one, or you chose a slower channel: copies past it are left alone, until it gets there again.
+    if (asideReason(t.id, newest.version, this.d.root) === "withdrawn") setAside(t.id, newest.version, null, this.d.root);
+    for (const v of usable().filter((v) => newerThan(v, newest.version))) {
+      setAside(t.id, v, "withdrawn", this.d.root);
+      this.d.log(`${t.id} ${v} isn't the one offered any more (${newest.version} is): not used from now on`);
+    }
+    const have = best([own.version, ...usable()])!;
     const seen = this.state()[t.id];
+    if (asideReason(t.id, newest.version, this.d.root)) return this.keep(t.id, { checkedAt: Date.now() });
     if (!newerThan(newest.version, have)) return this.keep(t.id, { checkedAt: Date.now() });
     if (seen?.failed?.version === newest.version && Date.now() - seen.failed.at < 24 * HOUR) return;
-    if (Date.now() - (seen?.gotAt ?? 0) < 6 * HOUR) return;
+    if (Date.now() - (seen?.gotAt ?? 0) < 12 * HOUR) return;
     const disk = fs.statfsSync(dir);
     if (disk.bavail * disk.bsize < newest.bytes * 2 + 2 * 1024 ** 3) return this.d.log(`${t.id} ${newest.version} is out, but the disk is too full for it`);
 
@@ -266,15 +290,22 @@ export class ToolUpdater {
       if (!exe) throw new Error("its program isn't where it was expected");
       const says = await (this.d.versionOf ?? ((e: string) => versionOf(e, this.d.env())))(exe);
       if (says !== newest.version) throw new Error(`it doesn't start (${says ?? "no answer"})`);
+      if (t.works && !(await t.works(exe))) {
+        if (await t.works(own.path)) throw new Error("it starts, but doesn't answer");
+        // Yours doesn't either, so it isn't this version's doing: tried again later.
+        this.keep(t.id, { gotAt: Date.now() });
+        return this.d.log(`${t.id} ${newest.version} couldn't be tried now`);
+      }
       // (Packages carry a date of 1985; when it came is what tells the app to ask for its models.)
       const now = new Date();
       fs.utimesSync(exe, now, now);
       await rename(whole, path.join(dir, newest.version));
       this.keep(t.id, { checkedAt: Date.now(), gotAt: Date.now() });
+      this.tidy(t.id, newest.version);
       this.d.log(`${t.id} ${newest.version} is here (yours is ${own.version}): chats use it from now on`);
     } catch (e) {
       // Offline or cut off: again at the next look. Anything else would only fail the same way today.
-      if (!/fetch failed|download stopped|terminated|abort|ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN/i.test(`${(e as Error).message} ${(e as { cause?: unknown }).cause ?? ""}`)) this.keep(t.id, { failed: { version: newest.version, at: Date.now() } });
+      if (!/npm answered (408|429|5\d\d)|fetch failed|download stopped|terminated|abort|ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN/i.test(`${(e as Error).message} ${(e as { cause?: unknown }).cause ?? ""}`)) this.keep(t.id, { failed: { version: newest.version, at: Date.now() } });
       throw e;
     } finally {
       try {
@@ -283,24 +314,32 @@ export class ToolUpdater {
     }
   }
 
-  /** Copies nobody needs: older than the newest (after two days: a chat may be running on one), or than your own. */
-  private tidy(dir: string, own: string) {
-    const all = versionsIn(dir).sort((a, b) => (newerThan(a, b) ? -1 : 1));
+  /** Copies nobody needs: two days after another took over (a chat may be running on one), and never one that is running. */
+  private tidy(id: "claude" | "codex", used: string | null) {
+    const dir = this.file(id);
+    if (!fs.existsSync(dir)) return;
+    const before = this.state()[id]?.old ?? {};
+    const old: Record<string, number> = {};
     for (const name of fs.readdirSync(dir)) {
       const at = path.join(dir, name);
-      const i = all.indexOf(name);
-      if (i === 0 && newerThan(name, own)) continue;
       try {
-        const next = i > 0 ? path.join(dir, all[i - 1]) : at;
-        if (/^\d+\.part$/.test(name) || (i >= 0 && Date.now() - fs.statSync(next).ctimeMs > 48 * HOUR && !this.busy(at))) fs.rmSync(at, { recursive: true, force: true });
+        // (What a window that was closed half way left; the one lock means no other is at work.)
+        if (/^\d+\.part$/.test(name)) fs.rmSync(at, { recursive: true, force: true });
+        if (!/^\d+\.\d+\.\d+$/.test(name) || name === used) continue;
+        old[name] = before[name] ?? Date.now();
+        if (Date.now() - old[name] < 48 * HOUR || this.busy(at)) continue;
+        fs.rmSync(at, { recursive: true, force: true });
+        delete old[name];
       } catch {} // in use after all: another time
     }
+    if (JSON.stringify(old) !== JSON.stringify(before)) this.keep(id, { old });
   }
-  /** Windows refuses to open a program for writing while it runs (deleting its folder would take the files beside it). */
+  /** Whether a program in this folder is running. */
   private busy(dir: string): boolean {
-    if (!isWin) return false;
-    const exe = this.d.tools.map((t) => t.exeIn(dir)).find(Boolean);
     try {
+      if (!isWin) return execFileSync("ps", ["-axww", "-o", "args="], { encoding: "utf8", timeout: 10_000, maxBuffer: 32 * 1024 * 1024 }).includes(dir + path.sep);
+      // Windows refuses to open one for writing while it runs (deleting its folder would take the files beside it).
+      const exe = this.d.tools.map((t) => t.exeIn(dir)).find(Boolean);
       if (exe) fs.closeSync(fs.openSync(exe, "r+"));
       return false;
     } catch {

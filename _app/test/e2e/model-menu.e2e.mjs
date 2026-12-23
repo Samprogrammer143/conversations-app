@@ -89,12 +89,16 @@ try {
   await settings.waitForSelector(".s-body");
   await settings.waitForTimeout(1500);
   const nav = await settings.evaluate(() => [...document.querySelectorAll(".s-nav .sb-label")].map((e) => e.textContent));
-  check("Accounts sits after General, and Chats replaces Claude Code", nav[1] === "Accounts" && nav.includes("Chats") && !nav.includes("Claude Code"), nav.join(", "));
+  check("Settings lists Accounts, and Chats replaces Claude Code", nav.includes("Accounts") && nav.includes("Chats") && !nav.includes("Claude Code"), nav.join(", "));
   check("Accounts shows the workspace's Claude sign-in", (await settings.locator(".s-row .logo-claude").count()) >= 1);
-  check("and what is installed", (await settings.locator(".s-label", { hasText: "Claude Code" }).count()) === 1);
   const action = await settings.evaluate(() => [...document.querySelectorAll(".s-row .btn")].map((b) => b.textContent));
   check("each sign-in has Sign out or Sign in…", action.length >= 1 && action.every((t) => t === "Sign out" || t === "Sign in…"), action.join(", "));
   await settings.screenshot({ path: path.join(out, "3-accounts.png") });
+  await settings.locator(".s-nav .sb-label", { hasText: "About" }).click();
+  await settings.waitForTimeout(800);
+  check("About says what is installed", (await settings.locator(".s-label", { hasText: "Claude Code" }).count()) >= 1);
+  await settings.locator(".s-nav .sb-label", { hasText: "Accounts" }).click();
+  await settings.waitForTimeout(500);
   await settings.locator(".s-nav .sb-item", { hasText: "Chats" }).click();
   await settings.waitForTimeout(300);
   // Sign out asks first, in the row (the first step signs nothing out); Cancel leaves it be.

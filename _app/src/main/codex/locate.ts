@@ -63,11 +63,13 @@ function onPath(env: NodeJS.ProcessEnv): string | null {
   return null;
 }
 
-let cached: { at: number; install: CodexInstall } | null = null;
+let cached: { at: number; own: CodexInstall["own"] } | null = null;
 
 /** Codex on this PC (cached for a minute; `fresh` looks again). CONVERSATIONS_CODEX overrides it (tests). */
 export function codexInstall(fresh = false, env: NodeJS.ProcessEnv = process.env): CodexInstall {
-  if (!fresh && cached && Date.now() - cached.at < 60_000) return cached.install;
+  // (The program chats use is looked up each time: a copy can come, be set aside or be turned off at any moment.)
+  const using = (own: CodexInstall["own"]): CodexInstall => ({ ...(!own ? { path: null, version: null } : env.CONVERSATIONS_CODEX ? own : newestOf("codex", own, programIn)), own });
+  if (!fresh && cached && Date.now() - cached.at < 60_000) return using(cached.own);
   let found: string | null = env.CONVERSATIONS_CODEX && fs.existsSync(env.CONVERSATIONS_CODEX) ? env.CONVERSATIONS_CODEX : null;
   for (const f of found ? [] : packageFolders(env)) {
     found = programIn(f);
@@ -84,10 +86,8 @@ export function codexInstall(fresh = false, env: NodeJS.ProcessEnv = process.env
     }
   }
   const own = found ? { path: found, version } : null;
-  const used = !own ? { path: null, version: null } : env.CONVERSATIONS_CODEX ? own : newestOf("codex", own, programIn);
-  const install = { ...used, own };
-  cached = { at: Date.now(), install };
-  return install;
+  cached = { at: Date.now(), own };
+  return using(own);
 }
 
 /**

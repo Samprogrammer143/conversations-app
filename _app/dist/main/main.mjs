@@ -510,10 +510,32 @@ function versionsIn(dir) {
     return [];
   }
 }
+var noteFor = (tool, version, root) => path7.join(root, tool, `${version}.aside`);
+function asideReason(tool, version, root = copiesRoot()) {
+  try {
+    return fs6.readFileSync(noteFor(tool, version, root), "utf8") === "withdrawn" ? "withdrawn" : "broken";
+  } catch {
+    return null;
+  }
+}
+function setAside(tool, version, why, root = copiesRoot()) {
+  if (why) fs6.writeFileSync(noteFor(tool, version, root), why);
+  else fs6.rmSync(noteFor(tool, version, root), { force: true });
+}
+function copyAt(exe, root = copiesRoot()) {
+  const [tool, version] = exe ? path7.relative(root, exe).split(path7.sep) : [];
+  return (tool === "claude" || tool === "codex") && /^\d+\.\d+\.\d+$/.test(version ?? "") ? { tool, version } : null;
+}
+var allowed = () => true;
+function allowCopies(fn) {
+  allowed = fn;
+}
 function newestOf(tool, own, exeIn, root = copiesRoot()) {
   const dir = path7.join(root, tool);
+  if (!versionsIn(dir).length || !allowed(tool)) return own;
   for (const v of versionsIn(dir).sort((a, b) => newerThan(a, b) ? -1 : 1)) {
     if (own.version && !newerThan(v, own.version)) break;
+    if (asideReason(tool, v, root)) continue;
     const exe = exeIn(path7.join(dir, v));
     if (exe) return { path: exe, version: v };
   }
@@ -614,13 +636,13 @@ function signedInNow() {
   }
 }
 function toInstall(exe, version) {
-  if (!exe) return { found: false, path: null, version: null, own: null, signedIn: signedInNow() };
-  const own = { path: exe, version };
-  const used = process.env.CONVERSATIONS_CLAUDE_PATH ? own : newestOf("claude", own, claudeIn);
-  return { found: true, ...used, own, signedIn: signedInNow() };
+  return using({ found: !!exe, path: exe, version, own: exe ? { path: exe, version } : null, signedIn: signedInNow() });
+}
+function using(i) {
+  return !i.own || process.env.CONVERSATIONS_CLAUDE_PATH ? i : { ...i, ...newestOf("claude", i.own, claudeIn) };
 }
 function claudeInstall() {
-  if (cached) return cached.value;
+  if (cached) return using(cached.value);
   return toInstall(findClaudeNow(), null);
 }
 var repairedAt = 0;
@@ -644,7 +666,7 @@ async function repairNpmInstall(pkg = path8.join(process.env.APPDATA || path8.jo
   return ok;
 }
 function refreshClaude(force = false) {
-  if (!force && cached && Date.now() - cached.at < KEEP_MS) return Promise.resolve(cached.value);
+  if (!force && cached && Date.now() - cached.at < KEEP_MS) return Promise.resolve(using(cached.value));
   refreshing ??= (async () => {
     let exe = knownCandidates().find(isFile) ?? null;
     if (!exe) exe = (await pathCandidates()).find(isFile) ?? null;
@@ -1358,8 +1380,8 @@ var IndexService = class _IndexService extends EventEmitter {
     const block = Number(blockStr);
     const sub = subStr === void 0 ? null : Number(subStr);
     if (sub !== null && !Number.isInteger(sub)) return null;
-    const allowed2 = [projectsDir(), repoDir()].some((root) => path11.resolve(file4).toLowerCase().startsWith(path11.resolve(root).toLowerCase() + path11.sep));
-    if (!allowed2 || !Number.isFinite(offset) || !Number.isFinite(block)) return null;
+    const allowed3 = [projectsDir(), repoDir()].some((root) => path11.resolve(file4).toLowerCase().startsWith(path11.resolve(root).toLowerCase() + path11.sep));
+    if (!allowed3 || !Number.isFinite(offset) || !Number.isFinite(block)) return null;
     try {
       let line;
       if (isPackedTranscript(file4)) {
@@ -3965,7 +3987,7 @@ function configureAgents(patch) {
 var refuse = (text) => ({ text, isError: true });
 var links = /* @__PURE__ */ new Map();
 var runsById = /* @__PURE__ */ new Map();
-var allowed = /* @__PURE__ */ new Map();
+var allowed2 = /* @__PURE__ */ new Map();
 var newKey = () => randomBytes2(16).toString("hex");
 var newId = () => `sa-${randomBytes2(6).toString("hex")}`;
 function notify(root) {
@@ -4025,7 +4047,7 @@ function registerAgentHost(host) {
       }
       for (const l of [...links.values()]) if (l.root === root) links.delete(l.key);
       root.listeners.clear();
-      for (const k of root.chats) allowed.delete(k);
+      for (const k of root.chats) allowed2.delete(k);
     }
   };
 }
@@ -4170,8 +4192,8 @@ function failureWords(run4) {
   return f.message;
 }
 function allowedIn(chat2) {
-  let s = allowed.get(chat2);
-  if (!s) allowed.set(chat2, s = /* @__PURE__ */ new Set());
+  let s = allowed2.get(chat2);
+  if (!s) allowed2.set(chat2, s = /* @__PURE__ */ new Set());
   return s;
 }
 var baseName = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
@@ -5148,7 +5170,8 @@ function onPath2(env) {
 }
 var cached2 = null;
 function codexInstall(fresh2 = false, env = process.env) {
-  if (!fresh2 && cached2 && Date.now() - cached2.at < 6e4) return cached2.install;
+  const using2 = (own2) => ({ ...!own2 ? { path: null, version: null } : env.CONVERSATIONS_CODEX ? own2 : newestOf("codex", own2, programIn), own: own2 });
+  if (!fresh2 && cached2 && Date.now() - cached2.at < 6e4) return using2(cached2.own);
   let found2 = env.CONVERSATIONS_CODEX && fs21.existsSync(env.CONVERSATIONS_CODEX) ? env.CONVERSATIONS_CODEX : null;
   for (const f of found2 ? [] : packageFolders(env)) {
     found2 = programIn(f);
@@ -5164,10 +5187,8 @@ function codexInstall(fresh2 = false, env = process.env) {
     }
   }
   const own = found2 ? { path: found2, version } : null;
-  const used = !own ? { path: null, version: null } : env.CONVERSATIONS_CODEX ? own : newestOf("codex", own, programIn);
-  const install = { ...used, own };
-  cached2 = { at: Date.now(), install };
-  return install;
+  cached2 = { at: Date.now(), own };
+  return using2(own);
 }
 function codexHomeFor(w) {
   return w.id === "main" ? null : path21.join(w.dataDir, "codex");
@@ -5333,12 +5354,27 @@ var CodexHub = class extends EventEmitter6 {
     if (this.starting) return this.starting;
     const exe = this.command?.exe ?? codexInstall().path;
     if (!exe) return Promise.reject(new Error("Codex isn't installed on this PC"));
-    this.exe = exe;
     const keys = chatKeys();
     const env = { ...this.env, ...Object.fromEntries(Object.entries(keys).filter(([k]) => codexServerKey(k))) };
     this.keysAt = JSON.stringify(keys);
     this.configSeen = configChanged(this.env);
     delete env.ELECTRON_RUN_AS_NODE;
+    const own = this.command ? null : codexInstall().own?.path;
+    const copy = this.command ? null : copyAt(exe);
+    this.starting = this.launch(exe, env).catch(async (e) => {
+      if (!copy || !own) throw e;
+      const s = await this.launch(own, env);
+      setAside("codex", copy.version, "broken");
+      log("codex", `Codex ${copy.version} doesn't start (${e.message}): using the one installed here`);
+      return s;
+    }).then((s) => this.server = s).finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+  /** Starts one, and hands it over once it has answered. */
+  launch(exe, env) {
+    this.exe = exe;
     const s = new AppServer(exe, env, os12.homedir(), this.command?.args);
     s.on("notification", (method, params) => this.onNote(method, params ?? {}));
     s.on("request", (id, method, params) => {
@@ -5351,13 +5387,13 @@ var CodexHub = class extends EventEmitter6 {
       if (this.server === s) this.server = null;
       for (const t of this.threads.values()) t.onNote("app/exited", { why });
     });
-    this.starting = s.ready.then(() => {
-      this.server = s;
-      return s;
-    }).finally(() => {
-      this.starting = null;
-    });
-    return this.starting;
+    return s.ready.then(
+      () => s,
+      (e) => {
+        s.close();
+        throw e;
+      }
+    );
   }
   onNote(method, params) {
     if (method === "account/rateLimits/updated") this.emit("rateLimits", params.rateLimits);
@@ -5443,6 +5479,25 @@ var CodexHub = class extends EventEmitter6 {
   }
 };
 var codexHub = new CodexHub();
+async function codexWorks(exe) {
+  const home = fs22.mkdtempSync(path22.join(os12.tmpdir(), "pigeon-codex-"));
+  const env = { ...codexHub.env, CODEX_HOME: home };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const s = new AppServer(exe, env, home);
+  try {
+    await s.ready;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    s.close();
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      fs22.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+    } catch {
+    }
+  }
+}
 function configChanged(env) {
   try {
     return fs22.statSync(path22.join(env.CODEX_HOME ?? path22.join(os12.homedir(), ".codex"), "config.toml")).mtimeMs;
@@ -9519,6 +9574,37 @@ async function* nothing2() {
   await new Promise(() => {
   });
 }
+async function claudeWorks(claudePath) {
+  const env = { ...process.env, CLAUDE_SYNC_DISABLE: "1" };
+  delete env.ELECTRON_RUN_AS_NODE;
+  let q = null;
+  let timer;
+  try {
+    q = query({ prompt: nothing2(), options: { cwd: os20.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
+    const running = q;
+    timer = setTimeout(() => running.close(), 6e4);
+    return (await q.supportedModels()).length > 0;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    q?.close();
+  }
+}
+var looking = /* @__PURE__ */ new Set();
+async function doubtClaude(exe, own, works = claudeWorks) {
+  const copy = copyAt(exe);
+  if (!copy || !own || looking.has(exe)) return false;
+  looking.add(exe);
+  try {
+    if (await works(exe) || !await works(own)) return false;
+    setAside(copy.tool, copy.version, "broken");
+    log("chat", `Claude Code ${copy.version} doesn't start: using the one installed here`);
+    return true;
+  } finally {
+    looking.delete(exe);
+  }
+}
 function refresh2(claudePath) {
   refreshing2 ??= (async () => {
     const env = { ...process.env, CLAUDE_SYNC_DISABLE: "1" };
@@ -10590,6 +10676,8 @@ var ChatSession = class extends EventEmitter10 {
     this.streamTimer = null;
     this.streamText = "";
   }
+  /** Claude Code has said it is up. */
+  started = false;
   async pump() {
     try {
       for await (const m of this.q) this.handle(m);
@@ -10601,6 +10689,7 @@ var ChatSession = class extends EventEmitter10 {
   finish(err) {
     if (this.ended) return;
     this.ended = true;
+    if (err && !this.started && !this.stopping) void doubtClaude(this.opts.claudePath, claudeInstall().own?.path ?? null);
     this.browserLink?.release();
     this.clearStream();
     const lostRecords = this.followUps.filter((f) => "shell" in f).length;
@@ -10630,6 +10719,7 @@ var ChatSession = class extends EventEmitter10 {
           return;
         }
         if (m.subtype === "init") {
+          this.started = true;
           const isNew = !this.id;
           const before = this.id;
           this.id = m.session_id;
@@ -12069,7 +12159,7 @@ async function waitQuiet(file4, quietMs = 500, capMs = 1e4) {
 }
 
 // src/main/tool-updates.ts
-import { execFile as execFile5 } from "node:child_process";
+import { execFile as execFile5, execFileSync as execFileSync3 } from "node:child_process";
 import { createHash as createHash4 } from "node:crypto";
 import fs39 from "node:fs";
 import os23 from "node:os";
@@ -12143,7 +12233,8 @@ function channelOf(pkg, env, home = os23.homedir()) {
     return "latest";
   }
 }
-function updatesOff(id, env, home = os23.homedir()) {
+var MANAGED = isWin3 ? path42.join(process.env.ProgramFiles || "C:\\Program Files", "ClaudeCode", "managed-settings.json") : process.platform === "darwin" ? "/Library/Application Support/ClaudeCode/managed-settings.json" : "/etc/claude-code/managed-settings.json";
+function updatesOff(id, env, home = os23.homedir(), managed = MANAGED) {
   const on = (v) => typeof v === "string" && /^(1|true|yes|on)$/i.test(v.trim());
   const read = (f) => {
     try {
@@ -12159,11 +12250,12 @@ function updatesOff(id, env, home = os23.homedir()) {
       return {};
     }
   };
+  if (id === "claude" && !isWin3 && [".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bashrc", ".profile"].some((f) => /^\s*export\s+DISABLE_(AUTOUPDATER|UPDATES)=["']?(1|true|yes|on)\b/im.test(read(path42.join(home, f))))) return true;
   if (id === "agy") return on(env.AGY_CLI_DISABLE_AUTO_UPDATE);
   if (id === "codex") return /^\s*check_for_update_on_startup\s*=\s*false\b/m.test(read(path42.join(env.CODEX_HOME || path42.join(home, ".codex"), "config.toml")));
   const dir = env.CLAUDE_CONFIG_DIR || path42.join(home, ".claude");
-  const set = json2(path42.join(dir, "settings.json")).env ?? {};
-  if ([env, set].some((e) => on(e.DISABLE_AUTOUPDATER) || on(e.DISABLE_UPDATES))) return true;
+  const set = [path42.join(dir, "settings.json"), managed].map((f) => json2(f).env ?? {});
+  if ([env, ...set].some((e) => on(e.DISABLE_AUTOUPDATER) || on(e.DISABLE_UPDATES))) return true;
   const own = json2(env.CLAUDE_CONFIG_DIR ? path42.join(dir, ".claude.json") : path42.join(home, ".claude.json"));
   return own.autoUpdates === false && own.autoUpdatesProtectedForNative !== true;
 }
@@ -12222,6 +12314,7 @@ var ToolUpdater = class {
       for (const t of this.d.tools) {
         try {
           if (due(t.id)) await this.one(t);
+          else if (this.d.off(t.id)) this.tidy(t.id, null);
         } catch (e) {
           this.d.log(`${t.id} couldn't be updated: ${e.message}`);
         }
@@ -12235,14 +12328,22 @@ var ToolUpdater = class {
     if (!own?.version) return;
     const dir = this.file(t.id);
     fs39.mkdirSync(dir, { recursive: true });
-    this.tidy(dir, own.version);
-    const have = [own.version, ...versionsIn(dir)].reduce((a, b) => newerThan(b, a) ? b : a);
+    const usable = () => versionsIn(dir).filter((v) => newerThan(v, own.version) && !asideReason(t.id, v, this.d.root));
+    const best = (list) => list.reduce((a, b) => !a || newerThan(b, a) ? b : a, null);
+    this.tidy(t.id, best(usable()));
     const newest = await (this.d.latest ?? latestOnNpm)(t.pkg, channelOf(t.pkg, this.d.env()));
     if (!newest) return;
+    if (asideReason(t.id, newest.version, this.d.root) === "withdrawn") setAside(t.id, newest.version, null, this.d.root);
+    for (const v of usable().filter((v2) => newerThan(v2, newest.version))) {
+      setAside(t.id, v, "withdrawn", this.d.root);
+      this.d.log(`${t.id} ${v} isn't the one offered any more (${newest.version} is): not used from now on`);
+    }
+    const have = best([own.version, ...usable()]);
     const seen = this.state()[t.id];
+    if (asideReason(t.id, newest.version, this.d.root)) return this.keep(t.id, { checkedAt: Date.now() });
     if (!newerThan(newest.version, have)) return this.keep(t.id, { checkedAt: Date.now() });
     if (seen?.failed?.version === newest.version && Date.now() - seen.failed.at < 24 * HOUR) return;
-    if (Date.now() - (seen?.gotAt ?? 0) < 6 * HOUR) return;
+    if (Date.now() - (seen?.gotAt ?? 0) < 12 * HOUR) return;
     const disk = fs39.statfsSync(dir);
     if (disk.bavail * disk.bsize < newest.bytes * 2 + 2 * 1024 ** 3) return this.d.log(`${t.id} ${newest.version} is out, but the disk is too full for it`);
     const part = path42.join(dir, `${process.pid}.part`);
@@ -12259,13 +12360,19 @@ var ToolUpdater = class {
       if (!exe) throw new Error("its program isn't where it was expected");
       const says = await (this.d.versionOf ?? ((e) => versionOf(e, this.d.env())))(exe);
       if (says !== newest.version) throw new Error(`it doesn't start (${says ?? "no answer"})`);
+      if (t.works && !await t.works(exe)) {
+        if (await t.works(own.path)) throw new Error("it starts, but doesn't answer");
+        this.keep(t.id, { gotAt: Date.now() });
+        return this.d.log(`${t.id} ${newest.version} couldn't be tried now`);
+      }
       const now = /* @__PURE__ */ new Date();
       fs39.utimesSync(exe, now, now);
       await rename(whole, path42.join(dir, newest.version));
       this.keep(t.id, { checkedAt: Date.now(), gotAt: Date.now() });
+      this.tidy(t.id, newest.version);
       this.d.log(`${t.id} ${newest.version} is here (yours is ${own.version}): chats use it from now on`);
     } catch (e) {
-      if (!/fetch failed|download stopped|terminated|abort|ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN/i.test(`${e.message} ${e.cause ?? ""}`)) this.keep(t.id, { failed: { version: newest.version, at: Date.now() } });
+      if (!/npm answered (408|429|5\d\d)|fetch failed|download stopped|terminated|abort|ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN/i.test(`${e.message} ${e.cause ?? ""}`)) this.keep(t.id, { failed: { version: newest.version, at: Date.now() } });
       throw e;
     } finally {
       try {
@@ -12274,25 +12381,31 @@ var ToolUpdater = class {
       }
     }
   }
-  /** Copies nobody needs: older than the newest (after two days: a chat may be running on one), or than your own. */
-  tidy(dir, own) {
-    const all = versionsIn(dir).sort((a, b) => newerThan(a, b) ? -1 : 1);
+  /** Copies nobody needs: two days after another took over (a chat may be running on one), and never one that is running. */
+  tidy(id, used) {
+    const dir = this.file(id);
+    if (!fs39.existsSync(dir)) return;
+    const before = this.state()[id]?.old ?? {};
+    const old = {};
     for (const name of fs39.readdirSync(dir)) {
       const at = path42.join(dir, name);
-      const i = all.indexOf(name);
-      if (i === 0 && newerThan(name, own)) continue;
       try {
-        const next = i > 0 ? path42.join(dir, all[i - 1]) : at;
-        if (/^\d+\.part$/.test(name) || i >= 0 && Date.now() - fs39.statSync(next).ctimeMs > 48 * HOUR && !this.busy(at)) fs39.rmSync(at, { recursive: true, force: true });
+        if (/^\d+\.part$/.test(name)) fs39.rmSync(at, { recursive: true, force: true });
+        if (!/^\d+\.\d+\.\d+$/.test(name) || name === used) continue;
+        old[name] = before[name] ?? Date.now();
+        if (Date.now() - old[name] < 48 * HOUR || this.busy(at)) continue;
+        fs39.rmSync(at, { recursive: true, force: true });
+        delete old[name];
       } catch {
       }
     }
+    if (JSON.stringify(old) !== JSON.stringify(before)) this.keep(id, { old });
   }
-  /** Windows refuses to open a program for writing while it runs (deleting its folder would take the files beside it). */
+  /** Whether a program in this folder is running. */
   busy(dir) {
-    if (!isWin3) return false;
-    const exe = this.d.tools.map((t) => t.exeIn(dir)).find(Boolean);
     try {
+      if (!isWin3) return execFileSync3("ps", ["-axww", "-o", "args="], { encoding: "utf8", timeout: 1e4, maxBuffer: 32 * 1024 * 1024 }).includes(dir + path42.sep);
+      const exe = this.d.tools.map((t) => t.exeIn(dir)).find(Boolean);
       if (exe) fs39.closeSync(fs39.openSync(exe, "r+"));
       return false;
     } catch {
@@ -18640,9 +18753,9 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
     this.agentWaiting(key, true);
     try {
-      const allowed2 = await owner.confirm(request, signal);
+      const allowed3 = await owner.confirm(request, signal);
       if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
-      if (!allowed2) throw new AgentRefused("The user did not allow this browser action.");
+      if (!allowed3) throw new AgentRefused("The user did not allow this browser action.");
     } finally {
       this.agentWaiting(key, false);
     }
@@ -22818,19 +22931,30 @@ var manualUpdatesFile = () => path55.join(appRepoDir(), ".git", "conversations-m
 var autoUpdates = () => !fs55.existsSync(manualUpdatesFile());
 var updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs55.existsSync(path55.join(appRepoDir(), ".git"));
 var updatesState = () => ({ on: autoUpdates(), available: updatesHere() });
+var toolsOff = (id) => !autoUpdates() || updatesOff(id, baseEnv());
+var offNow = /* @__PURE__ */ new Map();
+allowCopies((id) => {
+  let o = offNow.get(id);
+  if (!o || Date.now() - o.at > 5e3) offNow.set(id, o = { at: Date.now(), off: toolsOff(id) });
+  return !o.off;
+});
 var toolUpdater = new ToolUpdater({
   root: copiesRoot(),
   env: () => baseEnv(),
-  off: (id) => updatesOff(id, baseEnv()),
+  off: toolsOff,
   log: (text) => log("tools", text),
-  agy: () => !agyInstall().path || chat.workingIds().size ? null : runAgy(["update"], 20 * 6e4).then(() => (agyInstall(true), forgetAgyModels())),
+  agy: () => !agyInstall().path || chat.workingIds().size ? null : runAgy(["update"], 20 * 6e4).then((r) => {
+    if (r.code !== 0) log("tools", `Antigravity couldn't update itself: ${(r.err || r.out).trim().slice(-300)}`);
+    agyInstall(true);
+    forgetAgyModels();
+  }),
   tools: [
-    { id: "claude", pkg: "@anthropic-ai/claude-code", own: async () => (await refreshClaude()).own, exeIn: claudeIn },
-    { id: "codex", pkg: "@openai/codex", own: async () => codexInstall().own, exeIn: programIn }
+    { id: "claude", pkg: "@anthropic-ai/claude-code", own: async () => (await refreshClaude()).own, exeIn: claudeIn, works: claudeWorks },
+    { id: "codex", pkg: "@openai/codex", own: async () => codexInstall().own, exeIn: programIn, works: codexWorks }
   ]
 });
 async function updateTools(minAgeMs) {
-  if (!updatesHere() || !autoUpdates() || quitting) return;
+  if (!updatesHere() || quitting) return;
   const before = claudeInstall().path;
   await toolUpdater.check(minAgeMs);
   codexInstall(true);

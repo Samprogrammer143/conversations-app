@@ -9,6 +9,7 @@ import path from "node:path";
 import { query } from "./sdk";
 import { appDataDir } from "../paths";
 import { log } from "../log";
+import { copyAt, setAside } from "../tool-copies";
 
 export type { ModelChoice } from "../../shared/types";
 import type { Effort, ModelChoice, SlashCommandInfo } from "../../shared/types";
@@ -130,6 +131,41 @@ export function knownModels(claudePath: string | null): ModelChoice[] {
 
 async function* nothing(): AsyncGenerator<never> {
   await new Promise(() => {});
+}
+
+/** Whether a Claude Code answers as a chat needs it to. Sends no message. */
+export async function claudeWorks(claudePath: string): Promise<boolean> {
+  const env: Record<string, string | undefined> = { ...process.env, CLAUDE_SYNC_DISABLE: "1" };
+  delete env.ELECTRON_RUN_AS_NODE;
+  let q: ReturnType<typeof query> | null = null;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    q = query({ prompt: nothing(), options: { cwd: os.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
+    const running = q;
+    timer = setTimeout(() => running.close(), 60_000);
+    return (await q.supportedModels()).length > 0;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    q?.close();
+  }
+}
+
+/** A chat ended before Claude Code had started: if that was the app's own copy, and yours does start, yours is used from now on. */
+const looking = new Set<string>();
+export async function doubtClaude(exe: string, own: string | null, works = claudeWorks): Promise<boolean> {
+  const copy = copyAt(exe);
+  if (!copy || !own || looking.has(exe)) return false;
+  looking.add(exe);
+  try {
+    if ((await works(exe)) || !(await works(own))) return false;
+    setAside(copy.tool, copy.version, "broken");
+    log("chat", `Claude Code ${copy.version} doesn't start: using the one installed here`);
+    return true;
+  } finally {
+    looking.delete(exe);
+  }
 }
 
 /** Starts Claude Code just long enough to ask for its model list. Sends no message. */

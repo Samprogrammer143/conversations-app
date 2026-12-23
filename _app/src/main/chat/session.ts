@@ -22,7 +22,8 @@ import { toMcpInfo } from "./mcp";
 import { log } from "../log";
 import { isDecision, type Decision, type EffortLevel, type PermissionMode } from "../validate";
 import { classifyTool, destructiveFallback, serverName } from "./destructive";
-import { rememberCommands, toChoices, toCommands, type ModelChoice } from "./models";
+import { claudeInstall } from "../claude";
+import { doubtClaude, rememberCommands, toChoices, toCommands, type ModelChoice } from "./models";
 import { PC } from "../words";
 import { refsDir } from "./refs";
 
@@ -551,6 +552,9 @@ export class ChatSession extends EventEmitter {
     this.streamText = "";
   }
 
+  /** Claude Code has said it is up. */
+  private started = false;
+
   private async pump() {
     try {
       for await (const m of this.q!) this.handle(m);
@@ -563,6 +567,7 @@ export class ChatSession extends EventEmitter {
   private finish(err: Error | null) {
     if (this.ended) return;
     this.ended = true;
+    if (err && !this.started && !this.stopping) void doubtClaude(this.opts.claudePath, claudeInstall().own?.path ?? null);
     this.browserLink?.release();
     this.clearStream();
     const lostRecords = this.followUps.filter((f) => "shell" in f).length;
@@ -593,6 +598,7 @@ export class ChatSession extends EventEmitter {
           return;
         }
         if (m.subtype === "init") {
+          this.started = true;
           const isNew = !this.id;
           const before = this.id;
           this.id = m.session_id;

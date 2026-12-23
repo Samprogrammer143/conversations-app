@@ -9,6 +9,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { AppServer } from "./rpc";
 import { codexInstall } from "./locate";
+import { copyAt, setAside } from "../tool-copies";
 import { appDataDir } from "../paths";
 import { log } from "../log";
 import { chatKeys, codexServerKey } from "../chat-keys";
@@ -89,7 +90,6 @@ class CodexHub extends EventEmitter {
     if (this.starting) return this.starting;
     const exe = this.command?.exe ?? codexInstall().path;
     if (!exe) return Promise.reject(new Error("Codex isn't installed on this PC"));
-    this.exe = exe;
     // The workspace's API keys for chats (Settings > Keys) come with it.
     const keys = chatKeys();
     const env = { ...this.env, ...Object.fromEntries(Object.entries(keys).filter(([k]) => codexServerKey(k))) };
@@ -97,6 +97,27 @@ class CodexHub extends EventEmitter {
     // A new server reads Codex's settings as they are now.
     this.configSeen = configChanged(this.env);
     delete env.ELECTRON_RUN_AS_NODE;
+    const own = this.command ? null : codexInstall().own?.path;
+    const copy = this.command ? null : copyAt(exe);
+    this.starting = this.launch(exe, env)
+      .catch(async (e: Error) => {
+        // The app's own copy won't start: yours, then, and that copy isn't used again.
+        if (!copy || !own) throw e;
+        const s = await this.launch(own, env);
+        setAside("codex", copy.version, "broken");
+        log("codex", `Codex ${copy.version} doesn't start (${e.message}): using the one installed here`);
+        return s;
+      })
+      .then((s) => (this.server = s))
+      .finally(() => {
+        this.starting = null;
+      });
+    return this.starting;
+  }
+
+  /** Starts one, and hands it over once it has answered. */
+  private launch(exe: string, env: NodeJS.ProcessEnv): Promise<AppServer> {
+    this.exe = exe;
     const s = new AppServer(exe, env, os.homedir(), this.command?.args);
     s.on("notification", (method: string, params: Record<string, unknown>) => this.onNote(method, params ?? {}));
     s.on("request", (id: number | string, method: string, params: Record<string, unknown>) => {
@@ -110,15 +131,13 @@ class CodexHub extends EventEmitter {
       if (this.server === s) this.server = null;
       for (const t of this.threads.values()) t.onNote("app/exited", { why });
     });
-    this.starting = s.ready
-      .then(() => {
-        this.server = s;
-        return s;
-      })
-      .finally(() => {
-        this.starting = null;
-      });
-    return this.starting;
+    return s.ready.then(
+      () => s,
+      (e) => {
+        s.close();
+        throw e;
+      },
+    );
   }
 
   private onNote(method: string, params: Record<string, unknown>) {
@@ -221,6 +240,26 @@ class CodexHub extends EventEmitter {
 }
 
 export const codexHub = new CodexHub();
+
+/** Whether a Codex answers, tried in an empty folder of its own (your sign-in and chats aren't opened by it). */
+export async function codexWorks(exe: string): Promise<boolean> {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pigeon-codex-"));
+  const env: NodeJS.ProcessEnv = { ...codexHub.env, CODEX_HOME: home };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const s = new AppServer(exe, env, home);
+  try {
+    await s.ready;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    s.close();
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+    } catch {} // a temporary folder
+  }
+}
 
 /** When Codex's config.toml last changed (null: there isn't one). */
 function configChanged(env: NodeJS.ProcessEnv): number | null {
