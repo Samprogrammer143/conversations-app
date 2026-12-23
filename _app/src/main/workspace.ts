@@ -21,7 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { appRepoDir } from "./paths";
-import { defaultDataDir, defaultSyncHome } from "../shared/dirs";
+import { appProtocol, defaultDataDir, defaultSyncHome } from "../shared/dirs";
 
 export interface Workspace {
   /** "main" for the first one; a short name from the workspace's name otherwise. */
@@ -173,7 +173,7 @@ export function askedFor(argv: string[]): string | null {
     const m = /^--workspace=([a-z0-9][a-z0-9-]{0,39})$/.exec(a);
     if (m) return m[1];
   }
-  const url = argv.find((a) => a.startsWith("conversations://"));
+  const url = argv.find((a) => a.startsWith(`${appProtocol()}://`));
   // (Windows sometimes ends a link it hands over with a slash.)
   return (url && /[?&]ws=([a-z0-9][a-z0-9-]{0,39})(?:[&#/]|$)/.exec(url)?.[1]) || null;
 }

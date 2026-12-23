@@ -22,8 +22,12 @@ if (!fs.existsSync(path.join(from, "Conversations.exe"))) throw new Error("Build
 const asar = createRequire(createRequire(path.join(root, "package.json")).resolve("electron-builder/package.json"))("@electron/asar");
 const built = JSON.parse(asar.extractFile(path.join(from, "resources", "app.asar"), path.join("dist", "app.json")).toString("utf8")).version;
 if (built !== version) throw new Error(`release-public holds ${built}, not ${version}: npm run dist:public first`);
+// (The same version can be built twice: the code itself is what has to match.)
+for (const f of ["main/main.mjs", "main/index-worker.mjs", "preload/preload.cjs", "renderer/index.html"])
+  if (!asar.extractFile(path.join(from, "resources", "app.asar"), path.join("dist", ...f.split("/"))).equals(fs.readFileSync(path.join(root, "dist", ...f.split("/"))))) throw new Error(`release-public is an older build (${f}): npm run dist:public first`);
 // The Agent SDK's licence doesn't let it be passed on: set-up gets it from npm on each PC.
-if (fs.existsSync(path.join(from, "resources", "sdk"))) throw new Error("The Agent SDK is in the build: it must never be shipped");
+const files = [...fs.readdirSync(from, { recursive: true }).map(String), ...asar.listPackage(path.join(from, "resources", "app.asar"))];
+if (files.some((f) => f.includes("claude-agent-sdk")) || fs.existsSync(path.join(from, "resources", "sdk"))) throw new Error("The Agent SDK is in the build: it must never be shipped");
 
 const id = {
   name: process.env.PIGEON_STORE_NAME || "PigeonStoreTest.App",
@@ -32,8 +36,10 @@ const id = {
   title: process.env.PIGEON_STORE_TITLE || (process.env.PIGEON_STORE_NAME ? "Pigeon" : "Pigeon (Store test)"),
 };
 // The Store keeps the fourth number for itself, and takes no version that starts with 0.
+// (Always one more, so 1.0.0 is still higher than every 0.x before it.)
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`The Store takes plain versions only, not ${version}`);
 const [a, b, c] = version.split(".").map(Number);
-const storeVersion = `${a || 1}.${b}.${c}.0`;
+const storeVersion = `${a + 1}.${b}.${c}.0`;
 
 fs.rmSync(layout, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
@@ -110,6 +116,9 @@ function sdkTool(name) {
 }
 // An index of the icons' sizes, or Windows would only ever use the first.
 run(sdkTool("makepri.exe"), ["createconfig", "/cf", path.join(out, "priconfig.xml"), "/dq", "en-GB", "/o"]);
+// One package holds every size (its config would put the larger icons in files of their own, which only a bundle reads).
+const pri = path.join(out, "priconfig.xml");
+fs.writeFileSync(pri, fs.readFileSync(pri, "utf8").replace(/<packaging>[\s\S]*?<\/packaging>/, ""));
 run(sdkTool("makepri.exe"), ["new", "/pr", layout, "/cf", path.join(out, "priconfig.xml"), "/of", path.join(layout, "resources.pri"), "/mn", path.join(layout, "AppxManifest.xml"), "/o"]);
 console.log(`Layout: ${layout} (${id.name} ${storeVersion})`);
 if (!process.argv.includes("--layout-only")) {

@@ -51,8 +51,16 @@ export const LEGACY_SYNC_DIR = path.join(CLAUDE_DIR, "conversation-sync");
  * whoever runs it: the app, or Claude Code's hooks in a terminal.
  */
 function storeBase() {
-  const base = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
-  return path.basename(base).toLowerCase() === ".pigeon" ? base : null;
+  const app = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const base = path.dirname(app);
+  if (path.basename(app).toLowerCase() !== "conversations-app") return null;
+  if (path.basename(base).toLowerCase() === ".pigeon") return base;
+  // (~/.pigeon may be a link to another disk: Node sees where it leads, not its name.)
+  const usual = path.join(HOME, ".pigeon");
+  try {
+    if (fs.realpathSync.native(usual).toLowerCase() === fs.realpathSync.native(base).toLowerCase()) return usual;
+  } catch {}
+  return null;
 }
 
 export function defaultSyncDir() {

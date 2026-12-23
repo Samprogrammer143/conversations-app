@@ -65,11 +65,23 @@ const MARK = "conversation-sync";
   }
 }
 
+/** The Microsoft Store's version keeps everything in ~/.pigeon (the same rule as engine.mjs, which this never loads). */
+function storeBase() {
+  const app = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const base = path.dirname(app);
+  if (path.basename(app).toLowerCase() !== "conversations-app") return null;
+  if (path.basename(base).toLowerCase() === ".pigeon") return base;
+  // (~/.pigeon may be a link to another disk: Node sees where it leads, not its name.)
+  const usual = path.join(HOME, ".pigeon");
+  try {
+    if (fs.realpathSync.native(usual).toLowerCase() === fs.realpathSync.native(base).toLowerCase()) return usual;
+  } catch {}
+  return null;
+}
+
 function defaultSyncDir() {
   if (process.env.CLAUDE_SYNC_HOME) return process.env.CLAUDE_SYNC_HOME;
-  // The Microsoft Store's version keeps everything in ~/.pigeon (engine.mjs, storeBase).
-  const base = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
-  if (path.basename(base).toLowerCase() === ".pigeon") return path.join(base, "claude-conversation-sync");
+  if (storeBase()) return path.join(storeBase(), "claude-conversation-sync");
   if (process.platform === "win32") return path.join(process.env.LOCALAPPDATA || path.join(HOME, "AppData", "Local"), "claude-conversation-sync");
   if (process.platform === "darwin") return path.join(HOME, "Library", "Application Support", "claude-conversation-sync");
   return path.join(process.env.XDG_DATA_HOME || path.join(HOME, ".local", "share"), "claude-conversation-sync");

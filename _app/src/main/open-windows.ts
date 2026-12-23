@@ -9,6 +9,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isWorkspaceId, openMarksDir } from "./workspace";
+import { appProtocol } from "../shared/dirs";
+import { AT_LOGIN } from "./store";
 
 export interface OpenMark {
   pid: number;
@@ -109,7 +111,7 @@ export function openNow(pid = process.pid, dir = openMarksDir(), alive: (pid: nu
  * the app's folder), less what only applied to this start, then the workspace and `extra`.
  */
 export function startArgs(argv: string[], workspace: string, extra: string[] = []): string[] {
-  const once = (a: string) => a === "--hidden" || a === "--restart-for-update" || a === "--restart-others" || a.startsWith("--workspace=") || a.startsWith("conversations://");
+  const once = (a: string) => a === "--hidden" || a === AT_LOGIN || a === "--restart-for-update" || a === "--restart-others" || a.startsWith("--workspace=") || a.startsWith(`${appProtocol()}://`);
   return [...argv.slice(1).filter((a) => !once(a)), `--workspace=${workspace}`, ...extra];
 }
 

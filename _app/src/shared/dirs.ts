@@ -13,6 +13,9 @@ import path from "node:path";
 /** Running as the Microsoft Store's version (a worker is told: only the main process knows by itself). */
 export const isStore = () => process.windowsStore === true || process.env.PIGEON_STORE_WORKER === "1";
 
+/** The link a notification's buttons open the app with. The Store's version has its own, so with both on one PC each one's open that one. */
+export const appProtocol = () => (isStore() ? "pigeon" : "conversations");
+
 /** Where this user's app folders go. */
 export function localBase(): string {
   const home = os.homedir();

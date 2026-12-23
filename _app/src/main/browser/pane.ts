@@ -228,6 +228,7 @@ export function uploadRefused(real: string, appData: string, home = os.homedir()
     under("appdata", "local", "google", "chrome", "user data"), under("appdata", "local", "microsoft", "edge", "user data"), under("appdata", "local", "bravesoftware"),
     under("appdata", "roaming", "mozilla"), under("appdata", "roaming", "gcloud"), under("appdata", "roaming", "github cli"),
     under("appdata", "local", "claude-conversation-sync"), under("appdata", "local", "conversations-app"), under("appdata", "local", "conversations-app-runtime"),
+    under(".pigeon"), // the Store version's (shared/dirs.ts)
     under("library", "keychains"), under("library", "application support", "google", "chrome"), under("library", "application support", "firefox"), under("library", "cookies"),
     appData,
   ];

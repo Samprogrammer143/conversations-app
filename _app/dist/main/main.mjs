@@ -14,6 +14,7 @@ import path2 from "node:path";
 import os from "node:os";
 import path from "node:path";
 var isStore = () => process.windowsStore === true || process.env.PIGEON_STORE_WORKER === "1";
+var appProtocol = () => isStore() ? "pigeon" : "conversations";
 function localBase() {
   const home = os.homedir();
   if (isStore()) return process.env.PIGEON_STORE_HOME || path.join(home, ".pigeon");
@@ -165,7 +166,7 @@ function askedFor(argv) {
     const m = /^--workspace=([a-z0-9][a-z0-9-]{0,39})$/.exec(a);
     if (m) return m[1];
   }
-  const url = argv.find((a) => a.startsWith("conversations://"));
+  const url = argv.find((a) => a.startsWith(`${appProtocol()}://`));
   return url && /[?&]ws=([a-z0-9][a-z0-9-]{0,39})(?:[&#/]|$)/.exec(url)?.[1] || null;
 }
 var openMarksDir = () => path3.join(baseDataDir(), "open");
@@ -390,6 +391,12 @@ function safeStorageWrap(s) {
 import fs4 from "node:fs";
 import os4 from "node:os";
 import path5 from "node:path";
+
+// src/main/store.ts
+var AT_LOGIN = "--at-login";
+var startedAgainstYourWish = (argv, startAtLogin) => argv.includes(AT_LOGIN) && !startAtLogin;
+
+// src/main/open-windows.ts
 var processAlive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -455,7 +462,7 @@ function openNow(pid = process.pid, dir = openMarksDir(), alive = processAlive, 
   });
 }
 function startArgs(argv, workspace, extra = []) {
-  const once = (a) => a === "--hidden" || a === "--restart-for-update" || a === "--restart-others" || a.startsWith("--workspace=") || a.startsWith("conversations://");
+  const once = (a) => a === "--hidden" || a === AT_LOGIN || a === "--restart-for-update" || a === "--restart-others" || a.startsWith("--workspace=") || a.startsWith(`${appProtocol()}://`);
   return [...argv.slice(1).filter((a) => !once(a)), `--workspace=${workspace}`, ...extra];
 }
 function dropMark(id, dir = openMarksDir()) {
@@ -593,6 +600,10 @@ async function repairNpmInstall(pkg = path7.join(process.env.APPDATA || path7.jo
   const step = path7.join(pkg, "install.cjs");
   if (isFile(exe) || !isFile(step) || Date.now() - repairedAt < 10 * 6e4) return isFile(exe);
   repairedAt = Date.now();
+  if (isStore()) {
+    log("app", "Claude Code's program is missing after an update; it has to be installed again from a terminal");
+    return false;
+  }
   log("app", "Claude Code's program is missing after an update; running its install step again");
   await new Promise((done) => {
     const child = spawn(node, [step], { cwd: pkg, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: "ignore" });
@@ -2452,10 +2463,6 @@ function keepTaskbarShortcut(d) {
   d.hide(file4);
   return "added";
 }
-
-// src/main/store.ts
-var AT_LOGIN = "--at-login";
-var startedAgainstYourWish = (argv, startAtLogin) => argv.includes(AT_LOGIN) && !startAtLogin;
 
 // src/main/import-chats.ts
 import fs17 from "node:fs";
@@ -12202,7 +12209,7 @@ var ComposerStore = class {
 // src/main/chat/notify.ts
 import path43 from "node:path";
 import { app as app3, Notification } from "electron";
-var PROTOCOL = isStore() ? "pigeon" : "conversations";
+var PROTOCOL = appProtocol();
 var xmlEscape = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function registerProtocol() {
   if (isStore()) return;
@@ -17566,6 +17573,8 @@ function uploadRefused(real2, appData, home = os26.homedir()) {
     under("appdata", "local", "claude-conversation-sync"),
     under("appdata", "local", "conversations-app"),
     under("appdata", "local", "conversations-app-runtime"),
+    under(".pigeon"),
+    // the Store version's (shared/dirs.ts)
     under("library", "keychains"),
     under("library", "application support", "google", "chrome"),
     under("library", "application support", "firefox"),

@@ -4,11 +4,10 @@
 
 import path from "node:path";
 import { app, Notification } from "electron";
-import { isStore } from "../../shared/dirs";
+import { appProtocol, isStore } from "../../shared/dirs";
 import type { PermissionRequest } from "../../shared/types";
 
-/** (The Store's version has its own link, so with both on one PC each one's notifications open that one.) */
-export const PROTOCOL = isStore() ? "pigeon" : "conversations";
+export const PROTOCOL = appProtocol();
 
 const xmlEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 

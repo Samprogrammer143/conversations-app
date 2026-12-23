@@ -43,9 +43,36 @@ describe("The Store version's folders", () => {
     };
     const real = fs.realpathSync.native(base);
     expect(dirsOf(".pigeon")).toEqual([path.join(real, ".pigeon", "claude-conversation-sync"), path.join(real, ".pigeon", "conversations-app")]);
+    // Also when ~/.pigeon is a link to another disk.
+    const other = path.join(base, "disk", "PigeonData");
+    fs.mkdirSync(path.join(other, "conversations-app", "_sync"), { recursive: true });
+    fs.copyFileSync(path.join(ENGINE, "engine.mjs"), path.join(other, "conversations-app", "_sync", "engine.mjs"));
+    const home = path.join(base, "home");
+    fs.mkdirSync(home);
+    fs.symlinkSync(other, path.join(home, ".pigeon"), "junction");
+    const at = path.join(home, ".pigeon", "conversations-app", "_sync", "engine.mjs").replace(/\\/g, "/");
+    const linked = spawnSync(process.execPath, ["--input-type=module", "-e", `const e = await import(${JSON.stringify(`file:///${at.replace(/^\//, "")}`)}); console.log(e.defaultSyncDir())`], { encoding: "utf8", env: { ...env, HOME: home, USERPROFILE: home } });
+    expect(linked.stdout.trim()).toBe(path.join(home, ".pigeon", "claude-conversation-sync"));
+    fs.unlinkSync(path.join(home, ".pigeon"));
     // Anywhere else the usual folders, as before.
     expect(dirsOf("elsewhere").some((p) => p.includes(".pigeon") || p.startsWith(real))).toBe(false);
     fs.rmSync(base, { recursive: true, force: true });
+  });
+});
+
+describe("The Store version's other start-up details", () => {
+  it("a notification's button reaches the workspace it names; a restart carries neither it nor the login's mark", async () => {
+    proc.windowsStore = true;
+    const { askedFor } = await import("../src/main/workspace");
+    const { startArgs } = await import("../src/main/open-windows");
+    expect(askedFor(["x.exe", "pigeon://deny/1?ws=work"])).toBe("work");
+    expect(startArgs(["x.exe", "--at-login", "--hidden", "pigeon://review/1?ws=work"], "main")).toEqual(["--workspace=main"]);
+  });
+  it("its folders are never uploaded by a model", async () => {
+    vi.doMock("electron", () => ({ app: {}, session: {}, WebContentsView: class {}, BrowserWindow: class {} }));
+    const { uploadRefused } = await import("../src/main/browser/pane");
+    const home = path.resolve("/users/x");
+    expect(uploadRefused(path.join(home, ".pigeon", "claude-conversation-sync", "repo", "a.txt"), path.join(home, "none"), home)).toMatch(/keys, sign-ins/);
   });
 });
 
