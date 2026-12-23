@@ -557,10 +557,10 @@ const MOVED_STEP = "moved-";
 const NOTE_STEPS = 60;
 
 /** The task for the model that takes over: what was asked, and what the one before it had done. */
-function carryOnPrompt(run: Run, from: AgentModel, to: AgentModel, said: string | null, children: Run[]): string {
+function carryOnPrompt(run: Run, from: AgentModel, to: AgentModel, said: string | null, cut: Map<Run, { since: boolean }>, finished: Run[]): string {
   const done = run.steps.filter((s) => !s.id.startsWith(MOVED_STEP));
   const last = said?.trim();
-  if (!done.length && !run.files.length && !last && !children.length) return run.prompt;
+  if (!done.length && !run.files.length && !last && !cut.size && !finished.length) return run.prompt;
   const left = run.total - (run.steps.length - done.length) - Math.min(done.length, NOTE_STEPS);
   const lines = [
     run.prompt,
@@ -569,11 +569,10 @@ function carryOnPrompt(run: Run, from: AgentModel, to: AgentModel, said: string 
   ];
   if (done.length) lines.push(`Its steps${left > 0 ? ` (the last ${NOTE_STEPS}; ${left} came before)` : ""}:`, ...done.slice(-NOTE_STEPS).map((s) => `- ${s.verb}${s.what ? ` ${s.what}` : ""}${s.error ? " (failed or cut off)" : ""}`));
   if (run.files.length) lines.push(`Files it changed: ${run.files.join(", ")}`);
-  for (const c of children) {
-    const files = c.files.length ? ` It had changed: ${c.files.join(", ")}.` : "";
-    if (c.stopReason === CUT_OFF) lines.push(`An agent it had started, "${c.name}" (${c.model.label}), was stopped before it finished, so that work is NOT done.${files} It was asked: ${c.prompt.length > 1500 ? `${c.prompt.slice(0, 1499)}…` : c.prompt}`);
-    else lines.push(`An agent it had started, "${c.name}" (${c.model.label}), finished: ${RESULT_TOOL} with id ${c.id} gives its answer.${files}`);
-  }
+  const changed = (c: Run) => (c.files.length ? ` It had changed: ${c.files.join(", ")}.` : "");
+  for (const [c, { since }] of cut)
+    lines.push(`An agent started for this task, "${c.name}" (${c.model.label}), was stopped before it finished${since ? ". Another model has worked on the task since and may have done that work: check" : ", so that work is NOT done"}.${changed(c)} It was asked: ${c.prompt.length > 1500 ? `${c.prompt.slice(0, 1499)}…` : c.prompt}`);
+  for (const c of finished) lines.push(`An agent started for this task, "${c.name}" (${c.model.label}), finished: ${RESULT_TOOL} with id ${c.id} gives its answer.${changed(c)}`);
   if (last) lines.push(`The last thing it wrote: ${last.length > 4000 ? `${last.slice(0, 3999)}…` : last}`);
   return `${lines.join("\n")}]`;
 }
@@ -721,8 +720,8 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
     // The last model that worked on it until its limit, and the last thing one of them wrote.
     let at = null as { model: AgentModel; outcome: EngineOutcome } | null;
     let said = null as { by: AgentModel; text: string } | null;
-    // The agents that model had running (what an earlier one left was in the note it got).
-    let cut: Run[] = [];
+    // The agents cut off by the moves so far, and whether a model has worked on the task since.
+    const cut = new Map<Run, { since: boolean }>();
     // What was written before the limit isn't lost when the one after it writes nothing.
     const keep = (o: EngineOutcome): EngineOutcome => (o.answer?.trim() || !said ? o : { ...o, answer: said.by === run.model ? said.text : `(Written by ${said.by.label} before its usage limit was reached:)\n${said.text}` });
     while (o.status === "failed" && !run.stoppedByUser) {
@@ -733,7 +732,8 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
         // Cut off mid-step: that step didn't finish.
         for (const s of run.steps) if (s.pending) Object.assign(s, { pending: false, error: true });
         open.clear();
-        cut = stopChildren(CUT_OFF);
+        if (worked) for (const c of cut.values()) c.since = true;
+        for (const r of stopChildren(CUT_OFF)) cut.set(r, { since: false });
       } else if (at && !worked) {
         // One that couldn't start, or failed before doing anything, is passed over for the next.
         passed.push(`${run.model.label} couldn't take over: ${(o.error?.message ?? "it stopped").split("\n")[0].slice(0, 200).replace(/[.\s]+$/, "")}`);
@@ -775,7 +775,7 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
       };
       run.line = "Starting";
       notify(root);
-      o = await begin(config.engines[to.company]!, carryOnPrompt(run, from, to, said?.text ?? null, [...cut, ...[...root.runs.values()].filter((r) => r.status === "finished" && isUnder(r, run))]));
+      o = await begin(config.engines[to.company]!, carryOnPrompt(run, from, to, said?.text ?? null, cut, [...root.runs.values()].filter((r) => r.status === "finished" && isUnder(r, run))));
       if (o.status === "finished") announce?.();
     }
     return keep(o);

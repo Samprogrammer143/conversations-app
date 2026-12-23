@@ -149,7 +149,8 @@ describe("carrying on at a usage limit", () => {
       agents = [run("Gate", "finished"), run("Tower", "running"), run("Moat", "failed")];
       await vi.advanceTimersByTimeAsync(12 * 60_000);
       const note = vi.mocked(d.send).mock.calls[0][0].context;
-      expect(note).toMatch(/2 agents it had started didn't finish: "Moat", "Gone"\./);
+      expect(note).toMatch(/An agent it had started didn't finish: "Moat"\. An agent it had started may or may not have finished \(the answer is gone\): "Gone"\./);
+      expect(note).not.toMatch(/Gate|Tower/);
     } finally {
       vi.useRealTimers();
     }

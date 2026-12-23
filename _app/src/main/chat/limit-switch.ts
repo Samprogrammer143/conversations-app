@@ -56,24 +56,30 @@ export function cutOff(agents: AgentRun[] | undefined, since: number): CutOff[] 
 interface CutOff {
   id: string;
   name: string;
+  /** Its chat's session has closed since: how it ended isn't known. */
+  unsure?: boolean;
 }
 
 /**
  * Of the agents under way when a chat began to wait for a reset, the ones not finished when it
  * goes on: they may have ended meanwhile, and one still running goes on by itself unless the chat
- * moves to another company's model. One the chat no longer knows ended with its session.
+ * moves to another company's model. One the chat no longer knows (its session closes after a quiet
+ * while) may have finished: that is said, not guessed.
  */
 export function stillUnfinished(then: CutOff[], now: AgentRun[] | undefined, moves: boolean): CutOff[] {
-  return then.filter((c) => {
+  return then.flatMap((c) => {
     const a = now?.find((x) => x.id === c.id);
-    return !a || a.status === "failed" || (a.status === "running" && moves);
+    if (!a) return [{ ...c, unsure: true }];
+    return a.status === "failed" || (a.status === "running" && moves) ? [c] : [];
   });
 }
 
-const unfinishedNote = (agents: CutOff[], names = agents.map((a) => a.name)) =>
-  names.length
-    ? ` ${names.length === 1 ? "An agent it had started didn't finish" : `${names.length} agents it had started didn't finish`}: ${names.slice(0, 20).map((n) => `"${n}"`).join(", ")}${names.length > 20 ? `, and ${names.length - 20} more` : ""}. Look in the chat above for what they were asked, check what they left behind, then see that their work gets done.`
-    : "";
+function unfinishedNote(agents: CutOff[]): string {
+  if (!agents.length) return "";
+  const list = (which: CutOff[], what: string) =>
+    which.length ? ` ${which.length === 1 ? "An agent" : `${which.length} agents`} it had started ${what}: ${which.slice(0, 20).map((a) => `"${a.name}"`).join(", ")}${which.length > 20 ? `, and ${which.length - 20} more` : ""}.` : "";
+  return `${list(agents.filter((a) => !a.unsure), "didn't finish")}${list(agents.filter((a) => a.unsure), "may or may not have finished (the answer is gone)")} Look in the chat above for what was asked, check the files for what is already done, then see that the rest gets done.`;
+}
 
 export class LimitSwitcher {
   // Order of events per chat (a counter, so two in the same millisecond still have an order).

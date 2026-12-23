@@ -333,7 +333,20 @@ describe("start_agent: carrying on at a usage limit", () => {
     expect(openai.runs).toHaveLength(3);
   });
 
-  it("a second move names only the agents cut off by it; one the user stopped isn't among them", async () => {
+  it("an agent cut off by the first move isn't forgotten when the second model is at its limit at once", async () => {
+    const h = start.registerAgentHost(() => host("auto"));
+    void start.startAgent(h.key, { model: "opus", prompt: "x", wait: false }, signal());
+    await until(() => claude.runs.length === 1);
+    const key = claude.runs[0].args.agentsUrl!.split("/").pop()!;
+    await start.startAgent(key, { model: "sonnet", prompt: "build the gate", name: "Gate", wait: false }, signal());
+    claude.runs[0].finish(atLimit());
+    await until(() => openai.runs.length === 1);
+    openai.runs[0].finish(atLimit());
+    await until(() => google.runs.length === 1);
+    expect(google.runs[0].args.prompt).toMatch(/"Gate" \(Sonnet 5\.5\), was stopped before it finished, so that work is NOT done\. It was asked: build the gate/);
+  });
+
+  it("a second move says which cut-off work may have been done since; one the user stopped isn't named", async () => {
     const h = start.registerAgentHost(() => host("auto"));
     void start.startAgent(h.key, { model: "opus", prompt: "x", wait: false }, signal());
     await until(() => claude.runs.length === 1);
@@ -347,10 +360,12 @@ describe("start_agent: carrying on at a usage limit", () => {
     expect(openai.runs[0].args.prompt).toMatch(/"First"/);
     expect(openai.runs[0].args.prompt).not.toMatch(/"Unwanted"/);
     await start.startAgent(key, { model: "sonnet", prompt: "c", name: "Second", wait: false }, signal());
+    openai.runs[0].args.events.step(step("s1", "x.ts"));
     openai.runs[0].finish(atLimit());
     await until(() => google.runs.length === 1);
-    expect(google.runs[0].args.prompt).toMatch(/"Second"/);
-    expect(google.runs[0].args.prompt).not.toMatch(/"First"/);
+    expect(google.runs[0].args.prompt).toMatch(/"Second" \(Sonnet 5\.5\), was stopped before it finished, so that work is NOT done/);
+    expect(google.runs[0].args.prompt).toMatch(/"First" \(Sonnet 5\.5\), was stopped before it finished\. Another model has worked on the task since and may have done that work: check\./);
+    expect(google.runs[0].args.prompt).not.toMatch(/"Unwanted"/);
   });
 
   it("one whose sign-in runs out after it had worked has failed; it isn't passed over", async () => {

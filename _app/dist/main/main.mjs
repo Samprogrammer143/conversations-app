@@ -6565,12 +6565,17 @@ function cutOff(agents, since) {
   return (agents ?? []).filter((a) => a.status === "running" || a.status === "failed" && (a.endedAt ?? 0) >= since).map((a) => ({ id: a.id, name: a.description.split("\n")[0].slice(0, 80) }));
 }
 function stillUnfinished(then, now, moves) {
-  return then.filter((c) => {
+  return then.flatMap((c) => {
     const a = now?.find((x) => x.id === c.id);
-    return !a || a.status === "failed" || a.status === "running" && moves;
+    if (!a) return [{ ...c, unsure: true }];
+    return a.status === "failed" || a.status === "running" && moves ? [c] : [];
   });
 }
-var unfinishedNote = (agents, names = agents.map((a) => a.name)) => names.length ? ` ${names.length === 1 ? "An agent it had started didn't finish" : `${names.length} agents it had started didn't finish`}: ${names.slice(0, 20).map((n) => `"${n}"`).join(", ")}${names.length > 20 ? `, and ${names.length - 20} more` : ""}. Look in the chat above for what they were asked, check what they left behind, then see that their work gets done.` : "";
+function unfinishedNote(agents) {
+  if (!agents.length) return "";
+  const list = (which, what) => which.length ? ` ${which.length === 1 ? "An agent" : `${which.length} agents`} it had started ${what}: ${which.slice(0, 20).map((a) => `"${a.name}"`).join(", ")}${which.length > 20 ? `, and ${which.length - 20} more` : ""}.` : "";
+  return `${list(agents.filter((a) => !a.unsure), "didn't finish")}${list(agents.filter((a) => a.unsure), "may or may not have finished (the answer is gone)")} Look in the chat above for what was asked, check the files for what is already done, then see that the rest gets done.`;
+}
 var LimitSwitcher = class {
   constructor(d) {
     this.d = d;
@@ -7014,10 +7019,10 @@ var SWITCH_OFF = "switching at a limit is turned off in Settings";
 var CUT_OFF = "Pigeon stopped it because the agent that started it reached its usage limit and moved to another model.";
 var MOVED_STEP = "moved-";
 var NOTE_STEPS = 60;
-function carryOnPrompt(run5, from, to, said, children) {
+function carryOnPrompt(run5, from, to, said, cut3, finished) {
   const done = run5.steps.filter((s) => !s.id.startsWith(MOVED_STEP));
   const last2 = said?.trim();
-  if (!done.length && !run5.files.length && !last2 && !children.length) return run5.prompt;
+  if (!done.length && !run5.files.length && !last2 && !cut3.size && !finished.length) return run5.prompt;
   const left = run5.total - (run5.steps.length - done.length) - Math.min(done.length, NOTE_STEPS);
   const lines = [
     run5.prompt,
@@ -7026,11 +7031,10 @@ function carryOnPrompt(run5, from, to, said, children) {
   ];
   if (done.length) lines.push(`Its steps${left > 0 ? ` (the last ${NOTE_STEPS}; ${left} came before)` : ""}:`, ...done.slice(-NOTE_STEPS).map((s) => `- ${s.verb}${s.what ? ` ${s.what}` : ""}${s.error ? " (failed or cut off)" : ""}`));
   if (run5.files.length) lines.push(`Files it changed: ${run5.files.join(", ")}`);
-  for (const c of children) {
-    const files2 = c.files.length ? ` It had changed: ${c.files.join(", ")}.` : "";
-    if (c.stopReason === CUT_OFF) lines.push(`An agent it had started, "${c.name}" (${c.model.label}), was stopped before it finished, so that work is NOT done.${files2} It was asked: ${c.prompt.length > 1500 ? `${c.prompt.slice(0, 1499)}\u2026` : c.prompt}`);
-    else lines.push(`An agent it had started, "${c.name}" (${c.model.label}), finished: ${RESULT_TOOL} with id ${c.id} gives its answer.${files2}`);
-  }
+  const changed = (c) => c.files.length ? ` It had changed: ${c.files.join(", ")}.` : "";
+  for (const [c, { since }] of cut3)
+    lines.push(`An agent started for this task, "${c.name}" (${c.model.label}), was stopped before it finished${since ? ". Another model has worked on the task since and may have done that work: check" : ", so that work is NOT done"}.${changed(c)} It was asked: ${c.prompt.length > 1500 ? `${c.prompt.slice(0, 1499)}\u2026` : c.prompt}`);
+  for (const c of finished) lines.push(`An agent started for this task, "${c.name}" (${c.model.label}), finished: ${RESULT_TOOL} with id ${c.id} gives its answer.${changed(c)}`);
   if (last2) lines.push(`The last thing it wrote: ${last2.length > 4e3 ? `${last2.slice(0, 3999)}\u2026` : last2}`);
   return `${lines.join("\n")}]`;
 }
@@ -7164,7 +7168,7 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
     let o = first;
     let at = null;
     let said = null;
-    let cut3 = [];
+    const cut3 = /* @__PURE__ */ new Map();
     const keep = (o2) => o2.answer?.trim() || !said ? o2 : { ...o2, answer: said.by === run5.model ? said.text : `(Written by ${said.by.label} before its usage limit was reached:)
 ${said.text}` };
     while (o.status === "failed" && !run5.stoppedByUser) {
@@ -7174,7 +7178,8 @@ ${said.text}` };
         run5.movedFrom.push(run5.model);
         for (const s of run5.steps) if (s.pending) Object.assign(s, { pending: false, error: true });
         open2.clear();
-        cut3 = stopChildren(CUT_OFF);
+        if (worked) for (const c of cut3.values()) c.since = true;
+        for (const r of stopChildren(CUT_OFF)) cut3.set(r, { since: false });
       } else if (at && !worked) {
         passed.push(`${run5.model.label} couldn't take over: ${(o.error?.message ?? "it stopped").split("\n")[0].slice(0, 200).replace(/[.\s]+$/, "")}`);
       } else {
@@ -7212,7 +7217,7 @@ ${said.text}` };
       };
       run5.line = "Starting";
       notify(root);
-      o = await begin(config.engines[to.company], carryOnPrompt(run5, from, to, said?.text ?? null, [...cut3, ...[...root.runs.values()].filter((r) => r.status === "finished" && isUnder(r, run5))]));
+      o = await begin(config.engines[to.company], carryOnPrompt(run5, from, to, said?.text ?? null, cut3, [...root.runs.values()].filter((r) => r.status === "finished" && isUnder(r, run5))));
       if (o.status === "finished") announce?.();
     }
     return keep(o);
