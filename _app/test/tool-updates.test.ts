@@ -1,10 +1,11 @@
 // Claude Code, Codex and Antigravity kept current: each the way it was installed, never while it
 // is in use, and never against its own "no updates" setting. Every program here is a stand-in.
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { channelOf, howInstalled, newerThan, toRelease, ToolUpdater, updatesOff, type Tool, type UpdaterDeps } from "../src/main/tool-updates";
+import { channelOf, howInstalled, inUseNow, newerThan, toRelease, ToolUpdater, updatesOff, type Tool, type UpdaterDeps } from "../src/main/tool-updates";
 
 let dir = "";
 beforeEach(() => (dir = fs.mkdtempSync(path.join(os.tmpdir(), "tool-updates-"))));
@@ -26,7 +27,7 @@ function world(at: string, o: { version?: string; latest?: string; busy?: () => 
     off: () => !!o.off,
     log: () => {},
     latest: async () => ({ version: latest, program: `@anthropic-ai/claude-code-x@${latest}` }),
-    inUse: async () => o.busy?.() ?? false,
+    inUse: () => o.busy?.() ?? false,
     npm: () => ({ exe: "node", args: ["npm-cli.js"] }),
     run: async (e, args, env) => {
       expect(Object.keys(env)).toEqual(["PATH"]);
@@ -43,7 +44,7 @@ const NPM = "npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe";
 describe("How a tool was installed", () => {
   const pkg = "@openai/codex";
   it("is read from where its program is", () => {
-    expect(howInstalled("C:\\Users\\A B\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\vendor\\codex.exe", pkg)).toEqual({ by: "npm", prefix: "C:\\Users\\A B\\AppData\\Roaming\\npm", dir: "C:\\Users\\A B\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex" });
+    expect(howInstalled("C:\\Users\\A B\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\vendor\\codex.exe", pkg)).toEqual({ by: "npm", prefix: "C:\\Users\\A B\\AppData\\Roaming\\npm" });
     expect(howInstalled("/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js", pkg)).toMatchObject({ by: "npm", prefix: "/opt/homebrew" });
     expect(howInstalled("C:\\Users\\A\\AppData\\Local\\Volta\\tools\\image\\packages\\@openai\\codex\\node_modules\\@openai\\codex\\codex.exe", pkg)).toEqual({ by: "volta" });
     expect(howInstalled("C:\\Users\\A\\.local\\bin\\claude.exe", "@anthropic-ai/claude-code")).toEqual({ by: "itself" });
@@ -99,6 +100,18 @@ describe("Updating", () => {
     for (const w of [chat, terminal]) expect(w.ran.some((r) => r.includes("install"))).toBe(false);
     expect(terminal.tool.resume).toHaveBeenCalledTimes(1);
   }, 20_000);
+
+  it.runIf(process.platform === "win32")("sees that a program is running, whichever name its folder goes by", async () => {
+    const exe = path.join(dir, "held.exe");
+    fs.copyFileSync(process.execPath, exe);
+    expect(inUseNow(exe)).toBe(false);
+    const held = spawn(exe, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+    const gone = new Promise((r) => held.once("exit", r));
+    await vi.waitFor(() => expect(inUseNow(fs.realpathSync.native(exe))).toBe(true), 5000);
+    held.kill();
+    await gone;
+    await vi.waitFor(() => expect(inUseNow(exe)).toBe(false), 5000);
+  });
 
   it("doesn't download one that wouldn't install again and again", async () => {
     const w = world(NPM, { works: false });

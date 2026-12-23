@@ -12039,7 +12039,7 @@ function howInstalled(exe, pkg) {
   if (i < 0) return { by: "itself" };
   const root = exe.slice(0, i);
   const prefix = /[\\/]lib$/.test(root) ? root.slice(0, -4) : root;
-  return { by: "npm", prefix, dir: exe.slice(0, i + mark.length - 1) };
+  return { by: "npm", prefix };
 }
 function newerThan(a, b) {
   const x = a.split(".").map(Number);
@@ -12094,11 +12094,14 @@ function realNpm(env) {
   }
   return null;
 }
-async function runningIn(dir) {
+function inUseNow(exe) {
   if (!isWin3) return false;
-  const script = "$d = $env:PIGEON_DIR + '\\'; if (@(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($d, 'OrdinalIgnoreCase') }).Count) { 'yes' } else { 'no' }";
-  const r = await runProgram(path41.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", script], { ...process.env, PIGEON_DIR: dir }, 6e4);
-  return r.out.trim() !== "no";
+  try {
+    fs38.closeSync(fs38.openSync(exe, "r+"));
+    return false;
+  } catch (e) {
+    return e.code !== "ENOENT";
+  }
 }
 function updatesOff(id, env, home = os23.homedir()) {
   const on = (v) => typeof v === "string" && /^(1|true|yes|on)$/i.test(v.trim());
@@ -12235,13 +12238,10 @@ var ToolUpdater = class {
     let finish2 = () => {
     };
     try {
-      if (how.by === "npm") {
-        let busy = true;
-        for (let i = 0; i < 4 && busy; i++) {
-          if (i) await new Promise((r2) => setTimeout(r2, 1500));
-          busy = await (this.d.inUse ?? runningIn)(how.dir);
-        }
-        if (busy) return false;
+      const inUse = this.d.inUse ?? inUseNow;
+      for (let i = 0; inUse(exe); i++) {
+        if (i === 3) return false;
+        await new Promise((r2) => setTimeout(r2, 1500));
       }
       this.swapping = new Promise((r2) => finish2 = r2);
       const r = how.by === "npm" ? await this.run(npm.exe, [...npm.args, "install", "-g", "--prefix", how.prefix, "--prefer-offline", "--no-audit", "--no-fund", spec], 15) : await this.run("volta", ["install", spec], 30);

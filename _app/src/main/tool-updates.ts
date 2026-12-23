@@ -40,8 +40,8 @@ export interface UpdaterDeps {
   log(text: string): void;
   run?(exe: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Ran>;
   latest?(pkg: string, channel: string): Promise<Release | null>;
-  /** Whether a program in this folder is running. */
-  inUse?(dir: string): Promise<boolean>;
+  /** Whether this program is running. */
+  inUse?(exe: string): boolean;
   npm?(env: NodeJS.ProcessEnv): { exe: string; args: string[] } | null;
 }
 export interface Release {
@@ -54,7 +54,7 @@ const isWin = process.platform === "win32";
 const HOUR = 60 * 60_000;
 
 /** How a program was installed, from where it really is. */
-export type How = { by: "itself" } | { by: "volta" } | { by: "npm"; prefix: string; dir: string };
+export type How = { by: "itself" } | { by: "volta" } | { by: "npm"; prefix: string };
 export function howInstalled(exe: string, pkg: string | null): How {
   const at = exe.replace(/\\/g, "/");
   if (pkg && /\/\.?volta\/tools\/image\/packages\//i.test(at)) return { by: "volta" };
@@ -64,7 +64,7 @@ export function howInstalled(exe: string, pkg: string | null): How {
   const root = exe.slice(0, i);
   // Off Windows npm keeps them in <prefix>/lib/node_modules.
   const prefix = /[\\/]lib$/.test(root) ? root.slice(0, -4) : root;
-  return { by: "npm", prefix, dir: exe.slice(0, i + mark!.length - 1) };
+  return { by: "npm", prefix };
 }
 
 export function newerThan(a: string, b: string): boolean {
@@ -128,12 +128,15 @@ export function realNpm(env: NodeJS.ProcessEnv): { exe: string; args: string[] }
   return null;
 }
 
-/** Windows doesn't let a running program be replaced; elsewhere it carries on with the old one. */
-async function runningIn(dir: string): Promise<boolean> {
+/** Windows doesn't let a running program be opened for writing, or replaced; elsewhere it carries on with the old one. */
+export function inUseNow(exe: string): boolean {
   if (!isWin) return false;
-  const script = "$d = $env:PIGEON_DIR + '\\'; if (@(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($d, 'OrdinalIgnoreCase') }).Count) { 'yes' } else { 'no' }";
-  const r = await runProgram(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", script], { ...process.env, PIGEON_DIR: dir }, 60_000);
-  return r.out.trim() !== "no"; // (No answer counts as running.)
+  try {
+    fs.closeSync(fs.openSync(exe, "r+"));
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ENOENT";
+  }
 }
 
 /** Whether you turned a tool's own updates off (its documented settings). */
@@ -289,14 +292,11 @@ export class ToolUpdater {
     if (!t.release()) return false;
     let finish = () => {};
     try {
-      if (how.by === "npm") {
-        // The app's own just let go of it; anybody else's (a terminal) is left alone.
-        let busy = true;
-        for (let i = 0; i < 4 && busy; i++) {
-          if (i) await new Promise((r) => setTimeout(r, 1500));
-          busy = await (this.d.inUse ?? runningIn)(how.dir);
-        }
-        if (busy) return false;
+      // The app's own just let go of it; anybody else's (a terminal) is left alone.
+      const inUse = this.d.inUse ?? inUseNow;
+      for (let i = 0; inUse(exe); i++) {
+        if (i === 3) return false;
+        await new Promise((r) => setTimeout(r, 1500));
       }
       this.swapping = new Promise<void>((r) => (finish = r));
       const r =
