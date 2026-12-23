@@ -26,7 +26,20 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       windowKind: () => windowKind,
       platform: () => platform
     },
+    setup: {
+      state: () => invoke("setup:state"),
+      install: (only) => invoke("setup:install", only),
+      cancel: () => invoke("setup:cancel"),
+      next: () => invoke("setup:next"),
+      makeRepo: () => invoke("setup:makeRepo"),
+      connect: (remote) => invoke("setup:connect", remote),
+      skipSync: () => invoke("setup:skipSync"),
+      move: () => invoke("setup:move"),
+      keepOther: () => invoke("setup:keepOther"),
+      openSync: () => invoke("setup:openSync")
+    },
     window: {
+      setWelcomeHeight: (height) => send("window:welcomeHeight", height),
       minimize: () => send("window:minimize"),
       toggleMaximize: () => send("window:toggleMaximize"),
       close: () => send("window:close"),

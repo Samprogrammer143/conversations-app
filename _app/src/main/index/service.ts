@@ -11,6 +11,7 @@ import { Worker } from "node:worker_threads";
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db";
 import { appDataDir, projectsDir, repoDir, thisMachine } from "../paths";
+import { isStore } from "../../shared/dirs";
 import { log } from "../log";
 import { PARTS_FILE, PART_FILE, isPackedTranscript } from "../sync/repo-read";
 
@@ -72,6 +73,7 @@ export class IndexService extends EventEmitter {
   /** The worker, and the promise of its "ready" message; rejected if it dies first. */
   private spawnWorker(): Promise<void> {
     const worker = new Worker(this.workerFile, {
+      env: isStore() ? { ...process.env, PIGEON_STORE_WORKER: "1" } : undefined, // (its folders are elsewhere: shared/dirs.ts)
       workerData: { dbPath: this.dbPath, opts: { projectsDir: projectsDir(), repoDir: repoDir(), home: os.homedir(), thisMachine: thisMachine() } },
     });
     this.worker = worker;

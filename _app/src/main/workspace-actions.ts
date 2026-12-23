@@ -13,7 +13,7 @@ import { addWorkspace, baseEngine, baseEnv, baseRepoDir, currentWorkspace, isWor
 import { log } from "./log";
 import { openElsewhere } from "./open-windows";
 import { findClaudeNow } from "./claude";
-import { localBase } from "../shared/dirs";
+import { isStore, localBase } from "../shared/dirs";
 import { PC } from "./words";
 
 /** Is this workspace's Claude Code signed in? (Only whether a login exists is read, never the login itself.) */
@@ -67,6 +67,13 @@ export async function shareWorkspace(w: { id: string; name: string; remote: stri
 }
 
 /** Runs a script of the first workspace's tools with this app's Node, and its output. */
+export const runTool = run;
+/** Why the installer stopped, in words for the window. */
+export function setupError(out: string): string {
+  if (/could not read (from remote|username|password)|authentication failed|permission denied|repository not found|returned error: 40[134]/i.test(out)) return `GitHub didn't let this ${PC} into that repository. Check the address, and that you can open it on github.com while signed in.`;
+  if (/could not resolve host|failed to connect|timed out|connection was reset/i.test(out)) return "GitHub couldn't be reached. Check the internet connection, then try again.";
+  return out.trim().split(/\r?\n/).filter(Boolean).pop() ?? "The set-up stopped";
+}
 function run(argv: string[], env: Record<string, string | undefined>, timeoutMs: number): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
     // Its own process group off Windows, so stopping it stops what it started too.
@@ -209,6 +216,8 @@ function launcherDir(): string {
   // Tests keep their launcher out of the real command folder.
   if (process.env.CONVERSATIONS_LAUNCHER_DIR) return process.env.CONVERSATIONS_LAUNCHER_DIR;
   if (process.platform !== "win32") return path.join(os.homedir(), ".local", "bin");
+  // (What the Store's version adds to WindowsApps only it can see: there, where Claude Code's own installer puts `claude`.)
+  if (isStore()) return path.join(os.homedir(), ".local", "bin");
   return path.join(localBase(), "Microsoft", "WindowsApps");
 }
 

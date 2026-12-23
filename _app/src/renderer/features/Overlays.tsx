@@ -7,6 +7,8 @@ import { Button, IconButton, Kbd, Spinner, Tile } from "../components/controls";
 import { api } from "../lib/api";
 import { chooseDraftFolder } from "./Detail";
 import { useStore } from "../lib/store";
+import { FirstRun, useSetup } from "./FirstRun";
+import { SignInSheet, signInWorkspace } from "./Workspaces";
 import { SEP, agoLong, bytes, plural, rowTime, time24 } from "../lib/format";
 import { isMac, keyLabel } from "../lib/keys";
 import { computerWord, installClaudeCommand, pcWord } from "../lib/platform";
@@ -635,7 +637,17 @@ export function WelcomeApp() {
     load();
     return api.on("index-changed", load);
   }, []);
-  if (!info) return <div className="welcome-window" />;
+  // The Store's version asks a few things first, in this same window.
+  const setup = useSetup();
+  const first = !!setup && setup.screen !== "done";
+  useEffect(() => {
+    if (setup?.screen !== "done") return;
+    // What the first screens changed (the tools now here); the welcome is taller than they were.
+    void api.app.info().then(setInfo);
+    api.window.setWelcomeHeight(715);
+  }, [setup]);
+  if (first) return <FirstRun s={setup} />;
+  if (!info || setup === undefined) return <div className="welcome-window" />;
   return (
     <div className="welcome-window">
       <div className="welcome-drag drag" />
@@ -643,11 +655,13 @@ export function WelcomeApp() {
         info={info}
         pcs={counts.pcs}
         total={counts.total}
+        store={!!setup}
         onDone={() => {
           void api.app.finishWelcome(true).then(() => window.close());
         }}
         onClose={() => window.close()}
       />
+      <SignInSheet />
     </div>
   );
 }
@@ -664,12 +678,14 @@ const openLink = (url: string) => (e: React.MouseEvent) => {
 /** "owner/name" for GitHub; a folder name for anything else (a local stand-in). */
 const repoLabel = (repo: string | null) => (!repo ? "" : /[\\:]/.test(repo) ? repo.split(/[\\/]/).filter(Boolean).pop()!.replace(/\.git$/, "") : repo);
 
-function WelcomeContent({ info, pcs, total, onDone, onClose }: { info: AppInfo; pcs: number; total: number; onDone: () => void; onClose?: () => void }) {
+function WelcomeContent({ info, pcs, total, store = false, onDone, onClose }: { info: AppInfo; pcs: number; total: number; store?: boolean; onDone: () => void; onClose?: () => void }) {
   const [claude, setClaude] = useState<AppInfo["claude"] | null>(info.claude);
   const [checking, setChecking] = useState(false);
   // The licence and the Claude plan's terms: nothing goes on until they're accepted.
   const [accepted, setAccepted] = useState(false);
   useEffect(() => setClaude(info.claude), [info]);
+  // Signed in from here (the sheet over this window): the row follows.
+  useEffect(() => api.on("workspaces-changed", () => void api.app.checkClaude().then(setClaude)), []);
   const done = () => accepted && onDone();
   const recheck = async () => {
     setChecking(true);
@@ -689,7 +705,7 @@ function WelcomeContent({ info, pcs, total, onDone, onClose }: { info: AppInfo; 
             <Icon name={claude?.found ? "circle-check" : "triangle-alert"} className={claude?.found ? "ok" : "bad"} />
             <div className="text" style={{ flex: 1 }}>
               <div className="t1">{claude?.found ? `Claude Code ${claude.version ?? ""} found` : "Claude Code not found"}</div>
-              <div className="t2">{claude?.found ? (claude.signedIn === false ? "Not signed in: open a terminal and run claude once" : "Signed in, so chats here use your existing plan") : `Chat and Open in CLI need it. Install it from ${isMac() ? "Terminal" : "PowerShell"}, then check again.`}</div>
+              <div className="t2">{claude?.found ? (claude.signedIn === false ? (store ? "Sign in to chat with Claude on your plan" : "Not signed in: open a terminal and run claude once") : "Signed in, so chats here use your existing plan") : `Chat and Open in CLI need it. Install it from ${isMac() ? "Terminal" : "PowerShell"}, then check again.`}</div>
               {!claude?.found && (
                 <div className="cmd">
                   <span style={{ flex: 1 }}>{installClaudeCommand()}</span>
@@ -697,12 +713,13 @@ function WelcomeContent({ info, pcs, total, onDone, onClose }: { info: AppInfo; 
                 </div>
               )}
             </div>
+            {store && claude?.found && claude.signedIn === false && <Button onClick={() => signInWorkspace({ id: "main", name: "Main" })}>Sign in</Button>}
           </div>
           <div className="check-row">
-            <Icon name={info.syncSetUp ? "circle-check" : "triangle-alert"} className={info.syncSetUp ? "ok" : "bad"} />
+            <Icon name={info.syncSetUp ? "circle-check" : store ? "circle-dashed" : "triangle-alert"} className={info.syncSetUp ? "ok" : store ? "wait" : "bad"} />
             <div>
               <div className="t1">{info.syncSetUp ? "Sync repository connected" : `Sync isn't set up on this ${pcWord()}`}</div>
-              <div className="t2">{info.syncSetUp ? `${repoLabel(info.repo)}${SEP}private` : isMac() ? "Run the set-up command from pigeon.tidewaystudios.com in Terminal, with your conversations repository" : `Run Set up Pigeon on this ${pcWord()}, with your conversations repository`}</div>
+              <div className="t2">{info.syncSetUp ? `${repoLabel(info.repo)}${SEP}private` : store ? "Turn it on any time in Settings" : isMac() ? "Run the set-up command from pigeoncode.dev in Terminal, with your conversations repository" : `Run Set up Pigeon on this ${pcWord()}, with your conversations repository`}</div>
             </div>
           </div>
           <div className="check-row">
@@ -743,7 +760,7 @@ function WelcomeContent({ info, pcs, total, onDone, onClose }: { info: AppInfo; 
             <Button kind="primary" className="btn-lg" disabled={!accepted} aria-describedby={accepted ? undefined : "welcome-terms-note"} onClick={done}>
               Get started
             </Button>
-            <div className="foot">Nothing new is uploaded until you start a chat.</div>
+            <div className="foot">{store && info.syncSetUp ? "The chats already on this PC upload in the background." : "Nothing new is uploaded until you start a chat."}</div>
           </>
         ) : (
           <>

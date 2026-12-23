@@ -31,6 +31,8 @@ export const DEFAULT_SETTINGS: Settings = {
   folders: {},
   welcomed: false,
   termsAcceptedAt: null,
+  storeSetupDone: false,
+  removeOther: false,
 };
 
 const isBool = (v: unknown) => typeof v === "boolean";
@@ -68,6 +70,8 @@ const CHECKS: { [K in keyof Settings]: (v: unknown) => boolean } = {
   agentsStartGoogle: isBool,
   folders: isFolders,
   welcomed: isBool,
+  storeSetupDone: isBool,
+  removeOther: isBool,
   // Set by the welcome screen's "I accept" (app:finishWelcome); kept as a date.
   termsAcceptedAt: (v) => v === null || (typeof v === "string" && v.length <= 40 && !Number.isNaN(Date.parse(v))),
 };

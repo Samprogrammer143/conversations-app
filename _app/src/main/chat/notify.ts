@@ -4,15 +4,17 @@
 
 import path from "node:path";
 import { app, Notification } from "electron";
+import { appProtocol, isStore } from "../../shared/dirs";
 import type { PermissionRequest } from "../../shared/types";
 
-export const PROTOCOL = "conversations";
+export const PROTOCOL = appProtocol();
 
 const xmlEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 export function registerProtocol() {
   // Only the installed app registers the link (the installer does too). A development
   // run must not point the PC's conversations:// links at a build folder.
+  if (isStore()) return; // its package says so (scripts/dist-store.mjs)
   if (app.isPackaged) app.setAsDefaultProtocolClient(PROTOCOL);
   else if (process.env.CONVERSATIONS_REGISTER_PROTOCOL === "1") app.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [path.resolve(process.argv[1] ?? ".")]);
 }
@@ -21,7 +23,7 @@ export function registerProtocol() {
 export function parseProtocolArgs(argv: string[]): { action: "review" | "deny"; requestId: string } | null {
   const url = argv.find((a) => a.startsWith(`${PROTOCOL}://`));
   if (!url) return null;
-  const m = url.match(/^conversations:\/\/(review|deny)\/([^/?#]+)/);
+  const m = url.slice(PROTOCOL.length).match(/^:\/\/(review|deny)\/([^/?#]+)/);
   return m ? { action: m[1] as "review" | "deny", requestId: decodeURIComponent(m[2]) } : null;
 }
 

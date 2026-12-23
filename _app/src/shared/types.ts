@@ -391,6 +391,31 @@ export interface Settings {
   welcomed: boolean;
   /** When the licence and the Claude plan's terms were accepted on the welcome screen (null: not yet). */
   termsAcceptedAt: string | null;
+  /** The Microsoft Store version's first screens have been gone through. */
+  storeSetupDone: boolean;
+  /** Just moved here from the website's version: the next start shows where to remove that one. */
+  removeOther: boolean;
+}
+
+// ------------------------------------------------------------------ first screens (the Store's version)
+
+export type SetupToolId = "git" | "node" | "claude";
+export interface SetupTool {
+  /** "parts": Pigeon's own, which a Store package can't bring (its updates, Claude's Agent SDK). */
+  id: SetupToolId | "parts";
+  state: "here" | "missing" | "waiting" | "installing" | "installed" | "failed";
+  /** Why it didn't install. */
+  why?: string;
+}
+export interface SetupState {
+  screen: "other" | "tools" | "installing" | "failed" | "sync" | "done";
+  tools: SetupTool[];
+  busy: "make" | "connect" | "restart" | "move" | "open" | "stopping" | null;
+  error: string | null;
+  /** How far the move from the website's version is, in percent. */
+  progress: number | null;
+  /** Opened again from Settings, to set up sync. */
+  later: boolean;
 }
 
 // ------------------------------------------------------------------ chat

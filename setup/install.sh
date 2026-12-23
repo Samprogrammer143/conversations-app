@@ -3,7 +3,7 @@
 # (code, public), and this Mac's conversations repository (yours, private).
 # Safe to run again: every step skips what is already done.
 #
-#   curl -fsSL https://pigeon.tidewaystudios.com/install.sh | bash
+#   curl -fsSL https://pigeoncode.dev/install.sh | bash
 #
 # Read it first if you like: https://github.com/Samprogrammer143/conversations-app/blob/release/setup/install.sh
 # To only see what it would do:  bash install.sh --check
@@ -42,7 +42,7 @@ main() {
 
   bold "Conversations setup"
   [ $CHECK = 1 ] && grey "(check only: nothing is changed)"
-  [ "$(uname -s)" = "Darwin" ] || stop "This is the Mac set-up. On Windows, use the download from pigeon.tidewaystudios.com."
+  [ "$(uname -s)" = "Darwin" ] || stop "This is the Mac set-up. On Windows, use the download from pigeoncode.dev."
 
   tools
   the_app

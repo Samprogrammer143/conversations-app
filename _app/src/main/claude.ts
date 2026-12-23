@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { claudeDir } from "./paths";
+import { isStore } from "../shared/dirs";
 import { log } from "./log";
 import { claudeIn, newestOf } from "./tool-copies";
 
@@ -120,7 +121,9 @@ function signedInNow(): boolean | null {
     const record = process.env.CLAUDE_CONFIG_DIR ? path.join(claudeDir(), ".claude.json") : path.join(os.homedir(), ".claude.json");
     const cfg = JSON.parse(fs.readFileSync(record, "utf8"));
     return !!cfg?.oauthAccount;
-  } catch {
+  } catch (e) {
+    // (No record at all: Claude Code has never run here.)
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
     return null;
   }
 }
@@ -152,6 +155,11 @@ export async function repairNpmInstall(pkg = path.join(process.env.APPDATA || pa
   const step = path.join(pkg, "install.cjs");
   if (isFile(exe) || !isFile(step) || Date.now() - repairedAt < 10 * 60_000) return isFile(exe);
   repairedAt = Date.now();
+  if (isStore()) {
+    // What the Store's version put there only it would see: the terminal's `claude` would stay broken.
+    log("app", "Claude Code's program is missing after an update; it has to be installed again from a terminal");
+    return false;
+  }
   log("app", "Claude Code's program is missing after an update; running its install step again");
   await new Promise<void>((done) => {
     // Electron runs the script as plain Node (needs the RunAsNode fuse, on in this app's builds).

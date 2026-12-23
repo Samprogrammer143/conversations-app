@@ -789,3 +789,72 @@
   min-width: 0;
   font-weight: 400;
 }
+
+/* The Store version's first screens (Figma: Store first run): the welcome's window, as tall as what it shows. */
+.first-run {
+  padding: 0;
+}
+.first-run .fitted {
+  padding: 52px 60px 40px;
+}
+.first-run h1 {
+  outline: none;
+}
+.first-run .lede {
+  max-width: 380px;
+}
+.first-run .check-row {
+  padding: 11px 14px;
+}
+.first-run .check-row + .check-row::before {
+  left: 40px;
+}
+.first-run .check-row.with-action {
+  align-items: center;
+}
+.first-run .check-row .text {
+  flex: 1;
+  min-width: 0;
+}
+.first-run .check-row .t1 {
+  font-weight: 600;
+}
+.first-run .check-row .icon {
+  flex: none;
+}
+.first-run .check-row .icon.plain {
+  color: var(--icon-secondary);
+}
+.first-run .check-row .spinner {
+  color: var(--icon-accent);
+}
+.first-run .checklist {
+  padding: 0;
+}
+.first-run .row-actions {
+  gap: 8px;
+}
+.first-run .foot {
+  margin-top: 12px;
+}
+.repo-address {
+  display: flex;
+  gap: 8px;
+  padding: 0 14px 12px 42px;
+}
+.repo-address input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--separator-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-content);
+  color: var(--label-primary);
+  font: 400 13px/18px var(--font-ui);
+  outline: none;
+}
+.repo-address input:focus {
+  border-color: var(--icon-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--icon-accent) 22%, transparent);
+}

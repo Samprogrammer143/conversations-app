@@ -37,7 +37,7 @@ of your own, one per workspace (for example one per Claude account). Each PC kee
 On a Mac, run this in Terminal; it does the same steps as the Windows set-up below:
 
 ```
-curl -fsSL https://pigeon.tidewaystudios.com/install.sh | bash
+curl -fsSL https://pigeoncode.dev/install.sh | bash
 ```
 
 On Windows:
