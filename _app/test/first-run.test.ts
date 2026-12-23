@@ -142,6 +142,16 @@ describe("The end of a move", () => {
     done.kill();
   });
 
+  it("is never done under an app that is open since a try that failed", () => {
+    const w = world();
+    fs.writeFileSync(path.join(waitingDir(), "ready.json"), "{}");
+    const c = path.join(waitingDir(), "claim");
+    fs.writeFileSync(c, String(process.ppid));
+    fs.utimesSync(c, new Date(Date.now() - 600_000), new Date(Date.now() - 600_000));
+    expect(finishMove()).toBe(false);
+    expect(w.settings()).toBe("here");
+  });
+
   it("clears away a waiting folder whose files are all in place", () => {
     const w = world();
     fs.writeFileSync(path.join(waitingDir(), "ready.json"), "{}");

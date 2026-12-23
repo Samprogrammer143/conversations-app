@@ -1155,9 +1155,10 @@ function showWelcome() {
     return;
   }
   welcomeWin = createWelcomeWindow(files);
-  // Closing it quits the app, and a move would stop half way: out of the way instead.
+  // Closing it quits the app, and a move or a first download would stop half way: out of the way instead.
   welcomeWin.on("close", (e) => {
-    if (quitting || firstRun?.state().busy !== "move") return;
+    const s = firstRun?.state();
+    if (quitting || !s || !(s.busy === "move" || (s.busy === "connect" && !s.later))) return;
     e.preventDefault();
     welcomeWin?.minimize();
   });

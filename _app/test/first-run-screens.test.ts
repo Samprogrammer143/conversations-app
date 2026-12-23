@@ -52,6 +52,15 @@ describe("The first screens", () => {
     expect(first.pending()).toBe(false);
   });
 
+  it("don't ask about sync again when it was set up while the window closed", () => {
+    m.here = new Set(["git", "node", "claude"]);
+    m.parts = true;
+    m.remote = "https://github.com/me/x";
+    const { first, host } = make();
+    expect(first.pending()).toBe(false);
+    expect(host.isDone()).toBe(true);
+  });
+
   it("can be cancelled more than once", async () => {
     const { first } = make();
     let go = () => {};

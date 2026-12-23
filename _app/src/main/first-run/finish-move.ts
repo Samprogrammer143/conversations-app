@@ -35,8 +35,8 @@ function alive(pid: number): boolean {
   }
 }
 
-/** "first", "again" (an earlier start stopped half way), or null: another start is doing it now. */
-function claim(file: string): "first" | "again" | null {
+/** "first", "again" (an earlier start stopped half way), "now" (another start is doing it), or null (one tried and is open: it's left to a later start). */
+function claim(file: string): "first" | "again" | "now" | null {
   try {
     fs.writeFileSync(file, String(process.pid), { flag: "wx" });
     return "first";
@@ -44,8 +44,8 @@ function claim(file: string): "first" | "again" | null {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
   }
   const pid = Number(fs.readFileSync(file, "utf8"));
-  // (Windows gives a number out again: after a minute it is another program's.)
-  if (pid && pid !== process.pid && alive(pid) && Date.now() - fs.statSync(file).mtimeMs < 60_000) return null;
+  // (An old one can also be a number Windows has given to another program: then the next start does it.)
+  if (pid && pid !== process.pid && alive(pid)) return Date.now() - fs.statSync(file).mtimeMs < 120_000 ? "now" : null;
   fs.writeFileSync(file, String(process.pid));
   return "again";
 }
@@ -55,9 +55,10 @@ export function finishMove(tries?: number): boolean {
   const ready = path.join(from, READY);
   if (!fs.existsSync(ready)) return false;
   const how = claim(path.join(from, CLAIM));
-  if (!how) {
+  if (!how) return false;
+  if (how === "now") {
     // This start leaves again at the app's own lock, or carries on once everything is in place.
-    for (let i = 0; i < 60 && fs.existsSync(ready); i++) sleep(250);
+    for (let i = 0; i < 240 && fs.existsSync(ready); i++) sleep(250);
     return false;
   }
   const to = defaultDataDir();

@@ -64,6 +64,11 @@ export class FirstRun {
   private toTools() {
     const tools = this.look();
     const missing = tools.some((t) => t.state === "missing");
+    // Closed while it was connecting, which went on and finished: nothing is left to ask.
+    if (!missing && partsHere() && mainRemote()) {
+      this.host.setDone();
+      return;
+    }
     this.s = { ...this.s, screen: missing || !partsHere() ? "tools" : "sync", tools, error: null, busy: null };
     // Nothing for you to choose: only Pigeon's own parts have to come.
     if (!missing && !partsHere()) void this.install();

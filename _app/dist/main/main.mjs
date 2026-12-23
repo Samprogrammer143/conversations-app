@@ -53,7 +53,7 @@ function claim(file4) {
     if (e.code !== "EEXIST") throw e;
   }
   const pid = Number(fs2.readFileSync(file4, "utf8"));
-  if (pid && pid !== process.pid && alive(pid) && Date.now() - fs2.statSync(file4).mtimeMs < 6e4) return null;
+  if (pid && pid !== process.pid && alive(pid)) return Date.now() - fs2.statSync(file4).mtimeMs < 12e4 ? "now" : null;
   fs2.writeFileSync(file4, String(process.pid));
   return "again";
 }
@@ -62,8 +62,9 @@ function finishMove(tries) {
   const ready = path2.join(from, READY);
   if (!fs2.existsSync(ready)) return false;
   const how = claim(path2.join(from, CLAIM));
-  if (!how) {
-    for (let i = 0; i < 60 && fs2.existsSync(ready); i++) sleep(250);
+  if (!how) return false;
+  if (how === "now") {
+    for (let i = 0; i < 240 && fs2.existsSync(ready); i++) sleep(250);
     return false;
   }
   const to = defaultDataDir();
@@ -2692,6 +2693,14 @@ async function otherOpen() {
 var CACHES = /^(cache|code cache|gpucache|gpupersistentcache|grshadercache|shadercache|dawn\w*cache|blob_storage|crashpad|lockfile|devtoolsactiveport)$/i;
 var LEFT = /^(app|open|copies)$/i;
 var gone = (e) => e.code === "ENOENT";
+var INDEX_LOCK = /(^|[\\/])\.git[\\/]index\.lock$/;
+var gitAtWork = (lock) => {
+  try {
+    return Date.now() - fs18.statSync(lock).mtimeMs < 6e4;
+  } catch {
+    return false;
+  }
+};
 function plan(from, to, skip, rel = "", out = []) {
   const there = (fn) => {
     try {
@@ -2756,7 +2765,7 @@ async function moveFromOther(onProgress) {
     fs18.rmSync(temp, { recursive: true, force: true });
     const inWorkspace = /^workspaces[\\/][^\\/]+[\\/]/;
     const all = () => {
-      const jobs2 = whole.flatMap((n) => plan(path17.join(L, n), path17.join(temp, n), (r) => r === "repo.lock"));
+      const jobs2 = whole.flatMap((n) => plan(path17.join(L, n), path17.join(temp, n), (r) => r === "repo.lock" || INDEX_LOCK.test(r)));
       jobs2.push(...plan(path17.join(L, "Conversations"), path17.join(temp, "moving", "Conversations"), (r) => LEFT.test(r) || LEFT.test(r.replace(inWorkspace, "")) || CACHES.test(path17.basename(r))));
       const roaming = path17.join(oldRoaming(), "Conversations");
       if (fs18.existsSync(roaming)) jobs2.push(...plan(roaming, path17.join(temp, "moving", "Conversations", "electron"), (r) => CACHES.test(path17.basename(r))));
@@ -2774,7 +2783,7 @@ async function moveFromOther(onProgress) {
       const news = now.filter((j) => was.get(j.from)?.size !== j.size || was.get(j.from)?.mtime.getTime() !== j.mtime.getTime());
       const left = new Set(now.map((j) => j.from));
       const away = jobs.filter((j) => !left.has(j.from));
-      const busy = now.some((j) => /[\\/]\.git[\\/]index\.lock$/.test(j.from));
+      const busy = whole.some((n) => gitAtWork(path17.join(L, n, "repo", ".git", "index.lock")));
       if (!news.length && !away.length && !busy) break;
       if (i === 60) return { ok: false, err: "Chats in a terminal keep syncing. Wait until they are done, then try again. Nothing was changed." };
       for (const j of away) fs18.rmSync(j.to, { force: true });
@@ -3116,6 +3125,10 @@ var FirstRun = class {
   toTools() {
     const tools = this.look();
     const missing = tools.some((t) => t.state === "missing");
+    if (!missing && partsHere() && mainRemote()) {
+      this.host.setDone();
+      return;
+    }
     this.s = { ...this.s, screen: missing || !partsHere() ? "tools" : "sync", tools, error: null, busy: null };
     if (!missing && !partsHere()) void this.install();
   }
@@ -23211,7 +23224,8 @@ function showWelcome() {
   }
   welcomeWin = createWelcomeWindow(files);
   welcomeWin.on("close", (e) => {
-    if (quitting || firstRun?.state().busy !== "move") return;
+    const s = firstRun?.state();
+    if (quitting || !s || !(s.busy === "move" || s.busy === "connect" && !s.later)) return;
     e.preventDefault();
     welcomeWin?.minimize();
   });

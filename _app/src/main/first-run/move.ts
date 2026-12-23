@@ -37,6 +37,16 @@ const LEFT = /^(app|open|copies)$/i;
 
 const gone = (e: unknown) => (e as NodeJS.ErrnoException).code === "ENOENT";
 
+const INDEX_LOCK = /(^|[\\/])\.git[\\/]index\.lock$/;
+/** Git is writing there now. (A lock older than a minute was left by one that was killed.) */
+const gitAtWork = (lock: string) => {
+  try {
+    return Date.now() - fs.statSync(lock).mtimeMs < 60_000;
+  } catch {
+    return false;
+  }
+};
+
 interface Job {
   from: string;
   to: string;
@@ -113,7 +123,7 @@ export async function moveFromOther(onProgress: (share: number) => void): Promis
     fs.rmSync(temp, { recursive: true, force: true });
     const inWorkspace = /^workspaces[\\/][^\\/]+[\\/]/;
     const all = () => {
-      const jobs = whole.flatMap((n) => plan(path.join(L, n), path.join(temp, n), (r) => r === "repo.lock"));
+      const jobs = whole.flatMap((n) => plan(path.join(L, n), path.join(temp, n), (r) => r === "repo.lock" || INDEX_LOCK.test(r)));
       jobs.push(...plan(path.join(L, "Conversations"), path.join(temp, "moving", "Conversations"), (r) => LEFT.test(r) || LEFT.test(r.replace(inWorkspace, "")) || CACHES.test(path.basename(r))));
       // The first workspace's browser sign-ins are where Electron keeps them; the others' came with the folder above.
       const roaming = path.join(oldRoaming(), "Conversations");
@@ -135,7 +145,7 @@ export async function moveFromOther(onProgress: (share: number) => void): Promis
       const news = now.filter((j) => was.get(j.from)?.size !== j.size || was.get(j.from)?.mtime.getTime() !== j.mtime.getTime());
       const left = new Set(now.map((j) => j.from));
       const away = jobs.filter((j) => !left.has(j.from));
-      const busy = now.some((j) => /[\\/]\.git[\\/]index\.lock$/.test(j.from));
+      const busy = whole.some((n) => gitAtWork(path.join(L, n, "repo", ".git", "index.lock")));
       if (!news.length && !away.length && !busy) break;
       if (i === 60) return { ok: false, err: "Chats in a terminal keep syncing. Wait until they are done, then try again. Nothing was changed." };
       for (const j of away) fs.rmSync(j.to, { force: true });
