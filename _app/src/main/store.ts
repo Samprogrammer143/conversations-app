@@ -16,12 +16,15 @@ export const STARTUP_TASK = "PigeonStartup";
  */
 export function setStoreStartAtLogin(on: boolean): void {
   const script = [
-    "$ErrorActionPreference = 'Stop'",
+    "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'",
     "Add-Type -AssemblyName System.Runtime.WindowsRuntime",
     "$as = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]",
     "function Wait-For($op, $type) { $t = $as.MakeGenericMethod($type).Invoke($null, @($op)); [void]$t.Wait(10000); $t.Result }",
-    `$task = Wait-For ([Windows.ApplicationModel.StartupTask, Windows.ApplicationModel, ContentType = WindowsRuntime]::GetAsync('${STARTUP_TASK}')) ([Windows.ApplicationModel.StartupTask])`,
-    on ? "if (\"$($task.State)\" -eq 'Disabled') { [void](Wait-For ($task.RequestEnableAsync()) ([Windows.ApplicationModel.StartupTaskState])) }" : "if (\"$($task.State)\" -eq 'Enabled') { $task.Disable() }",
+    // (Each type by its full name: PowerShell only finds Windows' own ones that way.)
+    "$T = [Windows.ApplicationModel.StartupTask, Windows.ApplicationModel, ContentType = WindowsRuntime]",
+    "$S = [Windows.ApplicationModel.StartupTaskState, Windows.ApplicationModel, ContentType = WindowsRuntime]",
+    `$task = Wait-For ($T::GetAsync('${STARTUP_TASK}')) $T`,
+    on ? "if (\"$($task.State)\" -eq 'Disabled') { [void](Wait-For ($task.RequestEnableAsync()) $S) }" : "if (\"$($task.State)\" -eq 'Enabled') { $task.Disable() }",
     "\"$($task.State)\"",
   ].join("; ");
   const powershell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
