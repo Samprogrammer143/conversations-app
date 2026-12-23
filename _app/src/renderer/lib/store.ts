@@ -318,9 +318,10 @@ export const useStore = create<State>((set, get) => ({
     set({ list });
     if (list.rows[0] && !get().selectedId) void get().select(list.rows[0].id);
     // Changes that come close together are read together: none of the chats is left out.
-    let changedIds: string[] = [];
+    // (null, after an import: everything, the open chat too.)
+    let changedIds: string[] | undefined = [];
     api.on("index-changed", (ids) => {
-      changedIds.push(...ids);
+      changedIds = ids && changedIds ? [...changedIds, ...ids] : undefined;
       window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => {
         const all = changedIds;

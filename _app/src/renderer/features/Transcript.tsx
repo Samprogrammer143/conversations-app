@@ -478,7 +478,7 @@ export function Transcript({
     setItems([]);
     void load("open");
     const off = api.on("index-changed", (ids) => {
-      if (ids.includes(id)) void load("update");
+      if (!ids || ids.includes(id)) void load("update");
     });
     return off;
   }, [id, load]);

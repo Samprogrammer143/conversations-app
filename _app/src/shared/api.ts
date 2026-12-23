@@ -330,7 +330,7 @@ export interface ConversationsApi {
     /** A draft of "" and prefs of null remove the entry. */
     save(patch: { drafts?: Record<string, string>; prefs?: Record<string, ComposerPrefs | null> }): Promise<void>;
   };
-  on(event: "index-changed", cb: (ids: string[]) => void): () => void;
+  on(event: "index-changed", cb: (ids: string[] | null) => void): () => void;
   on(event: "update-ready", cb: (version: string) => void): () => void;
   on(event: "sync-status", cb: (s: SyncStatus) => void): () => void;
   on(event: "usage", cb: (u: PlanUsage | null) => void): () => void;
