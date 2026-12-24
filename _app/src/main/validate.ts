@@ -37,10 +37,12 @@ export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 export const isEffort = (v: unknown): v is EffortLevel => typeof v === "string" && (EFFORT_LEVELS as readonly string[]).includes(v);
 
-/** The permission modes the app offers. "auto" is Claude Code's classifier mode; never "bypassPermissions" or "dontAsk". */
-export const PERMISSION_MODES = ["default", "acceptEdits", "plan", "auto"] as const;
+/** The permission modes a chat can be in. "auto" is Claude Code's classifier mode; "bypassPermissions" is turned on per chat, after a warning; never "dontAsk". */
+export const PERMISSION_MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
 export const isPermissionMode = (v: unknown): v is PermissionMode => typeof v === "string" && (PERMISSION_MODES as readonly string[]).includes(v);
+/** A mode that new chats and automations may start in: any but bypassing, which you turn on in one chat. */
+export const isStartingMode = (v: unknown): v is Exclude<PermissionMode, "bypassPermissions"> => isPermissionMode(v) && v !== "bypassPermissions";
 
 export const DECISIONS = ["allow", "allow-always", "deny"] as const;
 export type Decision = (typeof DECISIONS)[number];

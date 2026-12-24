@@ -306,6 +306,11 @@ a:focus-visible {
 .chip .icon {
   color: var(--icon-secondary);
 }
+/* A chat that never asks says so. */
+.chip.danger,
+.chip.danger .icon {
+  color: var(--status-danger);
+}
 .chip.accent {
   background: var(--bg-accent-tint);
   color: var(--label-link);

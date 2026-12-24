@@ -130,6 +130,30 @@ try {
     if (e.key === "agy") check("Gemini: what it said before is there once", (await count(e, /First\./g)) === 1, (await texts(e.id)).slice(-900));
   });
 
+  // Bypassing permissions: with Pigeon closed nobody has to say yes.
+  await each(async (e) => {
+    e.had = await count(e, e.ran);
+    await send(e.id, e.later, { model: e.model, permissionMode: "bypassPermissions" });
+    await call((id) => window.conversations.chat.setPermissionMode(id, "bypassPermissions"), e.id);
+    await working(e);
+  });
+  await zz(300);
+  await close();
+  await zz(7000);
+  if (wants("claude")) check("Claude: bypassing, it got to its end there with Pigeon closed", (there(`cat ~/.claude/projects/-home-sam-code-api/${all[0].id}.jsonl`).match(all[0].ran) ?? []).length > all[0].had);
+  await start();
+  await each(async (e) => {
+    const e6 = await until(async () => ((await count(e, e.ran)) > e.had ? { ...(await status(e.id)) } : null), 30_000);
+    check(`${e.name}: bypassing, it finished with Pigeon closed, and nothing asks`, e6 && !e6.permission && !e6.error, JSON.stringify(await status(e.id)) + (await texts(e.id)).slice(-900));
+    await until(async () => ((s) => !s || s.state === "idle")(await status(e.id)), 5000);
+    await call((id) => window.conversations.chat.setPermissionMode(id, "default"), e.id);
+    await send(e.id, e.ask, { model: e.model, permissionMode: "default" });
+    const p3 = await asked(e.id);
+    check(`${e.name}: switched back, it asks again`, p3, JSON.stringify(await status(e.id)));
+    if (p3) await allow(p3);
+    await done(e.id);
+  });
+
   // Closed for the whole answer.
   await each(async (e) => {
     await send(e.id, e.slow);

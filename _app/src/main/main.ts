@@ -58,7 +58,8 @@ import { NEEDS_FOLDER, NO_FOLDER, NOT_HERE, OPEN_ON_THIS_PC } from "./handover";
 import { encodeCwd, folderForTranscript } from "./resume-folder";
 import { displayRemote } from "./remote-display";
 import { isAgentId } from "./chat/agents";
-import { checkEdit, isDecision, isEffort, isModelName, openableSignIn, isPermissionMode, isRequestId, isUuid } from "./validate";
+import { checkEdit, isDecision, isEffort, isModelName, openableSignIn, isPermissionMode, isRequestId, isStartingMode, isUuid } from "./validate";
+import { BYPASS_BLOCKED, bypassBlocked } from "./bypass";
 import { EditsOverlay, type Overlay } from "./edits-overlay";
 import { StartupQueue } from "./startup-queue";
 import { cleanStages, writeRunningMark } from "../shell/stages";
@@ -1039,7 +1040,7 @@ async function startAutomation(a: Automation): Promise<{ ok: boolean; conversati
     text: a.prompt,
     cwd,
     model: a.model,
-    permissionMode: isPermissionMode(a.permissionMode) ? a.permissionMode : "default",
+    permissionMode: isStartingMode(a.permissionMode) ? a.permissionMode : "default",
     effort: null,
     context: `[Pigeon app: this is a scheduled run of the automation "${a.name}". Nobody may be watching, so don't ask questions you could settle yourself; anything that needs permission waits for the user.${copy ? ` You are working in your own copy of the project (branch ${copy.branch}); don't merge it.` : ""}]`,
   });
@@ -1110,7 +1111,7 @@ function cleanAutomation(v: unknown): Omit<Automation, "id" | "createdAt" | "las
     folder,
     ownCopy: o.ownCopy === true,
     switchOnLimit: o.switchOnLimit !== false,
-    permissionMode: isPermissionMode(o.permissionMode) ? o.permissionMode : "default",
+    permissionMode: isStartingMode(o.permissionMode) ? o.permissionMode : "default",
     tellMe: typeof o.tellMe === "string" && TELL.has(o.tellMe) ? (o.tellMe as Automation["tellMe"]) : "needs",
     paused: o.paused === true,
   };
@@ -2490,10 +2491,11 @@ function registerIpc() {
         return { ok: false, err: (e as Error).message };
       }
     }
-    // Only the modes the app offers; anything else (bypassPermissions, dontAsk, auto) falls back to the setting.
+    // Only the modes the app offers; anything else (dontAsk) falls back to the setting.
     const askedMode = opts?.permissionMode;
     const askedModel = opts?.model;
     const mode = isPermissionMode(askedMode) ? askedMode : settings.get().defaultPermissionMode;
+    if (mode === "bypassPermissions" && bypassBlocked()) return { ok: false, err: `${BYPASS_BLOCKED} Pick another mode.` };
     const model = isModelName(askedModel) ? askedModel : settings.get().defaultModel;
     const effort = isEffort(opts?.effort) ? opts.effort : null;
     // "!" in the composer: the text is a shell command to run in the conversation's folder.
@@ -2723,7 +2725,8 @@ function registerIpc() {
     }
     return r;
   }
-  handle("chat:setPermissionMode", (id: unknown, mode: unknown) => (isUuid(id) && isPermissionMode(mode) ? chat.setPermissionMode(id, mode) : undefined));
+  handle("chat:setPermissionMode", (id: unknown, mode: unknown) => (isUuid(id) && isPermissionMode(mode) && !(mode === "bypassPermissions" && bypassBlocked()) ? chat.setPermissionMode(id, mode) : undefined));
+  handle("chat:bypassBlocked", () => (bypassBlocked() ? BYPASS_BLOCKED : null));
   handle("chat:status", (id: unknown) => (isUuid(id) ? chat.status(id) : null));
   handle("chat:agent", (id: unknown, agentId: unknown) => (isUuid(id) && isAgentId(agentId) ? chat.agentDetail(id, agentId) : null));
   handle("chat:stopAgent", (id: unknown, agentId: unknown) => (isUuid(id) && isAgentId(agentId) ? chat.stopAgent(id, agentId) : false));

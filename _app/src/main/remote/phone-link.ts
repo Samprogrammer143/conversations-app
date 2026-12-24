@@ -45,6 +45,7 @@ export const REMOTE_CHANNELS = new Set([
   "chat:setEffort",
   "chat:commands",
   "chat:setPermissionMode",
+  "chat:bypassBlocked",
   "chat:status",
   "chat:agent",
   "chat:stopAgent",

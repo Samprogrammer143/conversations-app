@@ -51,6 +51,8 @@ export class RemoteProcess extends EventEmitter {
   manualAck = false;
   /** Lines go straight to whoever listens for "line", one at a time (so that settled() means what it says), not to stdout. */
   direct = false;
+  /** You bypass permissions in its chat: while this app is away, the helper says yes for it. */
+  private yes = false;
   private got = 0;
   /** Questions that were said again, and heard: not a second time. */
   private asked = new Set<number>();
@@ -115,6 +117,7 @@ export class RemoteProcess extends EventEmitter {
         if (this.next === null) this.next = m.lastIn + 1;
         // (What it had before the connection went isn't sent twice.)
         this.arrived(m.lastIn);
+        this.say({ t: "yes", key: this.start.key, on: this.yes });
         for (const o of this.outbox) this.say({ t: "in", key: this.start.key, ...o });
         const waiting = this.unnumbered;
         this.unnumbered = [];
@@ -150,6 +153,13 @@ export class RemoteProcess extends EventEmitter {
         // Another window of this same Pigeon went on with it.
         return this.over_(null, "It was opened somewhere else.");
     }
+  }
+
+  /** Whether the helper says yes to what it asks while this app is away. */
+  sayYes(on: boolean) {
+    if (this.yes === on) return;
+    this.yes = on;
+    if (this.confirmed && !this.over && !this.left) this.say({ t: "yes", key: this.start.key, on });
   }
 
   /** The server has what was written for it up to here. ("arrived": each line, for whoever must know.) */

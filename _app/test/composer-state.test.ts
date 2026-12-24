@@ -34,7 +34,7 @@ describe("per-chat composer state", () => {
 
   it("takes only choices the composer offers", () => {
     expect(cleanPrefs({ model: "claude-opus-5-5", effort: "max", mode: "plan" })).toEqual({ model: "claude-opus-5-5", effort: "max", mode: "plan" });
-    expect(cleanPrefs({ model: "rm -rf /", effort: "turbo", mode: "bypassPermissions" })).toBeNull();
+    expect(cleanPrefs({ model: "rm -rf /", effort: "turbo", mode: "dontAsk" })).toBeNull();
     expect(cleanPrefs("opus")).toBeNull();
     const s = new ComposerStore(file());
     s.save({ drafts: { "": "x", [A]: 42 }, prefs: { [B]: { mode: "dontAsk" } } });

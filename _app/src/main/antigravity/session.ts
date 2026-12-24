@@ -22,6 +22,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import type { Attachment, ChatStatus, McpServerInfo, ModelChoice, PermissionRequest } from "../../shared/types";
 import type { Decision, EffortLevel, PermissionMode } from "../validate";
+import { browserModeOf } from "../bypass";
 import { isDecision } from "../validate";
 import type { SessionLike } from "../chat/manager";
 import type { SessionOptions } from "../chat/session";
@@ -53,7 +54,7 @@ export const AGY_NOTE = [
   "Don't read or change the Pigeon app's own code, settings or processes to find out how it works, and don't install software or write files outside this chat's folder (other than what the user asked for), without asking the user first.",
 ].join("\n");
 
-/** The app's permission modes as Antigravity's own (they apply inside `agy`, which enforces them). */
+/** The app's permission modes as Antigravity's own (they apply inside `agy`, which enforces them). Bypass is its asking mode, with the app saying yes (bypass.ts). */
 export function agyMode(mode: PermissionMode): string {
   return mode === "acceptEdits" ? "accept-edits" : mode === "auto" ? "auto" : mode === "plan" ? "plan" : "default";
 }
@@ -609,6 +610,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       proc.respond(rpcId, no ? { outcome: { outcome: "selected", optionId: no } } : { outcome: { outcome: "cancelled" } });
       return;
     }
+    if (this.mode === "bypassPermissions" && allowNow()) return;
     if (this.mode === "acceptEdits" && call.kind === "edit") {
       const files = [...(call.locations ?? []).map((l) => l.path), ...(call.content ?? []).map((c) => c.path)].filter((p): p is string => !!p).map(plainPath);
       const yes = pickOption(options, "allow");
@@ -858,8 +860,8 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
           ? {
               model: this.model,
               conversationId: this.id,
-              auto: this.mode === "auto",
-              mode: this.mode,
+              auto: browserModeOf(this.mode) === "auto",
+              mode: browserModeOf(this.mode),
               confirm: (request, signal) => this.confirmBrowser(request, signal),
             }
           : null,

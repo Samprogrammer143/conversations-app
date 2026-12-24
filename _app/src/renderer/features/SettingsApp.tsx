@@ -1987,7 +1987,7 @@ export function SettingsApp() {
               </Row>
             </Group>
             <Group>
-              <Row label="Ask before tools run" detail="New chats start in this mode, on any model. Bypassing permissions is not offered.">
+              <Row label="Ask before tools run" detail="New chats start in this mode, on any model. Bypassing permissions is turned on in a chat, never for all.">
                 <Segmented
                   label="Default permission mode"
                   value={settings.defaultPermissionMode}

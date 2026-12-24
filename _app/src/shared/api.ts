@@ -161,6 +161,8 @@ export interface ConversationsApi {
     /** Slash commands and skills for a conversation's folder, or a new chat's project. */
     commands(id: string | null, projectId: string | null, folder?: string | null): Promise<SlashCommandInfo[]>;
     setPermissionMode(id: string, mode: string): Promise<void>;
+    /** Why bypassing permissions can't be turned on here (a Claude Code setting), or null. */
+    bypassBlocked(): Promise<string | null>;
     status(id: string): Promise<ChatStatus | null>;
     /** What one of a chat's agents was asked, has done and found. */
     agent(id: string, agentId: string): Promise<AgentDetail | null>;
@@ -465,6 +467,7 @@ export const CHANNELS = [
   "chat:setEffort",
   "chat:commands",
   "chat:setPermissionMode",
+  "chat:bypassBlocked",
   "chat:status",
   "chat:agent",
   "chat:stopAgent",

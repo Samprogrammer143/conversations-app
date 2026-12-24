@@ -21,17 +21,30 @@ import { copyMark, OwnCopyBar, useOwnCopy } from "./OwnCopy";
 import { BrowserChip, BrowserPane } from "./Browser";
 import { signInWorkspace } from "./Workspaces";
 import { slots } from "../lib/slots";
+import { ConfirmSheet, type Confirm } from "../components/ConfirmSheet";
 import { ENGINE_OF, LiveAgentCard, ModelMark, companyFor } from "./AgentCall";
 import { ServerBanner } from "./Servers";
 import { clock } from "../../shared/agent-call";
 import { LOGO, allMenu, companyOfId, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, parseModel, shortMenu, type Company } from "../lib/models";
 
-const MODES: { value: string; label: string; icon: string; hint: string }[] = [
+const BYPASS = "bypassPermissions";
+const MODES: { value: string; label: string; icon: string; hint: string; danger?: boolean }[] = [
   { value: "default", label: "Ask first", icon: "shield-check", hint: "Asks before each tool runs" },
   { value: "acceptEdits", label: "Accept edits", icon: "pencil", hint: "Edits go ahead; commands still ask" },
   { value: "auto", label: "Auto", icon: "zap", hint: "Claude Code decides what is safe; you are asked otherwise" },
   { value: "plan", label: "Plan only", icon: "list-filter", hint: "Thinks and proposes; changes nothing" },
+  { value: BYPASS, label: "Bypass permissions", icon: "triangle-alert", hint: "Never asks; anything can run", danger: true },
 ];
+/** Before a chat stops asking: the same warning as No restrictions for the browser. */
+const bypassConfirm = (place: string): Confirm => ({
+  title: "Stop asking in this chat?",
+  why: "Not recommended. Commands, file changes and connected tools run without asking you, including ones that delete files or can't be undone. A web page or file the model reads could trick it into running something.",
+  box: "Only this chat, and the agents it starts, until you pick another mode. The built-in browser still asks before paying, buying or deleting.",
+  agree: `I understand the model can change or delete anything on ${place} without asking me, and that this is my responsibility.`,
+  confirm: "Bypass permissions",
+  keep: "Keep asking",
+  danger: true,
+});
 
 const EFFORTS: { value: Effort; label: string; hint: string }[] = [
   { value: "low", label: "Low", hint: "Quickest answers, least thinking" },
@@ -425,7 +438,7 @@ function Activity({ s }: { s: ChatStatus }) {
 }
 
 /** A pick-one menu above a composer chip: the model, or the permission mode. */
-function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value: string; label: string; icon?: string; hint?: string; heading?: string; disabled?: boolean }[]; value: string | null; onPick: (v: string) => void; onClose: () => void; anchor: DOMRect }) {
+function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value: string; label: string; icon?: string; hint?: string; heading?: string; disabled?: boolean; danger?: boolean }[]; value: string | null; onPick: (v: string) => void; onClose: () => void; anchor: DOMRect }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose();
@@ -454,7 +467,7 @@ function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value:
           aria-checked={m.value === value}
           aria-disabled={m.disabled || undefined}
           disabled={m.disabled}
-          className={`menu-item${m.hint ? " two-line" : ""}`}
+          className={`menu-item${m.hint ? " two-line" : ""}${m.danger ? " danger" : ""}`}
           onClick={() => {
             onPick(m.value);
             onClose();
@@ -660,6 +673,12 @@ function Composer({
   const setDraft = useStore((s) => s.setDraft);
   const [menu, setMenu] = useState<{ kind: "model" | "mode" | "effort" | "works" | "handover"; at: DOMRect } | null>(null);
   const mode = prefs?.mode ?? null;
+  /** The chat being asked about before it stops asking (its key). */
+  const [askBypass, setAskBypass] = useState<string | null>(null);
+  const pickMode = (v: string) => {
+    setPrefs(key, { mode: v as ComposerPrefs["mode"] });
+    if (id) void api.chat.setPermissionMode(id, v);
+  };
   const models = useModels(menu?.kind === "model", claudeHere);
   // Without Claude Code, a new chat starts on the first model there is.
   const model = prefs?.model ?? (!id && !claudeHere ? (cycleList(models)[0]?.value ?? null) : null);
@@ -1112,7 +1131,7 @@ function Composer({
                 <span className="chip-label">Persistent</span>
               </button>
             )}
-            <button type="button" className="chip" aria-label={`Permission mode: ${modeInfo.label}`} title={`Permission mode: ${modeInfo.label}`} aria-haspopup="menu" aria-expanded={menu?.kind === "mode"} onClick={(e) => setMenu({ kind: "mode", at: (e.currentTarget as HTMLElement).getBoundingClientRect() })}>
+            <button type="button" className={`chip${modeInfo.danger ? " danger" : ""}`} aria-label={`Permission mode: ${modeInfo.label}`} title={`Permission mode: ${modeInfo.label}`} aria-haspopup="menu" aria-expanded={menu?.kind === "mode"} onClick={(e) => setMenu({ kind: "mode", at: (e.currentTarget as HTMLElement).getBoundingClientRect() })}>
               <Icon name={modeInfo.icon} size={14} />
               <span className="chip-label">{modeInfo.label}</span>
               <Icon name="chevron-down" size={12} />
@@ -1215,11 +1234,14 @@ function Composer({
           anchor={menu.at}
           onClose={() => setMenu(null)}
           onPick={(v) => {
-            setPrefs(key, { mode: v as ComposerPrefs["mode"] });
-            if (id) void api.chat.setPermissionMode(id, v);
+            if (v !== BYPASS) return pickMode(v);
+            if (modeValue === BYPASS) return;
+            // (A setting of Claude Code's can rule it out: said, instead of asked.)
+            void api.chat.bypassBlocked().then((why) => (why ? toast({ text: why, icon: "alert" }) : setAskBypass(key)), () => toast({ text: "Couldn't change the mode", icon: "alert" }));
           }}
         />
       )}
+      {askBypass === key && <ConfirmSheet c={bypassConfirm(onServer ? "that server" : `this ${pcWord()}`)} close={(yes) => (setAskBypass(null), yes && pickMode(BYPASS))} />}
     </div>
   );
 }

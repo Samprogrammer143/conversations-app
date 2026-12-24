@@ -235,6 +235,20 @@ describe("held by the app, whatever Antigravity's own mode does", () => {
     await until(s, idle(s));
   });
 
+  it("Bypass permissions: commands go through with no card; switched back, the next one asks", async () => {
+    useFake();
+    const s = session({ permissionMode: "bypassPermissions" });
+    s.send("approve npm install");
+    await until(s, idle(s));
+    expect(s.pendingRequests()).toEqual([]);
+    expect(requests().find((r) => r.result?.outcome)?.result.outcome).toEqual({ outcome: "selected", optionId: "allow" });
+    await s.setPermissionMode("default");
+    s.send("approve npm test");
+    await until(s, () => s.status.state === "waiting-approval");
+    s.respond(s.pendingRequests()[0].requestId, "deny");
+    await until(s, idle(s));
+  });
+
   it("a model the plan doesn't offer is said, never run on quietly", async () => {
     useFake();
     const s = session({ model: "gemini-4-neon" });

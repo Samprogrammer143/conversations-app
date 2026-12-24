@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { MANAGED_SETTINGS } from "./bypass";
 import { asideReason, newerThan, setAside, versionsIn, type Program } from "./tool-copies";
 
 export type ToolId = "claude" | "codex" | "agy";
@@ -135,15 +136,8 @@ export function channelOf(pkg: string, env: NodeJS.ProcessEnv, home = os.homedir
   }
 }
 
-/** Where an organisation's own settings for Claude Code are. */
-const MANAGED = isWin
-  ? path.join(process.env.ProgramFiles || "C:\\Program Files", "ClaudeCode", "managed-settings.json")
-  : process.platform === "darwin"
-    ? "/Library/Application Support/ClaudeCode/managed-settings.json"
-    : "/etc/claude-code/managed-settings.json";
-
 /** Whether you turned a tool's own updates off (its documented settings). */
-export function updatesOff(id: ToolId, env: NodeJS.ProcessEnv, home = os.homedir(), managed = MANAGED): boolean {
+export function updatesOff(id: ToolId, env: NodeJS.ProcessEnv, home = os.homedir(), managed = MANAGED_SETTINGS): boolean {
   const on = (v: unknown) => typeof v === "string" && /^(1|true|yes|on)$/i.test(v.trim());
   const read = (f: string) => {
     try {

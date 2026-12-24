@@ -12,6 +12,7 @@ import { endedNormally, isAuthError, isLimitError } from "../chat/session";
 import { describeCall, toolKind } from "../index/parse";
 import { verbsFor } from "../chat/agents";
 import { AGENTS_SERVER, shortName } from "../../shared/agent-call";
+import { claudeMode } from "../bypass";
 import { log } from "../log";
 import { claudeOn, newKey, onServerNote } from "../servers/run";
 import { agentSide } from "../servers/side";
@@ -28,11 +29,14 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
     const fileOf = new Map<string, string>();
     const side = agentSide(a.cwd);
     const { remote } = side;
+    // The mode it works in now: the chat's may become stricter at any moment.
+    let mode = a.mode;
 
     const canUseTool: CanUseTool = async (toolName, input, o): Promise<PermissionResult> => {
       // Pigeon's own tool asks for itself.
       if (toolName.startsWith(`mcp__${AGENTS_SERVER}__`)) return { behavior: "allow", updatedInput: input };
       if (toolName === "AskUserQuestion") return { behavior: "deny", message: "Nobody can answer questions here: you are an agent working for another model. Decide yourself, or say what you need in your answer." };
+      if (mode === "bypassPermissions") return { behavior: "allow", updatedInput: input };
       const verdict = remote ? await side.judge((exists) => classifyTool(toolName, input, side.at, { exists })) : classifyTool(toolName, input, a.cwd, { exists: (p) => fs.existsSync(p) });
       const destructive = verdict.destructive || !!o.defaultToNo;
       const call = describeCall(toolName, input);
@@ -75,7 +79,7 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
             cwd: a.cwd,
             pathToClaudeCodeExecutable: claudePath,
             model: a.model.value,
-            permissionMode: a.mode,
+            permissionMode: claudeMode(a.mode),
             persistSession: false,
             // The whole chat: Claude Code reads the chat's transcript and carries on from it, without writing to it.
             ...(a.context === "chat" && a.conversationId ? { resume: a.conversationId, forkSession: true } : {}),
@@ -159,8 +163,9 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
     return {
       done,
       // The chat's mode became stricter: so does the agent's, at once.
-      setMode: (mode) => {
-        void q?.setPermissionMode(mode).catch((e: Error) => log("agent", `couldn't change an agent's mode: ${e.message}`));
+      setMode: (next) => {
+        mode = next;
+        void q?.setPermissionMode(claudeMode(next)).catch((e: Error) => log("agent", `couldn't change an agent's mode: ${e.message}`));
       },
       stop: () => {
         if (stopped) return;

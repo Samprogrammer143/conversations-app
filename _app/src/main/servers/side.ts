@@ -65,11 +65,13 @@ export class ServerSide {
     const p = this.remote.program({ key, kind: this.engine, tool: this.engine, args: [this.engine === "codex" ? "app-server" : "acp"], cwd: this.remote.path, from: back ? "acked" : undefined });
     p.direct = true;
     p.manualAck = this.engine === "agy";
+    p.sayYes(this.run!.mode === "bypassPermissions");
     p.once("exit", () => servers.dropRun(key));
     return (this.proc = p);
   }
 
   keep(patch: Partial<Run>) {
+    if (patch.mode) this.proc?.sayYes(patch.mode === "bypassPermissions");
     if (this.run && !this.over) servers.saveRun(Object.assign(this.run, patch));
   }
 

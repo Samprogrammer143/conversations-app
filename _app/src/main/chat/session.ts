@@ -20,6 +20,7 @@ import { AgentTracker } from "./agents";
 import type { Attachment, ChatStatus, ClaudeQuestion, McpServerInfo, PermissionRequest } from "../../shared/types";
 import { toMcpInfo } from "./mcp";
 import { log } from "../log";
+import { browserModeOf, claudeMode } from "../bypass";
 import { isDecision, type Decision, type EffortLevel, type PermissionMode } from "../validate";
 import { classifyTool, destructiveFallback, serverName } from "./destructive";
 import { claudeInstall } from "../claude";
@@ -250,6 +251,7 @@ export class ChatSession extends EventEmitter {
     this.remote = opts.remote ?? null;
     this.folderName = this.remote?.folder.name ?? path.basename(opts.cwd);
     this.machine = this.remote?.server.name ?? opts.machine;
+    this.bypass = opts.permissionMode === "bypassPermissions";
     this.status = {
       conversationId: this.id ?? "",
       state: "starting",
@@ -306,6 +308,9 @@ export class ChatSession extends EventEmitter {
   private lostSince: number | null = null;
   /** A card for an agent was shown while no turn ran: answering it leaves the chat idle. */
   private idleAsk = false;
+  /** You bypass permissions in this chat: Pigeon says yes to what Claude Code asks. */
+  private bypass = false;
+  private modeAsked = 0;
 
   /** Every agent the chat has: Claude Code's own, and the ones it started on other models. */
   private allAgents() {
@@ -323,13 +328,27 @@ export class ChatSession extends EventEmitter {
             cwd: this.cwd,
             machine: this.machine,
             callerName: "Claude",
-            mode: this.status.permissionMode === "bypassPermissions" ? "auto" : (this.status.permissionMode as PermissionMode),
+            mode: this.status.permissionMode as PermissionMode,
             confirm: (request, signal) => this.confirmAgent(request, signal),
             transcript: () => (this.id ? path.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`) : null),
           },
     );
     this.agentLink.onChange(() => this.set({ agents: this.allAgents() }));
     return this.agentLink;
+  }
+
+  /** What Claude Code says its mode is, as the chat shows it: while you bypass, it runs in "default" and Pigeon says yes. */
+  private modeShown<M extends string>(m: M): M | "bypassPermissions" {
+    if (this.bypass && m === "default") return "bypassPermissions";
+    // (Plan is Claude planning by itself: bypassing goes on after it.)
+    if (m !== "plan" && this.bypass) this.setBypass(false);
+    return m;
+  }
+
+  private setBypass(on: boolean) {
+    this.bypass = on;
+    // On a server, the helper says yes while this app is away.
+    this.proc?.sayYes(on);
   }
 
   private set(patch: Partial<ChatStatus>) {
@@ -402,6 +421,7 @@ export class ChatSession extends EventEmitter {
         },
         started: (p) => {
           this.proc = p;
+          p.sayYes(this.bypass);
           p.on("arrived", (l: string) => {
             const uuid = l.includes('"type":"user"') ? (JSON.parse(l) as { uuid?: string }).uuid : undefined;
             const sent = uuid ? this.sentAhead.get(uuid) : undefined;
@@ -469,9 +489,9 @@ export class ChatSession extends EventEmitter {
       this.browserLink = registerChat(() => this.busy && !this.ended && !this.stopping ? {
         model: this.status.model ?? this.opts.model ?? "",
         conversationId: this.id,
-        auto: this.status.permissionMode === "auto" || this.status.permissionMode === "bypassPermissions",
+        auto: browserModeOf(this.status.permissionMode) === "auto",
         // The mode now (it can change mid-chat): the browser asks, reads only or acts by it.
-        mode: this.status.permissionMode === "auto" || this.status.permissionMode === "bypassPermissions" ? "auto" : this.status.permissionMode === "acceptEdits" || this.status.permissionMode === "plan" ? this.status.permissionMode : "default",
+        mode: browserModeOf(this.status.permissionMode),
         confirm: (request, signal) => this.confirmBrowser(request, signal),
       } : null);
     }
@@ -488,7 +508,7 @@ export class ChatSession extends EventEmitter {
         // A one-line status for each agent, for the agents bar.
         agentProgressSummaries: true,
         pathToClaudeCodeExecutable: this.opts.claudePath,
-        permissionMode: this.opts.permissionMode,
+        permissionMode: claudeMode(this.opts.permissionMode),
         model: this.opts.model ?? undefined,
         effort: this.opts.effort ?? undefined,
         systemPrompt: systemPrompt(!!this.opts.resume, this.remote ? onServerNote(this.remote) : ""),
@@ -750,7 +770,7 @@ export class ChatSession extends EventEmitter {
           if (this.remote && !/^[\w-]{1,100}$/.test(m.session_id)) throw new Error("What the server sent made no sense.");
           this.id = m.session_id;
           // (One gone on with says what it started with: the mode may have been changed since.)
-          this.set({ model: m.model, permissionMode: (this.opts.rejoin?.mode as PermissionMode | undefined) ?? m.permissionMode });
+          this.set({ model: m.model, permissionMode: (this.opts.rejoin?.mode as PermissionMode | undefined) ?? this.modeShown(m.permissionMode) });
           this.keep({ chatId: this.id, model: m.model });
           this.mirrorSoon();
           const caps = (m as { capabilities?: unknown }).capabilities;
@@ -769,7 +789,7 @@ export class ChatSession extends EventEmitter {
         } else if (m.subtype === "api_retry") {
           this.set({ activity: `Anthropic's API is busy · retrying (${m.attempt} of ${m.max_retries})` });
         } else if (m.subtype === "status" && m.permissionMode) {
-          this.set({ permissionMode: m.permissionMode });
+          this.set({ permissionMode: this.modeShown(m.permissionMode) });
         }
         return;
       case "stream_event": {
@@ -926,6 +946,8 @@ export class ChatSession extends EventEmitter {
         this.showNextPermission();
       });
     }
+    // Bypassing: yes to everything (a plan it made for itself still comes to you).
+    if (this.bypass && this.status.permissionMode === "bypassPermissions" && toolName !== "ExitPlanMode") return Promise.resolve({ behavior: "allow", updatedInput: input });
     if (this.remote) {
       const { path: at } = this.remote;
       return withExists(this.remote, (exists) => classifyTool(toolName, input, at, { exists })).then((v) => (o.signal.aborted || this.ended ? { behavior: "deny", message: "Cancelled." } : this.askWith(v, requestId, toolName, input, o)));
@@ -1235,8 +1257,14 @@ export class ChatSession extends EventEmitter {
   async setPermissionMode(mode: PermissionMode) {
     // Plan stops browser actions under way at once (before Claude Code answers).
     if (mode === "plan") this.browserLink?.cancel();
+    // Off at once, before Claude Code answers; on only once it has.
+    if (mode !== "bypassPermissions") this.setBypass(false);
+    const turn = ++this.modeAsked;
     try {
-      await this.q?.setPermissionMode(mode);
+      await this.q?.setPermissionMode(claudeMode(mode));
+      // Another choice of yours meanwhile: that one stands.
+      if (turn !== this.modeAsked) return;
+      this.setBypass(mode === "bypassPermissions");
       this.set({ permissionMode: mode });
       this.keep({ mode });
       if (this.opts.rejoin) this.opts.rejoin.mode = mode;

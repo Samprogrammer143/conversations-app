@@ -4,7 +4,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import type { Settings } from "../shared/types";
 import { appDataDir } from "./paths";
-import { isModelName, isPermissionMode } from "./validate";
+import { isModelName, isStartingMode } from "./validate";
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
@@ -68,7 +68,7 @@ const CHECKS: { [K in keyof Settings]: (v: unknown) => boolean } = {
   startAtLogin: isBool,
   showArchived: isBool,
   defaultModel: (v) => v === null || isModelName(v),
-  defaultPermissionMode: isPermissionMode,
+  defaultPermissionMode: isStartingMode,
   switchOnLimit: isBool,
   carryOnAtReset: isBool,
   switchHandover: (v: unknown) => v === "whole" || v === "handoff" || v === "ask",

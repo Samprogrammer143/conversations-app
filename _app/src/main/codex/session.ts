@@ -25,6 +25,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import type { Attachment, ChatGoal, ChatStatus, ModelChoice, PermissionRequest } from "../../shared/types";
 import type { Decision, EffortLevel, PermissionMode } from "../validate";
+import { browserModeOf } from "../bypass";
 import { isDecision } from "../validate";
 import type { SessionLike } from "../chat/manager";
 import type { SessionOptions } from "../chat/session";
@@ -62,7 +63,8 @@ export const CODEX_NOTE = [
  * How Ask first, Accept edits, Auto and Plan map onto Codex. Auto matches the Codex SDK:
  * commands run inside the workspace sandbox and permission escalations use Codex's reviewer.
  * The other modes request approval for untrusted commands. Accept edits also allows project
- * edits, and Plan uses a read-only sandbox.
+ * edits, and Plan uses a read-only sandbox. Bypass has no sandbox; Codex still asks, and the app
+ * says yes (bypass.ts), so switching back holds at once and not only from the next turn.
  */
 export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; sandbox: string; approvalsReviewer: string; autoAcceptEdits: boolean } {
   switch (mode) {
@@ -70,6 +72,8 @@ export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; san
       return { approvalPolicy: "untrusted", sandbox: "workspace-write", approvalsReviewer: "user", autoAcceptEdits: true };
     case "auto":
       return { approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "auto_review", autoAcceptEdits: false };
+    case "bypassPermissions":
+      return { approvalPolicy: "untrusted", sandbox: "danger-full-access", approvalsReviewer: "user", autoAcceptEdits: false };
     case "plan":
       return { approvalPolicy: "untrusted", sandbox: "read-only", approvalsReviewer: "user", autoAcceptEdits: false };
     default:
@@ -80,7 +84,7 @@ export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; san
 /** A turn's approval and sandbox settings for a permission mode. */
 export function turnPolicy(mode: PermissionMode) {
   const p = codexPolicy(mode);
-  const sandboxPolicy = p.sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+  const sandboxPolicy = p.sandbox === "danger-full-access" ? { type: "dangerFullAccess" } : p.sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
   return { approvalPolicy: p.approvalPolicy, approvalsReviewer: p.approvalsReviewer, sandboxPolicy };
 }
 
@@ -883,6 +887,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     const { machine } = this;
     const who = this.model ? labelFor(this.model) : "Codex";
     const policy = codexPolicy(this.mode);
+    if (this.mode === "bypassPermissions" && APPROVALS.has(method)) return server.respond(rpcId, decisionFor(method, "allow", params));
     let request: PermissionRequest | null = null;
     const base = { requestId: `codex-${String(params.threadId ?? this.threadId)}-${String(rpcId)}`, conversationId: this.id ?? "", createdAt: new Date().toISOString() };
     if (method === "item/commandExecution/requestApproval") {
@@ -1152,9 +1157,9 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       this.browserLink = registerChat(() => this.busy && !this.ended ? {
         model: this.model,
         conversationId: this.id,
-        auto: this.mode === "auto",
+        auto: browserModeOf(this.mode) === "auto",
         // The mode now (it can change mid-chat): the browser asks, reads only or acts by it.
-        mode: this.mode,
+        mode: browserModeOf(this.mode),
         confirm: (request, signal) => this.confirmBrowser(request, signal),
       } : null);
     }
@@ -1268,6 +1273,9 @@ export function limitError(message: string): { title: string; body: string; kind
 }
 
 /** The answer to one of Codex's requests: allowed, for the session, or not. */
+/** What Codex asks that is a yes or a no. */
+export const APPROVALS: ReadonlySet<string> = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"]);
+
 export function decisionFor(method: string, decision: Decision, params: Record<string, unknown>): unknown {
   const allow = decision !== "deny";
   if (method === "item/permissions/requestApproval") return allow ? { permissions: params.permissions ?? {}, scope: decision === "allow-always" ? "session" : "turn" } : { permissions: {}, scope: "turn" };

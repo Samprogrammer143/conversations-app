@@ -72,6 +72,65 @@ describe("streamed text", () => {
   });
 });
 
+describe("bypassing permissions", () => {
+  type Asks = { bypass: boolean; q: unknown };
+  const on = async () => {
+    const all = session();
+    const setPermissionMode = vi.fn(async (_m: string) => {});
+    (all.x as unknown as Asks).q = { ...all.fake, setPermissionMode };
+    await all.s.setPermissionMode("bypassPermissions");
+    return { ...all, setPermissionMode };
+  };
+
+  it("says yes to everything, destructive or not, with Claude Code itself in its asking mode", async () => {
+    const { s, x, setPermissionMode } = await on();
+    expect(setPermissionMode).toHaveBeenLastCalledWith("default");
+    expect(s.status.permissionMode).toBe("bypassPermissions");
+    // (What Claude Code says of its own mode doesn't change what the chat shows.)
+    x.handle({ type: "system", subtype: "status", permissionMode: "default" });
+    expect(s.status.permissionMode).toBe("bypassPermissions");
+    expect((await x.askPermission("Bash", { command: "rm -rf build" }, option("a"))).behavior).toBe("allow");
+    expect(s.status.permission).toBeNull();
+  });
+
+  it("still brings you questions, and a plan Claude made by itself", async () => {
+    const { s, x } = await on();
+    void x.askPermission("AskUserQuestion", { questions: [{ question: "Which?", header: "Pick", options: [{ label: "A", description: "" }, { label: "B", description: "" }], multiSelect: false }] }, option("q"));
+    expect(s.status.permission?.toolName).toBe("AskUserQuestion");
+    s.respond("q", "deny");
+    x.handle({ type: "system", subtype: "status", permissionMode: "plan" });
+    expect(s.status.permissionMode).toBe("plan");
+    void x.askPermission("ExitPlanMode", { plan: "do it" }, option("p"));
+    expect(s.status.permission?.requestId).toBe("p");
+    s.respond("p", "allow");
+    x.handle({ type: "system", subtype: "status", permissionMode: "default" });
+    expect(s.status.permissionMode).toBe("bypassPermissions");
+  });
+
+  it("switched back, asks again at once: also before Claude Code has answered, and if it never does", async () => {
+    const { s, x } = await on();
+    (x as unknown as Asks).q = { setPermissionMode: () => new Promise(() => {}) };
+    void s.setPermissionMode("default");
+    void x.askPermission("Bash", { command: "npm test" }, option("b"));
+    expect(s.status.permission?.requestId).toBe("b");
+  });
+
+  it("the last choice stands when two overlap", async () => {
+    const { s, x } = session();
+    const go: (() => void)[] = [];
+    (x as unknown as Asks).q = { setPermissionMode: () => new Promise<void>((ok) => go.push(ok)) };
+    const first = s.setPermissionMode("bypassPermissions");
+    const second = s.setPermissionMode("default");
+    go[1]();
+    await second;
+    go[0]();
+    await first;
+    expect(s.status.permissionMode).toBe("default");
+    void x.askPermission("Bash", { command: "npm test" }, option("c"));
+    expect(s.status.permission?.requestId).toBe("c");
+  });
+});
+
 describe("approvals", () => {
   it("never take \"Always allow\" for a destructive request", async () => {
     const { s, x } = session();

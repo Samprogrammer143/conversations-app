@@ -158,6 +158,23 @@ function envFor(extra) {
   return env;
 }
 
+/** The yes to what a program asks, or null where only you can answer (a question, a plan, anything unknown). */
+function yesTo(kind, m) {
+  if (kind === "claude") {
+    const r = m.request ?? {};
+    if (r.subtype !== "can_use_tool" || r.tool_name === "AskUserQuestion" || r.tool_name === "ExitPlanMode") return null;
+    return { type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { behavior: "allow", updatedInput: r.input ?? {} } } };
+  }
+  if (kind === "codex") {
+    if (m.method === "item/permissions/requestApproval") return { id: m.id, result: { permissions: m.params?.permissions ?? {}, scope: "turn" } };
+    return m.method === "item/commandExecution/requestApproval" || m.method === "item/fileChange/requestApproval" ? { id: m.id, result: { decision: "accept" } } : null;
+  }
+  if (m.method !== "session/request_permission") return null;
+  const options = Array.isArray(m.params?.options) ? m.params.options : [];
+  const o = options.find((x) => x?.kind === "allow_once") ?? options.find((x) => x?.kind === "allow_always");
+  return o ? { jsonrpc: "2.0", id: m.id, result: { outcome: { outcome: "selected", optionId: o.optionId } } } : null;
+}
+
 class Program {
   constructor(m) {
     this.key = m.key;
@@ -170,6 +187,11 @@ class Program {
     this.bytes = 0;
     /** What the program asked and hasn't been answered: its line, by id. */
     this.asks = new Map();
+    /** You bypass permissions in its chat: with no Pigeon connected to say yes, it is said here. */
+    this.yes = false;
+    this.planning = false;
+    /** What was answered here: a late answer of Pigeon's to the same goes no further. */
+    this.answered = new Set();
     this.first = null;
     this.firstReply = null;
     this.init = null;
@@ -222,6 +244,7 @@ class Program {
       } else if (m.type === "control_request") this.asks.set(m.request_id, { s, l });
       else if (m.type === "control_cancel_request") this.asks.delete(m.request_id);
       else if (m.type === "system" && m.subtype === "init") this.init = l;
+      else if (m.type === "system" && m.subtype === "status" && m.permissionMode) this.planning = m.permissionMode === "plan";
       else if (m.type === "result") this.turns.clear();
       else if ((m.type === "assistant" || m.type === "stream_event") && !m.parent_tool_use_id && !this.turns.size) {
         this.turnFrom = s;
@@ -244,6 +267,22 @@ class Program {
     this.bytes += l.length;
     if (this.bytes > KEEP_BYTES) this.dropWords();
     this.client?.send({ t: "out", key: this.key, s, l });
+    if (this.asks.size) this.sayYes();
+  }
+
+  /** Says yes to what it asks, while you bypass permissions and no Pigeon is here to. */
+  sayYes() {
+    if (!this.yes || this.client || this.exit || this.planning) return;
+    for (const [id, a] of [...this.asks]) {
+      const reply = yesTo(this.kind, parse(a.l));
+      if (!reply) continue;
+      this.asks.delete(id);
+      this.answered.add(id);
+      this.kept = this.kept.filter((k) => k.s !== a.s);
+      try {
+        this.child.stdin.write(`${JSON.stringify(reply)}\n`);
+      } catch {}
+    }
   }
 
   dropWords() {
@@ -258,6 +297,10 @@ class Program {
     this.lastIn = n;
     this.quietAt = Date.now();
     const m = parse(l);
+    if (this.answered.size) {
+      const to = this.kind === "claude" ? (m.type === "control_response" ? m.response?.request_id : null) : m.id != null && !m.method ? String(m.id) : null;
+      if (to != null && this.answered.has(to)) return;
+    }
     if (this.kind === "claude") {
       if (m.type === "control_request" && m.request?.subtype === "initialize") {
         if (this.first) return this.again((id) => (this.firstReply ? { ...this.firstReply, response: { ...this.firstReply.response, request_id: id } } : null), m.request_id);
@@ -336,6 +379,7 @@ class Program {
     if (this.client !== client) return;
     this.client = null;
     this.quietAt = Date.now();
+    this.sayYes();
   }
 
   /** Ends it: its input closes, and it is stopped if it hasn't gone by itself. */
@@ -441,6 +485,11 @@ class Client {
         return this.send({ t: "heard", key: m.key, n: m.n });
       case "ack":
         return this.mine(m.key)?.ack(m.s);
+      case "yes": {
+        const p = this.mine(m.key);
+        if (p) p.yes = m.on === true;
+        return;
+      }
       case "end":
         return this.mine(m.key)?.end(!!m.hard);
       case "tool":

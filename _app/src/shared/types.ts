@@ -638,7 +638,7 @@ export interface McpPanelData {
 export interface ComposerPrefs {
   model?: string;
   effort?: Effort;
-  mode?: "default" | "acceptEdits" | "plan" | "auto";
+  mode?: "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
   /** Alert mode: this chat comes to the front of the screen when it finishes or needs you (on this PC). */
   alert?: boolean;
   /** A new chat works in its own copy (a git worktree on a new branch). */

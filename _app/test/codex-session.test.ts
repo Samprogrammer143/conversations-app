@@ -224,6 +224,27 @@ describe("a Codex chat", () => {
     s.close();
   });
 
+  it("Bypass permissions: no sandbox and no card, whatever the command; switched back, the next one asks", async () => {
+    const s = session({ permissionMode: "bypassPermissions" });
+    try {
+      s.start("approve rm -rf build");
+      await until(s, () => sent("turn/start").length === 1);
+      await until(s, idle(s));
+      expect(sent("thread/start")[0].params).toMatchObject({ approvalPolicy: "untrusted", sandbox: "danger-full-access" });
+      expect(sent("turn/start")[0].params.sandboxPolicy).toEqual({ type: "dangerFullAccess" });
+      expect(requests().filter((r) => r.id != null && !r.method).at(-1).result).toEqual({ decision: "accept" });
+      expect(s.pendingRequests()).toEqual([]);
+      await s.setPermissionMode("default");
+      s.send("approve npm test");
+      await until(s, () => !!s.status.permission);
+      expect(sent("turn/start")[1].params.sandboxPolicy).toMatchObject({ type: "workspaceWrite" });
+      s.respond(s.status.permission!.requestId, "deny");
+      await until(s, idle(s));
+    } finally {
+      s.close();
+    }
+  });
+
   it("routes a browser action through the session's approval card and cancels pending approval when switching to Plan", async () => {
     setToolServer((key) => "http://127.0.0.1:12345/mcp/test/" + key);
     const s = session({ permissionMode: "auto" });

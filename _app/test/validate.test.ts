@@ -1,6 +1,6 @@
 // What the main process accepts from the window.
 import { describe, expect, it } from "vitest";
-import { checkEdit, openableSignIn, isDecision, isModelName, isPermissionMode, isRequestId, isUuid } from "../src/main/validate";
+import { checkEdit, openableSignIn, isDecision, isModelName, isPermissionMode, isRequestId, isStartingMode, isUuid } from "../src/main/validate";
 import { DEFAULT_SETTINGS, sanitizeSettingsPatch } from "../src/main/settings";
 
 describe("ids and names", () => {
@@ -18,7 +18,11 @@ describe("ids and names", () => {
   it("allows only the app's three permission modes", () => {
     for (const ok of ["default", "acceptEdits", "plan"]) expect(isPermissionMode(ok)).toBe(true);
     expect(isPermissionMode("auto")).toBe(true);
-    for (const bad of ["bypassPermissions", "dontAsk", "", null]) expect(isPermissionMode(bad), String(bad)).toBe(false);
+    for (const bad of ["dontAsk", "", null]) expect(isPermissionMode(bad), String(bad)).toBe(false);
+    // Bypassing: in one chat, never what new chats or automations start in.
+    expect(isPermissionMode("bypassPermissions")).toBe(true);
+    expect(isStartingMode("bypassPermissions")).toBe(false);
+    expect(isStartingMode("auto")).toBe(true);
   });
 
   it("knows the three answers to an approval", () => {

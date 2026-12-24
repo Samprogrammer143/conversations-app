@@ -110,6 +110,7 @@ export function agyEngine(): Engine {
       };
       // Plan changes nothing, as in a chat (whatever Antigravity's own mode did).
       if (mode === "plan") return answerWith("deny");
+      if (mode === "bypassPermissions" && pick("allow")) return answerWith("allow");
       const ctl = new AbortController();
       asks.add(ctl);
       try {

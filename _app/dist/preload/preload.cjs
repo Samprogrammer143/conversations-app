@@ -90,6 +90,7 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       setEffort: (id, level) => invoke("chat:setEffort", id, level),
       commands: (id, projectId, folder) => invoke("chat:commands", id, projectId, folder ?? null),
       setPermissionMode: (id, mode) => invoke("chat:setPermissionMode", id, mode),
+      bypassBlocked: () => invoke("chat:bypassBlocked"),
       status: (id) => invoke("chat:status", id),
       agent: (id, agentId) => invoke("chat:agent", id, agentId),
       stopAgent: (id, agentId) => invoke("chat:stopAgent", id, agentId),

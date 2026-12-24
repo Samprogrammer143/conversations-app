@@ -104,9 +104,9 @@ export interface EngineRun {
   setMode?(mode: PermissionMode): void;
 }
 
-const MODE_NAMES: Record<string, string> = { plan: "Plan", default: "Ask first", acceptEdits: "Accept edits", auto: "Auto" };
+const MODE_NAMES: Record<string, string> = { plan: "Plan", default: "Ask first", acceptEdits: "Accept edits", auto: "Auto", bypassPermissions: "Bypass permissions" };
 
-/** How much a mode lets through: Plan the least, Auto the most. */
+/** How much a mode lets through: Plan the least, bypassing the most. */
 const LOOSENESS: Record<string, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4 };
 
 /** The stricter of two modes. */
