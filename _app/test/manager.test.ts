@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatStatus } from "../src/shared/types";
 import { ChatManager, NEW_CHAT_STARTING, OPEN_IN_TERMINAL, STILL_STARTING, STOPPED_BEFORE_START, type ManagerDeps, type SessionLike } from "../src/main/chat/manager";
 import type { SessionOptions } from "../src/main/chat/session";
+import { blockedInFiles, modeFor } from "../src/main/bypass";
+import type { PermissionMode } from "../src/main/validate";
 
 process.env.CONVERSATIONS_DATA_DIR = path.join(os.tmpdir(), `conversations-test-${process.pid}`);
 
@@ -662,5 +664,49 @@ describe("Persistent mode reaches the session", () => {
     expect(budgets).toEqual([0]);
     await m.send({ id: NEW_ID, text: "plain", cwd: "C:/p" });
     expect(budgets).toEqual([0, null]);
+  });
+});
+
+describe("the mode a chat starts in", () => {
+  it("is the one picked by the time it starts, not the one it was sent with", async () => {
+    let picked: PermissionMode = "bypassPermissions";
+    const { m, created, release, statuses } = setup({ modeFor: (_id, asked) => modeFor(picked, asked, false) });
+    const sent = m.send({ id: ID, text: "one", cwd: "C:/p", permissionMode: "bypassPermissions" });
+    await vi.waitFor(() => expect(statuses.length).toBeGreaterThan(0));
+    picked = "default";
+    await m.setPermissionMode(ID, "default");
+    release();
+    await sent;
+    expect(created[0].status.permissionMode).toBe("default");
+  });
+
+  it("a new chat that starts bypassing is recorded as picked; any other isn't", async () => {
+    const ids: string[] = [];
+    const { m, release } = setup({ bypassing: (id) => ids.push(id) });
+    release();
+    await m.send({ id: null, text: "one", cwd: "C:/p", permissionMode: "bypassPermissions" });
+    expect(ids).toEqual([NEW_ID]);
+    const other = setup({ bypassing: (id) => ids.push(id) });
+    other.release();
+    await other.m.send({ id: null, text: "one", cwd: "C:/p", permissionMode: "auto" });
+    expect(ids).toEqual([NEW_ID]);
+  });
+
+  it("bypasses only when that is what was picked there, and nothing rules it out", () => {
+    expect(modeFor("bypassPermissions", "default", false)).toBe("bypassPermissions");
+    expect(modeFor("bypassPermissions", "bypassPermissions", true)).toBe("default");
+    // An old timer, phone or server run still asking for it.
+    expect(modeFor("plan", "bypassPermissions", false)).toBe("plan");
+    expect(modeFor(undefined, "bypassPermissions", false)).toBe("default");
+    expect(modeFor(undefined, "acceptEdits", true)).toBe("acceptEdits");
+  });
+
+  it("a settings file that rules it out is read, also with a mark at its start; a broken or missing one doesn't", () => {
+    const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "bypass-")), "s.json");
+    expect(blockedInFiles([f])).toBe(false);
+    fs.writeFileSync(f, "{");
+    expect(blockedInFiles([f])).toBe(false);
+    fs.writeFileSync(f, "\uFEFF" + JSON.stringify({ permissions: { disableBypassPermissionsMode: "disable" } }));
+    expect(blockedInFiles([f])).toBe(true);
   });
 });

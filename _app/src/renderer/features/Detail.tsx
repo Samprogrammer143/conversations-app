@@ -36,10 +36,10 @@ const MODES: { value: string; label: string; icon: string; hint: string; danger?
   { value: BYPASS, label: "Bypass permissions", icon: "triangle-alert", hint: "Never asks; anything can run", danger: true },
 ];
 /** Before a chat stops asking: the same warning as No restrictions for the browser. */
-const bypassConfirm = (place: string): Confirm => ({
+const bypassConfirm = (place: string, onServer: boolean): Confirm => ({
   title: "Stop asking in this chat?",
   why: "Not recommended. Commands, file changes and connected tools run without asking you, including ones that delete files or can't be undone. A web page or file the model reads could trick it into running something.",
-  box: "Only this chat, and the agents it starts, until you pick another mode. The built-in browser still asks before paying, buying or deleting.",
+  box: `Only this chat, and the agents it starts, until you pick another mode.${onServer ? " On your server it goes on without asking while Pigeon is closed or can't reach it, also if you switch back meanwhile." : ""} The built-in browser still asks before paying, buying or deleting.`,
   agree: `I understand the model can change or delete anything on ${place} without asking me, and that this is my responsibility.`,
   confirm: "Bypass permissions",
   keep: "Keep asking",
@@ -675,6 +675,7 @@ function Composer({
   const mode = prefs?.mode ?? null;
   /** The chat being asked about before it stops asking (its key). */
   const [askBypass, setAskBypass] = useState<string | null>(null);
+  useEffect(() => setAskBypass(null), [key]);
   const pickMode = (v: string) => {
     setPrefs(key, { mode: v as ComposerPrefs["mode"] });
     if (id) void api.chat.setPermissionMode(id, v);
@@ -959,6 +960,9 @@ function Composer({
       toast({ text: r.err ?? (shell ? "Couldn't run that command" : "Couldn't send"), icon: "alert" });
     } else if (!id && r.conversationId) {
       useStore.getState().adoptComposer(sentKey, r.conversationId);
+      // Another mode picked while it was starting: the chat gets it now.
+      const now = useStore.getState().composer.prefs[r.conversationId]?.mode;
+      if (now && now !== (mode ?? defaultMode)) void api.chat.setPermissionMode(r.conversationId, now);
       noteSent(r.conversationId, shown);
       // Opened only if you are still on that new chat.
       if (mounted.current && keyRef.current === sentKey) onSent?.(r.conversationId);
@@ -1235,13 +1239,12 @@ function Composer({
           onClose={() => setMenu(null)}
           onPick={(v) => {
             if (v !== BYPASS) return pickMode(v);
-            if (modeValue === BYPASS) return;
             // (A setting of Claude Code's can rule it out: said, instead of asked.)
-            void api.chat.bypassBlocked().then((why) => (why ? toast({ text: why, icon: "alert" }) : setAskBypass(key)), () => toast({ text: "Couldn't change the mode", icon: "alert" }));
+            void api.chat.bypassBlocked(id).then((why) => (why ? toast({ text: why, icon: "alert" }) : setAskBypass(key)), () => toast({ text: "Couldn't change the mode", icon: "alert" }));
           }}
         />
       )}
-      {askBypass === key && <ConfirmSheet c={bypassConfirm(onServer ? "that server" : `this ${pcWord()}`)} close={(yes) => (setAskBypass(null), yes && pickMode(BYPASS))} />}
+      {askBypass === key && <ConfirmSheet c={bypassConfirm(onServer ? "that server" : `this ${pcWord()}`, onServer)} close={(yes) => (setAskBypass(null), yes && pickMode(BYPASS))} />}
     </div>
   );
 }

@@ -59,7 +59,7 @@ import { encodeCwd, folderForTranscript } from "./resume-folder";
 import { displayRemote } from "./remote-display";
 import { isAgentId } from "./chat/agents";
 import { checkEdit, isDecision, isEffort, isModelName, openableSignIn, isPermissionMode, isRequestId, isStartingMode, isUuid } from "./validate";
-import { BYPASS_BLOCKED, bypassBlocked } from "./bypass";
+import { BYPASS_BLOCKED, bypassBlocked, bypassBlockedNow, modeFor } from "./bypass";
 import { EditsOverlay, type Overlay } from "./edits-overlay";
 import { StartupQueue } from "./startup-queue";
 import { cleanStages, writeRunningMark } from "../shell/stages";
@@ -276,6 +276,8 @@ const chat = new ChatManager({
   machine: () => thisMachine(),
   localTranscript,
   syncBeforeResume: prepareResume,
+  modeFor: (id, asked) => modeFor(composer.mode(id), asked, bypassBlockedNow() || !!remoteOf(id)?.server.info?.bypassBlocked),
+  bypassing: (id) => composer.setMode(id, "bypassPermissions"),
   terminalHas: async (id) => {
     const remote = remoteOf(id);
     if (!remote) return isOpenInTerminal(id);
@@ -2495,7 +2497,7 @@ function registerIpc() {
     const askedMode = opts?.permissionMode;
     const askedModel = opts?.model;
     const mode = isPermissionMode(askedMode) ? askedMode : settings.get().defaultPermissionMode;
-    if (mode === "bypassPermissions" && bypassBlocked()) return { ok: false, err: `${BYPASS_BLOCKED} Pick another mode.` };
+    if (mode === "bypassPermissions" && ((await bypassBlocked()) || there?.server.info?.bypassBlocked)) return { ok: false, err: `${BYPASS_BLOCKED} Pick another mode.` };
     const model = isModelName(askedModel) ? askedModel : settings.get().defaultModel;
     const effort = isEffort(opts?.effort) ? opts.effort : null;
     // "!" in the composer: the text is a shell command to run in the conversation's folder.
@@ -2725,14 +2727,30 @@ function registerIpc() {
     }
     return r;
   }
-  handle("chat:setPermissionMode", (id: unknown, mode: unknown) => (isUuid(id) && isPermissionMode(mode) && !(mode === "bypassPermissions" && bypassBlocked()) ? chat.setPermissionMode(id, mode) : undefined));
-  handle("chat:bypassBlocked", () => (bypassBlocked() ? BYPASS_BLOCKED : null));
+  const cantBypass = async (id: unknown) => (await bypassBlocked()) || (isUuid(id) && !!remoteOf(id)?.server.info?.bypassBlocked);
+  const picks = new Map<string, number>();
+  handle("chat:setPermissionMode", async (id: unknown, mode: unknown) => {
+    if (!isUuid(id) || !isPermissionMode(mode)) return;
+    const pick = (picks.get(id) ?? 0) + 1;
+    picks.set(id, pick);
+    if (mode === "bypassPermissions") {
+      const no = await cantBypass(id);
+      // You picked another meanwhile: that one stands.
+      if (picks.get(id) !== pick) return;
+      if (no) return void broadcast("mode-switched", { conversationId: id, mode: composer.mode(id) ?? "default" });
+    }
+    // The chat's one record of it, first; every window and phone hears.
+    composer.setMode(id, mode);
+    broadcast("mode-switched", { conversationId: id, mode });
+    return chat.setPermissionMode(id, mode);
+  });
+  handle("chat:bypassBlocked", async (id: unknown) => ((await cantBypass(id)) ? BYPASS_BLOCKED : null));
   handle("chat:status", (id: unknown) => (isUuid(id) ? chat.status(id) : null));
   handle("chat:agent", (id: unknown, agentId: unknown) => (isUuid(id) && isAgentId(agentId) ? chat.agentDetail(id, agentId) : null));
   handle("chat:stopAgent", (id: unknown, agentId: unknown) => (isUuid(id) && isAgentId(agentId) ? chat.stopAgent(id, agentId) : false));
   handle("chat:models", () => chat.models());
   handle("composer:load", () => composer.get());
-  handle("composer:save", (patch: unknown) => composer.save(patch));
+  handle("composer:save", (patch: unknown) => composer.saveFromWindow(patch));
   handle("chat:usage", async () => {
     // The last reading at once (a fresh one follows as an event when it is a few
     // minutes old); with no reading yet, the first one, so a window that asks
@@ -3060,6 +3078,8 @@ function tidyShortcuts() {
 void app.whenReady().then(async () => {
   // Claude's Agent SDK lives on this PC, not in the app's code (see chat/sdk.ts).
   const sdk = await loadSdk(app.getAppPath(), app.isPackaged ? process.resourcesPath : null);
+  // Known from the start, for chats that go on by themselves.
+  void bypassBlocked();
   if (sdk.ok) log("app", `Agent SDK from ${sdk.from}`);
   else log("app", `Agent SDK not found: ${sdk.err}`);
   const s = settings.load();
@@ -3216,6 +3236,12 @@ void app.whenReady().then(async () => {
   });
   // Claude Code moved a chat to a new conversation (/clear): the window follows it.
   chat.on("rekeyed", (before: string, after: string) => {
+    // The same chat goes on under another id: in the mode you picked.
+    const mode = composer.mode(before);
+    if (mode) {
+      composer.setMode(after, mode);
+      broadcast("mode-switched", { conversationId: after, mode });
+    }
     broadcast("index-changed", [before, after]);
     if (shownId !== before) return;
     // Opened once the index has it (Claude Code writes the new file a moment later), for up to 15 s.

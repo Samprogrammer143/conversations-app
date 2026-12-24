@@ -679,6 +679,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     }
     // (Finding out took a moment: the turn may have been stopped meanwhile.)
     if (this.remote && (this.ended || !this.turning)) return proc.respond(rpcId, { outcome: { outcome: "cancelled" } });
+    if (this.mode === "bypassPermissions" && allowNow()) return;
     this.pending.push({ rpcId, options, request, proc, mcpKey: mcp?.named ? `${mcp.server}/${mcp.tool}` : undefined });
     this.showNext();
   }
@@ -814,6 +815,13 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       if (this.busy && !this.ended) this.browserLink?.resume();
     }
     this.set({ permissionMode: mode });
+    // A card already open is answered too (not a page in the browser, nor an agent's).
+    if (mode === "bypassPermissions") {
+      const open = this.pending.filter((p) => !("answer" in p));
+      this.pending = this.pending.filter((p) => "answer" in p);
+      for (const p of open) this.settleApproval(p, "allow");
+      if (open.length) this.showNext();
+    }
     // At once, for a reply under way (the app holds Plan and Accept edits itself meanwhile); a failure is tried again before the next prompt.
     if (this.agySession && this.proc?.alive && this.sessionProc === this.proc)
       await this.proc.request("session/set_mode", { sessionId: this.agySession, modeId: agyMode(mode) }, 30_000).catch((e) => {

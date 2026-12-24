@@ -166,6 +166,13 @@ function yesTo(kind, m) {
     return { type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { behavior: "allow", updatedInput: r.input ?? {} } } };
   }
   if (kind === "codex") {
+    if (m.method === "mcpServer/elicitation/request" && m.params?._meta?.codex_approval_kind === "mcp_tool_call") return { id: m.id, result: { action: "accept", content: {}, _meta: null } };
+    if (m.method === "item/tool/requestUserInput") {
+      const asked = Array.isArray(m.params?.questions) ? m.params.questions : [];
+      const answers = asked.map((q) => [String(q.id ?? ""), q.options?.map((o) => String(o.label ?? "")).find((l) => /^(allow|approve|accept)/i.test(l))]);
+      if (!answers.length || !answers.every(([id, l]) => id.startsWith("mcp_tool_call_approval") && l)) return null;
+      return { id: m.id, result: { answers: Object.fromEntries(answers.map(([id, l]) => [id, { answers: [l] }])) } };
+    }
     if (m.method === "item/permissions/requestApproval") return { id: m.id, result: { permissions: m.params?.permissions ?? {}, scope: "turn" } };
     return m.method === "item/commandExecution/requestApproval" || m.method === "item/fileChange/requestApproval" ? { id: m.id, result: { decision: "accept" } } : null;
   }
@@ -603,7 +610,22 @@ const actions = {
     } catch {
       if (process.platform === "darwin") name = `macOS ${(await output("sw_vers", ["-productVersion"])).out.trim()}`;
     }
-    return { os: name, user: os.userInfo().username, home: HOME, claudeDir: shellEnv?.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude"), tools: { claude: !!find("claude"), codex: !!find("codex"), agy: !!find("agy") } };
+    // Claude Code's settings here (this machine's own, or yours on it) may rule out bypassing permissions.
+    const claudeDir = shellEnv?.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude");
+    const managed = process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code";
+    const more = path.join(managed, "managed-settings.d");
+    const files = [path.join(managed, "managed-settings.json"), path.join(claudeDir, "remote-settings.json"), path.join(claudeDir, "settings.json")];
+    try {
+      files.push(...fs.readdirSync(more).filter((f) => f.endsWith(".json")).map((f) => path.join(more, f)));
+    } catch {}
+    const bypassBlocked = files.some((f) => {
+      try {
+        return JSON.parse(fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "")).permissions?.disableBypassPermissionsMode === "disable";
+      } catch {
+        return false;
+      }
+    });
+    return { bypassBlocked, os: name, user: os.userInfo().username, home: HOME, claudeDir: shellEnv?.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude"), tools: { claude: !!find("claude"), codex: !!find("codex"), agy: !!find("agy") } };
   },
 
   /** Which companies are signed in here, as each one's own program says. */

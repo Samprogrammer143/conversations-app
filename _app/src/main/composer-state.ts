@@ -32,6 +32,13 @@ export function cleanPrefs(v: unknown): ComposerPrefs | null {
   return Object.keys(out).length ? out : null;
 }
 
+/** Bypassing is never kept for a chat that doesn't exist yet: the next one there would start in it. */
+const kept = (key: string, p: ComposerPrefs | null): ComposerPrefs | null => {
+  if (p?.mode !== "bypassPermissions" || !key.startsWith("new:")) return p;
+  const { mode: _, ...rest } = p;
+  return Object.keys(rest).length ? rest : null;
+};
+
 /** The newest entries win: one that changes moves to the end, and the oldest go past the limit. */
 function put<T>(map: Record<string, T>, key: string, value: T | null): Record<string, T> {
   const next = { ...map };
@@ -58,7 +65,7 @@ export class ComposerStore {
         let prefs: Record<string, ComposerPrefs> = {};
         for (const [k, v] of Object.entries(raw.drafts ?? {})) if (isComposerKey(k) && typeof v === "string" && v) drafts = put(drafts, k, v.slice(0, MAX_DRAFT));
         for (const [k, v] of Object.entries(raw.prefs ?? {})) {
-          const p = cleanPrefs(v);
+          const p = kept(k, cleanPrefs(v));
           if (isComposerKey(k) && p) prefs = put(prefs, k, p);
         }
         this.state = { drafts, prefs };
@@ -67,6 +74,31 @@ export class ComposerStore {
       }
     }
     return this.state;
+  }
+
+  /** The mode picked in a chat. */
+  mode(id: string): ComposerPrefs["mode"] {
+    return this.get().prefs[id]?.mode;
+  }
+  setMode(id: string, mode: NonNullable<ComposerPrefs["mode"]>) {
+    this.save({ prefs: { [id]: { ...(this.get().prefs[id] ?? {}), mode } } });
+  }
+
+  /**
+   * What a window (or a phone) saves. A chat's mode changes only by picking one (setMode), so one
+   * that is behind never brings an old mode back; and none turns bypassing on this way.
+   */
+  saveFromWindow(patch: unknown): void {
+    const prefs = (patch as { prefs?: unknown } | null)?.prefs;
+    if (!prefs || typeof prefs !== "object") return this.save(patch);
+    const checked = Object.fromEntries(
+      Object.entries(prefs as Record<string, unknown>).map(([k, v]) => {
+        if (!v || typeof v !== "object" || k.startsWith("new:")) return [k, v];
+        const p = v as ComposerPrefs;
+        return [k, { ...p, mode: this.mode(k) ?? (p.mode === "bypassPermissions" ? undefined : p.mode) }];
+      }),
+    );
+    this.save({ ...(patch as object), prefs: checked });
   }
 
   /** Applies a change from the window: a draft of "" or null and prefs of null remove the entry. */
@@ -82,7 +114,7 @@ export class ComposerStore {
     }
     if (p.prefs && typeof p.prefs === "object") {
       for (const [k, v] of Object.entries(p.prefs as Record<string, unknown>)) {
-        if (isComposerKey(k)) prefs = put(prefs, k, cleanPrefs(v));
+        if (isComposerKey(k)) prefs = put(prefs, k, kept(k, cleanPrefs(v)));
       }
     }
     this.state = { drafts, prefs };

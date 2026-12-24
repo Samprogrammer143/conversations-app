@@ -64,7 +64,8 @@ export const CODEX_NOTE = [
  * commands run inside the workspace sandbox and permission escalations use Codex's reviewer.
  * The other modes request approval for untrusted commands. Accept edits also allows project
  * edits, and Plan uses a read-only sandbox. Bypass has no sandbox; Codex still asks, and the app
- * says yes (bypass.ts), so switching back holds at once and not only from the next turn.
+ * says yes (bypass.ts): after switching back its next request asks at once. (The turn under way
+ * keeps its sandbox setting, so what Codex runs without asking, reading mostly, stays outside it until then.)
  */
 export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; sandbox: string; approvalsReviewer: string; autoAcceptEdits: boolean } {
   switch (mode) {
@@ -887,7 +888,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     const { machine } = this;
     const who = this.model ? labelFor(this.model) : "Codex";
     const policy = codexPolicy(this.mode);
-    if (this.mode === "bypassPermissions" && APPROVALS.has(method)) return server.respond(rpcId, decisionFor(method, "allow", params));
+    const yes = () => (this.mode === "bypassPermissions" ? yesTo(method, params) : null);
+    if (yes()) return server.respond(rpcId, yes());
     let request: PermissionRequest | null = null;
     const base = { requestId: `codex-${String(params.threadId ?? this.threadId)}-${String(rpcId)}`, conversationId: this.id ?? "", createdAt: new Date().toISOString() };
     if (method === "item/commandExecution/requestApproval") {
@@ -944,6 +946,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     }
     // (Finding out took a moment: the turn may have ended, or been stopped, meanwhile.)
     if (this.remote && (this.ended || !server.alive || (!this.busy && !this.agentsRunning))) return server.respond(rpcId, denyFor(method));
+    if (yes()) return server.respond(rpcId, yes());
     this.pending.push({ rpcId, method, params, request, server });
     this.showNext();
   }
@@ -1076,6 +1079,13 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       if (this.busy && !this.ended) this.browserLink?.resume();
     }
     this.set({ permissionMode: mode });
+    // A card already open is answered too (not a page in the browser, nor an agent's).
+    if (mode === "bypassPermissions") {
+      const open = this.pending.filter((p) => !("answer" in p));
+      this.pending = this.pending.filter((p) => "answer" in p);
+      for (const p of open) this.settleApproval(p, "allow");
+      if (open.length) this.showNext();
+    }
   }
 
   async setEffort(level: EffortLevel) {
@@ -1265,6 +1275,20 @@ export function labelFor(model: string): string {
   return model;
 }
 
+const APPROVALS: ReadonlySet<string> = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"]);
+/** The yes to what Codex asks, while you bypass permissions: a command, a change, a connected tool. Null for a question or a form, which isn't a yes or a no. */
+export function yesTo(method: string, params: Record<string, unknown>): unknown {
+  if (method === "mcpServer/elicitation/request") return (params._meta as { codex_approval_kind?: unknown } | null)?.codex_approval_kind === "mcp_tool_call" ? { action: "accept", content: {}, _meta: null } : null;
+  // (The other way Codex asks about a connected tool: as a question of its own, with the answers to pick from.)
+  if (method === "item/tool/requestUserInput") {
+    const asked = (Array.isArray(params.questions) ? params.questions : []) as { id?: unknown; options?: { label?: unknown }[] | null }[];
+    const answers = asked.map((q) => [String(q.id ?? ""), q.options?.map((o) => String(o.label ?? "")).find((l) => /^(allow|approve|accept)/i.test(l))] as const);
+    if (!answers.length || !answers.every(([id, l]) => id.startsWith("mcp_tool_call_approval") && l)) return null;
+    return { answers: Object.fromEntries(answers.map(([id, l]) => [id, { answers: [l] }])) };
+  }
+  return APPROVALS.has(method) ? decisionFor(method, "allow", params) : null;
+}
+
 /** A usage limit, said the way the app says Claude's. */
 export function limitError(message: string): { title: string; body: string; kind?: "limit" } | null {
   // The plan's usage limit (Codex's wording), not a passing "too many requests" it retries itself.
@@ -1273,9 +1297,6 @@ export function limitError(message: string): { title: string; body: string; kind
 }
 
 /** The answer to one of Codex's requests: allowed, for the session, or not. */
-/** What Codex asks that is a yes or a no. */
-export const APPROVALS: ReadonlySet<string> = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"]);
-
 export function decisionFor(method: string, decision: Decision, params: Record<string, unknown>): unknown {
   const allow = decision !== "deny";
   if (method === "item/permissions/requestApproval") return allow ? { permissions: params.permissions ?? {}, scope: decision === "allow-always" ? "session" : "turn" } : { permissions: {}, scope: "turn" };

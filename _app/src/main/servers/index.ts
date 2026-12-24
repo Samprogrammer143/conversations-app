@@ -36,7 +36,7 @@ interface StoredServer {
   keyFile: string | null;
   /** The password, sealed for this user of this PC, when you had it remembered. */
   sealed?: string | null;
-  info?: { os: string; user: string; home: string; claudeDir: string; tools: Record<ServerTool, boolean> } | null;
+  info?: { os: string; user: string; home: string; claudeDir: string; tools: Record<ServerTool, boolean>; /** Its Claude Code settings rule out bypassing permissions. */ bypassBlocked?: boolean } | null;
   updatedAt?: number;
   /** What its confirmed key is kept under in known-servers. */
   knownAs?: string;

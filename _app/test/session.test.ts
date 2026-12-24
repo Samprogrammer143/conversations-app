@@ -115,6 +115,33 @@ describe("bypassing permissions", () => {
     expect(s.status.permission?.requestId).toBe("b");
   });
 
+  it("tells what keeps the mode and the agents at once when switched back, not after Claude Code answers", async () => {
+    const { s, x } = await on();
+    const modes: string[] = [];
+    (x as unknown as { agentLink: unknown }).agentLink = { modeChanged: (m: string) => modes.push(m) };
+    (x as unknown as Asks).q = { setPermissionMode: () => new Promise(() => {}) };
+    void s.setPermissionMode("acceptEdits");
+    expect(modes).toEqual(["acceptEdits"]);
+    expect(s.status.permissionMode).toBe("acceptEdits");
+  });
+
+  it("answers a card already open when turned on; a question stays", async () => {
+    const { s, x, fake } = session();
+    (x as unknown as Asks).q = { ...fake, setPermissionMode: async () => {} };
+    const card = x.askPermission("Bash", { command: "npm test" }, option("open"));
+    void x.askPermission("AskUserQuestion", { questions: [{ question: "Which?", header: "Pick", options: [{ label: "A", description: "" }, { label: "B", description: "" }], multiSelect: false }] }, option("q"));
+    await s.setPermissionMode("bypassPermissions");
+    expect((await card).behavior).toBe("allow");
+    expect(s.status.permission?.requestId).toBe("q");
+  });
+
+  it("goes on whatever mode Claude Code says it is in: only you end it", async () => {
+    const { s, x } = await on();
+    x.handle({ type: "system", subtype: "status", permissionMode: "acceptEdits" });
+    expect(s.status.permissionMode).toBe("bypassPermissions");
+    expect((await x.askPermission("Bash", { command: "npm test" }, option("d"))).behavior).toBe("allow");
+  });
+
   it("the last choice stands when two overlap", async () => {
     const { s, x } = session();
     const go: (() => void)[] = [];

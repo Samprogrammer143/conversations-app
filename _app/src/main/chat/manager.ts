@@ -133,6 +133,10 @@ export interface ManagerDeps {
   syncBeforeResume: (id: string, cwd: string) => Promise<ResumePrep>;
   /** Claude Code's registry of open sessions: is a terminal on this PC in it? null when there is no registry. */
   terminalHas?: (id: string) => Promise<boolean | null>;
+  /** The mode a chat goes on in, by what you last picked in it (bypass.ts). */
+  modeFor?: (id: string, asked: PermissionMode) => PermissionMode;
+  /** A new chat you started bypassing permissions has its id: that is its pick. */
+  bypassing?: (id: string) => void;
   createSession?: (opts: SessionOptions) => SessionLike;
   /** Runs a "!" command (tests use a stand-in). */
   runShell?: (command: string, cwd: string) => RunningShell;
@@ -640,7 +644,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
         state: "starting",
         activity: `Starting ${ENGINE_NAME[engineFor(args.model)]}`,
         model: null,
-        permissionMode: args.permissionMode ?? "default",
+        permissionMode: this.modeFor(id, args.permissionMode ?? "default"),
         contextPercent: null,
         queued: [],
         error: null,
@@ -680,7 +684,8 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       if (start.cancelled) return { ok: false, err: STOPPED_BEFORE_START };
       // Not for a start only to look at its servers: nothing is said to Claude then.
       if (engineFor(args.model) === "claude" && !args.idle && !args.shell) this.fitForClaude(id, cwd);
-      const s = this.create({ resume: id, cwd, claudePath, machine: this.deps.machine(), model: args.model ?? null, permissionMode: args.permissionMode ?? "default", effort: args.effort ?? null });
+      // (What is picked now: you may have changed it while it was starting.)
+      const s = this.create({ resume: id, cwd, claudePath, machine: this.deps.machine(), model: args.model ?? null, permissionMode: this.modeFor(id, args.permissionMode ?? "default"), effort: args.effort ?? null });
       this.attach(s);
       this.sessions.set(id, s);
       this.starting.delete(id);
@@ -769,6 +774,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       return { ok: false, err: s.status.error?.body ?? `${ENGINE_NAME[engineFor(args.model)]} didn't start` };
     }
     this.sessions.set(id, s);
+    if (args.permissionMode === "bypassPermissions") this.deps.bypassing?.(id);
     this.emit("created", id, args.cwd);
     this.emit("owned", id, args.cwd);
     return { ok: true, conversationId: id };
@@ -784,14 +790,22 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     const remote = remoteFor(run.cwd);
     const id = run.chatId;
     if (!remote || !id || this.isOpenInApp(id)) return false;
+    // Picked meanwhile, before the server could be reached: that one holds, from the first moment.
+    const was = run.mode;
+    run.mode = this.modeFor(id, run.mode as PermissionMode);
     const s = this.create({ resume: id, cwd: run.cwd, claudePath: "", machine: this.deps.machine(), model: run.model, permissionMode: run.mode as PermissionMode, effort: run.effort as EffortLevel | null, rejoin: run });
     if (!s.rejoin) return false;
     this.attach(s);
     this.sessions.set(id, s);
     s.rejoin();
+    if (run.mode !== was) void s.setPermissionMode(run.mode as PermissionMode);
     this.emit("owned", id, run.cwd);
     log("chat", `${id} goes on with ${ENGINE_NAME[engineOf(s)]} on ${remote.server.name}`);
     return true;
+  }
+
+  private modeFor(id: string, asked: PermissionMode): PermissionMode {
+    return this.deps.modeFor ? this.deps.modeFor(id, asked) : asked;
   }
 
   private create(asked: SessionOptions): SessionLike {
@@ -991,6 +1005,8 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
   }
 
   async setPermissionMode(id: string, mode: PermissionMode) {
+    const start = this.starting.get(id);
+    if (start) start.status = { ...start.status, permissionMode: mode };
     await this.sessions.get(id)?.setPermissionMode(mode);
   }
 

@@ -9,7 +9,7 @@ import { CodexHub, codexHub } from "../codex/server";
 import { agentSide } from "../servers/side";
 import { onServerNote } from "../servers/run";
 import { codexInstall } from "../codex/locate";
-import { APPROVALS, codexPolicy, codexSharing, decisionFor, denyFor, filesOf, insideFolder, limitError, SERVER_INSTRUCTIONS, sharedInstructions, threadConfig, turnPolicy } from "../codex/session";
+import { yesTo, codexPolicy, codexSharing, decisionFor, denyFor, filesOf, insideFolder, limitError, SERVER_INSTRUCTIONS, sharedInstructions, threadConfig, turnPolicy } from "../codex/session";
 import { historyFor, readEntries, unwrapShell } from "../codex/history";
 import { itemFailed, stepOf } from "../codex/steps";
 import { codexOwnServers, sharedServers, withoutOwn } from "../codex/mcp";
@@ -100,7 +100,8 @@ export function codexEngine(): Engine {
       const s = server;
       if (!s) return;
       const answerWith = (d: Decision) => s.alive && s.respond(rpcId, decisionFor(method, d, params));
-      if (a.mode === "bypassPermissions" && APPROVALS.has(method)) return answerWith("allow");
+      const yes = a.mode === "bypassPermissions" ? yesTo(method, params) : null;
+      if (yes) return void (s.alive && s.respond(rpcId, yes));
       const ctl = new AbortController();
       asks.add(ctl);
       try {

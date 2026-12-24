@@ -105,6 +105,8 @@ interface Pending {
   input: Record<string, unknown>;
   suggestions: PermissionUpdate[];
   resolve: (r: PermissionResult) => void;
+  /** Claude Code asks to use a tool (not a question, a plan, a page in the browser or an agent). */
+  tool?: boolean;
 }
 
 const SHELLS: Record<string, string> = { Bash: "Bash", PowerShell: "PowerShell" };
@@ -337,12 +339,12 @@ export class ChatSession extends EventEmitter {
     return this.agentLink;
   }
 
-  /** What Claude Code says its mode is, as the chat shows it: while you bypass, it runs in "default" and Pigeon says yes. */
+  /**
+   * What Claude Code says its mode is, as the chat shows it. While you bypass, it runs in a mode of
+   * its own and Pigeon says yes; only you end that. (Plan is Claude planning by itself.)
+   */
   private modeShown<M extends string>(m: M): M | "bypassPermissions" {
-    if (this.bypass && m === "default") return "bypassPermissions";
-    // (Plan is Claude planning by itself: bypassing goes on after it.)
-    if (m !== "plan" && this.bypass) this.setBypass(false);
-    return m;
+    return this.bypass && m !== "plan" ? "bypassPermissions" : m;
   }
 
   private setBypass(on: boolean) {
@@ -946,8 +948,6 @@ export class ChatSession extends EventEmitter {
         this.showNextPermission();
       });
     }
-    // Bypassing: yes to everything (a plan it made for itself still comes to you).
-    if (this.bypass && this.status.permissionMode === "bypassPermissions" && toolName !== "ExitPlanMode") return Promise.resolve({ behavior: "allow", updatedInput: input });
     if (this.remote) {
       const { path: at } = this.remote;
       return withExists(this.remote, (exists) => classifyTool(toolName, input, at, { exists })).then((v) => (o.signal.aborted || this.ended ? { behavior: "deny", message: "Cancelled." } : this.askWith(v, requestId, toolName, input, o)));
@@ -956,6 +956,8 @@ export class ChatSession extends EventEmitter {
   }
 
   private askWith(verdict: ReturnType<typeof classifyTool>, requestId: string, toolName: string, input: Record<string, unknown>, o: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
+    // Bypassing: yes to everything (a plan it made for itself still comes to you).
+    if (this.bypass && this.status.permissionMode === "bypassPermissions" && toolName !== "ExitPlanMode") return Promise.resolve({ behavior: "allow", updatedInput: input });
     const command = typeof input.command === "string" ? input.command : null;
     // Destructive: what the command or tool would destroy can be read from it, or
     // Claude Code itself asks for a prompt that opens on No (defaultToNo).
@@ -1011,7 +1013,7 @@ export class ChatSession extends EventEmitter {
       createdAt: new Date().toISOString(),
     };
     return new Promise<PermissionResult>((resolve) => {
-      this.pending.set(requestId, { request, input, suggestions: o.suggestions ?? [], resolve });
+      this.pending.set(requestId, { request, input, suggestions: o.suggestions ?? [], resolve, tool: toolName !== "ExitPlanMode" });
       this.permissionQueue.push(requestId);
       o.signal.addEventListener("abort", () => this.respond(requestId, "deny", true));
       this.showNextPermission();
@@ -1258,18 +1260,26 @@ export class ChatSession extends EventEmitter {
     // Plan stops browser actions under way at once (before Claude Code answers).
     if (mode === "plan") this.browserLink?.cancel();
     // Off at once, before Claude Code answers; on only once it has.
-    if (mode !== "bypassPermissions") this.setBypass(false);
     const turn = ++this.modeAsked;
-    try {
-      await this.q?.setPermissionMode(claudeMode(mode));
-      // Another choice of yours meanwhile: that one stands.
-      if (turn !== this.modeAsked) return;
-      this.setBypass(mode === "bypassPermissions");
+    const holds = () => {
       this.set({ permissionMode: mode });
       this.keep({ mode });
       if (this.opts.rejoin) this.opts.rejoin.mode = mode;
       // Agents it started on other models never stay looser than the chat.
       this.agentLink?.modeChanged(mode);
+    };
+    if (mode !== "bypassPermissions" && this.bypass) {
+      this.setBypass(false);
+      holds();
+    }
+    try {
+      await this.q?.setPermissionMode(claudeMode(mode));
+      // Another choice of yours meanwhile: that one stands.
+      if (turn !== this.modeAsked) return;
+      if (mode === "bypassPermissions") this.setBypass(true);
+      holds();
+      // A card already open is answered too.
+      if (this.bypass) for (const [id, p] of [...this.pending]) if (p.tool) this.respond(id, "allow");
     } catch (e) {
       log("chat", `setPermissionMode failed: ${(e as Error).message}`);
     }

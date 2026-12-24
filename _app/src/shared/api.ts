@@ -162,7 +162,7 @@ export interface ConversationsApi {
     commands(id: string | null, projectId: string | null, folder?: string | null): Promise<SlashCommandInfo[]>;
     setPermissionMode(id: string, mode: string): Promise<void>;
     /** Why bypassing permissions can't be turned on here (a Claude Code setting), or null. */
-    bypassBlocked(): Promise<string | null>;
+    bypassBlocked(id: string | null): Promise<string | null>;
     status(id: string): Promise<ChatStatus | null>;
     /** What one of a chat's agents was asked, has done and found. */
     agent(id: string, agentId: string): Promise<AgentDetail | null>;
@@ -391,6 +391,8 @@ export interface ConversationsApi {
   on(event: "automations-changed", cb: () => void): () => void;
   /** The app moved a chat to another model (its plan's usage limit was reached). */
   on(event: "model-switched", cb: (r: { conversationId: string; model: string }) => void): () => void;
+  /** A chat's permission mode was picked, in this window or another (or on the phone). */
+  on(event: "mode-switched", cb: (r: { conversationId: string; mode: NonNullable<ComposerPrefs["mode"]> }) => void): () => void;
   /** A sign-in ended in the browser, without a code from the window. */
   on(event: "signin-finished", cb: (r: { id: string; ok: boolean; email?: string | null; err?: string | null }) => void): () => void;
   on(event: "setup", cb: (s: SetupState) => void): () => void;
@@ -583,7 +585,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut", "setup", "servers", "server-ask", "server-asked", "server-signed-in"] as const;
+export const EVENTS = ["mode-switched", "index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut", "setup", "servers", "server-ask", "server-asked", "server-signed-in"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;

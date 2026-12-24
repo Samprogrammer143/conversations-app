@@ -14,7 +14,7 @@ vi.hoisted(() => {
 });
 vi.mock("../src/main/log", () => ({ log: () => {} }));
 
-const { CodexChatSession } = await import("../src/main/codex/session");
+const { CodexChatSession, yesTo } = await import("../src/main/codex/session");
 const { codexHub, linkFor } = await import("../src/main/codex/server");
 const { readEntries } = await import("../src/main/codex/history");
 const { BROWSER_SERVER, ownerOf, setToolServer } = await import("../src/main/browser/owners");
@@ -243,6 +243,37 @@ describe("a Codex chat", () => {
     } finally {
       s.close();
     }
+  });
+
+  it("Bypass permissions turned on answers the card already open, but not a page in the browser", async () => {
+    setToolServer((key) => "http://127.0.0.1:12345/mcp/test/" + key);
+    const s = session();
+    try {
+      s.start("approve npm test");
+      await until(s, () => !!s.status.permission);
+      const url = sent("thread/start")[0].params.config.mcp_servers[BROWSER_SERVER].url as string;
+      const owner = ownerOf(url.split("/").at(-1)!)!;
+      const page = owner.confirm({ title: "Click Buy on example.test?", body: "https://example.test" }, owner.signal);
+      await s.setPermissionMode("bypassPermissions");
+      expect(s.pendingRequests().map((r) => r.toolName)).toEqual(["Browser"]);
+      s.respond(s.pendingRequests()[0].requestId, "deny");
+      await expect(page).resolves.toBe(false);
+      await until(s, idle(s));
+      expect(requests().filter((r) => r.id != null && !r.method).at(-1).result).toEqual({ decision: "accept" });
+    } finally {
+      s.close();
+      setToolServer(null);
+    }
+  });
+
+  it("the yes to a connected tool, both ways Codex asks; never to a form or a question", () => {
+    expect(yesTo("mcpServer/elicitation/request", { _meta: { codex_approval_kind: "mcp_tool_call" } })).toEqual({ action: "accept", content: {}, _meta: null });
+    expect(yesTo("mcpServer/elicitation/request", { _meta: null, message: "Your name?" })).toBeNull();
+    const options = [{ label: "Decline" }, { label: "Allow" }, { label: "Allow for this session" }];
+    expect(yesTo("item/tool/requestUserInput", { questions: [{ id: "mcp_tool_call_approval_1", options }] })).toEqual({ answers: { mcp_tool_call_approval_1: { answers: ["Allow"] } } });
+    expect(yesTo("item/tool/requestUserInput", { questions: [{ id: "colour", options }] })).toBeNull();
+    expect(yesTo("item/tool/requestUserInput", { questions: [] })).toBeNull();
+    expect(yesTo("item/other", {})).toBeNull();
   });
 
   it("routes a browser action through the session's approval card and cancels pending approval when switching to Plan", async () => {

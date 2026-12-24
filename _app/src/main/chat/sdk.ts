@@ -70,6 +70,12 @@ export async function loadSdk(installDir: string | null, resourcesDir: string | 
 
 export const sdkLoadedFrom = () => loadedFrom;
 
+/** Claude Code's settings on this computer, yours and your organisation's, each source by itself (null without the SDK). */
+export async function settingSources(): Promise<unknown[] | null> {
+  const r = await mod?.resolveSettings?.({ settingSources: ["user"] });
+  return r ? r.sources.map((s) => s.settings) : null;
+}
+
 /** The SDK's query(), once loadSdk() found it. */
 export const query: typeof Sdk.query = ((...args: Parameters<typeof Sdk.query>) => {
   if (!mod) throw new Error(`Claude's Agent SDK isn't installed on this ${PC} yet. The app installs it from npm by itself while this ${PC} is online: try again in a few minutes, or run ${process.platform === "darwin" ? "the set-up command" : "Set up Pigeon"} again`);
