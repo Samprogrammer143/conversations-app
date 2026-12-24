@@ -13,11 +13,11 @@ const odd = () => new Error("The server’s answer made no sense. Try again.");
 
 const tools = (v: unknown) => Object.fromEntries(TOOLS.map((t) => [t, obj(v)[t] === true])) as Record<ServerTool, boolean>;
 
-export function infoOf(v: unknown): { os: string; user: string; home: string; claudeDir: string; tools: Record<ServerTool, boolean> } {
+export function infoOf(v: unknown): { os: string; user: string; home: string; claudeDir: string; tools: Record<ServerTool, boolean>; bypassBlocked: boolean } {
   const r = obj(v);
   const home = place(r.home);
   if (!home) throw odd();
-  return { os: text(r.os, 80) ?? "Linux", user: text(r.user, 80) ?? "", home, claudeDir: place(r.claudeDir) ?? `${home}/.claude`, tools: tools(r.tools) };
+  return { os: text(r.os, 80) ?? "Linux", user: text(r.user, 80) ?? "", home, claudeDir: place(r.claudeDir) ?? `${home}/.claude`, tools: tools(r.tools), bypassBlocked: r.bypassBlocked === true };
 }
 
 export function signedInOf(v: unknown): NonNullable<ServerInfo["setup"]["signedIn"]> {

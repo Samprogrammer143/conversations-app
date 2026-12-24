@@ -7694,7 +7694,7 @@ function infoOf(v) {
   const r = obj(v);
   const home = place(r.home);
   if (!home) throw odd();
-  return { os: text(r.os, 80) ?? "Linux", user: text(r.user, 80) ?? "", home, claudeDir: place(r.claudeDir) ?? `${home}/.claude`, tools: tools(r.tools) };
+  return { os: text(r.os, 80) ?? "Linux", user: text(r.user, 80) ?? "", home, claudeDir: place(r.claudeDir) ?? `${home}/.claude`, tools: tools(r.tools), bypassBlocked: r.bypassBlocked === true };
 }
 function signedInOf(v) {
   const r = obj(v);
@@ -9323,7 +9323,7 @@ async function bypassBlocked() {
   return known = blockedInFiles() || !!all?.some(says);
 }
 var bypassBlockedNow = () => known ?? blockedInFiles();
-var BYPASS_BLOCKED = "Bypass permissions is turned off in Claude Code's settings there, by you or your organisation.";
+var BYPASS_BLOCKED = "Bypass permissions is turned off in Claude Code's settings, by you or your organisation.";
 function modeFor(picked, asked, blocked) {
   const mode = picked ?? asked;
   return mode === "bypassPermissions" && (picked !== mode || blocked) ? "default" : mode;
@@ -15012,12 +15012,14 @@ var ChatSession = class extends EventEmitter13 {
           return;
         }
         if (m.subtype === "init") {
+          const again = this.started;
           this.started = true;
           const isNew = !this.id;
           const before = this.id;
           if (this.remote && !/^[\w-]{1,100}$/.test(m.session_id)) throw new Error("What the server sent made no sense.");
           this.id = m.session_id;
-          this.set({ model: m.model, permissionMode: this.opts.rejoin?.mode ?? this.modeShown(m.permissionMode) });
+          const planning = again && this.bypass && m.permissionMode === "plan";
+          this.set({ model: m.model, permissionMode: planning ? "plan" : this.opts.rejoin?.mode ?? this.modeShown(m.permissionMode) });
           this.keep({ chatId: this.id, model: m.model });
           this.mirrorSoon();
           const caps = m.capabilities;
@@ -15170,14 +15172,19 @@ var ChatSession = class extends EventEmitter13 {
         this.showNextPermission();
       });
     }
+    if (this.saysYes(toolName)) return Promise.resolve({ behavior: "allow", updatedInput: input });
     if (this.remote) {
       const { path: at } = this.remote;
       return withExists(this.remote, (exists3) => classifyTool(toolName, input, at, { exists: exists3 })).then((v) => o.signal.aborted || this.ended ? { behavior: "deny", message: "Cancelled." } : this.askWith(v, requestId, toolName, input, o));
     }
     return this.askWith(classifyTool(toolName, input, this.cwd, { exists: (p) => fs53.existsSync(p) }), requestId, toolName, input, o);
   }
+  /** Bypassing: yes to everything (a plan it made for itself still comes to you). */
+  saysYes(toolName) {
+    return this.bypass && this.status.permissionMode === "bypassPermissions" && toolName !== "ExitPlanMode";
+  }
   askWith(verdict, requestId, toolName, input, o) {
-    if (this.bypass && this.status.permissionMode === "bypassPermissions" && toolName !== "ExitPlanMode") return Promise.resolve({ behavior: "allow", updatedInput: input });
+    if (this.saysYes(toolName)) return Promise.resolve({ behavior: "allow", updatedInput: input });
     const command = typeof input.command === "string" ? input.command : null;
     const destructive = verdict.destructive || !!o.defaultToNo;
     const folder = this.folderName;
@@ -26269,6 +26276,10 @@ async function prepareHere(id, projectFolder) {
   }
   return folder ? { cwd: folder } : { refuse: NO_FOLDER };
 }
+var keepMode = (id, mode) => {
+  composer.setMode(id, mode);
+  broadcast("mode-switched", { conversationId: id, mode });
+};
 var chat = new ChatManager({
   writeHandoff: (a) => writeHandoff(a),
   modelLabel: (m) => modelName(m),
@@ -26277,7 +26288,7 @@ var chat = new ChatManager({
   localTranscript,
   syncBeforeResume: prepareResume,
   modeFor: (id, asked) => modeFor(composer.mode(id), asked, bypassBlockedNow() || !!remoteOf(id)?.server.info?.bypassBlocked),
-  bypassing: (id) => composer.setMode(id, "bypassPermissions"),
+  bypassing: (id) => keepMode(id, "bypassPermissions"),
   terminalHas: async (id) => {
     const remote = remoteOf(id);
     if (!remote) return isOpenInTerminal(id);
@@ -28406,8 +28417,7 @@ function registerIpc() {
       if (picks.get(id) !== pick) return;
       if (no) return void broadcast("mode-switched", { conversationId: id, mode: composer.mode(id) ?? "default" });
     }
-    composer.setMode(id, mode);
-    broadcast("mode-switched", { conversationId: id, mode });
+    keepMode(id, mode);
     return chat.setPermissionMode(id, mode);
   });
   handle("chat:bypassBlocked", async (id) => await cantBypass(id) ? BYPASS_BLOCKED : null);
@@ -28806,10 +28816,7 @@ void app5.whenReady().then(async () => {
   });
   chat.on("rekeyed", (before, after) => {
     const mode = composer.mode(before);
-    if (mode) {
-      composer.setMode(after, mode);
-      broadcast("mode-switched", { conversationId: after, mode });
-    }
+    if (mode) keepMode(after, mode);
     broadcast("index-changed", [before, after]);
     if (shownId !== before) return;
     let tries = 0;

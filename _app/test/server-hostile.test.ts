@@ -125,7 +125,8 @@ describe("answers that aren't what they should be", () => {
     expect(installedOf(b)).toEqual({ failed: {}, tools: { claude: false, codex: false, agy: false } });
   });
   it("keeps what is right, and only that", () => {
-    expect(infoOf({ home: "/home/sam", os: { a: 1 }, user: "sam\u0007", tools: { claude: true, codex: "yes" }, more: 1 })).toEqual({ home: "/home/sam", os: "Linux", user: "sam ", claudeDir: "/home/sam/.claude", tools: { claude: true, codex: false, agy: false } });
+    expect(infoOf({ home: "/home/sam", os: { a: 1 }, user: "sam\u0007", tools: { claude: true, codex: "yes" }, more: 1 })).toEqual({ home: "/home/sam", os: "Linux", user: "sam ", claudeDir: "/home/sam/.claude", tools: { claude: true, codex: false, agy: false }, bypassBlocked: false });
+    expect(infoOf({ home: "/home/sam", bypassBlocked: true }).bypassBlocked).toBe(true);
     expect(foldersOf({ path: "/a", folders: [{ name: "ok", git: 1 }, { name: "../x" }, { name: {} }, null, { name: "" }] }).folders).toEqual([{ name: "ok", git: false }]);
     expect(programsOf([{ key: "a-1", busy: true }, { key: "a b" }, { key: 5 }, null]).map((p) => p.key)).toEqual(["a-1"]);
     expect(signedInOf({ claude: { in: true, who: { a: 1 } }, codex: { in: "yes" }, evil: { in: true } })).toEqual({ claude: { in: true, who: null }, codex: { in: false, who: null } });

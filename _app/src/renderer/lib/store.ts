@@ -238,6 +238,10 @@ export const useStore = create<State>((set, get) => ({
         ? s.sidebar?.projects.find((p) => p.id === projectId)?.label ?? projectId.split("/").pop() ?? "this project"
         : "your Home folder";
     set({ draft: { projectId, label, folder }, selectedId: null, detail: null });
+    // Bypassing picked for a new chat that was never sent isn't for the next one there.
+    const c = get().composer;
+    const prefs = Object.fromEntries(Object.entries(c.prefs).map(([k, p]) => [k, k.startsWith("new:") && p.mode === "bypassPermissions" ? { ...p, mode: undefined } : p]));
+    set({ composer: { ...c, prefs } });
     window.setTimeout(() => window.dispatchEvent(new Event("app:focus-composer")), 50);
   },
 
@@ -404,6 +408,14 @@ export const useStore = create<State>((set, get) => ({
     api.on("mode-switched", (r) => {
       const c = get().composer;
       set({ composer: { ...c, prefs: { ...c.prefs, [r.conversationId]: { ...c.prefs[r.conversationId], mode: r.mode } } } });
+    });
+    // A phone that was away hears of the modes picked meanwhile.
+    window.addEventListener("app:resync-chat", () => {
+      void api.composer.load().then((kept) => {
+        const c = get().composer;
+        const modes = Object.fromEntries(Object.entries(kept.prefs).filter(([k, p]) => !k.startsWith("new:") && p.mode).map(([k, p]) => [k, { ...c.prefs[k], mode: p.mode }]));
+        set({ composer: { ...c, prefs: { ...c.prefs, ...modes } } });
+      }, () => {});
     });
     // An update stays on screen until you act on it.
     const offerUpdate = (v: string | null) => {

@@ -51,7 +51,7 @@ export async function bypassBlocked(): Promise<boolean> {
 /** The same, as last found out. */
 export const bypassBlockedNow = (): boolean => known ?? blockedInFiles();
 
-export const BYPASS_BLOCKED = "Bypass permissions is turned off in Claude Code's settings there, by you or your organisation.";
+export const BYPASS_BLOCKED = "Bypass permissions is turned off in Claude Code's settings, by you or your organisation.";
 
 /**
  * The mode a chat starts or goes on in. `picked`: what you last picked in that chat (kept in one

@@ -58,7 +58,7 @@ import { NEEDS_FOLDER, NO_FOLDER, NOT_HERE, OPEN_ON_THIS_PC } from "./handover";
 import { encodeCwd, folderForTranscript } from "./resume-folder";
 import { displayRemote } from "./remote-display";
 import { isAgentId } from "./chat/agents";
-import { checkEdit, isDecision, isEffort, isModelName, openableSignIn, isPermissionMode, isRequestId, isStartingMode, isUuid } from "./validate";
+import { checkEdit, isDecision, isEffort, isModelName, openableSignIn, isPermissionMode, isRequestId, isStartingMode, isUuid, type PermissionMode } from "./validate";
 import { BYPASS_BLOCKED, bypassBlocked, bypassBlockedNow, modeFor } from "./bypass";
 import { EditsOverlay, type Overlay } from "./edits-overlay";
 import { StartupQueue } from "./startup-queue";
@@ -269,6 +269,11 @@ async function prepareHere(id: string, projectFolder: string): Promise<ResumePre
   return folder ? { cwd: folder } : { refuse: NO_FOLDER };
 }
 
+/** A chat's mode, kept in its one place; every window and phone hears. */
+const keepMode = (id: string, mode: PermissionMode) => {
+  composer.setMode(id, mode);
+  broadcast("mode-switched", { conversationId: id, mode });
+};
 const chat = new ChatManager({
   writeHandoff: (a) => writeHandoff(a),
   modelLabel: (m) => modelName(m),
@@ -277,7 +282,7 @@ const chat = new ChatManager({
   localTranscript,
   syncBeforeResume: prepareResume,
   modeFor: (id, asked) => modeFor(composer.mode(id), asked, bypassBlockedNow() || !!remoteOf(id)?.server.info?.bypassBlocked),
-  bypassing: (id) => composer.setMode(id, "bypassPermissions"),
+  bypassing: (id) => keepMode(id, "bypassPermissions"),
   terminalHas: async (id) => {
     const remote = remoteOf(id);
     if (!remote) return isOpenInTerminal(id);
@@ -2739,9 +2744,7 @@ function registerIpc() {
       if (picks.get(id) !== pick) return;
       if (no) return void broadcast("mode-switched", { conversationId: id, mode: composer.mode(id) ?? "default" });
     }
-    // The chat's one record of it, first; every window and phone hears.
-    composer.setMode(id, mode);
-    broadcast("mode-switched", { conversationId: id, mode });
+    keepMode(id, mode);
     return chat.setPermissionMode(id, mode);
   });
   handle("chat:bypassBlocked", async (id: unknown) => ((await cantBypass(id)) ? BYPASS_BLOCKED : null));
@@ -3238,10 +3241,7 @@ void app.whenReady().then(async () => {
   chat.on("rekeyed", (before: string, after: string) => {
     // The same chat goes on under another id: in the mode you picked.
     const mode = composer.mode(before);
-    if (mode) {
-      composer.setMode(after, mode);
-      broadcast("mode-switched", { conversationId: after, mode });
-    }
+    if (mode) keepMode(after, mode);
     broadcast("index-changed", [before, after]);
     if (shownId !== before) return;
     // Opened once the index has it (Claude Code writes the new file a moment later), for up to 15 s.

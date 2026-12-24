@@ -142,6 +142,22 @@ describe("bypassing permissions", () => {
     expect((await x.askPermission("Bash", { command: "npm test" }, option("d"))).behavior).toBe("allow");
   });
 
+  it("a plan Claude makes by itself asks, also in a chat gone on with on a server", async () => {
+    const { s, x } = await on();
+    const init = (permissionMode: string) => x.handle({ type: "system", subtype: "init", session_id: "11111111-2222-4333-8444-555555555555", model: "haiku", permissionMode });
+    (x as unknown as { opts: { rejoin?: unknown } }).opts.rejoin = { mode: "bypassPermissions" };
+    // What it says first is what it started with; after that, what it is in now.
+    init("plan");
+    expect(s.status.permissionMode).toBe("bypassPermissions");
+    init("plan");
+    expect(s.status.permissionMode).toBe("plan");
+    void x.askPermission("Bash", { command: "npm test" }, option("e"));
+    expect(s.status.permission?.requestId).toBe("e");
+    s.respond("e", "deny");
+    init("default");
+    expect(s.status.permissionMode).toBe("bypassPermissions");
+  });
+
   it("the last choice stands when two overlap", async () => {
     const { s, x } = session();
     const go: (() => void)[] = [];
