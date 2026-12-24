@@ -959,10 +959,7 @@ function Composer({
       } else if (images.length) pendingImages.set(sentKey, [...images, ...(pendingImages.get(sentKey) ?? [])].slice(0, 10));
       toast({ text: r.err ?? (shell ? "Couldn't run that command" : "Couldn't send"), icon: "alert" });
     } else if (!id && r.conversationId) {
-      useStore.getState().adoptComposer(sentKey, r.conversationId);
-      // Another mode picked while it was starting: the chat gets it now.
-      const now = useStore.getState().composer.prefs[r.conversationId]?.mode;
-      if (now && now !== (mode ?? defaultMode)) void api.chat.setPermissionMode(r.conversationId, now);
+      useStore.getState().adoptComposer(sentKey, r.conversationId, mode ?? defaultMode);
       noteSent(r.conversationId, shown);
       // Opened only if you are still on that new chat.
       if (mounted.current && keyRef.current === sentKey) onSent?.(r.conversationId);

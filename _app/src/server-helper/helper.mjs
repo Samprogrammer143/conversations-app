@@ -359,7 +359,7 @@ class Program {
     if (this.client && this.client !== client) this.client.send({ t: "taken", key: this.key });
     this.client = client;
     const after = from === "turn" ? this.turnFrom - 1 : from === "acked" ? this.acked : Number(from) || 0;
-    client.send({ t: "opened", key: this.key, lastIn: this.lastIn, busy: this.busy, seq: this.seq });
+    client.send({ t: "opened", key: this.key, lastIn: this.lastIn, busy: this.busy, seq: this.seq, planning: this.planning });
     let start = 0;
     if (from === "turn") {
       if (this.init) client.send({ t: "out", key: this.key, s: 0, l: this.init });

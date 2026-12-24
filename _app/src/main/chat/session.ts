@@ -384,13 +384,19 @@ export class ChatSession extends EventEmitter {
     this.open();
   }
 
+  private planningThere = false;
   /** Goes on with the Claude Code that carried on (or finished) on the server while Pigeon was closed. */
   rejoin() {
     this.used = true;
     const run = this.opts.rejoin!;
     this.set({ state: "thinking", activity: null, model: run.model });
     this.open();
-    this.proc?.once("opened", (m: { busy: boolean }) => {
+    this.proc?.once("opened", (m: { busy: boolean; planning?: boolean }) => {
+      // Bypassing, but in the middle of a plan it makes by itself: that asks.
+      if (m.planning === true && this.bypass) {
+        this.planningThere = true;
+        this.set({ permissionMode: "plan" });
+      }
       if (m.busy) this.wasAway(run.seen);
       else this.set({ state: "idle", activity: null });
     });
@@ -774,7 +780,7 @@ export class ChatSession extends EventEmitter {
           this.id = m.session_id;
           // (One gone on with says what it started with: the mode may have been changed since.)
           // (A plan it makes by itself while you bypass is one all the same: nothing goes ahead unasked.)
-          const planning = again && this.bypass && m.permissionMode === "plan";
+          const planning = (again || this.planningThere) && this.bypass && m.permissionMode === "plan";
           this.set({ model: m.model, permissionMode: planning ? "plan" : ((this.opts.rejoin?.mode as PermissionMode | undefined) ?? this.modeShown(m.permissionMode)) });
           this.keep({ chatId: this.id, model: m.model });
           this.mirrorSoon();

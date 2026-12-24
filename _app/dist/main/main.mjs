@@ -14676,6 +14676,7 @@ var ChatSession = class extends EventEmitter13 {
     this.set({ state: "idle", activity: null });
     this.open();
   }
+  planningThere = false;
   /** Goes on with the Claude Code that carried on (or finished) on the server while Pigeon was closed. */
   rejoin() {
     this.used = true;
@@ -14683,6 +14684,10 @@ var ChatSession = class extends EventEmitter13 {
     this.set({ state: "thinking", activity: null, model: run5.model });
     this.open();
     this.proc?.once("opened", (m) => {
+      if (m.planning === true && this.bypass) {
+        this.planningThere = true;
+        this.set({ permissionMode: "plan" });
+      }
       if (m.busy) this.wasAway(run5.seen);
       else this.set({ state: "idle", activity: null });
     });
@@ -15018,7 +15023,7 @@ var ChatSession = class extends EventEmitter13 {
           const before = this.id;
           if (this.remote && !/^[\w-]{1,100}$/.test(m.session_id)) throw new Error("What the server sent made no sense.");
           this.id = m.session_id;
-          const planning = again && this.bypass && m.permissionMode === "plan";
+          const planning = (again || this.planningThere) && this.bypass && m.permissionMode === "plan";
           this.set({ model: m.model, permissionMode: planning ? "plan" : this.opts.rejoin?.mode ?? this.modeShown(m.permissionMode) });
           this.keep({ chatId: this.id, model: m.model });
           this.mirrorSoon();

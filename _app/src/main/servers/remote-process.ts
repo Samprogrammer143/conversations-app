@@ -21,7 +21,8 @@ export interface ProgramStart {
 
 /** What the helper says about a program. */
 export type ProgramNews =
-  | { t: "opened"; lastIn: number; busy: boolean; seq: number }
+  /** `planning`: Claude is making a plan there. */
+  | { t: "opened"; lastIn: number; busy: boolean; seq: number; planning?: boolean }
   /** `s`: the line's number, 0 for one said again; then `ask`: which line it was, for a question still open. */
   | { t: "out"; s: number; l: string; ask?: number }
   | { t: "err"; d: string }

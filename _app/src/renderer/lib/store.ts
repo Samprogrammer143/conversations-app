@@ -65,8 +65,8 @@ interface State {
   composer: ComposerState;
   setDraft(key: string, text: string): void;
   setPrefs(key: string, patch: ComposerPrefs): void;
-  /** A new chat got its id: what was picked for it moves to the conversation. */
-  adoptComposer(fromKey: string, toId: string): void;
+  /** A new chat got its id: what was picked for it moves to the conversation, also a mode other than the one it was sent in (`sentMode`), picked while it was starting. */
+  adoptComposer(fromKey: string, toId: string, sentMode: string): void;
   /** Chats (composer keys) with a "!" command running, so every composer for them knows. */
   runningShells: Record<string, true>;
   setShellRunning(key: string, on: boolean): void;
@@ -308,11 +308,17 @@ export const useStore = create<State>((set, get) => ({
     set({ runningShells: next });
   },
 
-  adoptComposer(fromKey, toId) {
+  adoptComposer(fromKey, toId, sentMode) {
     const c = get().composer;
     const picked = c.prefs[fromKey];
     if (!picked) return;
     const prefs = { ...c.prefs, [toId]: { ...picked, ...c.prefs[toId] } };
+    // (What the chat has by now is what it was sent in, or was picked in the chat itself: that one stands.)
+    const has = c.prefs[toId]?.mode ?? sentMode;
+    if (picked.mode && picked.mode !== sentMode && has === sentMode) {
+      prefs[toId].mode = picked.mode;
+      void api.chat.setPermissionMode(toId, picked.mode).catch(() => {});
+    }
     delete prefs[fromKey];
     set({ composer: { ...c, prefs } });
     void api.composer.save({ prefs: { [toId]: prefs[toId], [fromKey]: null } }).catch(() => {});
