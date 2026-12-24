@@ -18,6 +18,8 @@ in between.
   your devices, encrypted, through your own repository.
 - **Your own server:** connect a cloud machine or any Linux computer over SSH. Agents work
   with the files there, and carry on when your PC is asleep or off.
+- **Bypass permissions:** after a warning, one chat can run everything without asking, until you
+  switch it back. The built-in browser still asks before paying, buying or deleting.
 - **Scheduled automations** that run a chat for you.
 - **A phone app** that connects by itself to whichever of your PCs is on, and can do
   everything from there.
