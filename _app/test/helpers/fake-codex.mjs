@@ -13,6 +13,8 @@
 //   "spawn [slow]"       Codex's own sub-agent (multi_agent v1): a spawnAgent call, the child
 //                        thread starting, a command on it; "slow" keeps it working until interrupted
 //   "spawn2"             the same in multi_agent_v2's words (subAgentActivity)
+//   "count"              a reply in eight pieces, over five seconds or so
+//   "later <command>"    as approve, but asks only after two seconds
 //   anything else        replies "echo: <text>"
 // FAKE_CODEX_SIGNED_OUT=1: no account. FAKE_CODEX_START_MS: thread/start takes this long.
 import fs from "node:fs";
@@ -164,8 +166,19 @@ async function runTurn(threadId, turnId, text) {
     note("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
     return;
   }
-  if (text.startsWith("approve ")) {
-    const command = text.slice(8);
+  if (text === "count") {
+    for (let i = 1; i <= 8; i++) {
+      note("item/agentMessage/delta", { threadId, turnId, itemId: "m", delta: `slow ${i} ` });
+      await sleep(700);
+    }
+    item({ type: "agentMessage", id: `msg-${turnId}`, text: "slow 1 slow 2 slow 3 slow 4 slow 5 slow 6 slow 7 slow 8" });
+    live.delete(turnId);
+    note("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
+    return;
+  }
+  if (text.startsWith("later ")) await sleep(2000);
+  if (text.startsWith("approve ") || text.startsWith("later ")) {
+    const command = text.replace(/^\w+ /, "");
     const itemId = `exec-${turnId}`;
     note("item/started", { threadId, turnId, item: { type: "commandExecution", id: itemId, command } });
     const r = await ask("item/commandExecution/requestApproval", { threadId, turnId, itemId, command, reason: "test" });

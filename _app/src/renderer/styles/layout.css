@@ -965,3 +965,123 @@ body.solid .sidebar,
 .ws-projects .n {
   color: var(--label-secondary);
 }
+
+/* Your own servers (Figma "Your own server", V1 to V4). */
+.server-sheet .s-detail[data-error="true"],
+.server-problem.s-detail {
+  color: var(--status-danger);
+}
+.server-remember {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.server-remember .s-detail {
+  flex: 1;
+}
+.server-finger {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--fill-quaternary);
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.server-finger code {
+  font: 400 12px/16px var(--font-mono);
+  color: var(--label-primary);
+  overflow-wrap: anywhere;
+}
+.server-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.server-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+}
+.server-step > .icon {
+  flex: none;
+  color: var(--icon-secondary);
+}
+.server-step[data-state="done"] > .icon {
+  color: var(--status-success);
+}
+.server-step[data-state="failed"] > .icon {
+  color: var(--status-warning);
+}
+.server-step .text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.server-step .t {
+  font: 500 13px/18px var(--font-ui);
+}
+.server-step .s-detail {
+  overflow-wrap: anywhere;
+}
+.server-code {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 12px 12px 16px;
+  border-radius: var(--radius-md);
+  background: var(--fill-quaternary);
+}
+.server-code code {
+  font: 500 20px/28px var(--font-mono);
+  letter-spacing: 0.06em;
+}
+.server-link {
+  color: var(--accent-glyph);
+  font: inherit;
+  text-decoration: underline;
+}
+.server-folders {
+  display: flex;
+  flex-direction: column;
+  height: 208px;
+  padding: 6px;
+  overflow-y: auto;
+  border-radius: var(--radius-md);
+  background: var(--fill-quaternary);
+}
+.server-folder {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font: 400 13px/18px var(--font-ui);
+}
+.server-folder .icon {
+  flex: none;
+  color: var(--icon-secondary);
+}
+.server-folder.quiet {
+  color: var(--label-secondary);
+}
+.server-folder:hover {
+  background: var(--fill-quaternary);
+}
+.server-folder.none:hover {
+  background: none;
+}
+.server-folder[aria-selected="true"] {
+  background: var(--fill-secondary);
+}
+.server-folder .git {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--label-secondary);
+}

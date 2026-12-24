@@ -1460,6 +1460,7 @@ function projectIdForCwd(cwd, home) {
   const remote = normaliseRemote(g?.remote);
   return { projectId: remote ?? `folder:${key}`, folderKey: key, top };
 }
+var encodeCwd = (cwd) => path.resolve(cwd).replace(/[^A-Za-z0-9]/g, "-");
 var PARTS_FILE = "transcript.parts.json";
 var PART_FILE = /^transcript\.\d{3}\.jsonl$/;
 function lastPartFile(manifestPath) {
@@ -1662,6 +1663,22 @@ var Indexer = class {
       return "";
     }
   }
+  standInsRead = { at: -1, map: /* @__PURE__ */ new Map() };
+  /** The stand-in folders of folders on your servers, by the name Claude Code gives their chats' folder. */
+  standIns() {
+    const file = this.opts.serversFile;
+    const at = file && fs3.statSync(file, { throwIfNoEntry: false })?.mtimeMs || 0;
+    if (at !== this.standInsRead.at) {
+      const map = /* @__PURE__ */ new Map();
+      try {
+        if (at) for (const f of JSON.parse(fs3.readFileSync(file, "utf8")).folders ?? []) map.set(encodeCwd(f.dir).toLowerCase(), f.dir);
+      } catch {
+        return map;
+      }
+      this.standInsRead = { at, map };
+    }
+    return this.standInsRead.map;
+  }
   reindex(id, list, sig) {
     const local = list.filter((s) => s.kind === "local").sort((a, b) => b.size - a.size)[0];
     const repo = list.find((s) => s.kind === "repo");
@@ -1674,13 +1691,15 @@ var Indexer = class {
     }
     const buf = primary.kind === "repo" ? readRepoTranscript(primary.path) : fs3.readFileSync(primary.path);
     const parsed = parseTranscript(buf, { machineForCwd: this.machineForCwd, sourcePath: primary.path });
+    const standIn = local ? this.standIns().get(path2.basename(path2.dirname(local.path)).toLowerCase()) : void 0;
+    if (standIn) parsed.info.cwd = standIn;
     const appOwned = !!this.db.prepare("SELECT 1 FROM app_sessions WHERE conversation_id = ? UNION ALL SELECT 1 FROM edits WHERE conversation_id = ? AND app = 1").get(id, id);
     if (parsed.info.prompts === 0 && !appOwned || parsed.info.headless && !appOwned) {
       this.remove(id);
       this.db.prepare("INSERT OR REPLACE INTO conversations (id, sig, project_id, project_label, title, indexed_at, item_count) VALUES (?, ?, '', '', '', ?, -1)").run(id, sig, (/* @__PURE__ */ new Date()).toISOString());
       return false;
     }
-    const meta = repo?.meta;
+    const meta = standIn ? void 0 : repo?.meta;
     let projectId;
     let folderKey = meta?.key ?? null;
     if (meta) projectId = meta.projectId;
@@ -1701,9 +1720,9 @@ var Indexer = class {
     const base = path2.basename(parsed.info.cwd ?? "");
     if (!meta && isNameKey(folderKey ?? "") && folderKeyOf(base) === folderKey) label = base;
     if (projectId.startsWith("folder:") && folderKey && this.keyRemote.has(folderKey)) projectId = this.keyRemote.get(folderKey);
-    const lastPc = parsed.info.lastPc ?? meta?.lastPushedFrom ?? null;
+    const lastPc = parsed.info.lastPc ?? repo?.meta?.lastPushedFrom ?? null;
     const pcs = new Set(parsed.info.pcs);
-    for (const pc of Object.keys(meta?.machines ?? {})) pcs.add(pc);
+    for (const pc of Object.keys(repo?.meta?.machines ?? {})) pcs.add(pc);
     const now = (/* @__PURE__ */ new Date()).toISOString();
     tx(this.db, () => {
       this.clearContent(id);

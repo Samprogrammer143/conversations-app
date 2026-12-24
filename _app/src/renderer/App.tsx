@@ -9,6 +9,7 @@ import { AddWorkspaceSheet, DisconnectWorkspaceSheet, RenameWorkspaceSheet, Sign
 import { useStore } from "./lib/store";
 import { TagMenu, TagPicker } from "./features/Tags";
 import { NewProjectSheet, ProjectMenu } from "./features/Projects";
+import { ServerMenu, ServerSheets } from "./features/Servers";
 import { ImportEarlierChats } from "./features/ImportChats";
 import { api } from "./lib/api";
 import { isBack, isDelete, mod, modKey } from "./lib/keys";
@@ -236,6 +237,8 @@ export function App() {
       <TagMenu />
       <ProjectMenu />
       <NewProjectSheet />
+      <ServerMenu />
+      <ServerSheets />
       <ImportEarlierChats />
       <Toasts />
       <AddWorkspaceSheet />

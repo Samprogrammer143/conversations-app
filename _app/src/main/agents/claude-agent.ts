@@ -13,6 +13,8 @@ import { describeCall, toolKind } from "../index/parse";
 import { verbsFor } from "../chat/agents";
 import { AGENTS_SERVER, shortName } from "../../shared/agent-call";
 import { log } from "../log";
+import { claudeOn, newKey, onServerNote } from "../servers/run";
+import { agentSide } from "../servers/side";
 import { AGENT_NOTE, type Engine, type EngineOutcome } from "./start";
 
 const WRITES = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
@@ -24,12 +26,14 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
     let q: ReturnType<typeof query> | null = null;
     const who = shortName(a.model.label);
     const fileOf = new Map<string, string>();
+    const side = agentSide(a.cwd);
+    const { remote } = side;
 
     const canUseTool: CanUseTool = async (toolName, input, o): Promise<PermissionResult> => {
       // Pigeon's own tool asks for itself.
       if (toolName.startsWith(`mcp__${AGENTS_SERVER}__`)) return { behavior: "allow", updatedInput: input };
       if (toolName === "AskUserQuestion") return { behavior: "deny", message: "Nobody can answer questions here: you are an agent working for another model. Decide yourself, or say what you need in your answer." };
-      const verdict = classifyTool(toolName, input, a.cwd, { exists: (p) => fs.existsSync(p) });
+      const verdict = remote ? await side.judge((exists) => classifyTool(toolName, input, side.at, { exists })) : classifyTool(toolName, input, a.cwd, { exists: (p) => fs.existsSync(p) });
       const destructive = verdict.destructive || !!o.defaultToNo;
       const call = describeCall(toolName, input);
       const command = typeof input.command === "string" ? input.command : null;
@@ -38,7 +42,7 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
         {
           toolName,
           title: destructive ? `Allow ${who}'s agent to do something that can't be undone?` : `Allow ${who}'s agent to ${what}?`,
-          context: [`${a.model.label} agent`, `in ${a.cwd.split(/[\\/]/).pop() ?? a.cwd}`, a.machine].join("  ·  "),
+          context: [`${a.model.label} agent`, `in ${side.folder}`, a.machine].join("  ·  "),
           body: command ?? call.detail ?? (toolName.startsWith("mcp__") ? JSON.stringify(input, null, 2).slice(0, 1200) : null),
           consequence: verdict.consequence ?? null,
           destructive,
@@ -55,7 +59,7 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
     };
 
     const done = (async (): Promise<EngineOutcome> => {
-      const claudePath = deps.claudePath();
+      const claudePath = remote ? "claude" : deps.claudePath();
       if (!claudePath) return { status: "failed", answer: null, error: { kind: "missing", message: "Claude Code isn't installed on this PC" } };
       const env: Record<string, string | undefined> = { ...process.env, ...chatKeys(), CLAUDE_SYNC_DISABLE: "1" };
       delete env.ELECTRON_RUN_AS_NODE;
@@ -63,6 +67,7 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
       let planLimit = false;
       let authFailed = false;
       let lastWasError = false;
+      const agentsUrl = side.url(a.agentsUrl);
       try {
         q = query({
           prompt: a.prompt,
@@ -75,12 +80,22 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
             // The whole chat: Claude Code reads the chat's transcript and carries on from it, without writing to it.
             ...(a.context === "chat" && a.conversationId ? { resume: a.conversationId, forkSession: true } : {}),
             settingSources: ["user", "project", "local"],
-            systemPrompt: { type: "preset", preset: "claude_code", append: AGENT_NOTE },
-            mcpServers: a.agentsUrl ? { [AGENTS_SERVER]: { type: "http" as const, url: a.agentsUrl } } : {},
+            systemPrompt: { type: "preset", preset: "claude_code", append: remote ? `${AGENT_NOTE}\n${onServerNote(remote)}` : AGENT_NOTE },
+            mcpServers: agentsUrl ? { [AGENTS_SERVER]: { type: "http" as const, url: agentsUrl } } : {},
             abortController: abort,
             canUseTool,
             env,
             stderr: (data: string) => log("agent", data.trim().slice(0, 400)),
+            // On the chat's server: there, with the server's own copy of the chat brought up to date first.
+            ...(remote
+              ? claudeOn(remote, {
+                  key: newKey("agent"),
+                  before: async () => {
+                    await remote.ready();
+                    if (a.context === "chat" && a.conversationId) await remote.mirror(a.conversationId).sync();
+                  },
+                })
+              : {}),
           },
         });
         if (stopped) q.close();
@@ -122,7 +137,7 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
             if (r.subtype === "success" && (!r.is_error || (!planLimit && endedNormally(r, lastWasError)))) return { status: "finished", answer: text || answer };
             const errors = [text, ...(Array.isArray(r.errors) ? r.errors.map(String) : [])].filter(Boolean).join(" ");
             if (planLimit || isLimitError(errors)) return { status: "failed", answer, error: { kind: "limit", message: errors || "Claude's usage limit is reached." } };
-            if (authFailed || isAuthError(errors)) return { status: "failed", answer, error: { kind: "missing", message: "Claude Code isn't signed in on this PC" } };
+            if (authFailed || isAuthError(errors)) return { status: "failed", answer, error: { kind: "missing", message: `Claude Code isn't signed in on ${side.pc}` } };
             return { status: "failed", answer, error: { kind: "other", message: errors || `Claude Code stopped (${r.subtype ?? "unknown"})` } };
           }
         }
@@ -131,12 +146,13 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
         if (stopped) return { status: "stopped", answer };
         const msg = (e as Error).message;
         if (/isn't installed/.test(msg)) return { status: "failed", answer, error: { kind: "missing", message: msg } };
-        if (isAuthError(msg)) return { status: "failed", answer, error: { kind: "missing", message: "Claude Code isn't signed in on this PC" } };
+        if (isAuthError(msg)) return { status: "failed", answer, error: { kind: "missing", message: `Claude Code isn't signed in on ${side.pc}` } };
         return { status: "failed", answer, error: { kind: isLimitError(msg) ? "limit" : "other", message: msg } };
       } finally {
         try {
           q?.close();
         } catch {}
+        side.release();
       }
     })();
 

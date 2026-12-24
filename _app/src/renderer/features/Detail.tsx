@@ -9,6 +9,7 @@ import { api } from "../lib/api";
 import { openProjectFolder, showProjectFolder } from "./Projects";
 import { sentLabel, useStore } from "../lib/store";
 import { SEP, modelLabel } from "../lib/format";
+import { matchCommands, typedInFull } from "../lib/commands";
 import { fitImage, fromBase64, MAX_BASE64 } from "../lib/images";
 import { ctrlLabel, keyLabel, mod } from "../lib/keys";
 import { pcWord } from "../lib/platform";
@@ -20,7 +21,8 @@ import { copyMark, OwnCopyBar, useOwnCopy } from "./OwnCopy";
 import { BrowserChip, BrowserPane } from "./Browser";
 import { signInWorkspace } from "./Workspaces";
 import { slots } from "../lib/slots";
-import { LiveAgentCard, ModelMark, companyFor } from "./AgentCall";
+import { ENGINE_OF, LiveAgentCard, ModelMark, companyFor } from "./AgentCall";
+import { ServerBanner } from "./Servers";
 import { clock } from "../../shared/agent-call";
 import { LOGO, allMenu, companyOfId, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, parseModel, shortMenu, type Company } from "../lib/models";
 
@@ -650,8 +652,9 @@ function Composer({
   const key = composerKey(id, projectId ?? null, folder);
   const [text, setTextState] = useState(() => useStore.getState().composer.drafts[key] ?? "");
   const defaultMode = useStore((s) => s.settings?.defaultPermissionMode ?? "default");
-  /** (Until the app says otherwise, it's here.) */
-  const claudeHere = useStore((s) => s.info?.claude.found !== false);
+  /** (Until the app says otherwise, it's here. A server has its own.) */
+  const onServer = useStore((s) => (id ? !!s.detail?.row.server : !!s.sidebar?.projects.find((p) => p.id === projectId)?.server));
+  const claudeHere = useStore((s) => s.info?.claude.found !== false) || onServer;
   const prefs = useStore((s) => s.composer.prefs[key]);
   const setPrefs = useStore((s) => s.setPrefs);
   const setDraft = useStore((s) => s.setDraft);
@@ -794,7 +797,7 @@ function Composer({
     setSlashActive(0);
     if (slashQuery === null) setSlashClosed(false);
   }, [slashQuery]);
-  const slashItems = slashQuery === null || commands === null ? [] : commands.filter((c) => c.name.toLowerCase().includes(slashQuery.toLowerCase()) || (c.aliases ?? []).some((a) => a.toLowerCase().startsWith(slashQuery.toLowerCase()))).sort((a, b) => Number(!a.name.toLowerCase().startsWith(slashQuery.toLowerCase())) - Number(!b.name.toLowerCase().startsWith(slashQuery.toLowerCase())));
+  const slashItems = slashQuery === null || commands === null ? [] : matchCommands(commands, slashQuery);
   const slashOpen = slashQuery !== null && commands !== null && !slashClosed;
   const pickCommand = (c: SlashCommandInfo) => {
     setText(`/${c.name} `);
@@ -1055,7 +1058,7 @@ function Composer({
             if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing)) {
               const c = slashItems[slashActive];
               // Enter on a name already typed in full sends it; otherwise it completes the name.
-              if (e.key === "Tab" || c.name !== slashQuery) {
+              if (e.key === "Tab" || !typedInFull(slashQuery ?? "", c, slashActive > 0)) {
                 e.preventDefault();
                 pickCommand(c);
                 return;
@@ -1114,7 +1117,7 @@ function Composer({
               <span className="chip-label">{modeInfo.label}</span>
               <Icon name="chevron-down" size={12} />
             </button>
-            {!id && copyOk && (
+            {!id && copyOk && !onServer && (
               <button type="button" className="chip" aria-label={`Works in: ${ownCopy ? "its own copy" : "this folder"}`} title={ownCopy ? "Works in its own copy: a separate branch you merge later" : `Works in this folder: changes go straight into ${placeName}`} aria-haspopup="menu" aria-expanded={menu?.kind === "works"} onClick={(e) => setMenu({ kind: "works", at: (e.currentTarget as HTMLElement).getBoundingClientRect() })}>
                 <Icon name={ownCopy ? "git-branch" : "folder"} size={14} />
                 <span className="chip-label">{ownCopy ? "Its own copy" : "This folder"}</span>
@@ -1264,7 +1267,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
   const select = useStore((s) => s.select);
   const project = useStore((s) => (s.draft?.projectId ? s.sidebar?.projects.find((p) => p.id === s.draft!.projectId) : undefined));
   // A project just made or opened, before its first chat (Figma A5).
-  const isNew = !!project && !project.count && !!project.path && !draft.folder && project.kind !== "home";
+  const isNew = !!project && !project.count && !!(project.path || project.server) && !draft.folder && project.kind !== "home";
   const onPhone = document.body.dataset.platform === "android";
   const [waitingFor, setWaitingFor] = useState<string | null>(null);
 
@@ -1290,7 +1293,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
           <span className="t2 ellipsis" title={draft.folder ?? undefined}>
             in {draft.label}
             {SEP}
-            {info?.machine ?? `this ${pcWord()}`}
+            {project?.server?.name ?? info?.machine ?? `this ${pcWord()}`}
           </span>
         </div>
         {/* (On the phone there's no folder picker: the phone offers the PC's projects instead.) */}
@@ -1309,8 +1312,8 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
           <>
             <Icon name="folder-open" size={24} className="glyph" />
             <div className="title">{draft.label} is ready</div>
-            <div className="line">Chats you start here stay together, and any files they make go into {project.path}.</div>
-            {!onPhone && <Button onClick={() => void showProjectFolder(project.id)}>Open folder</Button>}
+            <div className="line">Chats you start here stay together, and {project.server ? `work with the files in ${project.where}` : `any files they make go into ${project.path}`}.</div>
+            {!onPhone && !project.server && <Button onClick={() => void showProjectFolder(project.id)}>Open folder</Button>}
           </>
         ) : (
           <>
@@ -1318,7 +1321,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
               <Icon name="square-pen" size={16} />
             </span>
             <div className="title">New chat in {draft.label}</div>
-            <div className="line">{draft.folder || project?.path ? `It runs in ${draft.folder ?? project!.path}, with that folder’s instructions, tools and MCP servers.` : `It runs in this project’s folder on this ${pcWord()}, with its instructions, tools and MCP servers.`}</div>
+            <div className="line">{project?.server ? `It runs in ${project.where}, with that folder’s instructions and tools.` : draft.folder || project?.path ? `It runs in ${draft.folder ?? project!.path}, with that folder’s instructions, tools and MCP servers.` : `It runs in this project’s folder on this ${pcWord()}, with its instructions, tools and MCP servers.`}</div>
           </>
         )}
       </div>
@@ -1329,7 +1332,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
             <span className="label">Starting</span>
           </div>
         ) : null}
-        <SignInBanner />
+        {project?.server ? <ServerBanner name={project.server.name} model={null} /> : <SignInBanner />}
         <Composer id={null} first={isNew} projectId={draft.projectId} folder={draft.folder ?? null} status={null} onSent={(cid) => setWaitingFor(cid)} lastModel={resolveAlias(info?.claude.defaultModel ?? null)} />
       </div>
     </section>
@@ -1430,7 +1433,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
   // "Live on this PC · website · 6 prompts": the same words whether the
   // chat runs in this app or in a terminal here, with "Live" in medium weight.
   const parts = detail.subtitle.split("  ·  ");
-  if (running && !parts[0].startsWith("Live")) parts[0] = `Live on this ${pcWord()}`;
+  if (running && !row.server && !parts[0].startsWith("Live")) parts[0] = `Live on this ${pcWord()}`;
   const lead = parts[0];
   // A chat this PC can't upload says so where you look at it, not only in the sync menu.
   if (tooBigHere) parts.push("Too big to sync from this PC");
@@ -1502,6 +1505,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
         }
         tailKey={[...liveAgents.map((a) => a.id), status?.permission?.requestId ?? ""].join(",") || null}
         marks={copyMark(copy) ? [copyMark(copy)!] : []}
+        away={status?.away ? { ...status.away, who: ENGINE_OF[companyFor(status.model ?? row.model)] } : null}
       />
       <div className="composer-wrap" ref={footer}>
         {newCount > 0 && (
@@ -1510,7 +1514,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
             {newCount} new{row.lastPc && row.lastPc !== info?.machine ? ` from ${row.lastPc}` : ""}
           </button>
         )}
-        <SignInBanner />
+        {row.server ? <ServerBanner name={row.server} model={status?.model ?? row.model} /> : <SignInBanner />}
         {detail.alsoOpenOn && !running && (
           <div className="banner accent">
             <Icon name="git-fork" />
@@ -1536,12 +1540,14 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
                     kind="primary"
                     icon="lock"
                     onClick={() => {
+                      // (Signed in, or installed, on the server: its own set-up.)
+                      if (status.error?.server) return useStore.getState().servers ? useStore.setState({ serverSheet: { kind: "setup", id: status.error.server } }) : void toast({ text: "Do this in Pigeon on your computer", icon: "alert" });
                       const ws = useStore.getState().workspaces;
                       const cur = ws?.workspaces.find((w) => w.id === ws.current);
                       signInWorkspace(cur ?? { id: null, name: "this workspace" });
                     }}
                   >
-                    Sign in
+                    {status.error.server && /installed/.test(status.error.title) ? "Set it up" : "Sign in"}
                   </Button>
                 )}
                 <Button kind={status.error.kind === "auth" ? "secondary" : "primary"} icon="refresh-cw" onClick={() => void api.chat.send(row.id, "Please continue where you stopped.", {})}>

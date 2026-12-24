@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { projectIdForCwd } from "./sync/repo-read";
+import type { OnServer } from "./servers";
 
 export const isFolderId = (id: string) => id.startsWith("folder:") && id !== "folder:_home";
 
@@ -30,12 +31,14 @@ export interface ProjectView {
   own: Set<string>;
   /** The names shown instead of the one in the id. */
   labels: Record<string, string>;
+  /** Those that are folders on your servers. */
+  servers?: Record<string, OnServer>;
 }
 
 /** A project's folder is one this PC only used for a moment (a temporary folder). */
 const isTemp = (p: string) => same(p, os.tmpdir()) || inside(p, os.tmpdir());
 
-export function projectView(a: { added: string[]; names: Record<string, string>; folders: Record<string, string>; generic: (p: string) => boolean; exists?: (p: string) => boolean }): ProjectView {
+export function projectView(a: { added: string[]; names: Record<string, string>; folders: Record<string, string>; generic: (p: string) => boolean; exists?: (p: string) => boolean; servers?: Record<string, OnServer> }): ProjectView {
   const exists = a.exists ?? ((p: string) => fs.existsSync(p));
   const own = new Set(a.added.filter(isFolderId));
   const labels: Record<string, string> = {};
@@ -45,7 +48,12 @@ export function projectView(a: { added: string[]; names: Record<string, string>;
     labels[id] = path.basename(path.resolve(f)) || id.slice("folder:".length);
     if (!own.has(id) && !a.generic(f) && !isTemp(f) && exists(f)) own.add(id);
   }
-  return { added: a.added, own, labels: { ...labels, ...a.names } };
+  const there: Record<string, string> = {};
+  for (const [id, s] of Object.entries(a.servers ?? {})) {
+    there[id] = s.name;
+    if (!s.gone) own.add(id);
+  }
+  return { added: a.added, own, labels: { ...labels, ...there, ...a.names }, servers: a.servers };
 }
 
 /** Why a name can't be a project's (null: it can). Its folder gets the same name. */

@@ -30,7 +30,9 @@ import type { SessionLike } from "../chat/manager";
 import type { SessionOptions } from "../chat/session";
 import { classifyCommand } from "../chat/destructive";
 import { appendEntries, EntryWriter, historyFor, keptImageCount, lastUuid, MAX_KEPT_PER_CHAT, readEntries, stepsFor, unwrapShell, type Entry, type ImageBudget } from "./history";
-import { codexHub, linkFor, saveLink } from "./server";
+import { CodexHub, codexHub, linkFor, saveLink } from "./server";
+import { AWAY_MS, ServerSide, serverTrouble } from "../servers/side";
+import { onServerNote, withExists } from "../servers/run";
 import type { AppServer } from "./rpc";
 import { codexInstall } from "./locate";
 import { codexModels } from "./models";
@@ -219,8 +221,32 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   /** The chat's goal (Persistent mode), as Codex last reported it. */
   private goal: ChatGoal | null = null;
 
+  /** The chat's folder on one of your servers, when it is on one: Codex runs there, one for each chat. */
+  readonly remote: SessionLike["remote"];
+  private side: ServerSide | null = null;
+  private hub = codexHub;
+  /** The folder as Codex sees it, and it and the computer as the cards say them. */
+  private readonly at: string;
+  private readonly folderName: string;
+  private readonly machine: string;
+
   constructor(private opts: CodexSessionOptions) {
     super();
+    const remote = (this.remote = opts.remote ?? null);
+    this.at = remote?.path ?? opts.cwd;
+    this.folderName = remote?.folder.name ?? path.basename(opts.cwd);
+    this.machine = remote?.server.name ?? opts.machine;
+    if (remote) {
+      const side = (this.side = new ServerSide(remote, "codex", {
+        cwd: opts.cwd,
+        rejoin: opts.rejoin ?? null,
+        id: () => this.id,
+        busy: () => this.busy,
+        settings: () => ({ model: this.model, mode: this.mode, effort: this.effort }),
+        away: (since) => this.wasAway(since),
+      }));
+      this.hub = new CodexHub(() => side.start());
+    }
     this.id = opts.resume ?? null;
     this.created = !!opts.resume;
     this.cwd = opts.cwd;
@@ -229,14 +255,14 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     this.effort = opts.effort ?? null;
     this.file = opts.transcript ?? "";
     this.status = { conversationId: this.id ?? "", state: "idle", activity: null, model: this.model || null, permissionMode: this.mode, contextPercent: null, queued: [], error: null, permission: null, streamingText: "", turnTokens: null };
-    this.subagents = new CodexSubAgents(this.cwd);
+    this.subagents = new CodexSubAgents(this.at);
     this.agentLink = registerAgentHost(() =>
       this.ended
         ? null
         : {
             conversationId: this.id,
             cwd: this.cwd,
-            machine: this.opts.machine,
+            machine: this.machine,
             callerName: this.model ? knownLabel(this.model) : "Codex",
             mode: this.mode,
             confirm: (request, signal) => this.confirmAgent(request, signal),
@@ -244,6 +270,55 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
           },
     );
     this.agentLink.onChange(() => this.set({ agents: this.allAgents() }));
+  }
+
+  /** Goes on with the Codex that carried on (or finished) on the server while Pigeon was closed. */
+  rejoin() {
+    const run = this.opts.rejoin!;
+    this.used = true;
+    this.threadId = run.thread ?? null;
+    if (!this.id || !this.threadId) return this.close();
+    this.turnId = run.turn ?? null;
+    if (!this.file) this.file = path.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+    this.writeFrom(readEntries(this.file));
+    // The tools it was given are there again.
+    this.browserServer();
+    this.agentsServer();
+    // (Before it says anything: what it said meanwhile comes at once.)
+    this.hub.attach(this.threadId, this.handlers());
+    this.set({ state: "thinking", activity: null });
+    if (this.busy) this.browserLink?.resume();
+    void this.hub.get().then(
+      async (s) => {
+        this.threadServer = s;
+        const busy = !!this.side?.proc?.wasBusy;
+        if (busy) this.wasAway(run.seen);
+        if (run.goal) await s.request<{ goal?: Record<string, unknown> | null }>("thread/goal/get", { threadId: this.threadId }, 15_000).then((g) => g.goal && this.setGoal(g.goal)).catch(() => {});
+        // It had finished, and that had been seen: nothing more will come.
+        if (!busy && this.busy && !this.starting) {
+          this.turnId = null;
+          this.set({ state: "idle", activity: null });
+        }
+      },
+      (e: Error) => this.fail(e),
+    );
+  }
+
+  private wasAway(since: number) {
+    if (Date.now() - since >= AWAY_MS) this.set({ away: { since: new Date(since).toISOString(), until: new Date().toISOString() } });
+  }
+
+  private handlers() {
+    return {
+      onNote: (m: string, p: Record<string, unknown>) => this.onNote(m, p),
+      onRequest: (id: number | string, m: string, p: Record<string, unknown>, s: AppServer) => void this.onRequest(s, id, m, p),
+      busy: () => (this.busy || this.goalActive) && !this.ended,
+    };
+  }
+
+  private writeFrom(before: Entry[]) {
+    this.writer = new EntryWriter({ sessionId: this.id!, cwd: this.cwd, threadId: this.threadId!, model: this.model, version: `codex ${this.remote ? "" : (codexInstall().version ?? "")}`.trim() }, lastUuid(before));
+    this.imageBudget = { left: Math.max(0, MAX_KEPT_PER_CHAT - keptImageCount(before)) };
   }
 
   /** Every agent the chat has: Codex's own, and the ones it started on other models. */
@@ -311,6 +386,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       };
     }
     this.set({ goal: this.goal });
+    this.side?.keep({ goal: this.goal?.status === "active" });
     // A goal that won't run now (paused, out of budget, done) leaves nothing waiting on it.
     if (this.goal && this.goal.status !== "active" && !this.turnId && !this.starting && this.status.state === "thinking") this.set({ state: "idle", activity: null });
   }
@@ -449,7 +525,9 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         this.file = path.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
         fs.mkdirSync(path.dirname(this.file), { recursive: true });
       } else if (!this.file) this.file = path.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
-      const server = await codexHub.get();
+      await this.side?.fresh(this.created ? this.id : null);
+      if (token.cancelled) return this.cancelledStart();
+      const server = await this.hub.get();
       if (token.cancelled) return this.cancelledStart();
       await this.checkSignedIn(server);
       if (token.cancelled) return this.cancelledStart();
@@ -468,9 +546,9 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       const history = historyFor(before, link && link.threadId === this.threadId ? link.seenUuid : null, this.threadId!);
       if (history.length) await server.request("thread/inject_items", { threadId: this.threadId, items: history }, 120_000);
       if (token.cancelled) return this.cancelledStart();
-      this.writer = new EntryWriter({ sessionId: this.id, cwd: this.cwd, threadId: this.threadId!, model: this.model, version: `codex ${codexInstall().version ?? ""}`.trim() }, lastUuid(before));
-      this.imageBudget = { left: Math.max(0, MAX_KEPT_PER_CHAT - keptImageCount(before)) };
-      this.write([this.writer.user(text, attachments)]);
+      this.writeFrom(before);
+      this.side?.keep({ chatId: this.id, thread: this.threadId, turn: null, model: this.model });
+      this.write([this.writer!.user(text, attachments)]);
       if (!this.created) {
         this.created = true;
         this.emit("created", this.id);
@@ -478,7 +556,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       // The app's note (why the chat moved here, linked chats) goes with it, but isn't written as yours.
       const input = this.inputFor(text, attachments, context);
       this.set({ state: "thinking", activity: null });
-      await codexHub.reloadServersIfChanged(server, this.threadId);
+      await this.hub.reloadServersIfChanged(server, this.threadId);
       if (token.cancelled) return this.cancelledStart();
       this.browserLink?.resume();
       // Persistent mode: the message becomes the goal; Codex starts its turns itself, and keeps going.
@@ -491,7 +569,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         } finally {
           if (this.goalStart === token) this.goalStart = null;
         }
-        saveLink(this.id, { threadId: this.threadId!, seenUuid: this.writer.last });
+        saveLink(this.id, { threadId: this.threadId!, seenUuid: this.writer!.last });
         if (this.starting === token) this.starting = null;
         this.setGoal(g.goal ?? { objective, status: "active", tokenBudget: persist > 0 ? persist : null });
         // Stopped while it started: the goal pauses, and a turn it began stops.
@@ -512,8 +590,11 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       const r = await server.request<{ turn?: { id?: string } }>("turn/start", { threadId: this.threadId, input, model: this.model || undefined, effort: this.effort ?? undefined, ...this.policy() });
       const turnId = r.turn?.id ?? null;
       // The thread has your message now: save its place at once, so a crash doesn't hand it over twice.
-      saveLink(this.id, { threadId: this.threadId!, seenUuid: this.writer.last });
-      if (turnId && !this.doneTurns.has(turnId)) this.turnId = turnId;
+      saveLink(this.id, { threadId: this.threadId!, seenUuid: this.writer!.last });
+      if (turnId && !this.doneTurns.has(turnId)) {
+        this.turnId = turnId;
+        this.side?.keep({ turn: turnId });
+      }
       if (this.starting === token) this.starting = null;
       // Stop pressed while it started: interrupt it now.
       if (token.cancelled && this.turnId) void this.interruptTurn();
@@ -553,12 +634,13 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     const p = codexPolicy(this.mode);
     const settings = {
       model: this.model || undefined,
-      cwd: this.cwd,
+      cwd: this.at,
       approvalPolicy: p.approvalPolicy,
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
-      developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
-      config: threadConfig(this.effort, { ...(codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd, undefined, undefined, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))), this.cwd) : {}), ...this.browserServer(), ...this.agentsServer() }),
+      developerInstructions: [CODEX_NOTE, this.remote ? `${onServerNote(this.remote)}\n${SERVER_INSTRUCTIONS}` : codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
+      // (On a server: its own tools and settings, never this PC's or its keys.)
+      config: this.remote ? threadConfig(this.effort, { ...this.browserServer(), ...this.agentsServer() }, {}) : threadConfig(this.effort, { ...(codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd, undefined, undefined, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))), this.cwd) : {}), ...this.browserServer(), ...this.agentsServer() }),
     };
     if (link) {
       try {
@@ -587,7 +669,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       if (this.id && this.created) saveLink(this.id, null);
     }
     this.threadServer = server;
-    codexHub.attach(this.threadId, { onNote: (m, p) => this.onNote(m, p), onRequest: (id, m, p) => this.onRequest(server, id, m, p), busy: () => (this.busy || this.goalActive) && !this.ended });
+    this.hub.attach(this.threadId, this.handlers());
   }
 
   private write(entries: Entry[]) {
@@ -595,6 +677,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     try {
       appendEntries(this.file, entries);
       this.lastWriteAt = Date.now();
+      this.side?.mirrorSoon();
     } catch (e) {
       log("codex", `couldn't write to the transcript: ${(e as Error).message}`);
     }
@@ -616,7 +699,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     if ((method === "item/started" || method === "item/completed") && item && (item.type === "collabAgentToolCall" || item.type === "subAgentActivity")) {
       if (this.subagents.parentItem(item)) this.set({ agents: this.allAgents() });
       // Sub-agents' threads speak to this chat (their notifications and approvals).
-      if (this.threadId) for (const id of this.subagents.ids()) codexHub.adopt(id, this.threadId);
+      if (this.threadId) for (const id of this.subagents.ids()) this.hub.adopt(id, this.threadId);
     }
     switch (method) {
       case "item/agentMessage/delta":
@@ -673,6 +756,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
           void this.threadServer?.request("turn/interrupt", { threadId: this.threadId, turnId: stepId }).catch(() => this.goalStepEnded?.());
           return;
         }
+        if (t.id && !this.doneTurns.has(t.id)) this.side?.keep({ turn: t.id });
         const forGoal = !!this.goalStart && this.starting === this.goalStart;
         if (t.id && !this.turnId && !this.doneTurns.has(t.id) && (!this.starting || forGoal)) {
           this.turnId = t.id;
@@ -715,13 +799,13 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         // The server ended: its requests can't be answered any more (a new server reuses their
         // ids), and the thread has to be opened again for the next message.
         this.dropPending();
-        if (this.threadId) codexHub.detach(this.threadId);
+        if (this.threadId) this.hub.detach(this.threadId);
         this.threadId = null;
         this.threadServer = null;
         this.turnId = null;
         if (this.busy || this.starting) {
           this.starting = null;
-          this.fail(new Error("Codex stopped"));
+          this.fail(new Error(this.side?.proc?.why ?? "Codex stopped"));
         }
         return;
     }
@@ -733,6 +817,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     this.answerPending("deny");
     if (this.id && this.threadId) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer?.last ?? null });
     this.turnId = null;
+    this.side?.keep({ turn: null });
     this.streamText = "";
     if (turn.status === "failed") {
       const msg = turn.error?.message ?? "Codex couldn't finish this reply";
@@ -777,9 +862,9 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       activity: null,
       permission: null,
       streamingText: "",
-      error: notSignedIn
+      error: (this.remote && serverTrouble(this.remote, "Codex", e.message, notSignedIn)) ?? (notSignedIn
         ? { title: "Codex isn't signed in to ChatGPT", body: "Sign in under Settings > Accounts, then send your message again." }
-        : (limit ?? { title: /isn't installed/.test(e.message) ? "Codex isn't installed" : "Codex stopped", body: e.message }),
+        : (limit ?? { title: /isn't installed/.test(e.message) ? "Codex isn't installed" : "Codex stopped", body: e.message })),
     });
     if (limit) this.emit("limit", e.message);
     this.leftovers("back");
@@ -793,8 +878,9 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   // ------------------------------------------------------------ approvals
 
-  private onRequest(server: AppServer, rpcId: number | string, method: string, params: Record<string, unknown>) {
-    const folder = path.basename(this.cwd);
+  private async onRequest(server: AppServer, rpcId: number | string, method: string, params: Record<string, unknown>) {
+    const folder = this.folderName;
+    const { machine } = this;
     const who = this.model ? labelFor(this.model) : "Codex";
     const policy = codexPolicy(this.mode);
     let request: PermissionRequest | null = null;
@@ -802,13 +888,13 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     if (method === "item/commandExecution/requestApproval") {
       const raw = Array.isArray(params.command) ? (params.command as unknown[]).map(String).join(" ") : String(params.command ?? "");
       const command = unwrapShell(raw);
-      const v = classifyCommand(command, this.cwd);
+      const v = this.remote ? await withExists(this.remote, (exists) => classifyCommand(command, this.at, { exists })) : classifyCommand(command, this.cwd);
       const network = !!params.networkApprovalContext;
       request = {
         ...base,
         toolName: "Bash",
         title: v.deletesFiles ? "Allow a command that permanently deletes files?" : v.destructive ? "Allow a command that can't be undone?" : network ? `Let ${who} use the internet for this command?` : `Allow ${who} to run this command?`,
-        context: [who, "command", `in ${folder}`, this.opts.machine].join("  ·  "),
+        context: [who, "command", `in ${folder}`, machine].join("  ·  "),
         body: command || null,
         consequence: v.consequence ?? (typeof params.reason === "string" ? params.reason : null),
         destructive: v.destructive,
@@ -819,7 +905,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       // Accept edits: a change goes ahead only when every file it touches is known and inside
       // the project; anything else (outside it, or files not known) still asks.
       const files = this.changes.get(String(params.itemId ?? "")) ?? [];
-      if (policy.autoAcceptEdits && !root && files.length && files.every((f) => insideFolder(f, this.cwd))) {
+      if (policy.autoAcceptEdits && !root && files.length && (this.remote ? await this.remote.inside(files) : files.every((f) => insideFolder(f, this.cwd)))) {
         server.respond(rpcId, decisionFor(method, "allow", params));
         return;
       }
@@ -827,7 +913,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         ...base,
         toolName: "Edit",
         title: root ? `Let ${who} change files outside this project?` : `Allow ${who} to change files?`,
-        context: [who, "edit", `in ${folder}`, this.opts.machine].join("  ·  "),
+        context: [who, "edit", `in ${folder}`, machine].join("  ·  "),
         body: root ?? (files.length ? files.join("\n") : null),
         consequence: typeof params.reason === "string" ? params.reason : null,
         destructive: false,
@@ -840,7 +926,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         ...base,
         toolName: "Sandbox",
         title: perms?.network ? `Let ${who} use the internet?` : `Let ${who} work outside its sandbox?`,
-        context: [who, `in ${folder}`, this.opts.machine].join("  ·  "),
+        context: [who, `in ${folder}`, machine].join("  ·  "),
         body: typeof params.reason === "string" ? params.reason : null,
         consequence: "Codex works in a sandbox that blocks the internet and files outside the project unless you allow it.",
         destructive: false,
@@ -851,6 +937,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       server.respond(rpcId, denyFor(method));
       return;
     }
+    // (Finding out took a moment: the turn may have ended, or been stopped, meanwhile.)
+    if (this.remote && (this.ended || !server.alive || (!this.busy && !this.agentsRunning))) return server.respond(rpcId, denyFor(method));
     this.pending.push({ rpcId, method, params, request, server });
     this.showNext();
   }
@@ -864,7 +952,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       conversationId: this.id ?? "",
       toolName: "Browser",
       title: "Allow Codex to " + approval.title[0].toLowerCase() + approval.title.slice(1),
-      context: ["Browser", `in ${path.basename(this.cwd)}`, this.opts.machine].join("  ·  "),
+      context: ["Browser", `in ${this.folderName}`, this.machine].join("  ·  "),
       consequence: approval.why ?? "Codex acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
@@ -966,12 +1054,14 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   async setModel(model: string) {
     this.model = model;
+    this.side?.keep({ model });
     this.writer?.setModel(model);
     this.set({ model });
   }
 
   async setPermissionMode(mode: PermissionMode) {
     this.mode = mode;
+    this.side?.keep({ mode });
     // Agents it started on other models never stay looser than the chat.
     this.agentLink.modeChanged(mode);
     // Plan stops browser actions under way at once; a turn under way may then read the browser
@@ -985,6 +1075,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   async setEffort(level: EffortLevel) {
     this.effort = level;
+    this.side?.keep({ effort: level });
   }
 
   async models(): Promise<ModelChoice[]> {
@@ -996,7 +1087,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   // ------------------------------------------------------------ the /mcp panel
 
   async mcpStatus(): Promise<McpServerInfo[]> {
-    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    const s = this.threadServer?.alive ? this.threadServer : await this.hub.get();
     const list: Parameters<typeof toPanelRows>[0] = [];
     let cursor: string | null = null;
     // Page by page (at most 20 pages, so a server that keeps answering can't hold the panel).
@@ -1006,12 +1097,12 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       cursor = r.nextCursor ?? null;
       if (!cursor) break;
     }
-    return withShared(toPanelRows(list), codexSharing.tools ? sharedServers(this.cwd, undefined, undefined, { plugins: true }) : null);
+    return withShared(toPanelRows(list), codexSharing.tools && !this.remote ? sharedServers(this.cwd, undefined, undefined, { plugins: true }) : null);
   }
 
   /** Codex's own sign-in to a server (it keeps it): the page to open in the browser. */
   async mcpSignIn(name: string): Promise<{ url: string | null; callbackExpected: boolean }> {
-    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    const s = this.threadServer?.alive ? this.threadServer : await this.hub.get();
     const r = await s.request<{ authorizationUrl?: string }>("mcpServer/oauth/login", { name, threadId: this.threadId ?? undefined }, 30_000);
     return { url: r.authorizationUrl ?? null, callbackExpected: false };
   }
@@ -1022,13 +1113,13 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   }
 
   async mcpReconnect(_name: string): Promise<void> {
-    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    const s = this.threadServer?.alive ? this.threadServer : await this.hub.get();
     await s.request("config/mcpServer/reload", {}, 30_000);
   }
 
   /** Pigeon's start_agent tool, with this chat's key (a start that waits may take a while). */
   private agentsServer(): Record<string, unknown> {
-    const url = this.agentLink.url;
+    const url = this.side ? this.side.tool("agents", this.agentLink.url) : this.agentLink.url;
     return url ? { [AGENTS_SERVER]: { url, tool_timeout_sec: AGENT_TOOL_TIMEOUT_SEC } } : {};
   }
 
@@ -1067,7 +1158,8 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         confirm: (request, signal) => this.confirmBrowser(request, signal),
       } : null);
     }
-    return this.browserLink.url ? { [BROWSER_SERVER]: { url: this.browserLink.url } } : {};
+    const url = this.side ? this.side.tool("browser", this.browserLink.url) : this.browserLink.url;
+    return url ? { [BROWSER_SERVER]: { url } } : {};
   }
 
   close() {
@@ -1081,11 +1173,15 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
     if (this.starting) this.starting.cancelled = true;
     this.answerPending("deny");
     if (this.threadId) {
-      codexHub.detach(this.threadId);
+      this.hub.detach(this.threadId);
       // The server needn't keep the thread loaded for this chat any more.
       if (this.threadServer?.alive) void this.threadServer.request("thread/unsubscribe", { threadId: this.threadId }).catch(() => {});
     }
     if (this.id && this.threadId && this.writer) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer.last });
+    if (this.side) {
+      this.side.end();
+      this.hub.stop();
+    }
     this.set({ state: this.status.state === "error" ? "error" : "idle", activity: null, permission: null, streamingText: "" });
     this.emit("ended");
   }
@@ -1141,6 +1237,9 @@ export function threadConfig(effort: EffortLevel | null, servers: Record<string,
   if (Object.keys(keys).length) c.shell_environment_policy = { set: keys };
   return Object.keys(c).length ? c : undefined;
 }
+
+/** This PC's CLAUDE.md files aren't handed over: the server has its own. */
+export const SERVER_INSTRUCTIONS = "Before your first step, read ~/.claude/CLAUDE.md and the CLAUDE.md in this folder on the server, if they exist: they are the user's instructions for every model.";
 
 class NotSignedIn extends Error {
   constructor() {

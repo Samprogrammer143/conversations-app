@@ -3,12 +3,13 @@
 // own modes enforce it); its tool calls are reported step by step for the Agents panel; its last
 // message is the answer.
 
-import path from "node:path";
 import { AcpProcess } from "../antigravity/acp";
 import { agyInstall } from "../antigravity/locate";
 import { agyCommand, agyLimitError, agyMode, baseModel, historyText, toAcpServers } from "../antigravity/session";
 import { mcpCallOf, pickOption, plainPath, type AcpToolCall } from "../antigravity/steps";
-import { codexSharing, sharedInstructions } from "../codex/session";
+import { codexSharing, SERVER_INSTRUCTIONS, sharedInstructions } from "../codex/session";
+import { agentSide, notThere } from "../servers/side";
+import { onServerNote } from "../servers/run";
 import { readEntries } from "../codex/history";
 import { sharedServers } from "../codex/mcp";
 import { throughHub } from "../mcp-hub";
@@ -56,7 +57,8 @@ export function agyEngine(): Engine {
     let answer = "";
     let lastMessage: string | null = null;
     const who = shortName(a.model.label);
-    const folder = path.basename(a.cwd);
+    const side = agentSide(a.cwd);
+    const { remote, folder, at } = side;
     // The mode it works in now: the chat's may become stricter at any moment, also while it starts.
     let mode = a.mode;
     const asks = new Set<AbortController>();
@@ -86,7 +88,7 @@ export function agyEngine(): Engine {
         calls.set(id, call);
         if (!seen.has(id)) {
           seen.add(id);
-          a.events.step(agyStep(call, a.cwd));
+          a.events.step(agyStep(call, at));
         }
         if (call.status === "completed" || call.status === "failed") {
           const failed = call.status === "failed";
@@ -121,7 +123,7 @@ export function agyEngine(): Engine {
           answerWith(await a.confirm({ ...base, toolName: `mcp__${mcp.server}__${mcp.tool}`, title: `Allow ${who}'s agent to use ${mcp.tool} (${mcp.server})?`, body: Object.keys(mcp.args).length ? JSON.stringify(mcp.args, null, 2).slice(0, 2000) : null, consequence: null, destructive: false, allowAlways: false }, ctl.signal));
         } else if (call.kind === "execute") {
           const command = String(args.CommandLine ?? args.command ?? call.title ?? "");
-          const v = classifyCommand(command, a.cwd);
+          const v = remote ? await side.judge((exists) => classifyCommand(command, at, { exists })) : classifyCommand(command, a.cwd);
           answerWith(await a.confirm({ ...base, toolName: "Bash", title: v.destructive ? `Allow ${who}'s agent to run a command that can't be undone?` : `Allow ${who}'s agent to run this command?`, body: command || null, consequence: v.consequence ?? null, destructive: v.destructive, allowAlways: canAlways && !v.destructive }, ctl.signal));
         } else if (call.kind === "edit") {
           const files = (call.locations ?? []).map((l) => l.path).filter((x): x is string => !!x).map(plainPath);
@@ -138,24 +140,25 @@ export function agyEngine(): Engine {
     void (async () => {
       try {
         const o = agyCommand.override;
-        const exe = o?.exe ?? agyInstall().path ?? agyInstall(true).path;
+        const exe = remote ? "agy" : (o?.exe ?? agyInstall().path ?? agyInstall(true).path);
         if (!exe) return end({ status: "failed", answer: null, error: { kind: "missing", message: "Antigravity isn't installed on this PC" } });
-        const p = new AcpProcess(exe, o?.args ?? ["acp"], a.cwd, { ...process.env, ...(o?.env ?? {}) });
+        const p = new AcpProcess(exe, o?.args ?? ["acp"], at, { ...process.env, ...(o?.env ?? {}) }, remote ? side.start("agy") : undefined);
         proc = p;
         p.on("update", onUpdate);
         p.on("request", (id: number | string, m: string, prm: Record<string, unknown>) => void ask(p, id, m, prm));
         p.on("exit", () => end(stopped ? { status: "stopped", answer: answer || null } : { status: "failed", answer: answer || null, error: { kind: "other", message: "Antigravity stopped" } }));
         await p.ready;
         if (stopped) return end({ status: "stopped", answer: null });
+        const agentsUrl = side.url(a.agentsUrl);
         const servers = toAcpServers({
-          ...(codexSharing.tools ? throughHub(sharedServers(a.cwd, undefined, undefined, { plugins: true }).servers, a.cwd) : {}),
-          ...(a.agentsUrl ? { [AGENTS_SERVER]: { url: a.agentsUrl } } : {}),
+          ...(codexSharing.tools && !remote ? throughHub(sharedServers(a.cwd, undefined, undefined, { plugins: true }).servers, a.cwd) : {}),
+          ...(agentsUrl ? { [AGENTS_SERVER]: { url: agentsUrl } } : {}),
         });
         let r: { sessionId?: string };
         try {
-          r = await p.request<{ sessionId?: string }>("session/new", { cwd: a.cwd, mcpServers: servers }, 60_000);
+          r = await p.request<{ sessionId?: string }>("session/new", { cwd: at, mcpServers: servers }, 60_000);
         } catch (e) {
-          if (/auth/i.test((e as Error).message)) return end({ status: "failed", answer: null, error: { kind: "missing", message: "Antigravity isn't signed in to Google on this PC" } });
+          if (/auth/i.test((e as Error).message)) return end({ status: "failed", answer: null, error: { kind: "missing", message: `Antigravity isn't signed in to Google on ${side.pc}` } });
           throw e;
         }
         if (!r.sessionId) throw new Error("Antigravity didn't start a conversation");
@@ -164,20 +167,21 @@ export function agyEngine(): Engine {
         await p.request("session/set_config_option", { sessionId, configId: "model", value: baseModel(a.model.value) }, 30_000);
         if (stopped) return end({ status: "stopped", answer: null });
         const history = a.context === "chat" && a.transcript ? historyText(readEntries(a.transcript), null, "") : "";
-        const text = [`[Pigeon app]\n${[AGENT_NOTE, codexSharing.instructions ? sharedInstructions(a.cwd) : ""].filter(Boolean).join("\n\n")}`, history, a.prompt].filter(Boolean).join("\n\n");
+        const text = [`[Pigeon app]\n${[AGENT_NOTE, remote ? `${onServerNote(remote)}\n${SERVER_INSTRUCTIONS}` : codexSharing.instructions ? sharedInstructions(a.cwd) : ""].filter(Boolean).join("\n\n")}`, history, a.prompt].filter(Boolean).join("\n\n");
         a.events.line("Thinking");
         const res = await p.request<{ stopReason?: string }>("session/prompt", { sessionId, prompt: [{ type: "text", text }] }, null);
         if (stopped || res?.stopReason === "cancelled") return end({ status: "stopped", answer: answer || null });
         end({ status: "finished", answer: answer.trim() || null });
       } catch (e) {
         const msg = (e as Error).message;
-        end({ status: stopped ? "stopped" : "failed", answer: answer || null, error: agyLimitError(msg) ? { kind: "limit", message: msg } : { kind: "other", message: msg } });
+        end({ status: stopped ? "stopped" : "failed", answer: answer || null, error: agyLimitError(msg) ? { kind: "limit", message: msg } : { kind: notThere(msg) ? "missing" : "other", message: msg } });
       }
     })();
 
     void done.then(() => {
       for (const c of asks) c.abort();
       proc?.close();
+      side.release();
     });
 
     return {

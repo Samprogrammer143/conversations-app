@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
+import type { RemoteFolder } from "../servers";
 
 export interface ShellResult {
   stdout: string;
@@ -220,6 +221,33 @@ export function runShell(command: string, cwd: string, opts: { env?: NodeJS.Proc
     child.on("exit", () => setTimeout(() => finishNow?.(), 1500).unref?.());
   });
   return { done, stop: () => (settledFlag ? undefined : end("you")) };
+}
+
+/** The same on one of your servers, in the chat's folder there. */
+export function runShellOn(remote: RemoteFolder, command: string, timeoutMs = TIME_LIMIT_MS): RunningShell {
+  const out = new OutputKeeper();
+  const err = new OutputKeeper();
+  let stopped: ShellResult["stopped"] = null;
+  let run: ReturnType<RemoteFolder["conn"]["run"]> | null = null;
+  const end = (why: "you" | "timeout") => {
+    stopped ??= why;
+    run?.stop();
+  };
+  const timer = setTimeout(() => end("timeout"), timeoutMs);
+  const done = (async (): Promise<ShellResult> => {
+    try {
+      await remote.ready(true);
+      if (stopped) return { stdout: "", stderr: "", code: null, stopped };
+      run = remote.conn.run({ command, cwd: remote.path }, (name, d) => (name === "stderr" ? err : out).add(d));
+      const r = await run.done;
+      return { stdout: out.text(), stderr: [err.text(), r.err].filter(Boolean).join("\n"), code: r.code, stopped };
+    } catch (e) {
+      return { stdout: "", stderr: (e as Error).message, code: null, stopped };
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+  return { done, stop: () => end("you") };
 }
 
 /** Removes pid notes left in the temp folder by commands that were running when the app last closed. */

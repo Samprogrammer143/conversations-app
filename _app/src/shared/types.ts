@@ -19,6 +19,8 @@ export interface ProjectSummary {
   where: string | null;
   /** Its own folder as it's shown; null when it has none here. */
   path: string | null;
+  /** It is a folder on one of your servers. */
+  server?: { id: string; name: string; gone: boolean };
 }
 
 export interface DeviceSummary {
@@ -68,6 +70,8 @@ export interface ConversationRow {
   cwd: string | null;
   /** The model the conversation last used. */
   model: string | null;
+  /** Its folder is on this server of yours. */
+  server?: string;
 }
 
 export type ListFilter = "all" | "updated" | "live";
@@ -564,8 +568,10 @@ export interface ChatStatus {
   contextPercent: number | null;
   queued: string[];
   /** kind "auth": Claude Code's sign-in has expired or is missing (the card offers Sign in); "limit": the plan's usage limit is reached. */
-  error: { title: string; body: string; kind?: "auth" | "limit" } | null;
+  error: { title: string; body: string; kind?: "auth" | "limit"; /** The chat's server, when the sign-in is needed there. */ server?: string } | null;
   permission: PermissionRequest | null;
+  /** This PC was away from the chat's server between these two times, while the model carried on there. */
+  away?: { since: string; until: string } | null;
   /** Text Claude is writing right now (streamed). */
   streamingText: string;
   /** Tokens Claude has written so far this turn, while it runs. */
@@ -724,3 +730,80 @@ export interface SlashCommandInfo {
   /** Other names that run it ("/cost" for "/usage"). */
   aliases?: string[];
 }
+
+// ------------------------------------------------------------------ your own servers
+
+/** How Pigeon signs in to a server: with an SSH key (or whatever your SSH settings say), or a password. */
+export type ServerAuth = "key" | "password";
+
+/** The three programs Pigeon puts on a server: Claude Code, Codex and Antigravity. */
+export type ServerTool = "claude" | "codex" | "agy";
+
+/** A folder on a server that is a project here. */
+export interface ServerFolder {
+  /** Its project's id. */
+  projectId: string;
+  /** Its stand-in on this PC: what chats have as their folder. */
+  dir: string;
+  /** On the server: in full, and as it is shown ("~/code/api"). */
+  path: string;
+  shown: string;
+  /** "api" */
+  name: string;
+}
+
+/** One of your own servers, as the window shows it. */
+export interface ServerInfo {
+  id: string;
+  name: string;
+  /** What you typed ("sam@203.0.113.10"). */
+  address: string;
+  auth: ServerAuth;
+  /** "lost": it was there and can't be reached now. */
+  state: "off" | "connecting" | "on" | "lost";
+  /** Since when it can't be reached. */
+  lostAt: string | null;
+  /** What it needs from you before it can connect. "password": it asked something nobody was there to answer. */
+  needs: "confirm" | "changed" | "refused" | "password" | null;
+  err: string | null;
+  os: string | null;
+  user: string | null;
+  home: string | null;
+  tools: Record<ServerTool, boolean> | null;
+  setup: {
+    /** What is being done now. */
+    step: "node" | "helper" | "tools" | null;
+    /** Tools that couldn't be installed, with the reason. */
+    failed: Partial<Record<ServerTool, string>>;
+    /** Null: not asked yet. */
+    signedIn: Partial<Record<ServerTool, { in: boolean; who: string | null }>> | null;
+  };
+  folders: ServerFolder[];
+}
+
+export type ServerConnected =
+  | { ok: true; id: string }
+  /** Never seen before: check its fingerprint first. */
+  | { ok: false; id: string; fingerprint: { type: string; sha256: string } }
+  | { ok: false; id?: string; err: string; needs?: ServerInfo["needs"] };
+
+/** Something ssh asks while it connects: a code, a passphrase. */
+export interface ServerAsk {
+  id: string;
+  server: string;
+  question: string;
+  secret: boolean;
+}
+
+export interface ServerSignIn {
+  ok: boolean;
+  err?: string;
+  /** The page to sign in on (it is opened). */
+  url?: string;
+  /** The code to type on that page. */
+  code?: string;
+  /** The page gives a code to paste into Pigeon. */
+  takesCode?: boolean;
+}
+
+export type ServerFolders = { ok: true; path: string; shown: string; up: string | null; upShown: string | null; git: boolean; folders: { name: string; git: boolean }[] } | { ok: false; err: string };

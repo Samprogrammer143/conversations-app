@@ -27,6 +27,13 @@ import type {
   McpActionResult,
   McpServerInfo,
   SearchResult,
+  ServerAsk,
+  ServerAuth,
+  ServerConnected,
+  ServerFolders,
+  ServerInfo,
+  ServerSignIn,
+  ServerTool,
   Settings,
   SetupState,
   ChatToolId, SetupToolId,
@@ -178,6 +185,31 @@ export interface ConversationsApi {
     remove(id: string): Promise<void>;
     /** Shows a project's folder in File Explorer. */
     show(id: string): Promise<{ ok: boolean; err?: string }>;
+  };
+  /** Your own servers, over SSH (Figma "Your own server"). */
+  server: {
+    list(): Promise<ServerInfo[]>;
+    connect(s: { address: string; name: string; auth: ServerAuth; keyFile: string | null; password: string | null; remember: boolean }): Promise<ServerConnected>;
+    /** The fingerprint shown is the server's. */
+    confirm(id: string): Promise<ServerConnected>;
+    /** The Connect screen was closed before the server was in. */
+    cancel(id: string): Promise<void>;
+    /** Connects now, with you there to answer what it asks. */
+    retry(id: string): Promise<ServerConnected>;
+    password(id: string, password: string, remember: boolean): Promise<ServerConnected>;
+    /** Connects, and puts the programs there that it lacks. */
+    setup(id: string): Promise<ServerConnected>;
+    signIn(id: string, tool: ServerTool): Promise<ServerSignIn>;
+    signInCode(id: string, tool: ServerTool, code: string): Promise<{ ok: boolean; err?: string }>;
+    signInCancel(id: string, tool: ServerTool): Promise<void>;
+    folders(id: string, path: string): Promise<ServerFolders>;
+    /** Makes a folder there a project; `id`: the project's. */
+    openFolder(id: string, path: string): Promise<{ ok: boolean; err?: string; id?: string }>;
+    remove(id: string): Promise<void>;
+    /** Your answer to a ServerAsk (null: you'd rather not). */
+    answer(askId: string, text: string | null): Promise<void>;
+    asked(): Promise<ServerAsk[]>;
+    pickKey(): Promise<string | null>;
   };
   settings: {
     get(): Promise<Settings>;
@@ -342,6 +374,10 @@ export interface ConversationsApi {
   on(event: "codex-usage", cb: (u: PlanUsage | null) => void): () => void;
   on(event: "agy-account", cb: (r: { ok: boolean; err?: string | null }) => void): () => void;
   /** A chat now carries on by itself at a reset (`at`), or no longer does (null). */
+  on(event: "servers", cb: (list: ServerInfo[]) => void): () => void;
+  on(event: "server-ask", cb: (a: ServerAsk) => void): () => void;
+  on(event: "server-asked", cb: (id: string) => void): () => void;
+  on(event: "server-signed-in", cb: (r: { id: string; tool: ServerTool; ok: boolean }) => void): () => void;
   on(event: "chat-resume", cb: (r: { conversationId: string; at: string | null; label: string | null }) => void): () => void;
   /** A chat's own copy was made, merged or discarded. */
   on(event: "copy-changed", cb: (id: string) => void): () => void;
@@ -441,6 +477,22 @@ export const CHANNELS = [
   "project:rename",
   "project:remove",
   "project:show",
+  "server:list",
+  "server:connect",
+  "server:confirm",
+  "server:cancel",
+  "server:retry",
+  "server:password",
+  "server:setup",
+  "server:signIn",
+  "server:signInCode",
+  "server:signInCancel",
+  "server:folders",
+  "server:openFolder",
+  "server:remove",
+  "server:answer",
+  "server:asked",
+  "server:pickKey",
   "settings:get",
   "settings:set",
   "workspace:list",
@@ -528,7 +580,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut", "setup"] as const;
+export const EVENTS = ["index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut", "setup", "servers", "server-ask", "server-asked", "server-signed-in"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;

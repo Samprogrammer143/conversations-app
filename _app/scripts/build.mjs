@@ -43,6 +43,9 @@ await esbuild({
   logLevel: "warning",
 });
 
+// What runs on your own servers (src/main/servers): sent there as it is.
+fs.copyFileSync(path.join(root, "src/server-helper/helper.mjs"), path.join(dist, "main", "server-helper.mjs"));
+
 await vite({ configFile: path.join(root, "vite.config.ts"), logLevel: "warn" });
 
 // The installer's shell (see src/shell/shell.ts): kept apart from dist/, which is

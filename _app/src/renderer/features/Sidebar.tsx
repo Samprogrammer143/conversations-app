@@ -323,6 +323,7 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
   const machine = useStore((s) => s.info?.machine);
   const renamingTag = useStore((s) => s.renamingTag);
   const renamingProject = useStore((s) => s.renamingProject);
+  const servers = useStore((s) => s.servers);
   const menuOpen = useStore((s) => !!s.projectMenu && !s.projectMenu.id);
   const glyph = syncGlyph(sync);
 
@@ -377,7 +378,13 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
         ))}
         {!!sidebar?.otherFolders.count && <Item scope={{ kind: "project", id: "folder:*" }} label="Other folders" lead={<Tile size={16} glyphSize={13} glyph="folder" />} trail={sidebar.otherFolders.count} />}
 
-        {!!sidebar?.devices.length && <div className="sb-header">Devices</div>}
+        {(!!servers || !!sidebar?.devices.length) && (
+          <div className="sb-header with-action">
+            <span>Devices</span>
+            {/* (Not on the phone, which isn't told about servers.) */}
+            {servers && <IconButton icon="plus" label="Connect a server" size={14} className="sb-header-action" onClick={() => useStore.setState({ serverSheet: { kind: "connect" } })} />}
+          </div>
+        )}
         {sidebar?.devices.map((d) => (
           <Item
             key={d.name}
@@ -386,6 +393,20 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
             lead={<Tile size={16} glyphSize={13} glyph={d.glyph} />}
             status={d.status === "old-sync" ? "warning" : null}
             trail={d.name === machine ? `This ${pcWord()}` : d.lastSeenAt ? ago(d.lastSeenAt) : ""}
+          />
+        ))}
+        {servers?.map((s) => (
+          <Item
+            key={s.id}
+            scope={{ kind: "device", name: s.name }}
+            label={s.name}
+            title={s.address}
+            lead={<Tile size={16} glyphSize={13} glyph="hard-drive" />}
+            trail={s.state === "on" ? "Server" : s.lostAt || s.needs || s.state === "off" ? "Offline" : "Connecting"}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              useStore.setState({ serverMenu: { id: s.id, x: e.clientX, y: e.clientY } });
+            }}
           />
         ))}
 

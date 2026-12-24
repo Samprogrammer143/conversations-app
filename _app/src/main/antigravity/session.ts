@@ -27,7 +27,9 @@ import type { SessionLike } from "../chat/manager";
 import type { SessionOptions } from "../chat/session";
 import { classifyCommand } from "../chat/destructive";
 import { appendEntries, EntryWriter, HISTORY_MAX, lastBoundary, lastUuid, newestTurns, readEntries, toTurns, type Entry } from "../codex/history";
-import { codexSharing, insideFolder, sharedInstructions } from "../codex/session";
+import { codexSharing, insideFolder, SERVER_INSTRUCTIONS, sharedInstructions } from "../codex/session";
+import { AWAY_MS, ServerSide, serverTrouble } from "../servers/side";
+import { onServerNote, withExists } from "../servers/run";
 import { sharedServers } from "../codex/mcp";
 import { throughHub } from "../mcp-hub";
 import { log } from "../log";
@@ -145,8 +147,29 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
   private agentLink: ReturnType<typeof registerAgentHost>;
   private browserLink: ReturnType<typeof registerChat> | null = null;
 
+  /** The chat's folder on one of your servers, when it is on one: Antigravity runs there. */
+  readonly remote: SessionLike["remote"];
+  private side: ServerSide | null = null;
+  /** The folder as Antigravity sees it, and it and the computer as the cards say them. */
+  private readonly at: string;
+  private readonly folderName: string;
+  private readonly machine: string;
+
   constructor(private opts: AgySessionOptions) {
     super();
+    const remote = (this.remote = opts.remote ?? null);
+    this.at = remote?.path ?? opts.cwd;
+    this.folderName = remote?.folder.name ?? path.basename(opts.cwd);
+    this.machine = remote?.server.name ?? opts.machine;
+    if (remote)
+      this.side = new ServerSide(remote, "agy", {
+        cwd: opts.cwd,
+        rejoin: opts.rejoin ?? null,
+        id: () => this.id,
+        busy: () => this.busy,
+        settings: () => ({ model: this.model, mode: this.mode, effort: this.effort }),
+        away: (since) => this.wasAway(since),
+      });
     this.id = opts.resume ?? null;
     this.created = !!opts.resume;
     this.cwd = opts.cwd;
@@ -161,7 +184,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
         : {
             conversationId: this.id,
             cwd: this.cwd,
-            machine: this.opts.machine,
+            machine: this.machine,
             callerName: this.model ? agyLabel(this.model) : "Gemini",
             mode: this.mode,
             confirm: (request, signal) => this.confirmAgent(request, signal),
@@ -169,6 +192,45 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
           },
     );
     this.agentLink.onChange(() => this.set({ agents: this.agentLink.list() }));
+  }
+
+  /** Goes on with the Antigravity that carried on (or finished) on the server while Pigeon was closed. */
+  rejoin() {
+    const run = this.opts.rejoin!;
+    this.used = true;
+    this.agySession = run.thread ?? null;
+    if (!this.id || !this.agySession || !run.request) return this.close();
+    if (!this.file) this.file = path.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+    this.writeFrom(readEntries(this.file));
+    this.briefed = true;
+    // The tools it was given are there again.
+    this.browserServer();
+    this.agentsServer();
+    this.turning = true;
+    this.set({ state: "thinking", activity: null });
+    this.browserLink?.resume();
+    const { proc, ready } = this.launch();
+    this.proc = this.sessionProc = proc;
+    const answer = proc.answerTo<{ stopReason?: string }>(run.request, "session/prompt");
+    void answer.then(
+      (r) => this.endTurn(r?.stopReason ?? "end_turn"),
+      (e: Error) => {
+        this.turning = false;
+        this.fail(e);
+      },
+    );
+    void ready.then(
+      () => this.side?.proc?.wasBusy && this.wasAway(run.seen),
+      () => {},
+    );
+  }
+
+  private wasAway(since: number) {
+    if (Date.now() - since >= AWAY_MS) this.set({ away: { since: new Date(since).toISOString(), until: new Date().toISOString() } });
+  }
+
+  private writeFrom(before: Entry[]) {
+    this.writer = new EntryWriter({ sessionId: this.id!, cwd: this.cwd, threadId: `agy:${this.agySession}`, model: this.model, version: `antigravity ${this.remote ? "" : (agyInstall().version ?? "")}`.trim() }, lastUuid(before));
   }
 
   get agentsRunning() {
@@ -215,10 +277,21 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
   /** The running `agy acp` (started if it isn't). */
   private async process(): Promise<AcpProcess> {
     if (this.proc?.alive) return this.proc;
-    const o = agyCommand.override;
-    const exe = o?.exe ?? agyInstall().path ?? agyInstall(true).path;
-    if (!exe) throw new NotInstalled();
-    const proc = new AcpProcess(exe, o?.args ?? ["acp"], this.cwd, { ...process.env, ...(o?.env ?? {}) });
+    const { proc, ready } = this.launch();
+    await ready;
+    this.proc = proc;
+    return proc;
+  }
+
+  private launch(): { proc: AcpProcess; ready: Promise<void> } {
+    let proc: AcpProcess;
+    if (this.side) proc = new AcpProcess("agy", [], this.at, {}, this.side.start());
+    else {
+      const o = agyCommand.override;
+      const exe = o?.exe ?? agyInstall().path ?? agyInstall(true).path;
+      if (!exe) throw new NotInstalled();
+      proc = new AcpProcess(exe, o?.args ?? ["acp"], this.cwd, { ...process.env, ...(o?.env ?? {}) });
+    }
     proc.on("update", (sid: string, update: Record<string, unknown>) => {
       if (proc === this.proc && sid === this.agySession) this.onUpdate(update);
     });
@@ -234,15 +307,16 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       if (this.busy && !this.starting && !this.turning) this.fail(new Error("Antigravity stopped"));
     });
     // Only a process that has shaken hands is used; one that hasn't is ended.
-    try {
-      const init = await proc.ready;
-      this.httpMcp = init?.agentCapabilities?.mcpCapabilities?.http !== false;
-    } catch (e) {
-      proc.close();
-      throw e;
-    }
-    this.proc = proc;
-    return proc;
+    const ready = proc.ready.then(
+      (init) => {
+        this.httpMcp = init?.agentCapabilities?.mcpCapabilities?.http !== false;
+      },
+      (e) => {
+        proc.close();
+        throw e;
+      },
+    );
+    return { proc, ready };
   }
 
   /** One message: Antigravity brought up to date, your message written to the transcript, the prompt sent. */
@@ -258,6 +332,8 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
         this.file = path.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
         fs.mkdirSync(path.dirname(this.file), { recursive: true });
       } else if (!this.file) this.file = path.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+      await this.side?.fresh(this.created ? this.id : null);
+      if (token.cancelled) return this.cancelledStart();
       const proc = await this.process();
       if (token.cancelled) return this.cancelledStart();
       const before = readEntries(this.file);
@@ -274,26 +350,30 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       // Everything the conversation hasn't seen (Claude's or Codex's turns since), before your message.
       const seen = link && link.sessionId === this.agySession ? link.seenUuid : null;
       const history = historyText(before, seen, `agy:${this.agySession}`);
-      this.writer = new EntryWriter({ sessionId: this.id, cwd: this.cwd, threadId: `agy:${this.agySession}`, model: this.model, version: `antigravity ${agyInstall().version ?? ""}`.trim() }, lastUuid(before));
-      this.write([this.writer.user(text, attachments)]);
+      this.writeFrom(before);
+      this.write([this.writer!.user(text, attachments)]);
       if (!this.created) {
         this.created = true;
         this.emit("created", this.id);
       }
-      const brief = this.briefed ? "" : [AGY_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n");
+      const brief = this.briefed ? "" : [AGY_NOTE, this.remote ? `${onServerNote(this.remote)}\n${SERVER_INSTRUCTIONS}` : codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n");
       this.briefed = true;
       const prompt = [
         { type: "text", text: [brief && `[Pigeon app]\n${brief}`, history, context ? `${text}\n\n${context}` : text].filter(Boolean).join("\n\n") },
         ...attachments.map((a) => ({ type: "image", mimeType: a.mediaType, data: a.data })),
       ];
       // Saved before the prompt goes: a crash never hands the same turns over twice.
-      saveAgyLink(this.id, { sessionId: this.agySession!, seenUuid: this.writer.last });
+      saveAgyLink(this.id, { sessionId: this.agySession!, seenUuid: this.writer!.last });
       if (token.cancelled) return this.cancelledStart();
       this.set({ state: "thinking", activity: null });
       this.browserLink?.resume();
       if (this.starting === token) this.starting = null;
       this.turning = true;
-      const r = await proc.request<{ stopReason?: string; usage?: { inputTokens?: number; outputTokens?: number } }>("session/prompt", { sessionId: this.agySession, prompt }, null);
+      const r = await proc.request<{ stopReason?: string; usage?: { inputTokens?: number; outputTokens?: number } }>("session/prompt", { sessionId: this.agySession, prompt }, null, (request) => {
+        // Everything it said before this prompt is dealt with.
+        this.side?.proc?.settled();
+        this.side?.keep({ chatId: this.id, thread: this.agySession, request, model: this.model });
+      });
       this.endTurn(r?.stopReason ?? "end_turn");
     } catch (e) {
       if (this.starting === token) this.starting = null;
@@ -310,7 +390,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     if (link) {
       this.loading = true;
       try {
-        const r = await proc.request<SessionInfo>("session/load", { sessionId: link.sessionId, cwd: this.cwd, mcpServers }, 60_000);
+        const r = await proc.request<SessionInfo>("session/load", { sessionId: link.sessionId, cwd: this.at, mcpServers }, 60_000);
         this.modelValues = modelValuesOf(r);
         this.agySession = link.sessionId;
         // It has had the note before, in this conversation.
@@ -325,7 +405,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     if (!this.agySession) {
       let r: SessionInfo;
       try {
-        r = await proc.request<SessionInfo>("session/new", { cwd: this.cwd, mcpServers }, 60_000);
+        r = await proc.request<SessionInfo>("session/new", { cwd: this.at, mcpServers }, 60_000);
       } catch (e) {
         if (isAuthError(e)) throw new NotSignedIn();
         throw e;
@@ -366,7 +446,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
 
   /** The servers handed to the conversation: Claude Code's shared ones (web ones through the hub), the browser, start_agent. */
   private mcpServers(): unknown[] {
-    const shared = codexSharing.tools ? throughHub(sharedServers(this.cwd, undefined, undefined, { plugins: true }).servers, this.cwd) : {};
+    const shared = codexSharing.tools && !this.remote ? throughHub(sharedServers(this.cwd, undefined, undefined, { plugins: true }).servers, this.cwd) : {};
     const all = toAcpServers({ ...shared, ...this.browserServer(), ...this.agentsServer() }) as { type?: string }[];
     return this.httpMcp ? all : all.filter((s) => s.type !== "http");
   }
@@ -376,6 +456,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     try {
       appendEntries(this.file, entries);
       this.lastWriteAt = Date.now();
+      this.side?.mirrorSoon();
     } catch (e) {
       log("antigravity", `couldn't write to the transcript: ${(e as Error).message}`);
     }
@@ -387,6 +468,8 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
   private flushMessage() {
     const t = this.message.text.trim();
     if (t && this.writer) this.write([this.writer.assistantText(t)]);
+    // (What brought this about, the line being read now, isn't dealt with yet.)
+    if (this.message.text && !this.calls.size) this.side?.proc?.settled(1);
     this.message = { id: null, text: "" };
     this.set({ streamingText: "" });
   }
@@ -412,12 +495,13 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       case "tool_call_update": {
         const id = String(u.toolCallId ?? "");
         if (!id) return;
+        if (u.sessionUpdate === "tool_call") this.flushMessage();
         const call = { ...(this.calls.get(id) ?? {}), ...(u as AcpToolCall) };
         this.calls.set(id, call);
-        if (u.sessionUpdate === "tool_call") this.flushMessage();
         if (call.status === "completed" || call.status === "failed") {
           this.calls.delete(id);
           if (this.writer) this.write(stepsForCall(this.writer, call));
+          if (!this.calls.size && !this.message.text) this.side?.proc?.settled();
           if (this.status.state === "running-tool") this.set({ state: "thinking", activity: null });
         } else if (this.status.state !== "waiting-approval") this.set({ state: "running-tool", activity: activityFor(call) });
         return;
@@ -440,6 +524,8 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     // Calls still open (cut off by Stop) are written as they stand.
     for (const call of this.calls.values()) if (this.writer) this.write(stepsForCall(this.writer, { ...call, status: "failed" }));
     this.calls.clear();
+    this.side?.proc?.settled();
+    this.side?.keep({ request: 0 });
     this.browserLink?.cancel();
     this.answerPending("deny");
     if (this.id && this.agySession) saveAgyLink(this.id, { sessionId: this.agySession, seenUuid: this.writer?.last ?? null });
@@ -484,11 +570,12 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       permission: null,
       streamingText: "",
       error:
-        e instanceof NotSignedIn
+        (this.remote && serverTrouble(this.remote, "Antigravity", e.message, e instanceof NotSignedIn)) ??
+        (e instanceof NotSignedIn
           ? { title: "Antigravity isn't signed in to Google", body: "Sign in under Settings > Accounts, then send your message again." }
           : e instanceof NotInstalled
             ? { title: "Antigravity isn't installed", body: "Install it from Settings > Accounts (Google), then send your message again." }
-            : (limit ?? { title: "Gemini stopped", body: e.message }),
+            : (limit ?? { title: "Gemini stopped", body: e.message })),
     });
     if (limit) this.emit("limit", e.message);
     this.returnQueue();
@@ -500,7 +587,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
 
   // ------------------------------------------------------------ approvals
 
-  private onRequest(proc: AcpProcess, rpcId: number | string, method: string, params: Record<string, unknown>) {
+  private async onRequest(proc: AcpProcess, rpcId: number | string, method: string, params: Record<string, unknown>) {
     if (method !== "session/request_permission" || params.sessionId !== this.agySession || proc !== this.proc) {
       // The app offers no file or terminal access of its own: Antigravity does that itself.
       proc.respondError(rpcId, `Pigeon doesn't handle ${method}`);
@@ -525,7 +612,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     if (this.mode === "acceptEdits" && call.kind === "edit") {
       const files = [...(call.locations ?? []).map((l) => l.path), ...(call.content ?? []).map((c) => c.path)].filter((p): p is string => !!p).map(plainPath);
       const yes = pickOption(options, "allow");
-      if (yes && files.length && files.every((f) => insideFolder(f, this.cwd))) {
+      if (yes && files.length && (this.remote ? await this.remote.inside(files) : files.every((f) => insideFolder(f, this.cwd)))) {
         proc.respond(rpcId, { outcome: { outcome: "selected", optionId: yes } });
         return;
       }
@@ -534,7 +621,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     // do; one you chose "Always allow" for in this chat goes ahead from then on.
     if (mcp && (this.mode === "auto" || (mcp.named && this.alwaysMcp.has(`${mcp.server}/${mcp.tool}`))) && allowNow()) return;
     const who = this.model ? agyLabel(this.model) : "Gemini";
-    const folder = path.basename(this.cwd);
+    const folder = this.folderName;
     const args = call.args ?? call.rawInput ?? {};
     const base = { requestId: `agy-${String(rpcId)}-${randomUUID().slice(0, 8)}`, conversationId: this.id ?? "", createdAt: new Date().toISOString() };
     const canAlways = options.some((o) => o.kind === "allow_always");
@@ -544,7 +631,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
         ...base,
         toolName: `mcp__${mcp.server}__${mcp.tool}`,
         title: `Allow ${who} to use ${mcp.tool} (${mcp.server})?`,
-        context: [who, "MCP tool", `in ${folder}`, this.opts.machine].join("  ·  "),
+        context: [who, "MCP tool", `in ${folder}`, this.machine].join("  ·  "),
         body: Object.keys(mcp.args).length ? JSON.stringify(mcp.args, null, 2).slice(0, 2000) : null,
         consequence: null,
         destructive: false,
@@ -553,12 +640,12 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       };
     } else if (call.kind === "execute") {
       const command = String(args.CommandLine ?? args.command ?? call.title ?? "");
-      const v = classifyCommand(command, this.cwd);
+      const v = this.remote ? await withExists(this.remote, (exists) => classifyCommand(command, this.at, { exists })) : classifyCommand(command, this.cwd);
       request = {
         ...base,
         toolName: "Bash",
         title: v.deletesFiles ? "Allow a command that permanently deletes files?" : v.destructive ? "Allow a command that can't be undone?" : `Allow ${who} to run this command?`,
-        context: [who, "command", `in ${folder}`, this.opts.machine].join("  ·  "),
+        context: [who, "command", `in ${folder}`, this.machine].join("  ·  "),
         body: command || null,
         consequence: v.consequence ?? null,
         destructive: v.destructive,
@@ -570,7 +657,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
         ...base,
         toolName: "Edit",
         title: `Allow ${who} to change files?`,
-        context: [who, "edit", `in ${folder}`, this.opts.machine].join("  ·  "),
+        context: [who, "edit", `in ${folder}`, this.machine].join("  ·  "),
         body: files.length ? files.join("\n") : (call.title ?? null),
         consequence: null,
         destructive: false,
@@ -581,13 +668,15 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
         ...base,
         toolName: call.name ?? "Tool",
         title: `Allow ${who} to ${call.title ? call.title[0].toLowerCase() + call.title.slice(1) : "use a tool"}?`,
-        context: [who, call.kind ?? "tool", `in ${folder}`, this.opts.machine].join("  ·  "),
+        context: [who, call.kind ?? "tool", `in ${folder}`, this.machine].join("  ·  "),
         body: Object.keys(args).length ? JSON.stringify(args, null, 2).slice(0, 2000) : null,
         consequence: null,
         destructive: false,
         allowAlways: canAlways,
       };
     }
+    // (Finding out took a moment: the turn may have been stopped meanwhile.)
+    if (this.remote && (this.ended || !this.turning)) return proc.respond(rpcId, { outcome: { outcome: "cancelled" } });
     this.pending.push({ rpcId, options, request, proc, mcpKey: mcp?.named ? `${mcp.server}/${mcp.tool}` : undefined });
     this.showNext();
   }
@@ -649,7 +738,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       conversationId: this.id ?? "",
       toolName: "Browser",
       title: "Allow Gemini to " + approval.title[0].toLowerCase() + approval.title.slice(1),
-      context: ["Browser", `in ${path.basename(this.cwd)}`, this.opts.machine].join("  ·  "),
+      context: ["Browser", `in ${this.folderName}`, this.machine].join("  ·  "),
       consequence: approval.why ?? "Gemini acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
@@ -707,6 +796,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
 
   async setModel(model: string) {
     this.model = model;
+    this.side?.keep({ model });
     this.writer?.setModel(model);
     this.set({ model });
     // Set (and checked against the plan) before the next prompt, where a failure is said.
@@ -715,6 +805,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
 
   async setPermissionMode(mode: PermissionMode) {
     this.mode = mode;
+    this.side?.keep({ mode });
     this.agentLink.modeChanged(mode);
     if (mode === "plan") {
       this.browserLink?.cancel();
@@ -731,6 +822,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
 
   async setEffort(level: EffortLevel) {
     this.effort = level;
+    this.side?.keep({ effort: level });
     this.settingsApplied = false;
   }
 
@@ -745,7 +837,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
 
   /** The servers handed to the conversation (Antigravity reports no status of its own over ACP). */
   async mcpStatus(): Promise<McpServerInfo[]> {
-    const shared = codexSharing.tools ? sharedServers(this.cwd, undefined, undefined, { plugins: true }) : null;
+    const shared = codexSharing.tools && !this.remote ? sharedServers(this.cwd, undefined, undefined, { plugins: true }) : null;
     return Object.keys(shared?.servers ?? {}).map((name) => ({ name, status: "connected", scope: "user" }) as unknown as McpServerInfo);
   }
 
@@ -754,7 +846,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
   }
 
   private agentsServer(): Record<string, unknown> {
-    const url = this.agentLink.url;
+    const url = this.side ? this.side.tool("agents", this.agentLink.url) : this.agentLink.url;
     return url ? { [AGENTS_SERVER]: { url } } : {};
   }
 
@@ -773,7 +865,8 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
           : null,
       );
     }
-    return this.browserLink.url ? { [BROWSER_SERVER]: { url: this.browserLink.url } } : {};
+    const url = this.side ? this.side.tool("browser", this.browserLink.url) : this.browserLink.url;
+    return url ? { [BROWSER_SERVER]: { url } } : {};
   }
 
   close() {
@@ -787,6 +880,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     if (this.id && this.agySession && this.writer) saveAgyLink(this.id, { sessionId: this.agySession, seenUuid: this.writer.last });
     this.proc?.close();
     this.proc = null;
+    this.side?.end();
     this.set({ state: this.status.state === "error" ? "error" : "idle", activity: null, permission: null, streamingText: "" });
     this.emit("ended");
   }

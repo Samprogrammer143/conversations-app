@@ -26,6 +26,9 @@ import { claudeInstall } from "../claude";
 import { doubtClaude, rememberCommands, toChoices, toCommands, type ModelChoice } from "./models";
 import { PC } from "../words";
 import { refsDir } from "./refs";
+import { servers, type RemoteFolder, type Run } from "../servers";
+import { claudeOn, newKey, offer, onServerNote, withExists } from "../servers/run";
+import type { RemoteProcess } from "../servers/remote-process";
 
 /** Streamed text reaches the window at most this often (20 times a second). */
 const STREAM_EMIT_MS = 50;
@@ -84,7 +87,17 @@ export interface SessionOptions {
   model?: string | null;
   permissionMode: PermissionMode;
   effort?: EffortLevel | null;
+  /** The folder is on one of your servers: everything runs there. */
+  remote?: RemoteFolder | null;
+  /** It ran there while Pigeon was closed: gone on with, instead of started. */
+  rejoin?: Run | null;
 }
+
+/** How soon after Claude wrote something the copy of the chat here gets it, and how often while it works. */
+const MIRROR_MS = 150;
+const MIRROR_EVERY_MS = 2000;
+/** A shorter time away isn't worth a line in the chat. */
+export const AWAY_MS = 60_000;
 
 interface Pending {
   request: PermissionRequest;
@@ -148,8 +161,8 @@ export const IN_APP_NOTE = [
  * recommends; a chat carried on is given it fresh, so one started before this (recorded with
  * the short prompt) gets it too.
  */
-export function systemPrompt(resuming: boolean) {
-  return { type: "preset", preset: "claude_code", append: IN_APP_NOTE, snapshot: !resuming } as const;
+export function systemPrompt(resuming: boolean, more = "") {
+  return { type: "preset", preset: "claude_code", append: more ? `${IN_APP_NOTE}\n${more}` : IN_APP_NOTE, snapshot: !resuming } as const;
 }
 
 /** How long an MCP sign-in may take in the browser before an unused session can close. */
@@ -203,7 +216,7 @@ export class ChatSession extends EventEmitter {
    */
   private live = false;
   /** Messages handed to Claude Code while it works, by id, until it has read them, or they're cancelled. */
-  private sentAhead = new Map<string, ReturnedMessage & { read: boolean; cancelled?: boolean }>();
+  private sentAhead = new Map<string, ReturnedMessage & { read: boolean; cancelled?: boolean; /** Its server has it. */ there?: boolean }>();
   /** Stopping now: messages cancelled meanwhile are handed back together, in the order you sent them. */
   private stopping = false;
   /** You pressed Stop: the turn's end that follows reports the stop as a failure, which it isn't. */
@@ -234,6 +247,9 @@ export class ChatSession extends EventEmitter {
     super();
     this.id = opts.resume ?? null;
     this.cwd = opts.cwd;
+    this.remote = opts.remote ?? null;
+    this.folderName = this.remote?.folder.name ?? path.basename(opts.cwd);
+    this.machine = this.remote?.server.name ?? opts.machine;
     this.status = {
       conversationId: this.id ?? "",
       state: "starting",
@@ -276,6 +292,18 @@ export class ChatSession extends EventEmitter {
   private browserLink: ReturnType<typeof registerChat> | null = null;
   /** Agents this chat started on other models (start_agent). */
   private agentLink: ReturnType<typeof registerAgentHost> | null = null;
+  /** The chat's folder on a server, when it is on one. */
+  readonly remote: RemoteFolder | null;
+  /** The folder and the computer as the cards say them. */
+  private readonly folderName: string;
+  private readonly machine: string;
+  /** On a server: Claude Code's own process there, what is kept of it for a Pigeon started again, and the addresses of Pigeon's tools there. */
+  private proc: RemoteProcess | null = null;
+  private run: Run | null = null;
+  private offered: { release: () => void }[] = [];
+  private mirrorTimer: NodeJS.Timeout | null = null;
+  private mirrorEvery: NodeJS.Timeout | null = null;
+  private lostSince: number | null = null;
   /** A card for an agent was shown while no turn ran: answering it leaves the chat idle. */
   private idleAsk = false;
 
@@ -293,7 +321,7 @@ export class ChatSession extends EventEmitter {
         : {
             conversationId: this.id,
             cwd: this.cwd,
-            machine: this.opts.machine,
+            machine: this.machine,
             callerName: "Claude",
             mode: this.status.permissionMode === "bypassPermissions" ? "auto" : (this.status.permissionMode as PermissionMode),
             confirm: (request, signal) => this.confirmAgent(request, signal),
@@ -306,6 +334,7 @@ export class ChatSession extends EventEmitter {
 
   private set(patch: Partial<ChatStatus>) {
     const was = this.busy;
+    if (this.remote && patch.error?.kind === "auth") patch.error = { title: `Claude isn’t signed in on ${this.machine}`, body: "Sign in there, then press Retry. The conversation is saved up to here.", kind: "auth", server: this.remote.server.id };
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
     // A turn Claude starts by itself (a background command finishing, an agent reporting back)
     // may use the browser like one you start; never while stopping or paused for plan mode.
@@ -332,6 +361,93 @@ export class ChatSession extends EventEmitter {
   startIdle() {
     this.set({ state: "idle", activity: null });
     this.open();
+  }
+
+  /** Goes on with the Claude Code that carried on (or finished) on the server while Pigeon was closed. */
+  rejoin() {
+    this.used = true;
+    const run = this.opts.rejoin!;
+    this.set({ state: "thinking", activity: null, model: run.model });
+    this.open();
+    this.proc?.once("opened", (m: { busy: boolean }) => {
+      if (m.busy) this.wasAway(run.seen);
+      else this.set({ state: "idle", activity: null });
+    });
+  }
+
+  /** Says in the chat that this PC wasn't there for a while. */
+  private wasAway(since: number) {
+    if (Date.now() - since >= AWAY_MS) this.set({ away: { since: new Date(since).toISOString(), until: new Date().toISOString() } });
+  }
+
+  /** The chat's options on a server: Claude Code runs there, with Pigeon's own tools reaching back here. */
+  private onServer(remote: RemoteFolder, browserUrl: string | null, agentsUrl: string | null) {
+    const back = this.opts.rejoin ?? null;
+    const browser = offer(remote, browserUrl, back?.tokens.browser);
+    const agents = offer(remote, agentsUrl, back?.tokens.agents);
+    this.offered = [browser, agents].filter((x) => !!x);
+    this.run = back ?? { key: newKey("claude"), chatId: this.id, server: remote.server.id, engine: "claude", cwd: this.cwd, model: this.opts.model ?? null, mode: this.opts.permissionMode, effort: this.opts.effort ?? null, tokens: { ...(browser ? { browser: browser.token } : {}), ...(agents ? { agents: agents.token } : {}) }, seen: 0 };
+    servers.saveRun(this.run);
+    this.conn = remote.conn;
+    this.conn.on("state", this.onLink);
+    this.mirrorEvery = setInterval(() => this.busy && this.mirrorNow(), MIRROR_EVERY_MS);
+    return {
+      ...claudeOn(remote, {
+        key: this.run.key,
+        from: back ? "turn" : undefined,
+        // What was said here since (another company's model, another PC) is there before Claude Code reads the chat.
+        before: back ? undefined : async () => {
+          await remote.ready();
+          if (this.opts.resume) await remote.mirror(this.opts.resume).sync();
+        },
+        started: (p) => {
+          this.proc = p;
+          p.on("arrived", (l: string) => {
+            const uuid = l.includes('"type":"user"') ? (JSON.parse(l) as { uuid?: string }).uuid : undefined;
+            const sent = uuid ? this.sentAhead.get(uuid) : undefined;
+            if (sent) sent.there = true;
+          });
+        },
+      }),
+      additionalDirectories: [`${remote.server.info?.home ?? "/tmp"}/.pigeon-server/files`],
+      mcpServers: {
+        ...(browser ? { [BROWSER_SERVER]: { type: "http" as const, url: browser.url } } : {}),
+        ...(agents ? { [AGENTS_SERVER]: { type: "http" as const, url: agents.url } } : {}),
+      },
+    };
+  }
+
+  /** The connection this session's program is on. (Its server taken out and connected again has another.) */
+  private conn: RemoteFolder["conn"] | null = null;
+
+  /** The connection to the server went or came back. */
+  private onLink = () => {
+    if (this.conn?.state === "lost") {
+      if (this.busy) this.lostSince ??= Date.now();
+    } else if (this.conn?.state === "on") {
+      if (this.lostSince) this.wasAway(this.lostSince);
+      this.lostSince = null;
+      this.mirrorSoon();
+    }
+  };
+
+  /** The copy of the chat here gets what Claude Code wrote on the server. */
+  private mirrorSoon() {
+    if (!this.remote || this.mirrorTimer) return;
+    this.mirrorTimer = setTimeout(() => {
+      this.mirrorTimer = null;
+      this.mirrorNow();
+    }, MIRROR_MS);
+  }
+  private mirrorNow() {
+    if (!this.remote || !this.id || this.remote.conn.state !== "on") return;
+    this.lastWriteAt = Date.now();
+    void this.remote.mirror(this.id).sync().catch((e: Error) => log("servers", `${this.id}: ${e.message}`));
+  }
+
+  /** What is kept for a Pigeon started again. */
+  private keep(patch: Partial<Run>) {
+    if (this.run && !this.ended) servers.saveRun(Object.assign(this.run, patch));
   }
 
   private open() {
@@ -361,6 +477,7 @@ export class ChatSession extends EventEmitter {
     }
     const browserTools = this.browserLink.url;
     const agentTools = this.agentHost().url;
+    const there = this.remote ? this.onServer(this.remote, browserTools, agentTools) : null;
     this.q = query({
       prompt: this.input,
       options: {
@@ -374,7 +491,7 @@ export class ChatSession extends EventEmitter {
         permissionMode: this.opts.permissionMode,
         model: this.opts.model ?? undefined,
         effort: this.opts.effort ?? undefined,
-        systemPrompt: systemPrompt(!!this.opts.resume),
+        systemPrompt: systemPrompt(!!this.opts.resume, this.remote ? onServerNote(this.remote) : ""),
         // Where the app saves the chats a message links to: read without asking.
         additionalDirectories: [refsDir()],
         // The built-in browser (Settings > Browser), and the same Claude in Chrome integration a
@@ -387,8 +504,9 @@ export class ChatSession extends EventEmitter {
           // Pigeon's start_agent tool: another model, Claude's or OpenAI's, as an agent.
           ...(agentTools ? { [AGENTS_SERVER]: { type: "http" as const, url: agentTools } } : {}),
         },
-        ...(browserForModels().chromeForClaude ? { extraArgs: { chrome: null } } : {}),
+        ...(browserForModels().chromeForClaude && !there ? { extraArgs: { chrome: null } } : {}),
         env,
+        ...there,
         canUseTool: (toolName, input, o) => this.askPermission(toolName, input, o),
         stderr: (data: string) => log("claude", data.trim().slice(0, 400)),
       },
@@ -577,12 +695,29 @@ export class ChatSession extends EventEmitter {
       log("chat", `session ${this.id}: Claude Code exited after a finished reply marked as an error`);
       err = null;
     }
-    if (err && !this.started && !this.stopping) void doubtClaude(this.opts.claudePath, claudeInstall().own?.path ?? null);
+    if (this.remote) {
+      // The server's own words for it (it isn't installed there, it was restarted) say more than the SDK's.
+      if (err && this.proc?.why) err = new Error(this.proc.why);
+      // Its server was taken out of Pigeon while nothing was being done: nothing went wrong.
+      if (err && this.conn?.state === "stopped" && !this.busy) err = null;
+      // Ended there after a while with nothing to do, this app being away: the next message starts it again.
+      if (err && this.proc?.missing && !this.busy) err = null;
+      if (this.mirrorTimer) clearTimeout(this.mirrorTimer);
+      if (this.mirrorEvery) clearInterval(this.mirrorEvery);
+      this.conn?.off("state", this.onLink);
+      for (const o of this.offered) o.release();
+      if (this.run) servers.dropRun(this.run.key);
+      this.mirrorNow();
+      // (Claude Code writes its last lines as it goes.)
+      setTimeout(() => this.mirrorNow(), 1500);
+    }
+    if (err && !this.started && !this.stopping && !this.remote) void doubtClaude(this.opts.claudePath, claudeInstall().own?.path ?? null);
     this.browserLink?.release();
     this.clearStream();
     const lostRecords = this.followUps.filter((f) => "shell" in f).length;
     if (lostRecords) log("chat", `session ${this.id} ended with ${lostRecords} command record(s) not yet written`);
-    const unread = [...[...this.sentAhead.values()].filter((m) => !m.read), ...this.followUps.filter((f): f is ReturnedMessage => !("shell" in f))].map(({ text, attachments }) => ({ text, attachments }));
+    // (Pigeon closes while its server works on: what is there already is read there, not handed back too.)
+    const unread = [...[...this.sentAhead.values()].filter((m) => !m.read && !(m.there && this.proc?.left)), ...this.followUps.filter((f): f is ReturnedMessage => !("shell" in f))].map(({ text, attachments }) => ({ text, attachments }));
     this.sentAhead.clear();
     this.followUps = [];
     for (const p of this.pending.values()) p.resolve({ behavior: "deny", message: "The session ended." });
@@ -611,8 +746,13 @@ export class ChatSession extends EventEmitter {
           this.started = true;
           const isNew = !this.id;
           const before = this.id;
+          // (It names files here.)
+          if (this.remote && !/^[\w-]{1,100}$/.test(m.session_id)) throw new Error("What the server sent made no sense.");
           this.id = m.session_id;
-          this.set({ model: m.model, permissionMode: m.permissionMode });
+          // (One gone on with says what it started with: the mode may have been changed since.)
+          this.set({ model: m.model, permissionMode: (this.opts.rejoin?.mode as PermissionMode | undefined) ?? m.permissionMode });
+          this.keep({ chatId: this.id, model: m.model });
+          this.mirrorSoon();
           const caps = (m as { capabilities?: unknown }).capabilities;
           this.live = Array.isArray(caps) && caps.includes("msg_lifecycle_v1") && caps.includes("interrupt_cancel_queued_v1");
           if (this.live && this.busy) this.sendHeldAhead();
@@ -663,6 +803,7 @@ export class ChatSession extends EventEmitter {
       }
       case "assistant": {
         this.lastWriteAt = Date.now();
+        this.mirrorSoon();
         if (!(m as { parent_tool_use_id?: string | null }).parent_tool_use_id) this.lastWasError = !!m.error;
         // The finished message is now in the transcript; stop showing the streamed copy.
         this.clearStream();
@@ -683,9 +824,11 @@ export class ChatSession extends EventEmitter {
       case "user":
         // Tool results and the messages handed over: the queue only changes in handOver().
         this.lastWriteAt = Date.now();
+        this.mirrorSoon();
         return;
       case "result": {
         this.lastWriteAt = Date.now();
+        this.mirrorSoon();
         // A shell record taking its place in the transcript: no turn ran, nothing ends.
         if (this.quietResults > 0 && m.subtype === "success" && m.num_turns === 0) {
           this.quietResults--;
@@ -768,7 +911,7 @@ export class ChatSession extends EventEmitter {
         conversationId: this.id ?? "",
         toolName,
         title: questions.length === 1 ? "Claude has a question" : `Claude has ${questions.length} questions`,
-        context: [`in ${path.basename(this.cwd)}`, this.opts.machine].join("  ·  "),
+        context: [`in ${this.folderName}`, this.machine].join("  ·  "),
         body: questions[0].question.trim().slice(0, 1000),
         consequence: null,
         destructive: false,
@@ -783,13 +926,20 @@ export class ChatSession extends EventEmitter {
         this.showNextPermission();
       });
     }
+    if (this.remote) {
+      const { path: at } = this.remote;
+      return withExists(this.remote, (exists) => classifyTool(toolName, input, at, { exists })).then((v) => (o.signal.aborted || this.ended ? { behavior: "deny", message: "Cancelled." } : this.askWith(v, requestId, toolName, input, o)));
+    }
+    return this.askWith(classifyTool(toolName, input, this.cwd, { exists: (p) => fs.existsSync(p) }), requestId, toolName, input, o);
+  }
+
+  private askWith(verdict: ReturnType<typeof classifyTool>, requestId: string, toolName: string, input: Record<string, unknown>, o: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
     const command = typeof input.command === "string" ? input.command : null;
     // Destructive: what the command or tool would destroy can be read from it, or
     // Claude Code itself asks for a prompt that opens on No (defaultToNo).
     // Writing over a file only counts when there is a file there to lose.
-    const verdict = classifyTool(toolName, input, this.cwd, { exists: (p) => fs.existsSync(p) });
     const destructive = verdict.destructive || !!o.defaultToNo;
-    const folder = path.basename(this.cwd);
+    const folder = this.folderName;
     const shell = SHELLS[toolName];
     const file = String(input.file_path ?? input.notebook_path ?? input.path ?? "");
     let title = o.title || `Allow ${o.displayName ?? toolName}?`;
@@ -831,7 +981,7 @@ export class ChatSession extends EventEmitter {
       conversationId: this.id ?? "",
       toolName,
       title,
-      context: [shell ?? what, `in ${folder}`, this.opts.machine].join("  ·  "),
+      context: [shell ?? what, `in ${folder}`, this.machine].join("  ·  "),
       body,
       consequence,
       destructive,
@@ -855,7 +1005,7 @@ export class ChatSession extends EventEmitter {
       conversationId: this.id ?? "",
       toolName: "Browser",
       title: "Allow Claude to " + approval.title[0].toLowerCase() + approval.title.slice(1),
-      context: ["Browser", `in ${path.basename(this.cwd)}`, this.opts.machine].join("  ·  "),
+      context: ["Browser", `in ${this.folderName}`, this.machine].join("  ·  "),
       consequence: approval.why ?? "Claude acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
@@ -1055,6 +1205,7 @@ export class ChatSession extends EventEmitter {
     try {
       await this.q?.setModel(model);
       this.set({ model });
+      this.keep({ model });
     } catch (e) {
       log("chat", `setModel failed: ${(e as Error).message}`);
     }
@@ -1065,6 +1216,7 @@ export class ChatSession extends EventEmitter {
     try {
       await this.q?.applyFlagSettings({ effortLevel: level });
       this.opts.effort = level;
+      this.keep({ effort: level });
     } catch (e) {
       log("chat", `setEffort failed: ${(e as Error).message}`);
     }
@@ -1086,6 +1238,8 @@ export class ChatSession extends EventEmitter {
     try {
       await this.q?.setPermissionMode(mode);
       this.set({ permissionMode: mode });
+      this.keep({ mode });
+      if (this.opts.rejoin) this.opts.rejoin.mode = mode;
       // Agents it started on other models never stay looser than the chat.
       this.agentLink?.modeChanged(mode);
     } catch (e) {

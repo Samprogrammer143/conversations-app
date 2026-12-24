@@ -13,6 +13,7 @@ import { copyAt, setAside } from "../tool-copies";
 import { appDataDir } from "../paths";
 import { log } from "../log";
 import { chatKeys, codexServerKey } from "../chat-keys";
+import type { RemoteProcess } from "../servers/remote-process";
 
 /** What the app remembers of each chat's Codex thread: where Codex is up to in the transcript. */
 export interface ThreadLink {
@@ -53,11 +54,15 @@ export function saveLink(conversationId: string, link: ThreadLink | null) {
 /** A chat's handlers for its thread's traffic, and whether it is working now. */
 type ThreadHandlers = {
   onNote: (method: string, params: Record<string, unknown>) => void;
-  onRequest: (id: number | string, method: string, params: Record<string, unknown>) => void;
+  onRequest: (id: number | string, method: string, params: Record<string, unknown>, server: AppServer) => void;
   busy?: () => boolean;
 };
 
-class CodexHub extends EventEmitter {
+export class CodexHub extends EventEmitter {
+  /** `there`: starts the one a chat has on your server (each chat there has its own), instead of this PC's. */
+  constructor(private there?: () => RemoteProcess) {
+    super();
+  }
   private server: AppServer | null = null;
   private starting: Promise<AppServer> | null = null;
   private threads = new Map<string, ThreadHandlers>();
@@ -81,6 +86,12 @@ class CodexHub extends EventEmitter {
 
   /** The running server, started when needed. Rejects when Codex isn't installed or won't start. */
   get(): Promise<AppServer> {
+    if (this.there) {
+      if (this.server?.alive) return Promise.resolve(this.server);
+      return (this.starting ??= this.launch("codex", {})
+        .then((s) => (this.server = s))
+        .finally(() => (this.starting = null)));
+    }
     if (this.installing) return Promise.reject(new Error("Codex is being installed"));
     // No chat working or starting for a minute, and a newer Codex is here or the keys aren't the ones it started with
     // (changed here, or synced in from another PC): started again. Checked only then (it decrypts them).
@@ -118,11 +129,12 @@ class CodexHub extends EventEmitter {
   /** Starts one, and hands it over once it has answered. */
   private launch(exe: string, env: NodeJS.ProcessEnv): Promise<AppServer> {
     this.exe = exe;
-    const s = new AppServer(exe, env, os.homedir(), this.command?.args);
+    const s = new AppServer(exe, env, os.homedir(), this.command?.args, this.there?.());
+    if (this.there) this.underWay = s;
     s.on("notification", (method: string, params: Record<string, unknown>) => this.onNote(method, params ?? {}));
     s.on("request", (id: number | string, method: string, params: Record<string, unknown>) => {
       const t = typeof params?.threadId === "string" ? this.handlersFor(params.threadId) : undefined;
-      if (t) t.onRequest(id, method, params);
+      if (t) t.onRequest(id, method, params, s);
       // Nobody to ask (the chat has closed): no.
       else s.respondError(id, "Nobody is there to answer this request");
     });
@@ -157,7 +169,9 @@ class CodexHub extends EventEmitter {
     const own = this.threads.get(id);
     if (own) return own;
     const parent = this.children.get(id);
-    return parent ? this.handlersFor(parent) : undefined;
+    if (parent) return this.handlersFor(parent);
+    // (A chat's own Codex on a server: every thread it has is that chat's or its sub-agents'.)
+    return this.there && this.threads.size === 1 ? [...this.threads.values()][0] : undefined;
   }
 
   /** A sub-agent's thread: what it says goes to the chat that started it. */
@@ -213,6 +227,7 @@ class CodexHub extends EventEmitter {
    */
   async reloadServersIfChanged(s: AppServer, ownThread: string | null): Promise<void> {
     // One already under way: every chat's turn waits for it.
+    if (this.there) return;
     if (this.reloading) return this.reloading;
     const changed = configChanged(this.env);
     if (s !== this.server || changed === null || changed === this.configSeen) return;
@@ -235,8 +250,12 @@ class CodexHub extends EventEmitter {
   /** Ends the server (the app is quitting, or the workspace changed). */
   stop() {
     this.server?.close();
+    this.underWay?.close();
     this.server = null;
+    this.underWay = null;
   }
+  /** On a server: one that hasn't answered its hello yet is ended too. */
+  private underWay: AppServer | null = null;
 }
 
 export const codexHub = new CodexHub();

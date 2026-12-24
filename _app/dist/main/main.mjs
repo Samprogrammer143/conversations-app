@@ -190,14 +190,14 @@ function folders(id) {
 }
 var isWorkspaceId = (v) => typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(v);
 function readRegistry() {
-  let text;
+  let text3;
   try {
-    text = fs4.readFileSync(registryFile(), "utf8");
+    text3 = fs4.readFileSync(registryFile(), "utf8");
   } catch {
     return { current: "main", extra: [] };
   }
   try {
-    const r = JSON.parse(text);
+    const r = JSON.parse(text3);
     const extra = (Array.isArray(r.extra) ? r.extra : []).filter((w) => w && isWorkspaceId(w.id) && w.id !== "main" && typeof w.name === "string" && typeof w.remote === "string");
     const ids = ["main", ...extra.map((w) => w.id)];
     const disconnected = [...new Set((Array.isArray(r.disconnected) ? r.disconnected : []).filter((d) => ids.includes(d)))];
@@ -977,11 +977,11 @@ function writeLauncher(w) {
 }
 
 // src/main/main.ts
-import fs65 from "node:fs";
-import { execFile as execFile12, spawn as spawn16 } from "node:child_process";
-import os31 from "node:os";
-import path64 from "node:path";
-import { randomUUID as randomUUID15 } from "node:crypto";
+import fs70 from "node:fs";
+import { execFile as execFile12, spawn as spawn17 } from "node:child_process";
+import os34 from "node:os";
+import path68 from "node:path";
+import { randomUUID as randomUUID16 } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 // src/main/alert.ts
@@ -1028,7 +1028,7 @@ var AlertWatcher = class {
 };
 
 // src/main/main.ts
-import { app as app5, BrowserWindow as BrowserWindow3, clipboard, safeStorage, dialog as dialog3, ipcMain, Menu as Menu2, nativeImage, nativeTheme as nativeTheme2, Notification as Notification2, powerMonitor, powerSaveBlocker, screen as screen2, session as electronSession3, shell as shell2, Tray } from "electron";
+import { app as app5, BrowserWindow as BrowserWindow3, clipboard, safeStorage, dialog as dialog4, ipcMain, Menu as Menu2, nativeImage, nativeTheme as nativeTheme2, Notification as Notification2, powerMonitor, powerSaveBlocker, screen as screen2, session as electronSession3, shell as shell3, Tray } from "electron";
 
 // src/main/index/service.ts
 import fs13 from "node:fs";
@@ -1403,7 +1403,7 @@ var IndexService = class _IndexService extends EventEmitter {
     const worker = new Worker(this.workerFile, {
       env: isStore() ? { ...process.env, PIGEON_STORE_WORKER: "1" } : void 0,
       // (its folders are elsewhere: shared/dirs.ts)
-      workerData: { dbPath: this.dbPath, opts: { projectsDir: projectsDir(), repoDir: repoDir(), home: os7.homedir(), thisMachine: thisMachine(), leftOutFile: path13.join(syncDir(), LEFT_OUT) } }
+      workerData: { dbPath: this.dbPath, opts: { serversFile: path13.join(appDataDir(), "servers.json"), projectsDir: projectsDir(), repoDir: repoDir(), home: os7.homedir(), thisMachine: thisMachine(), leftOutFile: path13.join(syncDir(), LEFT_OUT) } }
     });
     this.worker = worker;
     return new Promise((resolve, reject) => {
@@ -1693,7 +1693,12 @@ function projectView(a) {
     labels[id] = path14.basename(path14.resolve(f)) || id.slice("folder:".length);
     if (!own.has(id) && !a.generic(f) && !isTemp(f) && exists3(f)) own.add(id);
   }
-  return { added: a.added, own, labels: { ...labels, ...a.names } };
+  const there = {};
+  for (const [id, s] of Object.entries(a.servers ?? {})) {
+    there[id] = s.name;
+    if (!s.gone) own.add(id);
+  }
+  return { added: a.added, own, labels: { ...labels, ...there, ...a.names }, servers: a.servers };
 }
 function nameProblem(name) {
   if (!name) return "Give it a name.";
@@ -1758,6 +1763,7 @@ function toRow(r, ctx2) {
     pcs = JSON.parse(r.pcs);
   } catch {
   }
+  const server = ctx2.projects?.servers?.[r.project_id]?.server;
   return {
     id: r.id,
     title,
@@ -1767,7 +1773,8 @@ function toRow(r, ctx2) {
     folderLabel: r.folder_key && r.folder_key !== r.project_label && !r.folder_key.startsWith("_") ? r.folder_key : null,
     lastAt: r.last_at,
     startedAt: r.started_at,
-    lastPc: r.last_pc,
+    lastPc: server ?? r.last_pc,
+    ...server ? { server } : {},
     pcs,
     prompts: r.prompts,
     bytes: r.bytes,
@@ -1831,7 +1838,9 @@ function sidebarData(db, ctx2, devices2, folders3) {
       otherCount += p.count;
       continue;
     }
-    projects2.push({ id, label: p.label, kind: isFolderId(id) ? "folder" : "repo", count: p.count, folder: folders3[id] ?? null, onThisPc: local2.has(id), added: added.includes(id), ...whereabouts(folders3[id] ?? null) });
+    const s = ctx2.projects?.servers?.[id];
+    const at = s ? { where: `${s.shown} on ${s.server}${s.gone ? " (no longer in Pigeon)" : ""}`, path: null, server: { id: s.id, name: s.server, gone: s.gone } } : whereabouts(folders3[id] ?? null);
+    projects2.push({ id, label: p.label, kind: isFolderId(id) ? "folder" : "repo", count: p.count, folder: folders3[id] ?? null, onThisPc: local2.has(id), added: added.includes(id), ...at });
   }
   projects2.sort((a, b) => Number(!b.count) - Number(!a.count) || (!a.count ? added.indexOf(a.id) - added.indexOf(b.id) : b.count - a.count) || a.label.localeCompare(b.label));
   const home = byProject.get("folder:_home");
@@ -1912,11 +1921,11 @@ function conversationDetail(db, id, ctx2, folders3) {
   const r = db.prepare(`${BASE2} AND c.id = ?`).get(id);
   if (!r) return null;
   const row = toRow(r, ctx2);
-  const where = row.folderLabel ?? row.projectLabel;
-  const who = row.runningHere || row.live && row.lastPc === ctx2.thisMachine ? `Live on this ${PC}` : `Last on ${row.lastPc === ctx2.thisMachine ? `this ${PC}` : row.lastPc ?? "another PC"}`;
+  const where = row.server ? row.projectLabel : row.folderLabel ?? row.projectLabel;
+  const who = row.server ? row.server : row.runningHere || row.live && row.lastPc === ctx2.thisMachine ? `Live on this ${PC}` : `Last on ${row.lastPc === ctx2.thisMachine ? `this ${PC}` : row.lastPc ?? "another PC"}`;
   const subtitle = [who, where, `${row.prompts} prompt${row.prompts === 1 ? "" : "s"}`].join("  \xB7  ");
   const folder = folders3[row.projectId] ?? (r.cwd && r.local_path ? r.cwd : null);
-  const recentElsewhere = row.lastPc && row.lastPc !== ctx2.thisMachine && row.lastAt && ctx2.now - Date.parse(row.lastAt) < LIVE_MS ? { pc: row.lastPc, at: row.lastAt } : null;
+  const recentElsewhere = !row.server && row.lastPc && row.lastPc !== ctx2.thisMachine && row.lastAt && ctx2.now - Date.parse(row.lastAt) < LIVE_MS ? { pc: row.lastPc, at: row.lastAt } : null;
   return {
     row,
     subtitle,
@@ -1946,8 +1955,8 @@ function markSeen(db, id) {
   const r = db.prepare("SELECT last_at FROM conversations WHERE id = ?").get(id);
   db.prepare("INSERT OR REPLACE INTO local_state (conversation_id, seen_at, seen_last_at) VALUES (?, ?, ?)").run(id, (/* @__PURE__ */ new Date()).toISOString(), r?.last_at ?? null);
 }
-function ftsQuery(text) {
-  const words = text.normalize("NFKC").split(/[^\p{L}\p{N}_]+/u).filter((w) => w.length > 0).slice(0, 8);
+function ftsQuery(text3) {
+  const words = text3.normalize("NFKC").split(/[^\p{L}\p{N}_]+/u).filter((w) => w.length > 0).slice(0, 8);
   if (!words.length) return null;
   return words.map((w) => `"${w.replace(/"/g, '""')}"*`).join(" ");
 }
@@ -1963,9 +1972,9 @@ function levenshtein(a, b) {
   }
   return prev[n];
 }
-function search(db, text, ctx2, { includeTools = false, limit = 20, suggest = true } = {}) {
+function search(db, text3, ctx2, { includeTools = false, limit = 20, suggest = true } = {}) {
   const t0 = performance.now();
-  const q = ftsQuery(text);
+  const q = ftsQuery(text3);
   const rows = allRows(db, ctx2);
   const byId = new Map(rows.map((r) => [r.id, r]));
   const hits = [];
@@ -2003,7 +2012,7 @@ function search(db, text, ctx2, { includeTools = false, limit = 20, suggest = tr
   const out = [...titleFirst, ...rest].slice(0, limit);
   let suggestion = null;
   if (!out.length && q && suggest) {
-    const word = text.trim().toLowerCase().split(/\s+/).pop() ?? "";
+    const word = text3.trim().toLowerCase().split(/\s+/).pop() ?? "";
     if (word.length >= 3) {
       const candidates = db.prepare("SELECT term, doc FROM fts_vocab WHERE term >= ? AND term < ? AND length(term) BETWEEN ? AND ?").all(word[0], String.fromCharCode(word.charCodeAt(0) + 1), word.length - 2, word.length + 2);
       let best = null;
@@ -2019,7 +2028,7 @@ function search(db, text, ctx2, { includeTools = false, limit = 20, suggest = tr
     }
   }
   const pcs = new Set(rows.flatMap((r) => r.lastPc ? [r.lastPc] : []));
-  return { query: text, hits: out, suggestion, searchedConversations: rows.length, pcCount: pcs.size, tookMs: Math.round(performance.now() - t0) };
+  return { query: text3, hits: out, suggestion, searchedConversations: rows.length, pcCount: pcs.size, tookMs: Math.round(performance.now() - t0) };
 }
 function chatForRef(db, id, ctx2, limit = 4e3) {
   const r = db.prepare(`${BASE2} AND c.id = ?`).get(id);
@@ -2291,9 +2300,9 @@ var SettingsStore = class extends EventEmitter2 {
 var settings = new SettingsStore();
 
 // src/main/remote-display.ts
-function stripUrlCredentials(text) {
-  if (text == null) return null;
-  return String(text).replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@'"]+@/gi, "$1");
+function stripUrlCredentials(text3) {
+  if (text3 == null) return null;
+  return String(text3).replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@'"]+@/gi, "$1");
 }
 function displayRemote(remote) {
   if (!remote || typeof remote !== "string") return null;
@@ -2413,9 +2422,9 @@ async function detectEngineVersion(force = false) {
     return 0;
   }
   const r = await runEngine(["version"], { timeoutMs: 3e4 });
-  const text = r.code === 0 ? r.stdout.trim().split(/\r?\n/).pop() ?? "" : "";
+  const text3 = r.code === 0 ? r.stdout.trim().split(/\r?\n/).pop() ?? "" : "";
   if (r.code === null) return engineVersion ?? 2;
-  engineVersion = /^\d+$/.test(text) ? Number(text) : 2;
+  engineVersion = /^\d+$/.test(text3) ? Number(text3) : 2;
   return engineVersion;
 }
 var queue = Promise.resolve();
@@ -2718,8 +2727,8 @@ var SyncScheduler = class extends EventEmitter3 {
     return { ok: true };
   }
   /** Called by the app after it uploads an edit, so the status reflects it at once. */
-  noteEdit(text, queued) {
-    this.record({ kind: queued ? "saved" : "edit", text });
+  noteEdit(text3, queued) {
+    this.record({ kind: queued ? "saved" : "edit", text: text3 });
     void this.refreshEngineStatus().then(() => this.emitStatus());
   }
   status() {
@@ -2807,7 +2816,7 @@ var SyncScheduler = class extends EventEmitter3 {
 // src/main/taskbar-shortcut.ts
 import path18 from "node:path";
 function keepTaskbarShortcut(d) {
-  const same2 = (a, b) => path18.resolve(a).toLowerCase() === path18.resolve(b).toLowerCase();
+  const same4 = (a, b) => path18.resolve(a).toLowerCase() === path18.resolve(b).toLowerCase();
   const leadsTo = (link) => {
     try {
       return d.target(link) || null;
@@ -2817,11 +2826,11 @@ function keepTaskbarShortcut(d) {
   };
   const pigeon = path18.join(d.dir, "Pigeon.lnk");
   const opens = d.exists(pigeon) ? leadsTo(pigeon) : null;
-  if (!opens || !same2(opens, d.exe)) return null;
+  if (!opens || !same4(opens, d.exe)) return null;
   const file4 = path18.join(d.dir, `${path18.basename(d.exe, path18.extname(d.exe))}.lnk`);
   if (path18.basename(file4).toLowerCase() === "pigeon.lnk") return null;
   const now = d.exists(file4) ? leadsTo(file4) : null;
-  if (now && same2(now, d.exe)) {
+  if (now && same4(now, d.exe)) {
     d.hide(file4);
     return "hidden";
   }
@@ -3048,11 +3057,11 @@ async function moveFromOther(onProgress) {
   let inPlace = false;
   try {
     const syncs = fs22.readdirSync(L).filter((n) => n === "claude-conversation-sync" || n.startsWith("claude-conversation-sync-") && isWorkspaceId(n.slice(25)) && fs22.existsSync(path20.join(L, n, "config.json")));
-    const whole = [...syncs, "conversations-app", "conversations-app-runtime"].filter((n) => fs22.existsSync(path20.join(L, n)));
+    const whole2 = [...syncs, "conversations-app", "conversations-app-runtime"].filter((n) => fs22.existsSync(path20.join(L, n)));
     fs22.rmSync(temp, { recursive: true, force: true });
     const inWorkspace = /^workspaces[\\/][^\\/]+[\\/]/;
     const all = () => {
-      const jobs2 = whole.flatMap((n) => plan(path20.join(L, n), path20.join(temp, n), (r) => r === "repo.lock" || INDEX_LOCK.test(r)));
+      const jobs2 = whole2.flatMap((n) => plan(path20.join(L, n), path20.join(temp, n), (r) => r === "repo.lock" || INDEX_LOCK.test(r)));
       jobs2.push(...plan(path20.join(L, "Conversations"), path20.join(temp, "moving", "Conversations"), (r) => LEFT.test(r) || LEFT.test(r.replace(inWorkspace, "")) || CACHES.test(path20.basename(r))));
       const roaming = path20.join(oldRoaming(), "Conversations");
       if (fs22.existsSync(roaming)) jobs2.push(...plan(roaming, path20.join(temp, "moving", "Conversations", "electron"), (r) => CACHES.test(path20.basename(r))));
@@ -3070,7 +3079,7 @@ async function moveFromOther(onProgress) {
       const news = now.filter((j) => was.get(j.from)?.size !== j.size || was.get(j.from)?.mtime.getTime() !== j.mtime.getTime());
       const left = new Set(now.map((j) => j.from));
       const away = jobs.filter((j) => !left.has(j.from));
-      const busy = whole.some((n) => gitAtWork(path20.join(L, n, "repo", ".git", "index.lock")));
+      const busy = whole2.some((n) => gitAtWork(path20.join(L, n, "repo", ".git", "index.lock")));
       if (!news.length && !away.length && !busy) break;
       if (i === 60) return { ok: false, err: "Chats in a terminal keep syncing. Wait until they are done, then try again. Nothing was changed." };
       for (const j of away) fs22.rmSync(j.to, { force: true });
@@ -3080,7 +3089,7 @@ async function moveFromOther(onProgress) {
       jobs = now;
       if (busy) await new Promise((r) => setTimeout(r, 1e3));
     }
-    for (const n of whole) {
+    for (const n of whole2) {
       const to = path20.join(base, n);
       if (fs22.existsSync(to)) fs22.renameSync(to, `${to}.before-move-${Date.now()}`);
       fs22.renameSync(path20.join(temp, n), to);
@@ -3092,7 +3101,7 @@ async function moveFromOther(onProgress) {
     fs22.writeFileSync(path20.join(waitingDir(), READY), JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString() }));
     inPlace = true;
     await repointAll(path20.join(waitingDir(), "Conversations"));
-    log("setup", `moved here from the website's version: ${whole.join(", ")}`);
+    log("setup", `moved here from the website's version: ${whole2.join(", ")}`);
     return { ok: true };
   } catch (e) {
     if (inPlace) {
@@ -3267,9 +3276,9 @@ async function agyAccount() {
   const inst = agyInstall();
   if (!inst.path) return { installed: false, version: null, signedIn: false, email: null };
   const r = await runAgy(["login", "--status"], 2e4);
-  const text = `${r.out}
+  const text3 = `${r.out}
 ${r.err}`;
-  const email = /signed in as\s+([^\s()]+@[^\s()]+)/i.exec(text)?.[1] ?? null;
+  const email = /signed in as\s+([^\s()]+@[^\s()]+)/i.exec(text3)?.[1] ?? null;
   return { installed: true, version: agyInstall().version, signedIn: r.code === 0, email };
 }
 function toMeters(json2) {
@@ -3307,9 +3316,9 @@ var MAX_AGE_MS = 6 * 60 * 60 * 1e3;
 var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 var cache = null;
 var asking = null;
-function toChoices(text) {
+function toChoices(text3) {
   const byId = /* @__PURE__ */ new Map();
-  for (const line2 of text.split(/\r?\n/)) {
+  for (const line2 of text3.split(/\r?\n/)) {
     const [slug, name] = line2.split("	").map((s) => s?.trim() ?? "");
     if (!slug || !name || !/^gemini/i.test(slug)) continue;
     const m = /^(.*?)-(low|medium|high|xhigh|max)$/i.exec(slug);
@@ -3602,8 +3611,8 @@ async function handOver(id, where, deps) {
   if (!folder && deps.chooseFolder && deps.pullInto) {
     const chosen = await deps.chooseFolder();
     if (!chosen) return { ok: false, message: NEEDS_FOLDER };
-    const moved = await deps.pullInto(id, chosen);
-    if (moved?.ok && moved.dest) folder = deps.folderFor(moved.dest, [chosen]);
+    const moved2 = await deps.pullInto(id, chosen);
+    if (moved2?.ok && moved2.dest) folder = deps.folderFor(moved2.dest, [chosen]);
   }
   if (!folder) return { ok: false, message: NO_FOLDER };
   deps.launch(folder, id);
@@ -3634,16 +3643,16 @@ var isDir = (p) => {
   }
 };
 function recordedCwds(transcript, bytes = 256 * 1024) {
-  let text = "";
+  let text3 = "";
   try {
     const fd = fs26.openSync(transcript, "r");
     try {
       const size = fs26.fstatSync(fd).size;
       const head = Buffer.alloc(Math.min(bytes, size));
-      text = head.toString("utf8", 0, fs26.readSync(fd, head, 0, head.length, 0));
+      text3 = head.toString("utf8", 0, fs26.readSync(fd, head, 0, head.length, 0));
       if (size > bytes) {
         const tail = Buffer.alloc(Math.min(bytes, size - head.length));
-        text += "\n" + tail.toString("utf8", 0, fs26.readSync(fd, tail, 0, tail.length, size - tail.length));
+        text3 += "\n" + tail.toString("utf8", 0, fs26.readSync(fd, tail, 0, tail.length, size - tail.length));
       }
     } finally {
       fs26.closeSync(fd);
@@ -3652,7 +3661,7 @@ function recordedCwds(transcript, bytes = 256 * 1024) {
     return [];
   }
   const out = [];
-  for (const m of text.matchAll(/"cwd":"((?:[^"\\]|\\.)*)"/g)) {
+  for (const m of text3.matchAll(/"cwd":"((?:[^"\\]|\\.)*)"/g)) {
     try {
       const c = JSON.parse(`"${m[1]}"`);
       if (typeof c === "string" && c && !out.includes(c)) out.push(c);
@@ -3841,8 +3850,8 @@ async function chooseFolder(win, projectLabel2, fromOtherPc = true) {
   return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
 }
 function isGenericFolder(p) {
-  const same2 = (a, b) => path27.resolve(a).toLowerCase() === path27.resolve(b).toLowerCase();
-  return ["downloads", "desktop", "home"].some((n) => same2(p, app2.getPath(n)));
+  const same4 = (a, b) => path27.resolve(a).toLowerCase() === path27.resolve(b).toLowerCase();
+  return ["downloads", "desktop", "home"].some((n) => same4(p, app2.getPath(n)));
 }
 var isMac2 = process.platform === "darwin";
 var TERMINAL = isMac2 ? "Terminal" : "Windows Terminal";
@@ -4063,23 +4072,26 @@ var CodexRpcError = class extends Error {
   code;
 };
 var AppServer = class extends EventEmitter4 {
-  child;
-  nextId = 1;
-  pending = /* @__PURE__ */ new Map();
-  ended = false;
-  ready;
-  constructor(exe, env, cwd, args = ["app-server"]) {
+  /** `there`: one on a server, instead of starting one here. */
+  constructor(exe, env, cwd, args = ["app-server"], there) {
     super();
-    this.child = spawn10(exe, args, { env, cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-    const rl = readline.createInterface({ input: this.child.stdout });
-    rl.on("line", (line2) => this.onLine(line2));
+    this.there = there;
+    if (there) {
+      this.child = there;
+      this.nextId = Date.now();
+      there.on("line", (line2) => this.onLine(line2));
+    } else {
+      const child = spawn10(exe, args, { env, cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      this.child = child;
+      readline.createInterface({ input: child.stdout }).on("line", (line2) => this.onLine(line2));
+    }
     this.child.stderr.on("data", (d) => {
       const s = String(d).replace(/\x1b\[[0-9;]*m/g, "").trim();
       if (s) log("codex", s.slice(0, 400));
     });
     this.child.on("error", (e) => this.end(e.message));
     this.child.stdin.on("error", (e) => this.end(e.message));
-    this.child.on("exit", (code) => this.end(`Codex ended (code ${code})`));
+    this.child.on("exit", (code) => this.end(there?.why ?? `Codex ended (code ${code})`));
     this.ready = this.request("initialize", { clientInfo: { name: "conversations", title: "Pigeon", version: "1" }, capabilities: null }).then((r) => {
       this.notify("initialized", {});
       return r;
@@ -4087,6 +4099,13 @@ var AppServer = class extends EventEmitter4 {
     this.ready.catch(() => {
     });
   }
+  there;
+  child;
+  /** On a server it may be one that ran before this app started: its earlier requests' numbers aren't used again. */
+  nextId = 1;
+  pending = /* @__PURE__ */ new Map();
+  ended = false;
+  ready;
   get alive() {
     return !this.ended;
   }
@@ -4095,8 +4114,13 @@ var AppServer = class extends EventEmitter4 {
     if (this.ended) return Promise.reject(new Error("Codex isn't running"));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = timeoutMs ? setTimeout(() => this.fail(id, new Error(`Codex didn't answer ${method}`)), timeoutMs) : null;
-      this.pending.set(id, { resolve, reject, method, timer });
+      const p = { resolve, reject, method, timer: null };
+      const wait = () => {
+        if (this.there?.away) p.timer = setTimeout(wait, timeoutMs);
+        else this.fail(id, new Error(`Codex didn't answer ${method}`));
+      };
+      if (timeoutMs) p.timer = setTimeout(wait, timeoutMs);
+      this.pending.set(id, p);
       this.write({ id, method, params });
     });
   }
@@ -4325,9 +4349,9 @@ function chatKeys() {
     return {};
   }
 }
-function parseEnvFile(text) {
+function parseEnvFile(text3) {
   const out = /* @__PURE__ */ new Map();
-  for (const raw of text.replace(/^﻿/, "").split(/\r?\n/)) {
+  for (const raw of text3.replace(/^﻿/, "").split(/\r?\n/)) {
     const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,127})\s*=\s*(.*)$/.exec(raw);
     if (!m) continue;
     let v = m[2].trim();
@@ -4368,6 +4392,12 @@ function saveLink(conversationId, link) {
   }
 }
 var CodexHub = class extends EventEmitter5 {
+  /** `there`: starts the one a chat has on your server (each chat there has its own), instead of this PC's. */
+  constructor(there) {
+    super();
+    this.there = there;
+  }
+  there;
   server = null;
   starting = null;
   threads = /* @__PURE__ */ new Map();
@@ -4390,6 +4420,10 @@ var CodexHub = class extends EventEmitter5 {
   configSeen = null;
   /** The running server, started when needed. Rejects when Codex isn't installed or won't start. */
   get() {
+    if (this.there) {
+      if (this.server?.alive) return Promise.resolve(this.server);
+      return this.starting ??= this.launch("codex", {}).then((s) => this.server = s).finally(() => this.starting = null);
+    }
     if (this.installing) return Promise.reject(new Error("Codex is being installed"));
     if (this.server?.alive && this.threads.size === 0 && Date.now() - this.handedAt > 6e4 && (JSON.stringify(chatKeys()) !== this.keysAt || !this.command && codexInstall().path !== this.exe)) this.stop();
     this.handedAt = Date.now();
@@ -4418,11 +4452,12 @@ var CodexHub = class extends EventEmitter5 {
   /** Starts one, and hands it over once it has answered. */
   launch(exe, env) {
     this.exe = exe;
-    const s = new AppServer(exe, env, os15.homedir(), this.command?.args);
+    const s = new AppServer(exe, env, os15.homedir(), this.command?.args, this.there?.());
+    if (this.there) this.underWay = s;
     s.on("notification", (method, params) => this.onNote(method, params ?? {}));
     s.on("request", (id, method, params) => {
       const t = typeof params?.threadId === "string" ? this.handlersFor(params.threadId) : void 0;
-      if (t) t.onRequest(id, method, params);
+      if (t) t.onRequest(id, method, params, s);
       else s.respondError(id, "Nobody is there to answer this request");
     });
     s.on("exit", (why2) => {
@@ -4453,7 +4488,8 @@ var CodexHub = class extends EventEmitter5 {
     const own = this.threads.get(id);
     if (own) return own;
     const parent = this.children.get(id);
-    return parent ? this.handlersFor(parent) : void 0;
+    if (parent) return this.handlersFor(parent);
+    return this.there && this.threads.size === 1 ? [...this.threads.values()][0] : void 0;
   }
   /** A sub-agent's thread: what it says goes to the chat that started it. */
   adopt(child, parent) {
@@ -4500,6 +4536,7 @@ var CodexHub = class extends EventEmitter5 {
    * lose its servers mid-turn): then a later turn does it.
    */
   async reloadServersIfChanged(s, ownThread) {
+    if (this.there) return;
     if (this.reloading) return this.reloading;
     const changed = configChanged(this.env);
     if (s !== this.server || changed === null || changed === this.configSeen) return;
@@ -4518,8 +4555,12 @@ var CodexHub = class extends EventEmitter5 {
   /** Ends the server (the app is quitting, or the workspace changed). */
   stop() {
     this.server?.close();
+    this.underWay?.close();
     this.server = null;
+    this.underWay = null;
   }
+  /** On a server: one that hasn't answered its hello yet is ended too. */
+  underWay = null;
 };
 var codexHub = new CodexHub();
 async function codexWorks(exe) {
@@ -5054,12 +5095,12 @@ var FirstRun = class {
     return TOOLS.map((id) => ({ id, state: findTool(id) ? "here" : "missing" }));
   }
   toTools() {
-    const tools = this.look();
-    if (tools.some((t) => isChatTool(t.id) && t.state === "here") && partsHere() && mainRemote()) {
+    const tools2 = this.look();
+    if (tools2.some((t) => isChatTool(t.id) && t.state === "here") && partsHere() && mainRemote()) {
       this.host.setDone();
       return;
     }
-    this.s = { ...this.s, screen: "tools", tools, error: null, busy: null };
+    this.s = { ...this.s, screen: "tools", tools: tools2, error: null, busy: null };
   }
   /** Whose models you want, of those this PC lacks. */
   choose(id, on) {
@@ -5254,7 +5295,7 @@ var GENERATE_IMAGE = "GenerateImage";
 var READ_WHOLE_MAX = 500 * 1024 * 1024;
 var READ_ENDS = [64 * 1024 * 1024, 256 * 1024 * 1024, READ_WHOLE_MAX];
 function readEntries(file4, wholeMax = READ_WHOLE_MAX, ends = READ_ENDS) {
-  let text;
+  let text3;
   try {
     if (fs34.statSync(file4).size > wholeMax) {
       let tail = [];
@@ -5264,12 +5305,12 @@ function readEntries(file4, wholeMax = READ_WHOLE_MAX, ends = READ_ENDS) {
       }
       return [{ type: "user", message: { role: "user", content: "[Pigeon app: this chat is very long; its start is left out here. What follows is its newest part.]" } }, ...tail];
     }
-    text = fs34.readFileSync(file4, "utf8");
+    text3 = fs34.readFileSync(file4, "utf8");
   } catch {
     return [];
   }
   const out = [];
-  for (const line2 of text.split("\n")) {
+  for (const line2 of text3.split("\n")) {
     if (!line2.trim()) continue;
     try {
       out.push(JSON.parse(line2));
@@ -5297,13 +5338,13 @@ function resultText(c) {
 var isAppNote = (t) => t.startsWith("<referenced-chats>") || t.startsWith("<system-reminder>") || t.startsWith("<local-command") || t.startsWith("<command-");
 function toTurns(entries) {
   const turns = [];
-  const push = (role, text) => {
-    if (!text.trim()) return;
+  const push = (role, text3) => {
+    if (!text3.trim()) return;
     const last2 = turns[turns.length - 1];
     if (last2 && last2.role === role) last2.text += `
 
-${text}`;
-    else turns.push({ role, text });
+${text3}`;
+    else turns.push({ role, text: text3 });
   };
   for (const e of entries) {
     if (e.isSidechain || e.isMeta || e.type !== "user" && e.type !== "assistant") continue;
@@ -5368,7 +5409,7 @@ function handoffEntries(entries, brief, from, to) {
   const parent = lastUuid(entries);
   const last2 = [...entries].reverse().find((e) => !e.isSidechain && e.sessionId && e.cwd);
   if (!parent || !last2) return [];
-  const text = [
+  const text3 = [
     "This session is being continued from a previous conversation. The summary below covers the earlier portion of the conversation.",
     `[Pigeon app: the user switched this chat from ${from.label} to ${to.label}. ${from.label} wrote this handoff brief for you; start from it. The full chat stays in the chat's file.]`,
     brief
@@ -5376,7 +5417,7 @@ function handoffEntries(entries, brief, from, to) {
   const handoff = { from: from.model, fromLabel: from.label, to: to.model, brief };
   const base = { isSidechain: false, timestamp: (/* @__PURE__ */ new Date()).toISOString(), userType: "external", entrypoint: "conversations", cwd: last2.cwd, sessionId: last2.sessionId };
   const boundary = { ...base, parentUuid: null, logicalParentUuid: parent, type: "system", subtype: "compact_boundary", content: "Conversation compacted", level: "info", compactMetadata: { trigger: "manual" }, pigeonHandoff: handoff, uuid: randomUUID3() };
-  const summary2 = { ...base, parentUuid: boundary.uuid, type: "user", message: { role: "user", content: text }, isVisibleInTranscriptOnly: true, isCompactSummary: true, pigeonHandoff: handoff, uuid: randomUUID3() };
+  const summary2 = { ...base, parentUuid: boundary.uuid, type: "user", message: { role: "user", content: text3 }, isVisibleInTranscriptOnly: true, isCompactSummary: true, pigeonHandoff: handoff, uuid: randomUUID3() };
   return [boundary, summary2];
 }
 function lastReplyModel(entries) {
@@ -5462,7 +5503,7 @@ function claudeHandover(entries) {
   const last2 = [...tail].reverse().find((e) => e.sessionId && e.cwd);
   if (!parent || !last2) return [];
   const { kept, from: left } = newestTurns(toTurns(tail), CLAUDE_SUMMARY_MAX);
-  const text = [
+  const text3 = [
     "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.",
     `[Pigeon app: this chat ran on another company's model (through Codex or Antigravity), and its record was too long to hand over whole. Below is the chat since its last summary, with long tool outputs cut short${left ? `; its first ${left} turns are left out to fit` : ""}. The full record stays in the chat's file.]`,
     ...kept.map((t) => `${t.role === "user" ? "User" : "Assistant"}:
@@ -5470,7 +5511,7 @@ ${t.text}`)
   ].join("\n\n");
   const base = { isSidechain: false, timestamp: (/* @__PURE__ */ new Date()).toISOString(), userType: "external", entrypoint: "conversations", cwd: last2.cwd, sessionId: last2.sessionId };
   const boundary = { ...base, parentUuid: null, logicalParentUuid: parent, type: "system", subtype: "compact_boundary", content: "Conversation compacted", level: "info", compactMetadata: { trigger: "auto", preTokens: Math.round(size / 4) }, uuid: randomUUID3() };
-  const summary2 = { ...base, parentUuid: boundary.uuid, type: "user", message: { role: "user", content: text }, isVisibleInTranscriptOnly: true, isCompactSummary: true, uuid: randomUUID3() };
+  const summary2 = { ...base, parentUuid: boundary.uuid, type: "user", message: { role: "user", content: text3 }, isVisibleInTranscriptOnly: true, isCompactSummary: true, uuid: randomUUID3() };
   return [boundary, summary2];
 }
 var EntryWriter = class {
@@ -5510,13 +5551,13 @@ var EntryWriter = class {
     return e;
   }
   /** Your message, with its images, as Claude Code records one. Not marked as Codex's: it is part of the chat whoever answers. */
-  user(text, images = []) {
+  user(text3, images = []) {
     const { codex: _, ...e } = this.base("user");
-    const content = images.length ? [...images.map((a) => ({ type: "image", source: { type: "base64", media_type: a.mediaType, data: a.data } })), { type: "text", text }] : text;
+    const content = images.length ? [...images.map((a) => ({ type: "image", source: { type: "base64", media_type: a.mediaType, data: a.data } })), { type: "text", text: text3 }] : text3;
     return { ...e, message: { role: "user", content }, promptSource: "typed", origin: { kind: "human" } };
   }
-  assistantText(text) {
-    return { ...this.base("assistant"), message: this.message([{ type: "text", text }], "end_turn") };
+  assistantText(text3) {
+    return { ...this.base("assistant"), message: this.message([{ type: "text", text: text3 }], "end_turn") };
   }
   /**
    * A step and its outcome: a tool_use, then the tool_result that answers it. Images it
@@ -5641,9 +5682,9 @@ function stepsFor(w, item, budget) {
       const returned = (Array.isArray(res?.content) ? res.content : []).filter((b) => !!b && typeof b === "object" && b.type === "image");
       const images = err ? [] : withinBudget(returned.map((b) => keptImage(b.data, b.mimeType)).filter((a) => !!a), budget);
       const left = err ? 0 : returned.length - images.length;
-      const text = `${err?.message ?? resultText(res?.content) ?? ""}${left ? `
+      const text3 = `${err?.message ?? resultText(res?.content) ?? ""}${left ? `
 [${left === 1 ? "An image" : `${left} images`} it returned ${left === 1 ? "isn't" : "aren't"} kept in the chat.]` : ""}`;
-      return w.step(`mcp__${server}__${tool}`, item.arguments ?? {}, text, !!err, void 0, images);
+      return w.step(`mcp__${server}__${tool}`, item.arguments ?? {}, text3, !!err, void 0, images);
     }
     case "imageGeneration": {
       const failure = item.failure;
@@ -5674,17 +5715,17 @@ function textOf(file4, maxBytes = Infinity) {
   if (!PACKED.test(file4)) return fs35.createReadStream(file4, { encoding: "utf8", ...maxBytes < Infinity ? { end: maxBytes - 1 } : {} });
   const chunks = async function* () {
     const raw = fs35.createReadStream(file4);
-    const text = createZstdDecompress();
-    raw.on("error", (e) => text.destroy(e));
+    const text3 = createZstdDecompress();
+    raw.on("error", (e) => text3.destroy(e));
     let left = maxBytes;
     try {
-      for await (const c of raw.pipe(text)) {
+      for await (const c of raw.pipe(text3)) {
         yield c.subarray(0, left);
         if ((left -= c.length) <= 0) return;
       }
     } finally {
       raw.destroy();
-      text.destroy();
+      text3.destroy();
     }
   };
   return Readable.from(chunks(), { objectMode: false }).setEncoding("utf8");
@@ -5791,14 +5832,14 @@ function codexThreads(codexHome) {
 }
 function codexNames(codexHome) {
   const out = /* @__PURE__ */ new Map();
-  let text = "";
+  let text3 = "";
   try {
-    text = fs35.readFileSync(path32.join(codexHome, "session_index.jsonl"), "utf8");
+    text3 = fs35.readFileSync(path32.join(codexHome, "session_index.jsonl"), "utf8");
   } catch {
     return out;
   }
   const when = /* @__PURE__ */ new Map();
-  for (const l of text.split(/\r?\n/)) {
+  for (const l of text3.split(/\r?\n/)) {
     try {
       const j = JSON.parse(l);
       const name = cleanTitle(j.thread_name);
@@ -5836,8 +5877,8 @@ var INJECTED = /^\s*(<(environment_context|user_instructions|developer_instructi
 function userText(content) {
   if (!Array.isArray(content)) return "";
   const parts = content.filter((c) => c && (c.type === "input_text" || c.type === "text") && typeof c.text === "string" && !/^\s*<\/?image\b/i.test(c.text)).map((c) => c.text);
-  const text = parts.join("\n").trim();
-  return text && !INJECTED.test(text) ? text : "";
+  const text3 = parts.join("\n").trim();
+  return text3 && !INJECTED.test(text3) ? text3 : "";
 }
 var TYPED = /"type"\s*:\s*"input_text"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"|"text"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"type"\s*:\s*"input_text"/g;
 var typedSeen = /* @__PURE__ */ new Map();
@@ -5848,13 +5889,13 @@ async function typedAnywhere(file4, st) {
   for await (const line2 of linesOf(textOf(file4))) {
     if (!line2.includes('"role":"user"') || !line2.includes('"type":"response_item"')) continue;
     for (const m of line2.matchAll(TYPED)) {
-      let text = "";
+      let text3 = "";
       try {
-        text = JSON.parse(`"${m[1] ?? m[2]}"`);
+        text3 = JSON.parse(`"${m[1] ?? m[2]}"`);
       } catch {
         continue;
       }
-      if (userText([{ type: "input_text", text }])) {
+      if (userText([{ type: "input_text", text: text3 }])) {
         typedSeen.set(file4, { stamp, typed: true });
         return true;
       }
@@ -6170,9 +6211,6 @@ function earlierChats(a) {
   };
 }
 
-// src/main/agents/agy-agent.ts
-import path42 from "node:path";
-
 // src/main/antigravity/acp.ts
 import { spawn as spawn12 } from "node:child_process";
 import { EventEmitter as EventEmitter6 } from "node:events";
@@ -6188,24 +6226,25 @@ var AcpError = class extends Error {
   data;
 };
 var AcpProcess = class extends EventEmitter6 {
-  child;
-  nextId = 1;
-  waiting = /* @__PURE__ */ new Map();
-  ended = false;
-  /** The handshake: nothing else is sent before it. */
-  ready;
-  stderrTail = "";
-  constructor(exe, args, cwd, env) {
+  /** `there`: one on a server, instead of starting one here. */
+  constructor(exe, args, cwd, env, there) {
     super();
-    this.child = spawn12(exe, args, { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-    const rl = readline3.createInterface({ input: this.child.stdout });
-    rl.on("line", (line2) => this.onLine(line2));
+    this.there = there;
+    if (there) {
+      this.child = there;
+      this.nextId = Date.now();
+      there.on("line", (line2) => this.onLine(line2));
+    } else {
+      const child = spawn12(exe, args, { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      this.child = child;
+      readline3.createInterface({ input: child.stdout }).on("line", (line2) => this.onLine(line2));
+    }
     this.child.stderr.on("data", (d) => {
       this.stderrTail = (this.stderrTail + String(d)).slice(-2e3);
     });
     this.child.on("error", (e) => this.end(e.message));
     this.child.stdin.on("error", (e) => this.end(e.message));
-    this.child.on("exit", (code) => this.end(`Antigravity ended (code ${code})`));
+    this.child.on("exit", (code) => this.end(there?.why ?? `Antigravity ended (code ${code})`));
     this.ready = this.request("initialize", {
       protocolVersion: 1,
       // The agent edits and reads files itself; the app doesn't offer its own file or terminal access.
@@ -6215,6 +6254,14 @@ var AcpProcess = class extends EventEmitter6 {
     this.ready.catch(() => {
     });
   }
+  there;
+  child;
+  nextId = 1;
+  waiting = /* @__PURE__ */ new Map();
+  ended = false;
+  /** The handshake: nothing else is sent before it. */
+  ready;
+  stderrTail = "";
   get alive() {
     return !this.ended;
   }
@@ -6222,16 +6269,26 @@ var AcpProcess = class extends EventEmitter6 {
   get lastError() {
     return this.stderrTail.trim().split("\n").slice(-3).join(" ");
   }
-  request(method, params, timeoutMs = REQUEST_MS2) {
+  /** `sent`: told the request's number, before it goes. */
+  request(method, params, timeoutMs = REQUEST_MS2, sent) {
     if (this.ended) return Promise.reject(new AcpError("Antigravity isn't running"));
     const id = this.nextId++;
+    sent?.(id);
+    const answer = this.answerTo(id, method, timeoutMs);
+    this.send({ jsonrpc: "2.0", id, method, params });
+    return answer;
+  }
+  /** The answer to a request made before (by the app before it was started again, too). */
+  answerTo(id, method, timeoutMs = null) {
     return new Promise((resolve, reject) => {
-      const timer = timeoutMs ? setTimeout(() => {
+      const w = { resolve, reject, timer: null };
+      const late = () => {
+        if (this.there?.away) return void (w.timer = setTimeout(late, timeoutMs));
         this.waiting.delete(id);
         reject(new AcpError(`Antigravity didn't answer ${method} in time`));
-      }, timeoutMs) : null;
-      this.waiting.set(id, { resolve, reject, timer });
-      this.send({ jsonrpc: "2.0", id, method, params });
+      };
+      if (timeoutMs) w.timer = setTimeout(late, timeoutMs);
+      this.waiting.set(id, w);
     });
   }
   notify(method, params) {
@@ -6416,8 +6473,8 @@ var owners = /* @__PURE__ */ new Map();
 var urlFor = null;
 var preferences = () => DEFAULT_BROWSER_PREFERENCES;
 var browserForModels = () => preferences();
-function setBrowserPreferences(read) {
-  preferences = read;
+function setBrowserPreferences(read2) {
+  preferences = read2;
 }
 var BROWSER_SERVER = "conversations_browser";
 var browserHooks = { released: (_key) => {
@@ -6451,7 +6508,7 @@ function ownerOf(key) {
 }
 
 // src/main/agents/start.ts
-import { randomBytes as randomBytes2 } from "node:crypto";
+import { randomBytes as randomBytes4 } from "node:crypto";
 
 // src/shared/agent-call.ts
 var AGENTS_SERVER = "conversations_agents";
@@ -6649,7 +6706,7 @@ var LimitSwitcher = class {
       to = matchingModel(model, models, [...skip]);
       if (!to) break;
       const c = to.company ?? companyOfId(to.value);
-      if (await this.d.signedIn(c)) break;
+      if (await this.d.signedIn(c, id)) break;
       notSignedIn ??= c;
       skip.add(c);
     }
@@ -6697,7 +6754,7 @@ var LimitSwitcher = class {
     const models = await this.d.models();
     let best = null;
     for (const c of this.triedFor(id)) {
-      const at2 = await this.d.resetAt(c).catch(() => null);
+      const at2 = await this.d.resetAt(c, id).catch(() => null);
       if (at2 && at2 > Date.now() && at2 - Date.now() < LONGEST_WAIT_MS && (!best || at2 < best.at)) best = { at: at2, company: c };
     }
     if (!best) {
@@ -6740,6 +6797,1872 @@ var LimitSwitcher = class {
   }
 };
 
+// src/main/servers/index.ts
+import crypto4 from "node:crypto";
+import fs40 from "node:fs";
+import os21 from "node:os";
+import path38 from "node:path";
+import { EventEmitter as EventEmitter9 } from "node:events";
+
+// src/main/servers/connection.ts
+import http from "node:http";
+import { EventEmitter as EventEmitter8 } from "node:events";
+import { randomBytes as randomBytes3 } from "node:crypto";
+
+// src/main/servers/askpass.ts
+import fs37 from "node:fs";
+import net2 from "node:net";
+import os19 from "node:os";
+import path35 from "node:path";
+import { randomBytes as randomBytes2 } from "node:crypto";
+var ASK = `if (process.execArgv.length) process.exit(1);
+require("node:module").runMain = () => {};
+const s = require("node:net").connect(process.env.PIGEON_ASK_PIPE);
+const no = () => process.exit(1);
+s.on("connect", () => s.write(JSON.stringify({ key: process.env.PIGEON_ASK_KEY, q: String(process.argv[1] || "") }) + "\\n"));
+let b = "";
+s.on("data", (d) => (b += d));
+s.on("error", no);
+s.on("end", () => { let r = {}; try { r = JSON.parse(b); } catch {} if (typeof r.a !== "string") return no(); process.stdout.write(r.a + "\\n", () => process.exit(0)); });
+setInterval(() => {}, 1000);
+`;
+var askers = /* @__PURE__ */ new Map();
+var pipe = null;
+var starting = null;
+var askProgram = { exe: process.execPath };
+function listen() {
+  starting ??= new Promise((resolve, reject) => {
+    const name = `pigeon-ask-${randomBytes2(12).toString("hex")}`;
+    const at = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path35.join(os19.tmpdir(), name.slice(0, 30));
+    const server = net2.createServer((s) => {
+      let b = "";
+      s.on("error", () => {
+      });
+      s.on("data", async (d) => {
+        b += d;
+        if (b.length > 2e4) return void s.destroy();
+        if (!b.endsWith("\n")) return;
+        let m = {};
+        try {
+          m = JSON.parse(b);
+        } catch {
+        }
+        const who = askers.get(String(m.key));
+        const q = String(m.q ?? "");
+        const a = who ? await who.answer((q.startsWith(who.cwd + path35.sep) ? q.slice(who.cwd.length + 1) : q).trim()).catch(() => null) : null;
+        s.end(JSON.stringify(a === null ? {} : { a }));
+      });
+    });
+    server.on("error", reject);
+    server.listen(at, () => {
+      if (process.platform !== "win32") fs37.chmodSync(at, 384);
+      server.unref();
+      resolve(pipe = at);
+    });
+  });
+  return starting;
+}
+async function askEnv(dir, answer) {
+  const at = pipe ?? await listen();
+  const file4 = path35.join(dir, "ask.cjs");
+  if (!fs37.existsSync(file4) || fs37.readFileSync(file4, "utf8") !== ASK) fs37.writeFileSync(file4, ASK);
+  const key = randomBytes2(24).toString("hex");
+  askers.set(key, { answer, cwd: path35.resolve(dir) });
+  const env = {
+    ...process.env,
+    SSH_ASKPASS: askProgram.exe,
+    SSH_ASKPASS_REQUIRE: "force",
+    DISPLAY: process.env.DISPLAY || "pigeon",
+    ELECTRON_RUN_AS_NODE: "1",
+    NODE_OPTIONS: `--require "${file4.replace(/\\/g, "/")}"`,
+    PIGEON_ASK_PIPE: at,
+    PIGEON_ASK_KEY: key
+  };
+  return { env, release: () => void askers.delete(key) };
+}
+
+// src/main/servers/bootstrap.ts
+var MARK = "PIGEON ";
+var NODE = "latest-v22.x";
+function bootstrapScript(version) {
+  if (!/^[\w.-]+$/.test(version)) throw new Error("bad helper version");
+  return `
+say() { printf '\\001PIGEON %s\\n' "$1"; }
+D="$HOME/.pigeon-server"; PIGEON_UMASK=$(umask); export PIGEON_UMASK; umask 077
+mkdir -p "$D" || { say "fail Pigeon couldn't make its folder there ($D)."; exit 1; }
+cd "$HOME" || exit 1
+N="$D/node/bin/node"
+if ! "$N" -v >/dev/null 2>&1; then
+  say "node"
+  case "$(uname -s)" in Linux) o=linux;; Darwin) o=darwin;; *) say "fail Pigeon works with Linux and macOS servers, not $(uname -s)."; exit 1;; esac
+  case "$(uname -m)" in x86_64|amd64) a=x64;; aarch64|arm64) a=arm64;; *) say "fail Pigeon doesn't work with this kind of processor yet ($(uname -m))."; exit 1;; esac
+  if command -v curl >/dev/null 2>&1; then get() { curl -fsSL --retry 2 "$1"; }
+  elif command -v wget >/dev/null 2>&1; then get() { wget -qO- "$1"; }
+  else say "fail The server needs curl or wget. Install one of them there, then try again."; exit 1; fi
+  T="$D/node.new.$$"; rm -rf "$T"; mkdir -p "$T"
+  B="https://nodejs.org/dist/${NODE}"
+  get "$B/SHASUMS256.txt" > "$T/sums" || { rm -rf "$T"; say "fail The server couldn't reach nodejs.org. Check its internet connection, then try again."; exit 1; }
+  L=$(grep "node-v[0-9.]*-$o-$a.tar.gz\\$" "$T/sums" | head -n 1); F=\${L##* }
+  get "$B/$F" > "$T/$F" || { rm -rf "$T"; say "fail Node couldn't be downloaded on the server. Try again."; exit 1; }
+  if command -v sha256sum >/dev/null 2>&1; then S=$(sha256sum "$T/$F"); else S=$(shasum -a 256 "$T/$F"); fi
+  [ -n "$F" ] && [ "\${S%% *}" = "\${L%% *}" ] || { rm -rf "$T"; say "fail What the server downloaded isn't what nodejs.org published, so it wasn't used. Try again."; exit 1; }
+  mkdir "$T/node" && tar -xzf "$T/$F" -C "$T/node" --strip-components 1 || { rm -rf "$T"; say "fail Node couldn't be unpacked on the server. Is its disk full?"; exit 1; }
+  rm -rf "$D/node"; mv "$T/node" "$D/node"; rm -rf "$T"
+  "$N" -v >/dev/null 2>&1 || { say "fail Node doesn't run on this server ($(uname -sm)). Pigeon needs a usual Linux, such as Ubuntu or Debian."; exit 1; }
+fi
+H="$D/helper-${version}.mjs"
+if [ ! -s "$H" ]; then
+  say "need"
+  "$N" -e 'const fs=require("fs"),f=process.argv[1];let b="";const t=()=>{let c=Buffer.alloc(65536);for(;;){let n;try{n=fs.readSync(0,c,0,1)}catch(e){if(e.code==="EAGAIN")continue;throw e}if(!n)process.exit(1);if(c[0]===10)return;b+=String.fromCharCode(c[0])}};t();fs.writeFileSync(f+".new",Buffer.from(b,"base64"));fs.renameSync(f+".new",f)' "$H" || { say "fail Pigeon's helper couldn't be saved on the server. Is its disk full?"; exit 1; }
+fi
+exec "$N" "$H" attach
+`;
+}
+function bootstrapCommand(version) {
+  return `sh -c 'eval "$(echo ${Buffer.from(bootstrapScript(version)).toString("base64")} | (base64 -d 2>/dev/null || base64 -D))"'`;
+}
+
+// src/main/servers/remote-process.ts
+import { EventEmitter as EventEmitter7 } from "node:events";
+import { PassThrough, Writable } from "node:stream";
+var ACK_MS = 150;
+var RemoteProcess = class extends EventEmitter7 {
+  constructor(start, say2, done) {
+    super();
+    this.start = start;
+    this.say = say2;
+    this.done = done;
+    this.stdin = new Writable({
+      decodeStrings: false,
+      write: (d, _enc, cb) => {
+        this.part += String(d);
+        const lines = this.part.split("\n");
+        this.part = lines.pop();
+        for (const l of lines) if (l.trim()) this.write(l);
+        cb();
+      },
+      final: (cb) => {
+        this.end("soft");
+        cb();
+      }
+    });
+    this.on("error", () => {
+    });
+  }
+  start;
+  say;
+  done;
+  stdout = new PassThrough({ highWaterMark: 64 * 1024 * 1024 });
+  stderr = new PassThrough();
+  stdin;
+  /** (There is no process here with an id: nothing may try to stop one by it.) */
+  pid = void 0;
+  killed = false;
+  exitCode = null;
+  signalCode = null;
+  /** Why it ended, in words, when it didn't end by itself. */
+  why = null;
+  /** It was no longer there to come back to. */
+  missing = false;
+  /** Whether it was in the middle of something when it was last come back to. */
+  wasBusy = false;
+  /** Only settled() says how far it has been dealt with (else every line counts once it is handed over). */
+  manualAck = false;
+  /** Lines go straight to whoever listens for "line", one at a time (so that settled() means what it says), not to stdout. */
+  direct = false;
+  got = 0;
+  /** Questions that were said again, and heard: not a second time. */
+  asked = /* @__PURE__ */ new Set();
+  acked = 0;
+  ackTimer = null;
+  confirmed = false;
+  /** The number of the next line for it (known once the server has answered). */
+  next = null;
+  unnumbered = [];
+  outbox = [];
+  part = "";
+  ending = null;
+  /** This app closed, or let go of it: it carries on there. */
+  left = false;
+  get over() {
+    return this.exitCode !== null || this.signalCode !== null;
+  }
+  /** The server can't be reached just now. */
+  get away() {
+    return !this.say({ t: "ping" });
+  }
+  /** The connection is up: ask for it (again). */
+  connected() {
+    if (this.over || this.left) return;
+    const { from, ...s } = this.start;
+    this.say({ t: "open", ...s, from: this.confirmed ? this.got || (from ?? -1) : from });
+  }
+  hear(m) {
+    if (this.over || this.left) return;
+    switch (m.t) {
+      case "opened": {
+        this.confirmed = true;
+        this.wasBusy = m.busy;
+        if (this.next === null) this.next = m.lastIn + 1;
+        this.arrived(m.lastIn);
+        for (const o of this.outbox) this.say({ t: "in", key: this.start.key, ...o });
+        const waiting = this.unnumbered;
+        this.unnumbered = [];
+        for (const l of waiting) this.write(l);
+        if (this.ending) this.say({ t: "end", key: this.start.key, hard: this.ending === "hard" });
+        this.emit("opened", m);
+        return;
+      }
+      case "out":
+        if (typeof m.l !== "string") return;
+        if (m.s) {
+          if (!(m.s > this.got)) return;
+          this.got = m.s;
+        } else if (m.ask) {
+          if (m.ask <= this.got || this.asked.has(m.ask)) return;
+          this.asked.add(m.ask);
+        }
+        if (this.direct) this.emit("line", m.l);
+        else this.stdout.write(`${m.l}
+`);
+        if (!this.manualAck && m.s) this.ackSoon();
+        return;
+      case "err":
+        this.stderr.write(m.d);
+        return;
+      case "heard":
+        return this.arrived(m.n);
+      case "exit":
+        this.missing = !!m.missing;
+        this.say({ t: "end", key: this.start.key, hard: false });
+        return this.over_(m.code, m.missing ? "It is no longer running on the server. The server may have been restarted." : m.err);
+      case "taken":
+        return this.over_(null, "It was opened somewhere else.");
+    }
+  }
+  /** The server has what was written for it up to here. ("arrived": each line, for whoever must know.) */
+  arrived(n) {
+    const there = this.outbox.filter((o) => o.n <= n);
+    if (!there.length) return;
+    this.outbox = this.outbox.filter((o) => o.n > n);
+    for (const o of there) this.emit("arrived", o.l);
+  }
+  write(l) {
+    if (this.over || this.left) return;
+    if (this.next === null) return void this.unnumbered.push(l);
+    const o = { n: this.next++, l };
+    this.outbox.push(o);
+    this.say({ t: "in", key: this.start.key, ...o });
+  }
+  ackSoon() {
+    this.ackTimer ??= setTimeout(() => {
+      this.ackTimer = null;
+      this.ackTo(this.got);
+    }, ACK_MS);
+  }
+  ackTo(s) {
+    if (s <= this.acked || this.left) return;
+    this.acked = s;
+    this.say({ t: "ack", key: this.start.key, s });
+  }
+  /** With manualAck: everything handed over is dealt with (`but`: except the last so many lines). */
+  settled(but = 0) {
+    this.ackTo(this.got - but);
+  }
+  end(how) {
+    if (this.over || this.left || this.ending === "hard" || this.ending === how) return;
+    this.ending = how;
+    if (this.confirmed) this.say({ t: "end", key: this.start.key, hard: how === "hard" });
+  }
+  kill(_signal) {
+    this.killed = true;
+    if (this.over || this.left) return false;
+    this.end("hard");
+    if (!this.say({ t: "ping" })) this.emit("stopped-away");
+    return true;
+  }
+  /** This app is closing: the program carries on, and nothing said from here on reaches it. */
+  leave() {
+    if (this.over) return;
+    if (!this.manualAck) this.ackTo(this.got);
+    this.left = true;
+    if (this.ackTimer) clearTimeout(this.ackTimer);
+  }
+  /** It can't run (any more): the connection was given up, say. */
+  fail(why2) {
+    if (!this.over) this.over_(null, why2);
+  }
+  over_(code, why2) {
+    if (this.over) return;
+    if (this.ackTimer) clearTimeout(this.ackTimer);
+    this.why = why2;
+    if (code === null) this.signalCode = "SIGTERM";
+    this.exitCode = code;
+    this.done(this);
+    this.stdout.end();
+    this.stderr.end();
+    setImmediate(() => {
+      this.emit("exit", code, this.signalCode);
+      this.emit("close", code, this.signalCode);
+    });
+  }
+};
+
+// src/main/servers/ssh.ts
+import crypto2 from "node:crypto";
+import fs38 from "node:fs";
+import os20 from "node:os";
+import path36 from "node:path";
+import { spawn as spawn13 } from "node:child_process";
+function parseAddress(raw) {
+  let s = raw.trim().replace(/^ssh(?:\.exe)?\s+/i, "").replace(/^ssh:\/\//i, "").replace(/\/$/, "");
+  let port = null;
+  s = s.replace(/(?:^|\s)-p\s*(\d{1,5})(?=\s|$)/, (_m, p) => (port = Number(p), "")).trim();
+  const m = /^(?:([A-Za-z0-9._][A-Za-z0-9._+\\-]*\$?)@)?(\[[0-9A-Fa-f:.%]+\]|[A-Za-z0-9][A-Za-z0-9._-]*)(?::(\d{1,5}))?$/.exec(s);
+  if (!m) return null;
+  if (m[3]) port = Number(m[3]);
+  if (port !== null && (port < 1 || port > 65535)) return null;
+  return { user: m[1] ?? null, host: m[2].replace(/^\[|\]$/g, ""), port };
+}
+var sshProgram = { override: null };
+function findSsh() {
+  if (sshProgram.override) return sshProgram.override;
+  const names = process.platform === "win32" ? [path36.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe")] : ["/usr/bin/ssh", "/usr/local/bin/ssh", "/opt/homebrew/bin/ssh"];
+  for (const d of (process.env.PATH ?? process.env.Path ?? "").split(path36.delimiter)) if (d) names.push(path36.join(d, process.platform === "win32" ? "ssh.exe" : "ssh"));
+  return names.find((n) => fs38.existsSync(n)) ?? null;
+}
+var knownFile = () => path36.join(appDataDir(), "known-servers");
+var quoted = (p) => `"${p.replace(/\\/g, "/")}"`;
+function sshArgs(a, auth, known = `${quoted(path36.join(os20.homedir(), ".ssh", "known_hosts"))} ${quoted(knownFile())}`) {
+  return [
+    ...a.port ? ["-p", String(a.port)] : [],
+    ...a.user ? ["-l", a.user] : [],
+    "-o",
+    `UserKnownHostsFile=${known}`,
+    ...auth.kind === "password" ? ["-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "NumberOfPasswordPrompts=1"] : ["-o", "PasswordAuthentication=no", ...auth.keyFile ? ["-i", auth.keyFile, "-o", "IdentitiesOnly=yes"] : []]
+  ];
+}
+function startSsh(args, env, cwd) {
+  const exe = findSsh();
+  if (!exe) throw new Error(process.platform === "win32" ? "This PC has no SSH. Add it in Windows' Settings > System > Optional features > OpenSSH Client, then try again." : "This Mac has no ssh program.");
+  return spawn13(exe, args, { env, cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+}
+async function resolved(a, auth) {
+  const out = await new Promise((done) => {
+    try {
+      const child = startSsh([...sshArgs(a, auth), "-G", "--", a.host], process.env, os20.homedir());
+      let s = "";
+      const t = setTimeout(() => child.kill(), 1e4);
+      child.stdin?.end();
+      child.stdout?.on("data", (d) => s += d);
+      child.on("error", () => (clearTimeout(t), done("")));
+      child.on("close", (code) => (clearTimeout(t), done(code === 0 ? s : "")));
+    } catch {
+      done("");
+    }
+  });
+  const of = (k) => new RegExp(`^${k} (.+?)\\s*$`, "im").exec(out)?.[1] ?? null;
+  const set = (k) => ![null, "none"].includes(of(k));
+  return out ? { hosts: [of("hostname"), of("hostkeyalias")].filter((h) => !!h), via: set("proxyjump") || set("proxycommand") } : null;
+}
+async function asksForSecret(question, a, auth, where) {
+  const q = question.trim();
+  if (auth === "key") return /^Enter passphrase for (key )?['"/~A-Za-z]/i.test(q);
+  if (!/password/i.test(q)) return false;
+  const who = /^\(([^\s()]+)\)/.exec(q)?.[1] ?? /^(\S+)'s password:/i.exec(q)?.[1];
+  if (!who) return (await where())?.via === false;
+  const at = who.lastIndexOf("@");
+  const [user, host] = [who.slice(0, Math.max(at, 0)), who.slice(at + 1).toLowerCase()];
+  if (a.user && user && user !== a.user && user !== a.user.slice(0, 30)) return false;
+  return host === a.host.toLowerCase() || !!(await where())?.hosts.some((h) => h.toLowerCase() === host);
+}
+function terminalScript(folder, args) {
+  const q = (x) => `'${x.replace(/'/g, `'\\''`)}'`;
+  const run5 = `PATH="$HOME/.pigeon-server/npm/node_modules/.bin:$PATH" exec claude ${args.map(q).join(" ")}`;
+  return `cd ${q(folder)} && exec "\${SHELL:-/bin/sh}" -lc ${q(run5)}
+`;
+}
+function terminalSsh(s, script, dir) {
+  const exe = findSsh();
+  if (!exe) throw new Error("This computer has no ssh program.");
+  const lines = [];
+  const args = sshArgs(s.address, { kind: s.auth, keyFile: s.keyFile });
+  for (let i = 0; i < args.length; i += 2) {
+    const [flag, v] = [args[i], args[i + 1]];
+    if (flag === "-p") lines.push(`Port ${v}`);
+    else if (flag === "-l") lines.push(`User ${v}`);
+    else if (flag === "-i") lines.push(`IdentityFile ${quoted(v)}`);
+    else lines.push(v.replace("=", " "));
+  }
+  const system = process.platform === "win32" ? path36.join(process.env.ProgramData ?? "C:\\ProgramData", "ssh", "ssh_config") : "/etc/ssh/ssh_config";
+  lines.push(`Include ${quoted(path36.join(os20.homedir(), ".ssh", "config"))}`, `Include ${quoted(system)}`);
+  fs38.writeFileSync(path36.join(dir, "terminal.conf"), `${lines.join("\n")}
+`);
+  return { exe, args: ["-t", "-F", "terminal.conf", s.address.host, "sh", script] };
+}
+function fingerprint(line2) {
+  const [, type, key] = line2.trim().split(/\s+/);
+  if (!type || !key) return null;
+  return { type: type.replace(/^ssh-|^ecdsa-sha2-/, "").toUpperCase(), sha256: `SHA256:${crypto2.createHash("sha256").update(Buffer.from(key, "base64")).digest("base64").replace(/=+$/, "")}` };
+}
+async function serverKey(a, env, cwd) {
+  const tmp = path36.join(cwd, `key-${crypto2.randomBytes(6).toString("hex")}`);
+  try {
+    const child = startSsh(["-T", ...sshArgs(a, { kind: "key", keyFile: null }, quoted(tmp)), "-o", "GlobalKnownHostsFile=none", "-o", "StrictHostKeyChecking=accept-new", "-o", "HashKnownHosts=no", "-o", "PreferredAuthentications=none", "-o", "ConnectTimeout=15", "-o", "ControlPath=none", "--", a.host, "true"], env, cwd);
+    child.stdin?.end();
+    let err = "";
+    child.stderr?.on("data", (d) => err += d);
+    await new Promise((resolve) => {
+      const t = setTimeout(() => child.kill(), 25e3);
+      child.on("error", () => (clearTimeout(t), resolve()));
+      child.on("close", () => (clearTimeout(t), resolve()));
+    });
+    const line2 = fs38.existsSync(tmp) ? fs38.readFileSync(tmp, "utf8").trim().split(/\r?\n/).pop() : "";
+    return line2 ? { line: line2 } : { err: plainSshError(err, a.host) };
+  } finally {
+    fs38.rmSync(tmp, { force: true });
+  }
+}
+function trustKey(line2) {
+  const rest = keysBut(line2.split(/\s+/)[0]);
+  fs38.writeFileSync(knownFile(), `${[...rest, line2].join("\n")}
+`);
+}
+function forgetKey(host) {
+  fs38.writeFileSync(knownFile(), keysBut(host).map((l) => `${l}
+`).join(""));
+}
+var keysBut = (host) => (fs38.existsSync(knownFile()) ? fs38.readFileSync(knownFile(), "utf8") : "").split(/\r?\n/).filter((l) => l && l.split(/\s+/)[0] !== host);
+function ownList(err) {
+  const file4 = /offending (?:\S+ )?key in (.+?):\d+\s*$/im.exec(err)?.[1];
+  const name = /host key for (\S+) has changed/i.exec(err)?.[1];
+  if (!file4 || !name || !/^[\w.:[\]-]+$/.test(name)) return null;
+  const plain2 = (p) => path36.resolve(p.replace(/^~(?=[\\/])/, os20.homedir())).toLowerCase();
+  if (plain2(file4) === plain2(knownFile())) return null;
+  return `ssh-keygen -R "${name}"${plain2(file4) === plain2(path36.join(os20.homedir(), ".ssh", "known_hosts")) ? "" : ` -f "${file4}"`}`;
+}
+var isUnknownServer = (err) => /no [\w-]+ host key is known|host key is not cached|host key verification failed/i.test(err) && !isChangedServer(err);
+var isChangedServer = (err) => /remote host identification has changed|host key for .* has changed/i.test(err);
+var isRefused = (err) => /permission denied|too many authentication failures|no more authentication methods/i.test(err);
+function plainSshError(err, host, auth = "key") {
+  const own = isChangedServer(err) ? ownList(err) : null;
+  if (own) return `${host} isn't the server your PC knows by that name: its fingerprint is different. If you didn't set it up again, someone may be pretending to be it. If you did, your own SSH list still has the old one. Run this in a terminal, then connect again:  ${own}`;
+  if (isChangedServer(err)) return `${host} isn't the server you confirmed before: its fingerprint is different. If you set the server up again, remove it from Pigeon and connect it again. If you didn't, someone may be pretending to be it.`;
+  if (/unprotected private key|bad permissions/i.test(err)) return "ssh won't use that key because other people on this PC can read its file. Make the file readable by you only, then try again.";
+  if (/could not resolve hostname|name or service not known|no such host/i.test(err)) return `There's no server called ${host}. Check the address.`;
+  if (/connection refused/i.test(err)) return `${host} is there, but nothing answers SSH on that port.`;
+  if (/timed out|timeout|no route to host|network is unreachable|host is down|unknown error/i.test(err)) return `${host} didn't answer. Check the address, and that the server is on and lets you in.`;
+  if (isRefused(err)) return `${host} didn't let you in. ${auth === "password" ? "Check the user name and the password." : "Check the user name, and that the server knows this PC's SSH key."}`;
+  if (/identity file .* not accessible|no such identity/i.test(err)) return "That key file isn't there any more.";
+  const last2 = err.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^(warning|debug\d):/i.test(l)).pop();
+  return last2 ? `ssh said: ${last2.slice(0, 200)}` : `The connection to ${host} ended.`;
+}
+
+// src/main/servers/connection.ts
+var PROTOCOL = 1;
+var PING_MS = 15e3;
+var SILENT_MS = 45e3;
+var WAITS = [1e3, 2e3, 4e3, 8e3, 1e4];
+var MAX_LINE = 256 * 1024 * 1024;
+var IDLE_WAIT = 6e4;
+var ConnectError = class extends Error {
+  constructor(failure) {
+    super(failure.kind === "unknown" ? "This server hasn't been confirmed yet" : failure.text);
+    this.failure = failure;
+  }
+  failure;
+};
+var LostError = class extends Error {
+  code = "LOST";
+  constructor() {
+    super("The connection to the server was lost");
+  }
+};
+var ServerConnection = class extends EventEmitter8 {
+  constructor(settings2) {
+    super();
+    this.settings = settings2;
+  }
+  settings;
+  state = "off";
+  /** When it was last there, while it is lost. */
+  lostAt = null;
+  /** Why trying again makes no sense until you do something. */
+  failure = null;
+  child = null;
+  up = false;
+  asked = false;
+  tries = 0;
+  retry = null;
+  pinger = null;
+  heardAt = 0;
+  seq = 0;
+  programs = /* @__PURE__ */ new Map();
+  waiting = /* @__PURE__ */ new Map();
+  runs = /* @__PURE__ */ new Map();
+  /** Pigeon's own tools offered to programs there: token -> the address here. */
+  tools = /* @__PURE__ */ new Map();
+  toolCalls = /* @__PURE__ */ new Map();
+  connecting = null;
+  // ------------------------------------------------------------ connecting
+  /** Connects (again). Rejects with ConnectError when it can't; it is then tried again only after it had been up. */
+  connect() {
+    if (this.up) return Promise.resolve();
+    if (this.connecting) return this.connecting;
+    if (this.retry) clearTimeout(this.retry);
+    this.retry = null;
+    this.connecting = this.once_().then(
+      () => {
+        this.tries = 0;
+        this.failure = null;
+        this.lostAt = null;
+        this.set("on");
+        for (const token2 of this.tools.keys()) this.say({ t: "tool", token: token2, on: true });
+        for (const p of [...this.programs.values()]) p.connected();
+        this.emit("up");
+      },
+      (e) => {
+        const failure = e instanceof ConnectError ? e.failure : { kind: "failed", text: e.message };
+        this.failure = failure;
+        if (this.state !== "stopped") {
+          if (failure.kind === "failed" && this.lostAt !== null) {
+            this.set("lost");
+            this.later();
+          } else this.set(this.lostAt !== null ? "lost" : "off");
+        }
+        throw e;
+      }
+    ).finally(() => this.connecting = null);
+    this.connecting.catch(() => {
+    });
+    return this.connecting;
+  }
+  set(s) {
+    if (s === this.state) return;
+    this.state = s;
+    this.emit("state");
+  }
+  /** Tried again after a while (shown as unreachable meanwhile). */
+  later() {
+    if (this.retry || this.state === "stopped") return;
+    this.retry = setTimeout(() => {
+      this.retry = null;
+      void this.connect().catch(() => {
+      });
+    }, this.tries >= 30 && !this.programs.size ? IDLE_WAIT : WAITS[Math.min(this.tries++, WAITS.length - 1)]);
+  }
+  /** For one that was in use before (a chat is there): kept trying from the start. */
+  keepTrying() {
+    this.lostAt ??= Date.now();
+    void this.connect().catch(() => {
+    });
+  }
+  async once_() {
+    if (this.state !== "lost") this.set("connecting");
+    this.asked = false;
+    const { address, dir, auth, keyFile, helper: helper2 } = this.settings;
+    let nth = 0;
+    const ask = await askEnv(dir, async (q) => {
+      const a = await this.settings.answer(q, nth++);
+      if (a === null) this.asked = true;
+      return a;
+    });
+    try {
+      for (let again = 0; ; again++) {
+        const r = await this.attempt(sshArgs(address, { kind: auth, keyFile }), ask.env, helper2);
+        if (r === "up") return;
+        if (r === "again" && again < 3) continue;
+        throw new Error("Pigeon's helper on the server didn't start. Try again.");
+      }
+    } finally {
+      ask.release();
+    }
+  }
+  attempt(args, env, helper2) {
+    const { address, dir } = this.settings;
+    return new Promise((resolve, reject) => {
+      let child;
+      try {
+        child = startSsh(
+          ["-T", "-a", "-x", ...args, "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes", "-o", "RemoteCommand=none", "--", address.host, bootstrapCommand(helper2.version)],
+          env,
+          dir
+        );
+      } catch (e) {
+        return reject(e);
+      }
+      this.child = child;
+      let err = "";
+      let settled = false;
+      let speaking = false;
+      const settle2 = (r) => {
+        if (settled) return;
+        settled = true;
+        if (r === "up") {
+          this.up = true;
+          this.heardAt = Date.now();
+          this.pinger = setInterval(() => this.checkAlive(), PING_MS);
+        } else {
+          child.kill();
+          if (this.child === child) this.child = null;
+        }
+        if (r instanceof Error) reject(r);
+        else resolve(r);
+      };
+      child.stdin?.on("error", () => {
+      });
+      child.stderr?.on("data", (d) => err = (err + d).slice(-8e3));
+      child.on("error", (e) => settle2(e));
+      child.on("close", () => {
+        if (settled) {
+          if (this.child === child) this.lost();
+          return;
+        }
+        const failed = (f) => settle2(new ConnectError(f));
+        if (isUnknownServer(err)) {
+          serverKey(address, env, dir).then(
+            (k) => {
+              const f = "line" in k ? fingerprint(k.line) : null;
+              if ("line" in k && f) failed({ kind: "unknown", ...f, line: k.line });
+              else failed({ kind: "failed", text: "err" in k ? k.err : plainSshError(err, address.host) });
+            },
+            (e) => settle2(e)
+          );
+          return;
+        }
+        const text3 = plainSshError(err, address.host, this.settings.auth);
+        if (isChangedServer(err)) failed({ kind: "changed", text: text3 });
+        else if (this.asked) failed({ kind: "asked", text: text3 });
+        else if (isRefused(err)) failed({ kind: "refused", text: text3 });
+        else failed({ kind: "failed", text: text3 });
+      });
+      let parts = [];
+      let held = 0;
+      child.stdout?.setEncoding("utf8");
+      const line2 = (l) => {
+        if (settled) return this.heard(l);
+        if (speaking) {
+          const m = JSON.parse(l);
+          if (m.t === "done") return settle2(m.r?.ok ? "again" : "up");
+          if (m.t !== "hello") return;
+          if (m.version !== helper2.version) {
+            log("servers", `the helper there is ${m.version}, this app's is ${helper2.version}`);
+            if (m.protocol !== PROTOCOL) return settle2(new ConnectError({ kind: "failed", text: "Something is still running on the server that a different version of Pigeon started. Update Pigeon on all your PCs, or try again when it has finished." }));
+            child.stdin?.write(`${JSON.stringify({ t: "do", id: 0, what: "retire" })}
+`);
+            return;
+          }
+          return settle2("up");
+        }
+        const at = l.indexOf(MARK);
+        if (at < 0) return;
+        const say2 = l.slice(at + MARK.length).trim();
+        if (say2 === "need") {
+          this.emit("step", "helper");
+          child.stdin?.write(`${Buffer.from(helper2.source).toString("base64")}
+`);
+        } else if (say2.startsWith("fail ")) settle2(new ConnectError({ kind: "failed", text: say2.slice(5) }));
+        else if (say2 === "up") {
+          speaking = true;
+          child.stdin?.write(`${JSON.stringify({ t: "hello", client: this.settings.client })}
+`);
+        } else this.emit("step", say2);
+      };
+      child.stdout?.on("data", (d) => {
+        let from = 0;
+        for (let i = d.indexOf("\n"); i >= 0; i = d.indexOf("\n", from)) {
+          parts.push(d.slice(from, i));
+          const l = parts.join("");
+          parts = [];
+          held = 0;
+          from = i + 1;
+          if (!l) continue;
+          try {
+            line2(l);
+          } catch (e) {
+            log("servers", `a line from ${address.host} was left out: ${e.message}`);
+          }
+        }
+        if (from >= d.length) return;
+        parts.push(d.slice(from));
+        held += d.length - from;
+        if (held <= MAX_LINE) return;
+        parts = [];
+        held = 0;
+        log("servers", `${address.host} sent a line without an end`);
+        if (settled) this.drop();
+        else settle2(new Error("What the server sent made no sense."));
+      });
+    });
+  }
+  checkAlive() {
+    if (Date.now() - this.heardAt > SILENT_MS) return this.drop();
+    this.say({ t: "ping" });
+  }
+  /** The PC woke up, or its network changed: find out now whether it is still there. */
+  check() {
+    if (this.up) {
+      const asked = Date.now();
+      this.say({ t: "ping" });
+      setTimeout(() => this.up && this.heardAt < asked && this.drop(), 5e3);
+    } else if (this.state === "lost" && (!this.failure || this.failure.kind === "failed")) void this.connect().catch(() => {
+    });
+  }
+  drop() {
+    const c = this.child;
+    this.lost();
+    c?.kill();
+  }
+  lost() {
+    if (!this.up) return;
+    this.up = false;
+    this.child = null;
+    if (this.pinger) clearInterval(this.pinger);
+    for (const w of this.waiting.values()) {
+      clearTimeout(w.timer);
+      w.reject(new LostError());
+    }
+    this.waiting.clear();
+    for (const r of this.runs.values()) r.end({ code: null, err: "The connection to the server was lost" });
+    this.runs.clear();
+    for (const c of this.toolCalls.values()) c.abort();
+    this.toolCalls.clear();
+    if (this.state === "stopped") return;
+    log("servers", `lost ${this.settings.address.host}`);
+    this.lostAt = Date.now();
+    this.tries = 0;
+    this.set("lost");
+    this.later();
+  }
+  /** Ends the connection for good. `leave`: programs there carry on without this app. */
+  stop(leave, why2 = "The server was removed from Pigeon.") {
+    for (const p of [...this.programs.values()]) leave ? p.leave() : p.fail(why2);
+    this.set("stopped");
+    if (this.retry) clearTimeout(this.retry);
+    this.retry = null;
+    const c = this.child;
+    this.lost();
+    c?.stdin?.end();
+    setTimeout(() => c?.kill(), leave ? 500 : 1500).unref?.();
+  }
+  // ------------------------------------------------------------ talking
+  say(o) {
+    if (!this.up || !this.child?.stdin?.writable) return false;
+    this.child.stdin.write(`${JSON.stringify(o)}
+`);
+    return true;
+  }
+  heard(l) {
+    this.heardAt = Date.now();
+    const m = JSON.parse(l);
+    switch (m.t) {
+      case "opened":
+      case "out":
+      case "err":
+      case "heard":
+      case "exit":
+      case "taken":
+        return this.programs.get(m.key)?.hear(m);
+      case "done": {
+        const w = this.waiting.get(m.id);
+        if (!w) return;
+        this.waiting.delete(m.id);
+        clearTimeout(w.timer);
+        if (m.ok) w.resolve(m.r);
+        else w.reject(Object.assign(new Error(String(m.err)), { code: m.code }));
+        return;
+      }
+      case "run-out":
+        return this.runs.get(m.id)?.out(m.name, m.d);
+      case "run-end": {
+        const r = this.runs.get(m.id);
+        this.runs.delete(m.id);
+        return r?.end({ code: m.code, err: m.err ?? null });
+      }
+      case "tool-call":
+        return void this.toolCall(m);
+      case "tool-gone":
+        this.toolCalls.get(m.id)?.abort();
+        return;
+    }
+  }
+  /** Asks the helper something. Rejects with LostError when the connection goes meanwhile (or isn't there). */
+  ask(what, with_ = {}, timeoutMs = 3e4) {
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      if (!this.say({ t: "do", id, what, with: with_ })) return reject(new LostError());
+      const timer = setTimeout(() => {
+        this.waiting.delete(id);
+        reject(new Error("The server didn't answer in time"));
+      }, timeoutMs);
+      this.waiting.set(id, { resolve, reject, timer });
+    });
+  }
+  /** Runs a command for this window: it ends with the connection. */
+  run(what, out) {
+    const id = ++this.seq;
+    let end;
+    const done = new Promise((r) => end = r);
+    this.runs.set(id, { out, end });
+    if (!this.say({ t: "run", id, ...what })) {
+      this.runs.delete(id);
+      end({ code: null, err: "The server can't be reached right now." });
+    }
+    return { write: (d) => void this.say({ t: "run-in", id, d }), stop: () => void this.say({ t: "run-stop", id }), done };
+  }
+  /** Starts a program there, or comes back to one; after `before` when there is something to do first. */
+  program(start, before) {
+    const p = new RemoteProcess(start, (m) => this.say(m), (x) => this.programs.get(start.key) === x && this.programs.delete(start.key));
+    const go = () => {
+      if (p.over || this.state === "stopped") return p.fail("The connection was closed.");
+      this.programs.set(start.key, p);
+      if (this.up) p.connected();
+    };
+    if (before) before().then(go, (e) => p.fail(e.message));
+    else go();
+    return p;
+  }
+  /** Ends every program but these: nobody would go on with them. */
+  endOthers(keep) {
+    for (const key of this.programs.keys()) if (!keep.has(key)) this.say({ t: "end", key, hard: true });
+  }
+  /** Ends a program nobody here is with. */
+  endProgram(key) {
+    this.say({ t: "end", key, hard: false });
+  }
+  // ------------------------------------------------------------ Pigeon's own tools
+  /** An address on the server for one of Pigeon's own tools here. `token`: the one a program there already has. */
+  offerTool(url, token2 = randomBytes3(24).toString("base64url")) {
+    this.tools.set(token2, url);
+    this.say({ t: "tool", token: token2, on: true });
+    return {
+      url: `http://pigeon.invalid/t/${token2}`,
+      token: token2,
+      release: () => {
+        this.tools.delete(token2);
+        this.say({ t: "tool", token: token2, on: false });
+      }
+    };
+  }
+  async toolCall(c) {
+    const url = this.tools.get(c.token);
+    const gone2 = new AbortController();
+    this.toolCalls.set(c.id, gone2);
+    try {
+      if (!url) throw new Error("not offered");
+      const headers = Object.fromEntries(["content-type", "accept", "mcp-session-id", "mcp-protocol-version"].map((k) => [k, c.headers[k]]).filter((h) => typeof h[1] === "string"));
+      const body = Buffer.from(c.d, "base64");
+      await new Promise((resolve, reject) => {
+        const req = http.request(url, { method: c.method, headers: body.length ? { ...headers, "content-length": String(body.length) } : headers, signal: gone2.signal }, (res) => {
+          const keep = {};
+          for (const k of ["content-type", "mcp-session-id", "cache-control"]) if (typeof res.headers[k] === "string") keep[k] = res.headers[k];
+          this.say({ t: "tool-head", id: c.id, status: res.statusCode ?? 502, headers: keep });
+          res.on("data", (d) => this.say({ t: "tool-data", id: c.id, d: d.toString("base64") }));
+          res.on("end", resolve);
+          res.on("error", reject);
+        });
+        req.on("error", reject);
+        req.end(body);
+      });
+      this.say({ t: "tool-end", id: c.id });
+    } catch {
+      this.say({ t: "tool-end", id: c.id, failed: true });
+    } finally {
+      this.toolCalls.delete(c.id);
+    }
+  }
+};
+
+// src/main/servers/answers.ts
+var TOOLS2 = ["claude", "codex", "agy"];
+var obj = (v) => v && typeof v === "object" ? v : {};
+var text = (v, max = 300) => typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, max) : null;
+var place = (v) => typeof v === "string" && v.startsWith("/") && v.length < 4096 && !/[\u0000-\u001f\u007f]/.test(v) ? v : null;
+var odd = () => new Error("The server\u2019s answer made no sense. Try again.");
+var tools = (v) => Object.fromEntries(TOOLS2.map((t) => [t, obj(v)[t] === true]));
+function infoOf(v) {
+  const r = obj(v);
+  const home = place(r.home);
+  if (!home) throw odd();
+  return { os: text(r.os, 80) ?? "Linux", user: text(r.user, 80) ?? "", home, claudeDir: place(r.claudeDir) ?? `${home}/.claude`, tools: tools(r.tools) };
+}
+function signedInOf(v) {
+  const r = obj(v);
+  return Object.fromEntries(TOOLS2.filter((t) => r[t] && typeof r[t] === "object").map((t) => [t, { in: obj(r[t]).in === true, who: text(obj(r[t]).who, 200) }]));
+}
+function installedOf(v) {
+  const failed = obj(obj(v).failed);
+  return { failed: Object.fromEntries(TOOLS2.filter((t) => failed[t]).map((t) => [t, text(failed[t]) ?? "It couldn\u2019t be installed."])), tools: tools(obj(v).tools) };
+}
+function foldersOf(v) {
+  const r = obj(v);
+  const at = place(r.path);
+  if (!at) throw odd();
+  const list = Array.isArray(r.folders) ? r.folders.slice(0, 500).map(obj) : [];
+  return { path: at, up: place(r.up), git: r.git === true, folders: list.filter((f) => typeof f.name === "string" && f.name && !/[/\u0000-\u001f\u007f]/.test(f.name)).map((f) => ({ name: f.name, git: f.git === true })) };
+}
+var programsOf = (v) => (Array.isArray(v) ? v.slice(0, 1e3).map(obj) : []).filter((p) => typeof p.key === "string" && /^[\w-]{1,100}$/.test(p.key)).map((p) => ({ key: p.key, kind: text(p.kind, 20) ?? "", busy: p.busy === true, waiting: p.waiting === true, ended: p.ended === true, quietMs: typeof p.quietMs === "number" && p.quietMs >= 0 ? p.quietMs : 0 }));
+function putOf(v) {
+  const [p, dir] = [place(obj(v).path), place(obj(v).dir)];
+  if (!p || !dir) throw odd();
+  return { path: p, dir };
+}
+
+// src/main/servers/mirror.ts
+import crypto3 from "node:crypto";
+import fs39 from "node:fs";
+import path37 from "node:path";
+var CHUNK = 2e6;
+var MAX_FILES = 2e3;
+var MAX_BYTES = 512 * 1024 * 1024;
+var STEP = /^(?!(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$))[A-Za-z0-9_][\w.-]*(?<!\.)$/i;
+var count = (n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+function believable(list, id) {
+  const out = /* @__PURE__ */ new Map();
+  if (!Array.isArray(list)) throw new Error("the server's list of files makes no sense");
+  for (const f of list) {
+    const rel = f?.rel;
+    if (typeof rel !== "string" || !count(f.size) || f.size > MAX_BYTES) continue;
+    const steps = rel.split("/");
+    if (rel !== `${id}.jsonl` && !(steps.length > 1 && steps.length < 9 && steps[0] === id && rel.endsWith(".jsonl") && rel.length < 400 && steps.every((s) => STEP.test(s)))) continue;
+    out.set(rel, f.size);
+    if (out.size >= MAX_FILES) break;
+  }
+  return out;
+}
+function moved(text3, from, to, mark) {
+  const inFolder = (cwd) => cwd === from || cwd.startsWith(from) && /[\\/]/.test(cwd[from.length] ?? "");
+  const other = new RegExp(`^.*[\\\\/]servers[\\\\/][0-9a-f]{8}[\\\\/]${mark}[\\\\/][^\\\\/]+ @ [^\\\\/]+`);
+  const sep = to.includes("\\") ? "\\" : "/";
+  return text3.replace(/"cwd":"((?:[^"\\]|\\.)*)"/g, (whole2, raw) => {
+    let cwd;
+    try {
+      cwd = JSON.parse(`"${raw}"`);
+    } catch {
+      return whole2;
+    }
+    const at = inFolder(cwd) ? from.length : other.exec(cwd)?.[0].length ?? 0;
+    return at ? `"cwd":${JSON.stringify(to + cwd.slice(at).replace(/[\\/]/g, sep))}` : whole2;
+  });
+}
+var standInMark = (remotePath) => crypto3.createHash("sha1").update(remotePath).digest("hex").slice(0, 6);
+function same2(line2) {
+  if (!line2.includes('"uuid"')) return line2;
+  try {
+    const j = JSON.parse(line2);
+    return typeof j.uuid === "string" ? `${j.type} ${j.uuid}` : line2;
+  } catch {
+    return line2;
+  }
+}
+var split = (b) => b.toString("utf8").split("\n").filter(Boolean);
+var joined = (lines) => lines.map((x) => `${x}
+`).join("");
+var whole = (b) => b.subarray(0, b.lastIndexOf(10) + 1);
+var Mirror = class {
+  constructor(files2, remoteDir, localDir, remoteCwd, localCwd, id, places, wrote = () => {
+  }) {
+    this.files = files2;
+    this.remoteDir = remoteDir;
+    this.localDir = localDir;
+    this.remoteCwd = remoteCwd;
+    this.localCwd = localCwd;
+    this.id = id;
+    this.places = places;
+    this.wrote = wrote;
+    if (!/^[\w-]{1,100}$/.test(id)) throw new Error("that isn't a chat's id");
+  }
+  files;
+  remoteDir;
+  localDir;
+  remoteCwd;
+  localCwd;
+  id;
+  places;
+  wrote;
+  running = null;
+  again = false;
+  /** Both sides the same. One at a time; asked again meanwhile, it runs once more. */
+  sync() {
+    if (this.running) {
+      this.again = true;
+      return this.running;
+    }
+    this.running = (async () => {
+      try {
+        do {
+          this.again = false;
+          await this.once();
+        } while (this.again);
+      } finally {
+        this.running = null;
+      }
+    })();
+    return this.running;
+  }
+  async once() {
+    const there = believable(await this.files.sizes(this.remoteDir, this.id), this.id);
+    const main = `${this.id}.jsonl`;
+    if (!there.has(main)) there.set(main, 0);
+    for (const [rel, size] of there) await this.file(rel, size, rel === main);
+  }
+  /** The folder of a file here, made if need be: it is really in the chats' folder, not in one a link leads to. */
+  folderOf(here) {
+    const dir = path37.dirname(here);
+    fs39.mkdirSync(this.localDir, { recursive: true });
+    const root = fs39.realpathSync.native(this.localDir);
+    let at = this.localDir;
+    for (const step of path37.relative(this.localDir, dir).split(path37.sep).filter(Boolean)) {
+      at = path37.join(at, step);
+      if (!fs39.existsSync(at)) fs39.mkdirSync(at);
+      const real2 = fs39.realpathSync.native(at);
+      if (!real2.startsWith(root + path37.sep) || fs39.lstatSync(at).isSymbolicLink()) throw new Error("a link in the chats' folder leads elsewhere");
+    }
+    if (fs39.lstatSync(here, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("a link in the chats' folder leads elsewhere");
+  }
+  async piece(there, from, max) {
+    const r = await this.files.read(there, from, max);
+    if (!count(r?.size) || r.size > MAX_BYTES || typeof r.d !== "string") throw new Error("the server's answer makes no sense");
+    const b = Buffer.from(r.d, "base64");
+    if (b.length > max) throw new Error("the server sent more than it was asked for");
+    return { size: r.size, b };
+  }
+  async file(rel, size, both) {
+    const key = `${this.id}|${rel}`;
+    const there = `${this.remoteDir}/${rel}`;
+    const here = path37.join(this.localDir, ...rel.split("/"));
+    const local2 = () => {
+      try {
+        return fs39.statSync(here).size;
+      } catch {
+        return 0;
+      }
+    };
+    let p = this.places.get(key) ?? null;
+    if (!p || size < p.r || local2() < p.l) {
+      if (!size) p = { r: 0, l: 0 };
+      else if (!both || !local2()) return this.fetchWhole(key, there, here, size);
+      else return this.merge(key, there, here);
+    }
+    for (let round = 0; round < 200; round++) {
+      const l = local2();
+      if (both && l > p.l) {
+        const from = p.r;
+        let sent = p.l;
+        let r = p.r;
+        for (; ; ) {
+          const add2 = whole(read(here, sent, local2() - sent));
+          if (!add2.length) break;
+          const out = Buffer.from(this.asThere(add2.toString("utf8")));
+          const now = await this.sizeOf(there);
+          let extra = now > r ? await this.readRange(there, r, now) : Buffer.alloc(0);
+          const cutShort = extra.length > 0 && extra.length <= out.length && out.subarray(0, extra.length).equals(extra);
+          let send = out.subarray(cutShort ? extra.length : 0);
+          let gap = Buffer.alloc(0);
+          if (cutShort) extra = Buffer.alloc(0);
+          else {
+            gap = this.gap(extra, now);
+            const theirs = split(Buffer.concat([extra, gap]));
+            const mine = split(out);
+            const [inTheirs, inMine] = [new Set(theirs.map(same2)), new Set(mine.map(same2))];
+            const before = this.idsUpTo(here, sent, mine);
+            send = Buffer.from(joined(mine.filter((x) => !inTheirs.has(same2(x)) && !before.has(same2(x)))));
+            extra = Buffer.from(joined(theirs.filter((x) => !inMine.has(same2(x)))));
+          }
+          r = await this.send(there, now, Buffer.concat([gap, send]));
+          sent += add2.length;
+          if (extra.length) {
+            if (local2() !== sent) throw new Error("the chat is being written on both sides");
+            fs39.appendFileSync(here, this.asHere(extra.toString("utf8")));
+            this.wrote();
+            sent = local2();
+          }
+          p = { r, l: sent };
+          this.places.set(key, p);
+        }
+        if (r > from) {
+          size = Math.max(size, r);
+          continue;
+        }
+      }
+      if (size <= p.r) return;
+      const got = await this.piece(there, p.r, CHUNK);
+      const add = whole(got.b);
+      if (!add.length) {
+        if (got.size - p.r < CHUNK) return;
+        const rest = await this.readRange(there, p.r, got.size);
+        const lines = whole(rest);
+        if (!lines.length) return;
+        p = this.put(key, here, p, lines);
+        continue;
+      }
+      if (both && local2() !== l) continue;
+      p = this.put(key, here, p, add);
+      size = got.size;
+    }
+  }
+  asHere(text3) {
+    return moved(text3, this.remoteCwd, this.localCwd, standInMark(this.remoteCwd));
+  }
+  asThere(text3) {
+    return moved(text3, this.localCwd, this.remoteCwd, standInMark(this.remoteCwd));
+  }
+  /** Which of these lines the copy here had already in its first `upTo` bytes (both sides have those), by their ids. */
+  idsUpTo(here, upTo, lines) {
+    const ids = new Set(lines.map(same2).filter((x) => !x.startsWith("{")));
+    const out = /* @__PURE__ */ new Set();
+    if (!ids.size || !upTo) return out;
+    const uuids = new Set([...ids].map((id) => id.slice(id.indexOf(" ") + 1)));
+    const head = read(here, 0, upTo);
+    const mark = '"uuid":"';
+    for (let at = head.indexOf(mark); at >= 0; at = head.indexOf(mark, at + mark.length)) {
+      const from = at + mark.length;
+      const till = head.indexOf(34, from);
+      if (till < 0 || !uuids.has(head.toString("utf8", from, till))) continue;
+      const end = head.indexOf(10, at);
+      const id = same2(head.toString("utf8", head.lastIndexOf(10, at) + 1, end < 0 ? head.length : end));
+      if (ids.has(id)) out.add(id);
+    }
+    return out;
+  }
+  /** How long the server's file was when it ended in the middle of a line. */
+  brokenAt = -1;
+  /** What goes before a line added after `b`, the end of the server's file of `size`: a line end, when one there was never finished. */
+  gap(b, size) {
+    if (!b.length || b[b.length - 1] === 10) return Buffer.alloc(0);
+    if (this.brokenAt !== size) {
+      this.brokenAt = size;
+      throw new Error("a line is being written on the server");
+    }
+    return Buffer.from("\n");
+  }
+  /** Adds to the server's file, which is `r` long; gives its length then. */
+  async send(there, r, b) {
+    for (let at = 0; at < b.length; at += CHUNK) {
+      const piece = b.subarray(at, at + CHUNK);
+      const size = (await this.files.add(there, r, piece.toString("base64")))?.size;
+      if (size !== r + piece.length) throw new Error("the chat is being written on the server");
+      r = size;
+    }
+    return r;
+  }
+  /**
+   * Nobody knows how far the two were the same: compared line by line. Each side gets the lines it
+   * lacks, after its own (nothing said on either is ever thrown away, or there twice).
+   */
+  async merge(key, there, here) {
+    const now = await this.sizeOf(there);
+    const theirs = await this.readRange(there, 0, now);
+    if (theirs.length !== now) throw new Error("the chat is being written on the server");
+    const l = fs39.statSync(here).size;
+    const mine = whole(read(here, 0, l));
+    const a = split(this.asHere(whole(theirs).toString("utf8")));
+    const b = split(this.asHere(mine.toString("utf8")));
+    const [inA, inB] = [new Set(a.map(same2)), new Set(b.map(same2))];
+    const [toThere, toHere] = [b.filter((x) => !inA.has(same2(x))), a.filter((x) => !inB.has(same2(x)))];
+    if (!toThere.length && toHere.length) return this.fetchWhole(key, there, here, now);
+    const out = Buffer.from(this.asThere(joined(toThere)));
+    const r = out.length ? await this.send(there, now, Buffer.concat([this.gap(theirs, now), out])) : whole(theirs).length;
+    if (fs39.statSync(here).size !== l) throw new Error("the chat is being written on both sides");
+    if (toHere.length) {
+      this.folderOf(here);
+      fs39.appendFileSync(here, (mine.length < l ? "\n" : "") + joined(toHere));
+      this.wrote();
+    }
+    this.places.set(key, { r, l: toHere.length ? fs39.statSync(here).size : mine.length });
+  }
+  put(key, here, p, lines) {
+    this.folderOf(here);
+    fs39.appendFileSync(here, this.asHere(lines.toString("utf8")));
+    this.wrote();
+    const next = { r: p.r + lines.length, l: fs39.statSync(here).size };
+    this.places.set(key, next);
+    return next;
+  }
+  /** How long it is there now; 0 when it isn't there. (Any other trouble is trouble: a file taken for empty would be sent again.) */
+  async sizeOf(there) {
+    try {
+      return (await this.piece(there, 0, 0)).size;
+    } catch (e) {
+      if (e.code === "ENOENT") return 0;
+      throw e;
+    }
+  }
+  async readRange(there, from, to) {
+    const parts = [];
+    for (let at = from; at < to; ) {
+      const { b } = await this.piece(there, at, Math.min(CHUNK, to - at));
+      if (!b.length) break;
+      parts.push(b);
+      at += b.length;
+    }
+    return Buffer.concat(parts);
+  }
+  /** The server's file as it is, in place of the one here. */
+  async fetchWhole(key, there, here, size) {
+    const b = whole(await this.readRange(there, 0, size));
+    if (!b.length) return;
+    this.folderOf(here);
+    const tmp = `${here}.${process.pid}.tmp`;
+    fs39.writeFileSync(tmp, this.asHere(b.toString("utf8")));
+    fs39.renameSync(tmp, here);
+    this.wrote();
+    this.places.set(key, { r: b.length, l: fs39.statSync(here).size });
+  }
+};
+function read(file4, from, max) {
+  const fd = fs39.openSync(file4, "r");
+  try {
+    const b = Buffer.alloc(max);
+    return b.subarray(0, fs39.readSync(fd, b, 0, max, from));
+  } finally {
+    fs39.closeSync(fd);
+  }
+}
+
+// src/main/servers/index.ts
+var SERVER_TOOLS = ["claude", "codex", "agy"];
+var READY_MS = 3e4;
+var UPDATE_MS = 24 * 36e5;
+var doorOf = (a) => `${a.host.toLowerCase()}|${a.port ?? ""}`;
+function readJson2(file4, or) {
+  try {
+    return JSON.parse(fs40.readFileSync(file4, "utf8"));
+  } catch {
+    return or;
+  }
+}
+function writeJson(file4, v) {
+  const tmp = `${file4}.${process.pid}.tmp`;
+  fs40.writeFileSync(tmp, JSON.stringify(v, null, 1));
+  fs40.renameSync(tmp, file4);
+}
+var same3 = (a, b) => path38.resolve(a).toLowerCase() === path38.resolve(b).toLowerCase();
+var safeName = (s) => s.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "").replace(/\s+/g, " ").trim().slice(0, 40).replace(/[. ]+$/, "");
+var Server = class {
+  constructor(stored, all) {
+    this.stored = stored;
+    this.all = all;
+    const dir = path38.join(appDataDir(), "servers", stored.id);
+    fs40.mkdirSync(dir, { recursive: true });
+    this.conn = new ServerConnection({
+      client: all.client,
+      address: stored.address,
+      auth: stored.auth,
+      keyFile: stored.keyFile,
+      helper: all.helper,
+      dir,
+      answer: (q, nth) => this.answer(q, nth)
+    });
+    this.conn.on("state", () => all.changed());
+    this.conn.on("step", (s) => {
+      if (s === "node" || s === "helper") this.setup = { ...this.setup, step: s };
+      all.changed();
+    });
+    this.conn.on("up", () => {
+      this.setup = { ...this.setup, step: null };
+      this.known = this.look();
+      void this.known.catch((e) => log("servers", `${this.name}: ${e.message}`));
+    });
+  }
+  stored;
+  all;
+  conn;
+  /** Known for this run of the app only, unless you had the password remembered. */
+  secret = null;
+  /** You are there: ssh's questions come to the window. */
+  asking = 0;
+  setup = { step: null, failed: {}, signedIn: null };
+  known = null;
+  get id() {
+    return this.stored.id;
+  }
+  get name() {
+    return this.stored.name;
+  }
+  get info() {
+    return this.stored.info ?? null;
+  }
+  given = false;
+  /** What ssh asks: the password or passphrase it was given first (once), anything else by asking you. */
+  async answer(question, nth) {
+    if (nth === 0) this.given = false;
+    const { address, auth, keyFile } = this.stored;
+    const its = await asksForSecret(question, address, auth, () => resolved(address, { kind: auth, keyFile }));
+    const secret = this.secretNow();
+    if (its && secret && !this.given) {
+      this.given = true;
+      return secret;
+    }
+    if (!this.asking) return null;
+    const a = await this.all.ask(this, question);
+    if (a && its) this.secret = a;
+    return a;
+  }
+  secretNow() {
+    if (this.secret) return this.secret;
+    if (!this.stored.sealed) return null;
+    try {
+      return this.all.lock.decrypt(Buffer.from(this.stored.sealed, "base64"));
+    } catch (e) {
+      log("servers", `the password of ${this.name} couldn't be opened: ${e.message}`);
+      return null;
+    }
+  }
+  /** `remember`: kept, sealed for this user of this PC; else only while the app runs. */
+  setPassword(password, remember2) {
+    this.secret = password;
+    this.stored.sealed = password && remember2 && this.all.lock.available() ? this.all.lock.encrypt(password).toString("base64") : null;
+  }
+  /** Connects now. `interactive`: you asked for it, and are there to answer what ssh asks. */
+  async connect(interactive) {
+    if (this.stored.removed) throw new Error(this.gone());
+    if (interactive) this.asking++;
+    try {
+      await this.conn.connect().catch((e) => {
+        if (interactive && e instanceof ConnectError && e.failure.kind === "asked" && this.conn.state !== "on") return this.conn.connect();
+        throw e;
+      });
+    } catch (e) {
+      if (e instanceof ConnectError && e.failure.kind === "refused" && this.stored.auth === "password") this.secret = null;
+      throw e;
+    } finally {
+      if (interactive) this.asking--;
+    }
+    await this.known;
+  }
+  gone() {
+    return `This chat\u2019s folder is on ${this.name}, which is no longer in Pigeon. Add it again to carry on.`;
+  }
+  /** Right after connecting: what is there, and what went on without this app. */
+  async look() {
+    this.stored.info = infoOf(await this.conn.ask("info"));
+    this.all.save();
+    await this.all.met(this);
+  }
+  refresh() {
+    return this.conn.ask("info").then((i) => {
+      this.stored.info = infoOf(i);
+      this.all.save();
+      this.all.changed();
+    });
+  }
+  preparing = null;
+  /** Puts the missing programs there, and asks who is signed in. (Asked twice at once: done once.) */
+  prepare() {
+    return this.preparing ??= this.putThere(SERVER_TOOLS).finally(() => this.preparing = null);
+  }
+  async putThere(tools2) {
+    const missing = tools2.filter((t) => !this.info?.tools[t]);
+    if (missing.length) {
+      this.setup = { ...this.setup, step: "tools", failed: {} };
+      this.all.changed();
+      try {
+        const r = installedOf(await this.conn.ask("install", { tools: missing }, 12 * 6e4));
+        this.setup.failed = r.failed;
+        if (this.stored.info) this.stored.info.tools = r.tools;
+        this.stored.updatedAt = Date.now();
+        this.all.save();
+      } catch (e) {
+        for (const t of missing) this.setup.failed[t] = e.message;
+      } finally {
+        this.setup = { ...this.setup, step: null };
+        this.all.changed();
+      }
+    }
+    await this.signedIn();
+  }
+  async signedIn() {
+    const r = await this.conn.ask("signedIn", {}, 6e4).then(signedInOf, () => null);
+    if (r) this.setup = { ...this.setup, signedIn: r };
+    this.all.changed();
+    return r;
+  }
+  /** Pigeon's own copies there: brought up to date now and then, when nothing runs. */
+  async updateTools() {
+    if (Date.now() - (this.stored.updatedAt ?? 0) < UPDATE_MS || !this.info) return;
+    if (programsOf(await this.conn.ask("programs")).some((p) => !p.ended)) return;
+    this.stored.updatedAt = Date.now();
+    this.all.save();
+    const tools2 = SERVER_TOOLS.filter((t) => t !== "agy" && this.info.tools[t]);
+    if (tools2.length) await this.conn.ask("install", { tools: tools2 }, 12 * 6e4);
+  }
+  /** "~/code/api" */
+  shown(p) {
+    const home = this.info?.home;
+    if (!home) return p;
+    return p === home ? "~" : p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p;
+  }
+  view() {
+    const f = this.conn.failure;
+    const s = this.conn.state;
+    const needs = { unknown: "confirm", changed: "changed", refused: "refused", asked: "password", failed: null };
+    return {
+      id: this.id,
+      name: this.name,
+      address: this.stored.typed,
+      auth: this.stored.auth,
+      state: s === "stopped" ? "off" : s,
+      lostAt: this.conn.lostAt ? new Date(this.conn.lostAt).toISOString() : null,
+      needs: f && s !== "on" ? needs[f.kind] : null,
+      err: f && s !== "on" ? f.kind === "unknown" ? "Its fingerprint hasn\u2019t been confirmed yet." : f.text : null,
+      os: this.info?.os ?? null,
+      user: this.info?.user ?? null,
+      home: this.info?.home ?? null,
+      tools: this.info?.tools ?? null,
+      setup: this.setup
+    };
+  }
+};
+function makeStandIn(dir) {
+  const git4 = path38.join(dir, ".git");
+  if (fs40.existsSync(path38.join(git4, "HEAD"))) return;
+  for (const d of ["objects", "refs"]) fs40.mkdirSync(path38.join(git4, d), { recursive: true });
+  fs40.writeFileSync(path38.join(git4, "HEAD"), "ref: refs/heads/main\n");
+}
+var RemoteFolder = class {
+  constructor(from, folder, all) {
+    this.from = from;
+    this.folder = folder;
+    this.all = all;
+  }
+  from;
+  folder;
+  all;
+  /** (Taken out and connected again, it is another connection: a chat goes on with that one.) */
+  get server() {
+    return this.all.get(this.from.id) ?? this.from;
+  }
+  /** On the server. */
+  get path() {
+    return this.folder.path;
+  }
+  get dir() {
+    return this.folder.dir;
+  }
+  get conn() {
+    return this.server.conn;
+  }
+  /** "Can't reach cloud-worker" */
+  get cant() {
+    return `Can\u2019t reach ${this.server.name}`;
+  }
+  /** Connected, or an error with the reason in words. */
+  async ready(interactive = false, ms = READY_MS) {
+    if (this.server.stored.removed) throw new Error(this.server.gone());
+    if (this.conn.state === "on" && this.server.info) return;
+    let timer;
+    const late = new Promise((_r, no) => timer = setTimeout(() => no(new Error("It didn\u2019t answer in time.")), interactive ? 5 * 6e4 : ms));
+    late.catch(() => {
+    });
+    try {
+      await Promise.race([this.server.connect(interactive), late]);
+    } catch (e) {
+      throw new Error(`${this.cant}. ${e.message}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  /** Is this program on the server? */
+  has(tool) {
+    return this.server.info?.tools[tool] !== false;
+  }
+  /** The transcripts of this folder's chats, there and here. */
+  get remoteTranscripts() {
+    return `${this.server.info?.claudeDir ?? `${this.server.info?.home ?? "~"}/.claude`}/projects/${this.path.replace(/[^A-Za-z0-9]/g, "-")}`;
+  }
+  get localTranscripts() {
+    return path38.join(projectsDir(), encodeCwd(this.dir));
+  }
+  mirror(id) {
+    return this.all.mirrorFor(this, id);
+  }
+  /** Starts a program for a chat (or comes back to one), once `before` is done. */
+  program(start, before) {
+    return this.conn.program(start, before);
+  }
+  exists(p) {
+    return this.conn.ask("exists", { path: p, cwd: this.path }, 5e3).then((r) => r !== false, () => true);
+  }
+  /** Are all of these files inside the folder there, links followed? (Not known: no.) */
+  inside(files2) {
+    return this.conn.ask("inside", { files: files2, folder: this.path }, 5e3).then((r) => r === true, () => false);
+  }
+  /** Copies small files there; gives where they are, by their path here, and their folder. */
+  async put(files2) {
+    const at = /* @__PURE__ */ new Map();
+    let dir = null;
+    for (const f of files2) {
+      const r = putOf(await this.conn.ask("put", { name: path38.basename(f), d: fs40.readFileSync(f).toString("base64") }, 6e4));
+      at.set(f, r.path);
+      dir = r.dir;
+    }
+    return { at, dir };
+  }
+};
+var Servers = class extends EventEmitter9 {
+  client = "";
+  lock;
+  helper;
+  store = { client: "", servers: [], folders: [] };
+  open = /* @__PURE__ */ new Map();
+  places = /* @__PURE__ */ new Map();
+  placesTimer = null;
+  mirrors = /* @__PURE__ */ new Map();
+  asks = /* @__PURE__ */ new Map();
+  runs = /* @__PURE__ */ new Map();
+  /** Servers whose programs were gone through once in this run of the app. */
+  seen = /* @__PURE__ */ new Set();
+  changeTimer = null;
+  leaving = false;
+  /** Servers taken out of Pigeon, for the chats that were on them. */
+  goneOnes = /* @__PURE__ */ new Map();
+  file(name) {
+    return path38.join(appDataDir(), name);
+  }
+  load(lock, helperSource) {
+    this.lock = lock;
+    this.helper = { version: crypto4.createHash("sha256").update(helperSource).digest("hex").slice(0, 12), source: helperSource };
+    const s = readJson2(this.file("servers.json"), {});
+    this.store = { client: s.client ?? "", servers: s.servers ?? [], folders: s.folders ?? [], known: s.known ?? {} };
+    this.client = this.store.client || crypto4.randomBytes(9).toString("base64url");
+    this.store.client = this.client;
+    this.places = new Map(Object.entries(readJson2(this.file("server-places.json"), {})));
+    for (const r of readJson2(this.file("server-runs.json"), [])) this.runs.set(r.key, r);
+    for (const x of this.store.servers) if (!x.removed) this.open.set(x.id, new Server(x, this));
+    for (const f of this.store.folders) makeStandIn(f.dir);
+  }
+  /** Connects to those that are set up, by themselves (nobody is asked anything). */
+  connectAll() {
+    for (const s of this.open.values()) if (s.info) s.conn.keepTrying();
+  }
+  /** The PC woke up, the window came to the front: is each still there? */
+  check() {
+    for (const s of this.open.values()) if (s.info) s.conn.check();
+  }
+  save() {
+    writeJson(this.file("servers.json"), this.store);
+  }
+  /** The window's list, at most a few times a second. */
+  changed() {
+    this.changeTimer ??= setTimeout(() => {
+      this.changeTimer = null;
+      this.emit("changed");
+    }, 60);
+  }
+  // ------------------------------------------------------------ servers
+  list() {
+    return [...this.open.values()].map((s) => ({ ...s.view(), folders: this.store.folders.filter((f) => f.server === s.id && fs40.existsSync(f.dir)).map((f) => this.folderInfo(s, f)) }));
+  }
+  folderInfo(s, f) {
+    return { projectId: projectIdForCwd(f.dir, os21.homedir()).projectId, dir: f.dir, path: f.path, shown: s.shown(f.path), name: f.name };
+  }
+  get(id) {
+    return typeof id === "string" ? this.open.get(id) ?? null : null;
+  }
+  /** A server from the Connect screen. */
+  async add(n) {
+    const address = parseAddress(n.address);
+    if (!address) return { ok: false, err: "That isn\u2019t an address. Type what you\u2019d type after ssh, such as sam@203.0.113.10." };
+    const name = safeName(n.name) || safeName(address.host);
+    const sameServer = (x) => x.address.host.toLowerCase() === address.host.toLowerCase() && x.address.user === address.user && x.address.port === address.port;
+    const old = this.store.servers.find(sameServer);
+    if (old && !old.removed && old.info) return { ok: false, id: old.id, err: `That server is already in Pigeon, as ${old.name}.` };
+    const taken = this.store.servers.some((x) => x !== old && !x.removed && x.name.toLowerCase() === name.toLowerCase());
+    if (taken) return { ok: false, err: `There\u2019s already a server called ${name}. Choose another name.` };
+    const stored = old ?? { id: crypto4.randomBytes(4).toString("hex"), name, typed: "", address, auth: n.auth, keyFile: null };
+    const had = this.store.folders.some((f) => f.server === stored.id);
+    if (!had) stored.name = name;
+    Object.assign(stored, { typed: n.address.trim().replace(/^ssh\s+/i, ""), address, auth: n.auth, keyFile: n.auth === "key" ? n.keyFile : null, info: null });
+    delete stored.removed;
+    stored.knownAs ??= this.store.known?.[doorOf(address)];
+    if (!old) this.store.servers.push(stored);
+    this.open.get(stored.id)?.conn.stop(true);
+    const s = new Server(stored, this);
+    this.open.set(stored.id, s);
+    this.seen.delete(stored.id);
+    this.goneOnes.delete(stored.id);
+    this.dropMirrors(stored.id);
+    s.setPassword(n.auth === "password" ? n.password : null, n.remember);
+    return this.tryConnect(s);
+  }
+  /** You asked for it: connects, and says what is in the way. */
+  async tryConnect(s) {
+    try {
+      await s.connect(true);
+      this.save();
+      return { ok: true, id: s.id };
+    } catch (e) {
+      const f = e instanceof ConnectError ? e.failure : null;
+      if (f?.kind === "unknown") return { ok: false, id: s.id, fingerprint: { type: f.type, sha256: f.sha256 } };
+      return { ok: false, id: s.id, err: e.message, needs: s.view().needs };
+    } finally {
+      this.changed();
+    }
+  }
+  /** The fingerprint shown is your server's: remembered, and connected. */
+  async confirm(id) {
+    const s = this.open.get(id);
+    const f = s?.conn.failure;
+    if (!s || f?.kind !== "unknown") return { ok: false, err: "There\u2019s nothing to confirm. Connect again." };
+    trustKey(f.line);
+    s.stored.knownAs = f.line.split(/\s+/)[0];
+    (this.store.known ??= {})[doorOf(s.stored.address)] = s.stored.knownAs;
+    return this.tryConnect(s);
+  }
+  /** The Connect screen was closed before the server was ever in: nothing of it stays. */
+  forgetUnfinished(id) {
+    const s = this.open.get(id);
+    if (!s || s.info) return;
+    if (s.conn.failure?.kind === "changed" && !this.sharesDoor(s)) this.forgetKeyOf(s);
+    s.conn.stop(false);
+    this.open.delete(id);
+    if (!this.store.folders.some((f) => f.server === id)) this.store.servers = this.store.servers.filter((x) => x.id !== id);
+    else s.stored.removed = true;
+    this.save();
+    this.changed();
+  }
+  /** Is another sign-in on the same computer in Pigeon? It goes by the same key. */
+  sharesDoor(s) {
+    return this.store.servers.some((x) => x.id !== s.id && !x.removed && !!x.info && doorOf(x.address) === doorOf(s.stored.address));
+  }
+  forgetKeyOf(s) {
+    if (s.stored.knownAs) forgetKey(s.stored.knownAs);
+    delete s.stored.knownAs;
+    delete this.store.known?.[doorOf(s.stored.address)];
+  }
+  /** Takes a server out of Pigeon. Its chats stay in the list; what is on the server stays there. */
+  async remove(id) {
+    const s = this.open.get(id);
+    if (!s) return;
+    const changed = s.conn.failure?.kind === "changed";
+    if (s.conn.state === "on") {
+      const last2 = async () => {
+        for (const r of this.runs.values()) if (r.server === id && r.chatId) this.remoteFor(r.cwd)?.mirror(r.chatId);
+        for (const p of await s.conn.ask("programs").then(programsOf, () => [])) s.conn.endProgram(p.key);
+        await Promise.allSettled(this.mirrorsOf(id).map(([, m]) => m.sync()));
+      };
+      await Promise.race([last2().catch((e) => log("servers", `the last of ${s.name}: ${e.message}`)), new Promise((r) => setTimeout(r, 1e4))]);
+    }
+    s.conn.stop(false);
+    this.dropMirrors(id);
+    if (changed || !this.sharesDoor(s)) this.forgetKeyOf(s);
+    else delete s.stored.knownAs;
+    this.open.delete(id);
+    for (const r of [...this.runs.values()]) if (r.server === id) this.runs.delete(r.key);
+    this.saveRuns();
+    if (this.store.folders.some((f) => f.server === id)) {
+      s.stored.removed = true;
+      s.stored.sealed = null;
+    } else this.store.servers = this.store.servers.filter((x) => x.id !== id);
+    this.save();
+    this.changed();
+  }
+  // ------------------------------------------------------------ folders
+  async folders(id, p) {
+    const s = this.open.get(id);
+    if (!s) return { ok: false, err: "That server isn\u2019t in Pigeon any more." };
+    try {
+      await s.connect(true);
+      const r = foldersOf(await s.conn.ask("folders", { path: p || "~" }));
+      return { ok: true, ...r, shown: s.shown(r.path), upShown: r.up };
+    } catch (e) {
+      const code = e.message;
+      return { ok: false, err: /ENOENT/.test(code) ? "There\u2019s no folder there." : /ENOTDIR/.test(code) ? "That\u2019s a file, not a folder." : /EACCES/.test(code) ? "You can\u2019t open that folder with this sign-in." : code };
+    }
+  }
+  /** Makes a folder on a server a project here: its stand-in, and the project's id. */
+  async openFolder(id, p) {
+    const s = this.open.get(id);
+    if (!s) return { ok: false, err: "That server isn\u2019t in Pigeon any more." };
+    const r = await this.folders(id, p);
+    if (!r.ok) return r;
+    if (r.path.replace(/[^A-Za-z0-9]/g, "-").length > 200) return { ok: false, err: "That folder\u2019s path is too long for Claude Code. Choose one nearer the top." };
+    let f = this.store.folders.find((x) => x.server === id && x.path === r.path);
+    if (!f) {
+      const name = r.path === s.info?.home ? "home" : path38.posix.basename(r.path) || "root";
+      const parent = path38.posix.basename(path38.posix.dirname(r.path));
+      const mine = this.store.folders;
+      const free = (n) => !mine.some((x) => folderKeyOf(path38.basename(x.dir)) === folderKeyOf(`${n} @ ${s.name}`));
+      const first = safeName(name) || "folder";
+      let label = first;
+      if (!free(label) && parent) label = safeName(`${label} (${parent})`);
+      for (let n = 2; !free(label); n++) label = `${first.slice(0, 40).trim()} ${n}`;
+      f = { server: id, path: r.path, name: label, dir: path38.join(appDataDir(), "servers", id, standInMark(r.path), `${label} @ ${s.name}`) };
+      mine.push(f);
+    }
+    makeStandIn(f.dir);
+    this.save();
+    this.changed();
+    return { ok: true, folder: this.folderInfo(s, f) };
+  }
+  /** Where a chat in this folder really runs; null for a folder of this PC. */
+  remoteFor(cwd) {
+    if (!cwd || !this.store.folders.length) return null;
+    const f = this.store.folders.find((x) => same3(x.dir, cwd));
+    if (!f) return null;
+    const s = this.open.get(f.server);
+    if (s) return new RemoteFolder(s, f, this);
+    const gone2 = this.store.servers.find((x) => x.id === f.server);
+    if (!gone2) return null;
+    let g = this.goneOnes.get(gone2.id);
+    if (!g) this.goneOnes.set(gone2.id, g = new Server({ ...gone2, removed: true }, this));
+    return new RemoteFolder(g, f, this);
+  }
+  /** The folder a chat's copy here belongs to, by where that copy is. */
+  forTranscript(file4) {
+    if (!file4 || !this.store.folders.length) return null;
+    const dir = path38.basename(path38.dirname(file4)).toLowerCase();
+    const f = this.store.folders.find((x) => encodeCwd(x.dir).toLowerCase() === dir);
+    return f ? this.remoteFor(f.dir) : null;
+  }
+  /** The names of the servers, by the ids of the projects on them. */
+  projects() {
+    const out = {};
+    for (const f of this.store.folders) {
+      const x = this.store.servers.find((y) => y.id === f.server);
+      if (!x) continue;
+      const home = x.info?.home;
+      out[projectIdForCwd(f.dir, os21.homedir()).projectId] = { id: x.id, server: x.name, name: f.name, shown: home && f.path.startsWith(`${home}/`) ? `~${f.path.slice(home.length)}` : f.path, gone: !!x.removed };
+    }
+    return out;
+  }
+  // ------------------------------------------------------------ transcripts
+  mirrorFor(r, id) {
+    const key = `${r.dir}|${id}`;
+    let m = this.mirrors.get(key);
+    if (!m) {
+      const files2 = {
+        sizes: (dir, prefix) => r.conn.ask("sizes", { dir, prefix }),
+        read: (p, from, max) => r.conn.ask("read", { path: p, from, max }, 6e4),
+        add: (p, at, d) => r.conn.ask("add", { path: p, at, d }, 6e4)
+      };
+      const places = {
+        get: (k) => this.places.get(k),
+        set: (k, p) => {
+          this.places.set(k, p);
+          this.savePlaces();
+        }
+      };
+      m = new Mirror(files2, r.remoteTranscripts, r.localTranscripts, r.path, r.dir, id, places, () => this.emit("wrote", id));
+      this.mirrors.set(key, m);
+      if (this.mirrors.size > 200) this.mirrors.delete(this.mirrors.keys().next().value);
+    }
+    return m;
+  }
+  mirrorsOf(server) {
+    const dirs = this.store.folders.filter((f) => f.server === server).map((f) => `${f.dir}|`);
+    return [...this.mirrors].filter(([key]) => dirs.some((d) => key.startsWith(d)));
+  }
+  dropMirrors(server) {
+    for (const [key] of this.mirrorsOf(server)) this.mirrors.delete(key);
+  }
+  savePlaces(now = false) {
+    if (this.placesTimer && !now) return;
+    if (this.placesTimer) clearTimeout(this.placesTimer);
+    this.placesTimer = null;
+    const write = () => {
+      this.placesTimer = null;
+      writeJson(this.file("server-places.json"), Object.fromEntries(this.places));
+    };
+    if (now) write();
+    else this.placesTimer = setTimeout(write, 500);
+  }
+  // ------------------------------------------------------------ what runs there
+  saveRun(r) {
+    if (this.leaving) return;
+    r.seen = Date.now();
+    this.runs.set(r.key, r);
+    this.saveRuns();
+  }
+  dropRun(key) {
+    if (this.leaving || !this.runs.delete(key)) return;
+    this.saveRuns();
+  }
+  /** A program nobody goes on with: it ends, and so does what was kept of it. */
+  end(r) {
+    this.open.get(r.server)?.conn.endProgram(r.key);
+    this.dropRun(r.key);
+  }
+  saveRuns() {
+    writeJson(this.file("server-runs.json"), [...this.runs.values()]);
+  }
+  /** The chats that went on (or ended) on a server while this app was closed. */
+  runsOn(server) {
+    return [...this.runs.values()].filter((r) => r.server === server);
+  }
+  /**
+   * The first connection of this run of the app: programs left there are gone on with ("rejoin", with
+   * the run and what the server says of it), or ended when nobody can use them any more.
+   */
+  async met(s) {
+    this.changed();
+    if (!this.seen.has(s.id)) {
+      const there = new Map(programsOf(await s.conn.ask("programs")).map((p) => [p.key, p]));
+      this.seen.add(s.id);
+      const runs = this.runsOn(s.id);
+      for (const p of there.values()) if (!runs.some((r) => r.key === p.key)) s.conn.endProgram(p.key);
+      for (const r of runs) {
+        const p = there.get(r.key);
+        const remote = this.remoteFor(r.cwd);
+        const again = p && remote && r.chatId && (!p.ended || p.waiting) ? p : null;
+        if (!again) {
+          if (p) s.conn.endProgram(p.key);
+          this.runs.delete(r.key);
+        }
+        if (r.chatId && remote) await remote.mirror(r.chatId).sync().catch((e) => log("servers", `${r.chatId}: ${e.message}`));
+        if (again) this.emit("rejoin", r, again);
+      }
+      this.saveRuns();
+    }
+    void s.updateTools().catch((e) => log("servers", `updating ${s.name}: ${e.message}`));
+  }
+  /** The app is closing: what runs on the servers carries on, and nothing said from here on reaches it. */
+  leave() {
+    if (this.leaving) return;
+    if (!this.store.servers.length) return void (this.leaving = true);
+    const now = Date.now();
+    for (const r of this.runs.values()) {
+      const c = this.open.get(r.server)?.conn;
+      r.seen = c?.lostAt ?? now;
+    }
+    for (const write of [() => this.saveRuns(), () => this.savePlaces(true)])
+      try {
+        write();
+      } catch (e) {
+        log("servers", `not saved on leaving: ${e.message}`);
+      }
+    this.leaving = true;
+    const keep = new Set(this.runs.keys());
+    for (const s of this.open.values()) {
+      s.conn.endOthers(keep);
+      s.conn.stop(true);
+    }
+  }
+  // ------------------------------------------------------------ questions
+  ask = (server, question) => {
+    const id = crypto4.randomUUID();
+    const q = question.trim().slice(0, 500);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => this.answer(id, null), 3 * 6e4);
+      this.asks.set(id, { ask: { id, server: server.name, question: q, secret: !/yes\/no|\(y\/n\)/i.test(q) }, resolve: (a) => (clearTimeout(timer), resolve(a)) });
+      this.emit("ask", this.asks.get(id).ask);
+    });
+  };
+  answer(id, a) {
+    const x = this.asks.get(id);
+    if (!x) return;
+    this.asks.delete(id);
+    x.resolve(a);
+    this.emit("asked", id);
+  }
+  asked() {
+    return [...this.asks.values()].map((a) => a.ask);
+  }
+};
+var servers = new Servers();
+var remoteFor = (cwd) => servers.remoteFor(cwd);
+
 // src/main/agents/start.ts
 var AGENT_NOTE = [
   "You are an agent started by another model (the caller) in the Pigeon app, to do one task in this folder.",
@@ -6770,14 +8693,14 @@ function configureAgents(patch) {
   Object.assign(config, patch);
 }
 var movesAtLimit = () => config.switchOnLimit(null);
-var refuse = (text) => ({ text, isError: true });
+var refuse = (text3) => ({ text: text3, isError: true });
 var links = /* @__PURE__ */ new Map();
 var runsById = /* @__PURE__ */ new Map();
 var allowed2 = /* @__PURE__ */ new Map();
 var refused = /* @__PURE__ */ new Map();
 var chatKeyOf = (host, root) => host.conversationId ?? `root:${root.id}`;
-var newKey = () => randomBytes2(16).toString("hex");
-var newId = () => `sa-${randomBytes2(6).toString("hex")}`;
+var newKey = () => randomBytes4(16).toString("hex");
+var newId = () => `sa-${randomBytes4(6).toString("hex")}`;
 function notify(root) {
   for (const l of [...root.listeners]) {
     try {
@@ -6920,7 +8843,7 @@ async function startAgent(key, args, signal) {
   if (!companyOn(model.company, s)) return refuse(`${companyWord(model.company)} models are turned off for agents in Pigeon (Settings > Chats > Models agents may start). Tell the user, or pick a model from another company.`);
   const full = () => [...link.root.runs.values()].filter((r) => r.status === "running").length >= MAX_RUNNING;
   if (full()) return refuse(`This chat already has ${MAX_RUNNING} agents running, the most it can. Wait for one to finish (${RESULT_TOOL}) or ask the user to stop one.`);
-  const notReady = await config.ready(model.company);
+  const notReady = await config.ready(model.company, host.cwd);
   if (notReady) return refuse(`Couldn't start ${model.label}: ${notReady}. Nothing was started. Tell the user, or pick another model.`);
   const wait = args.wait !== false;
   const context = args.context === "chat" ? "chat" : "prompt";
@@ -6936,7 +8859,7 @@ async function startAgent(key, args, signal) {
       {
         toolName: "StartAgent",
         title: `Allow ${host.callerName} to start ${withArticle(model.label)} agent?`,
-        context: [`${model.label} (${model.company})`, `Uses ${plan2(model.company)}`, `in ${baseName(host.cwd)}`].join("  \xB7  "),
+        context: [`${model.label} (${model.company})`, `Uses ${plan2(model.company)}`, `in ${remoteFor(host.cwd)?.folder.name ?? baseName(host.cwd)}`].join("  \xB7  "),
         body: prompt.length > 4e3 ? `${prompt.slice(0, 3999)}\u2026` : prompt,
         consequence: `${wait ? `${host.callerName} waits for the result.` : "It runs in the background."} ${sees}, and its own commands still ask you first.${config.switchOnLimit(host.conversationId) ? " If this plan reaches its usage limit, the task moves to another company's model." : ""}`,
         destructive: false,
@@ -7010,7 +8933,7 @@ function relative(file4, cwd) {
   const c = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
   return f.toLowerCase().startsWith(`${c.toLowerCase()}/`) ? f.slice(c.length + 1) : f;
 }
-async function nextModel(asked, tried, chatKey, conversationId) {
+async function nextModel(asked, tried, chatKey, conversationId, cwd) {
   const s = config.settings();
   if (!s.enabled || !config.switchOnLimit(conversationId)) return SWITCH_OFF;
   const models = await config.models();
@@ -7019,7 +8942,7 @@ async function nextModel(asked, tried, chatKey, conversationId) {
     const to = matchingModel(asked.value, models, [...skip]);
     if (!to) return "no other plan has room, is signed in and is allowed here";
     const company = to.company ?? companyOfId(to.value);
-    if (companyOn(company, s) && !refused.get(chatKey)?.has(to.value) && config.engines[company] && !await config.ready(company) && await config.signedIn(company)) return { value: to.value, label: to.label, company };
+    if (companyOn(company, s) && !refused.get(chatKey)?.has(to.value) && config.engines[company] && !await config.ready(company, cwd) && await config.signedIn(company, cwd)) return { value: to.value, label: to.label, company };
     skip.add(company);
   }
 }
@@ -7142,13 +9065,13 @@ function launch(link, host, engine, model, prompt, name, wait, context) {
       open2.delete(id);
       touch();
     },
-    line: (text) => {
+    line: (text3) => {
       if (run5.status !== "running" || mine !== turn) return;
-      run5.line = text.slice(0, 200);
+      run5.line = text3.slice(0, 200);
       touch();
     },
     file: (f) => {
-      const rel = relative(f, host.cwd);
+      const rel = relative(f, remoteFor(host.cwd)?.path ?? host.cwd);
       if (!run5.files.includes(rel)) run5.files.push(rel);
     }
   });
@@ -7200,7 +9123,7 @@ ${said.text}` };
       announce = null;
       run5.line = "Moving to another model";
       touch();
-      const to = await Promise.race([nextModel(model, tried, chatKeyOf(host, root), host.conversationId).catch((e) => e.message), run5.halted]);
+      const to = await Promise.race([nextModel(model, tried, chatKeyOf(host, root), host.conversationId, host.cwd).catch((e) => e.message), run5.halted]);
       if (to === null || run5.stoppedByUser || !chatHost()) {
         run5.model = at.model;
         run5.movedFrom.pop();
@@ -7305,13 +9228,13 @@ async function writeHandoff(args) {
 }
 
 // src/main/antigravity/session.ts
-import fs41 from "node:fs";
-import path41 from "node:path";
-import { EventEmitter as EventEmitter9 } from "node:events";
-import { randomUUID as randomUUID9 } from "node:crypto";
+import fs46 from "node:fs";
+import path45 from "node:path";
+import { EventEmitter as EventEmitter12 } from "node:events";
+import { randomUUID as randomUUID10 } from "node:crypto";
 
 // src/main/chat/destructive.ts
-import path35 from "node:path";
+import path39 from "node:path";
 var SAFE = { destructive: false, deletesFiles: false, consequence: null };
 function serverName(tool) {
   const s = tool.split("__")[1] ?? tool;
@@ -7363,7 +9286,7 @@ function splitCommands(line2) {
   endCommand();
   return out;
 }
-var commandName = (w) => path35.win32.basename(w).toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, "");
+var commandName = (w) => path39.win32.basename(w).toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, "");
 var PREFIXES = /* @__PURE__ */ new Set(["sudo", "time", "nohup", "exec", "command", "call", "start", "xargs", "env", "npx", "bunx", "pnpx", "!"]);
 var KEYWORDS = /* @__PURE__ */ new Set(["if", "then", "else", "elif", "do", "while", "until", "for", "foreach", "where-object", "foreach-object", "%", "?"]);
 var KNOWN = /* @__PURE__ */ new Set(["rm", "unlink", "shred", "rimraf", "del", "erase", "rd", "rmdir", "remove-item", "ri", "clear-content", "clc", "set-content", "out-file", "git", "find", "format", "format-volume", "dd", "robocopy", "reg", "powershell", "pwsh", "cmd", "bash", "sh", "zsh", "wsl", "iex", "invoke-expression"]);
@@ -7372,7 +9295,7 @@ var CLOUD_CLIS = { az: "Azure", aws: "AWS", gcloud: "Google Cloud", gsutil: "Goo
 var CLOUD_VERB = /^(delete|destroy|remove|rm|rb|purge|uninstall|wipe|drop|truncate)$|^(delete|remove|destroy)-|:(destroy|reset|delete|remove)$/;
 function shortTarget(t, cwd) {
   const clean = t.replace(/^["']|["']$/g, "").replace(/[\\/]+$/, "");
-  if (["", ".", "*", "./*", ".\\*", "*.*"].includes(clean)) return `everything in ${path35.win32.basename(cwd) || cwd}`;
+  if (["", ".", "*", "./*", ".\\*", "*.*"].includes(clean)) return `everything in ${path39.win32.basename(cwd) || cwd}`;
   const parts = clean.split(/[\\/]+/).filter(Boolean);
   const s = parts.length > 2 ? parts.slice(-2).join("/") : parts.join("/");
   return s.length > 56 ? `${s.slice(0, 26)}\u2026${s.slice(-26)}` : s;
@@ -7467,7 +9390,7 @@ function existsHere(target, ctx2) {
   const absolute = posix ? t.startsWith("/") : /^[a-z]:[\\/]/i.test(t) || t.startsWith("\\\\");
   if (!absolute && ctx2.movesAround) return true;
   try {
-    return ctx2.exists(absolute ? t : (posix ? path35.posix : path35.win32).resolve(ctx2.cwd, t));
+    return ctx2.exists(absolute ? t : (posix ? path39.posix : path39.win32).resolve(ctx2.cwd, t));
   } catch {
     return true;
   }
@@ -7479,8 +9402,8 @@ function decodePowerShell(b64) {
     return "";
   }
 }
-function say(fx, text, permanent = true) {
-  if (!fx.sentences.includes(text)) fx.sentences.push(text);
+function say(fx, text3, permanent = true) {
+  if (!fx.sentences.includes(text3)) fx.sentences.push(text3);
   if (permanent) fx.permanent = true;
   else fx.maybe = true;
 }
@@ -7512,8 +9435,8 @@ function analyse(input, ctx2, fx, depth) {
   const cmd = commandName(words[i]);
   const args = words.slice(i + 1);
   const { cwd, folder } = ctx2;
-  const recurse = (text) => {
-    if (depth < 4) for (const c of splitCommands(text)) analyse(c, ctx2, fx, depth + 1);
+  const recurse = (text3) => {
+    if (depth < 4) for (const c of splitCommands(text3)) analyse(c, ctx2, fx, depth + 1);
   };
   const del = (targets) => {
     if (targets.length) fx.deletes.push(...targets.map((t) => shortTarget(t, cwd)));
@@ -7730,10 +9653,10 @@ function analyse(input, ctx2, fx, depth) {
       }
   }
 }
-function methodOf(args, spaced, joined) {
+function methodOf(args, spaced, joined2) {
   for (let k = 0; k < args.length; k++) {
     if (spaced.test(args[k]) && args[k + 1]) return args[k + 1].toUpperCase();
-    const m = args[k].match(joined);
+    const m = args[k].match(joined2);
     if (m) return m[1].toUpperCase();
   }
   return null;
@@ -7847,26 +9770,26 @@ function gitEffects(args, folder, cwd, fx) {
 }
 var SQL_KINDS = "TABLE|DATABASE|SCHEMA|MATERIALIZED\\s+VIEW|VIEW|INDEX|FUNCTION|PROCEDURE|TRIGGER|TYPE|EXTENSION|POLICY|ROLE|USER|SEQUENCE";
 var NAME2 = '([\\w."`\\[\\]-]+)';
-function sqlEffects(text, fx) {
+function sqlEffects(text3, fx) {
   const name = (s) => s.replace(/["`[\]]/g, "");
   let m;
   const dropCol = new RegExp(`\\bALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${NAME2}\\s+DROP\\s+(?:COLUMN\\s+)?(?:IF\\s+EXISTS\\s+)?${NAME2}`, "gi");
-  while (m = dropCol.exec(text)) say(fx, `Deletes the column ${name(m[2])} from ${name(m[1])}.`);
+  while (m = dropCol.exec(text3)) say(fx, `Deletes the column ${name(m[2])} from ${name(m[1])}.`);
   const drop = new RegExp(`\\bDROP\\s+(${SQL_KINDS})\\s+(?:IF\\s+EXISTS\\s+)?${NAME2}`, "gi");
-  while (m = drop.exec(text)) {
+  while (m = drop.exec(text3)) {
     const kind = m[1].toLowerCase().replace(/\s+/g, " ");
     say(fx, kind === "table" ? `Deletes the table ${name(m[2])} and all its rows.` : `Deletes the ${kind} ${name(m[2])}.`);
   }
   const trunc = new RegExp(`\\bTRUNCATE\\s+(?:TABLE\\s+)?(?:ONLY\\s+)?${NAME2}`, "gi");
-  while (m = trunc.exec(text)) say(fx, `Deletes every row in ${name(m[1])}.`);
+  while (m = trunc.exec(text3)) say(fx, `Deletes every row in ${name(m[1])}.`);
   const delFrom = new RegExp(`\\bDELETE\\s+FROM\\s+(?:ONLY\\s+)?${NAME2}`, "gi");
-  while (m = delFrom.exec(text)) say(fx, `Deletes rows from ${name(m[1])}.`);
-  for (const stmt of text.split(";")) {
+  while (m = delFrom.exec(text3)) say(fx, `Deletes rows from ${name(m[1])}.`);
+  for (const stmt of text3.split(";")) {
     const u = stmt.match(new RegExp(`\\bUPDATE\\s+(?:ONLY\\s+)?${NAME2}\\s+SET\\b`, "i"));
     if (u && !/\bWHERE\b/i.test(stmt)) say(fx, `Changes every row in ${name(u[1])}.`);
   }
   const alter = new RegExp(`\\bALTER\\s+(TABLE|DATABASE|SCHEMA)\\s+(?:IF\\s+EXISTS\\s+)?${NAME2}(?![\\w."\`\\[\\]-]|\\s+DROP\\b)`, "gi");
-  while (m = alter.exec(text)) say(fx, `Changes the ${m[1].toLowerCase()} ${name(m[2])}.`, false);
+  while (m = alter.exec(text3)) say(fx, `Changes the ${m[1].toLowerCase()} ${name(m[2])}.`, false);
 }
 function sentenceOf(fx) {
   const parts = [];
@@ -7883,7 +9806,7 @@ var MOVES = /* @__PURE__ */ new Set(["cd", "chdir", "pushd", "popd", "set-locati
 function classifyCommand(command, cwd, opts = {}) {
   const fx = newEffects();
   const commands = splitCommands(command);
-  const ctx2 = { cwd, folder: path35.win32.basename(cwd) || cwd, movesAround: commands.some((c) => MOVES.has(commandName(c[0] ?? ""))), exists: opts.exists };
+  const ctx2 = { cwd, folder: path39.win32.basename(cwd) || cwd, movesAround: commands.some((c) => MOVES.has(commandName(c[0] ?? ""))), exists: opts.exists };
   for (const words of commands) analyse(words, ctx2, fx, 0);
   if (commands.some((c) => c.some((w) => SQL_CLIENTS.has(commandName(w))))) sqlEffects(command, fx);
   const destructive = fx.deletes.length > 0 || fx.deletesUnnamed || fx.sentences.length > 0;
@@ -7927,8 +9850,174 @@ function destructiveFallback(description) {
 }
 
 // src/main/agents/codex-agent.ts
-import os20 from "node:os";
-import path38 from "node:path";
+import os23 from "node:os";
+import path42 from "node:path";
+
+// src/main/servers/side.ts
+import fs41 from "node:fs";
+
+// src/main/servers/run.ts
+import { randomUUID as randomUUID7 } from "node:crypto";
+var newKey2 = (engine) => `${engine}-${randomUUID7()}`;
+var onServerNote = (r) => [
+  `This chat works on the user's own server "${r.server.name}" (${r.server.info?.os ?? "Linux"}), reached over SSH, in ${r.path}. Commands, files and installed programs are the server's, not those of the user's ${PC}.`,
+  `Pigeon and its built-in browser run on the user's ${PC}: a page the server offers on localhost isn't reachable from there unless the user forwards the port or it is public.`
+].join("\n");
+function claudeOn(r, o) {
+  return {
+    cwd: r.path,
+    env: {},
+    pathToClaudeCodeExecutable: "claude",
+    spawnClaudeCodeProcess: (s) => {
+      const args = s.command === "claude" ? s.args : s.args.slice(s.args.indexOf("claude") + 1);
+      const env = Object.fromEntries(Object.entries(s.env).filter((e) => typeof e[1] === "string" && /^CLAUDE_(CODE|AGENT)_/.test(e[0])));
+      const p = r.program({ key: o.key, kind: "claude", tool: "claude", args, cwd: r.path, env, from: o.from }, o.before);
+      s.signal.addEventListener("abort", () => p.kill("SIGTERM"), { once: true });
+      o.started?.(p);
+      return p;
+    }
+  };
+}
+function offer(r, url, token2) {
+  return url ? r.conn.offerTool(url, token2) : null;
+}
+async function withExists(r, judge) {
+  const asked = /* @__PURE__ */ new Set();
+  judge((p) => (asked.add(p), true));
+  if (!asked.size) return judge(() => true);
+  const there = new Map(await Promise.all([...asked].slice(0, 50).map(async (p) => [p, await r.exists(p)])));
+  return judge((p) => there.get(p) ?? true);
+}
+
+// src/main/servers/side.ts
+var MIRROR_MS = 400;
+var AWAY_MS = 6e4;
+var ServerSide = class {
+  constructor(remote, engine, o) {
+    this.remote = remote;
+    this.engine = engine;
+    this.o = o;
+    this.run = o.rejoin;
+    this.conn = remote.conn;
+    this.conn.on("state", this.onLink);
+  }
+  remote;
+  engine;
+  o;
+  run;
+  proc = null;
+  offered = /* @__PURE__ */ new Map();
+  timer = null;
+  lostSince = null;
+  over = false;
+  /** The connection this side goes by. The server was taken out of Pigeon and connected again: the new one, and nothing of the old. */
+  conn;
+  current() {
+    if (this.conn === this.remote.conn || this.over) return;
+    this.conn.off("state", this.onLink);
+    this.conn = this.remote.conn;
+    this.conn.on("state", this.onLink);
+    for (const x of this.offered.values()) x.release();
+    this.offered.clear();
+    this.lostSince = null;
+  }
+  onLink = () => {
+    const state = this.remote.conn.state;
+    if (state === "lost") {
+      if (this.o.busy()) this.lostSince ??= Date.now();
+    } else if (state === "on") {
+      if (this.lostSince) this.o.away(this.lostSince);
+      this.lostSince = null;
+      this.mirrorSoon();
+    }
+  };
+  /** Its program there: the one that carried on, or a new one. */
+  start() {
+    this.current();
+    const back = this.o.rejoin && !this.proc;
+    if (!back) this.run = { key: newKey2(this.engine), chatId: this.o.id(), server: this.remote.server.id, engine: this.engine, cwd: this.o.cwd, ...this.o.settings(), tokens: this.run?.tokens ?? {}, seen: Date.now() };
+    servers.saveRun(this.run);
+    const key = this.run.key;
+    const p = this.remote.program({ key, kind: this.engine, tool: this.engine, args: [this.engine === "codex" ? "app-server" : "acp"], cwd: this.remote.path, from: back ? "acked" : void 0 });
+    p.direct = true;
+    p.manualAck = this.engine === "agy";
+    p.once("exit", () => servers.dropRun(key));
+    return this.proc = p;
+  }
+  keep(patch) {
+    if (this.run && !this.over) servers.saveRun(Object.assign(this.run, patch));
+  }
+  /** One of Pigeon's own tools (its address here) as an address the program there can use. */
+  tool(name, url) {
+    this.current();
+    const had = this.offered.get(name);
+    if (had?.from === url) return had.url;
+    had?.release();
+    this.offered.delete(name);
+    const x = offer(this.remote, url, had ? void 0 : this.run?.tokens[name]);
+    if (!x) return null;
+    this.offered.set(name, { from: url, ...x });
+    if (this.run) this.keep({ tokens: { ...this.run.tokens, [name]: x.token } });
+    return x.url;
+  }
+  /** Before a turn: connected, and the chat here has what was written there (and the other way round). */
+  async fresh(id) {
+    this.current();
+    await this.remote.ready();
+    if (id) await this.remote.mirror(id).sync();
+  }
+  /** The app wrote to the chat: the server's copy gets it. */
+  mirrorSoon() {
+    this.timer ??= setTimeout(() => {
+      this.timer = null;
+      const id = this.o.id();
+      if (id && this.remote.conn.state === "on") void this.remote.mirror(id).sync().catch((e) => log("servers", `${id}: ${e.message}`));
+    }, MIRROR_MS);
+  }
+  /** The chat was closed. */
+  end() {
+    if (this.over) return;
+    this.over = true;
+    this.conn.off("state", this.onLink);
+    for (const x of this.offered.values()) x.release();
+    this.offered.clear();
+    if (this.run) servers.dropRun(this.run.key);
+  }
+};
+function agentSide(cwd) {
+  const remote = servers.remoteFor(cwd);
+  const offered = [];
+  return {
+    remote,
+    /** The folder as the agent sees it, and as the cards say it. */
+    at: remote?.path ?? cwd,
+    folder: remote?.folder.name ?? cwd.split(/[\\/]/).pop() ?? cwd,
+    /** "isn't installed on this PC" */
+    pc: remote ? remote.server.name : `this ${PC}`,
+    start(engine) {
+      const p = remote.program({ key: newKey2("agent"), kind: engine, tool: engine, args: [engine === "codex" ? "app-server" : "acp"], cwd: remote.path }, () => remote.ready());
+      p.direct = true;
+      return p;
+    },
+    url(url) {
+      if (!remote || !url) return url ?? null;
+      const x = offer(remote, url);
+      offered.push(x);
+      return x.url;
+    },
+    judge: (f) => remote ? withExists(remote, f) : Promise.resolve(f((p) => fs41.existsSync(p))),
+    release: () => offered.splice(0).forEach((x) => x.release())
+  };
+}
+var notThere = (why2) => /isn't installed on the server/.test(why2);
+function serverTrouble(remote, name, why2, signedOut) {
+  const there = remote.server.name;
+  if (signedOut) return { title: `${name} isn\u2019t signed in on ${there}`, body: "Sign in there, then send your message again.", kind: "auth", server: remote.server.id };
+  if (notThere(why2)) return { title: `${name} isn\u2019t installed on ${there}`, body: "Set it up there, then send your message again.", kind: "auth", server: remote.server.id };
+  if (/^The folder .+ isn't on the server any more/.test(why2)) return { title: `That folder isn\u2019t on ${there} any more`, body: `The folder ${remote.path} isn\u2019t on the server any more. Put it back, or open another folder there. The chat stays here.` };
+  if (why2.startsWith(remote.cant)) return { title: remote.cant, body: why2.slice(remote.cant.length).replace(/^\.\s*/, "") || "Try again in a moment." };
+  return null;
+}
 
 // src/main/codex/steps.ts
 function filesIn(item) {
@@ -7964,13 +10053,13 @@ function stepOf(item, cwd) {
 var itemFailed = (item) => ["declined", "failed", "error"].includes(String(item.status ?? "")) || !!item.error;
 
 // src/main/codex/mcp.ts
-import fs37 from "node:fs";
-import os19 from "node:os";
-import path36 from "node:path";
+import fs42 from "node:fs";
+import os22 from "node:os";
+import path40 from "node:path";
 var strings2 = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
 var stringMap = (v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter((e) => typeof e[1] === "string")) : {};
 function claudeConfigFile(env = process.env) {
-  return env.CLAUDE_CONFIG_DIR ? path36.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path36.join(os19.homedir(), ".claude.json");
+  return env.CLAUDE_CONFIG_DIR ? path40.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path40.join(os22.homedir(), ".claude.json");
 }
 var MissingVar = class extends Error {
 };
@@ -7983,12 +10072,12 @@ function expandVars(v, env = process.env) {
   });
 }
 var expandAll = (m, env) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, expandVars(v, env)]));
-function windowsCommand(command, args, env = process.env, platform = process.platform, exists3 = fs37.existsSync) {
+function windowsCommand(command, args, env = process.env, platform = process.platform, exists3 = fs42.existsSync) {
   if (platform !== "win32") return { command, args };
   if (/\.(exe|com)$/i.test(command)) return { command, args };
-  if (path36.isAbsolute(command) && !/\.(cmd|bat)$/i.test(command)) return { command, args };
+  if (path40.isAbsolute(command) && !/\.(cmd|bat)$/i.test(command)) return { command, args };
   const dirs = (env.PATH ?? env.Path ?? "").split(";").filter(Boolean);
-  if (!/\.(cmd|bat)$/i.test(command) && dirs.some((d) => exists3(path36.join(d, `${command}.exe`)))) return { command, args };
+  if (!/\.(cmd|bat)$/i.test(command) && dirs.some((d) => exists3(path40.join(d, `${command}.exe`)))) return { command, args };
   return { command: "cmd", args: ["/c", command, ...args] };
 }
 function toCodexServer(c, env = process.env, platform = process.platform) {
@@ -8009,45 +10098,45 @@ function toCodexServer(c, env = process.env, platform = process.platform) {
   return null;
 }
 function projectRoot(cwd) {
-  let dir = path36.resolve(cwd);
+  let dir = path40.resolve(cwd);
   for (let i = 0; i < 40; i++) {
-    const dotgit = path36.join(dir, ".git");
+    const dotgit = path40.join(dir, ".git");
     try {
-      if (fs37.statSync(dotgit).isFile()) {
-        const m = fs37.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
+      if (fs42.statSync(dotgit).isFile()) {
+        const m = fs42.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+?)\s*$/m);
         if (m) {
-          const gitdir = path36.resolve(dir, m[1]);
-          const commondir = path36.join(gitdir, "commondir");
-          if (!fs37.existsSync(commondir)) return dir;
-          return path36.dirname(path36.resolve(gitdir, fs37.readFileSync(commondir, "utf8").trim()));
+          const gitdir = path40.resolve(dir, m[1]);
+          const commondir = path40.join(gitdir, "commondir");
+          if (!fs42.existsSync(commondir)) return dir;
+          return path40.dirname(path40.resolve(gitdir, fs42.readFileSync(commondir, "utf8").trim()));
         }
       }
       return dir;
     } catch {
     }
-    const up = path36.dirname(dir);
+    const up = path40.dirname(dir);
     if (up === dir) break;
     dir = up;
   }
-  return path36.resolve(cwd);
+  return path40.resolve(cwd);
 }
 var sameFolder2 = (a, b) => {
-  const n = (p) => path36.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
+  const n = (p) => path40.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
   return process.platform === "win32" ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
 };
 function pluginServers(claudeDir2, cwd) {
-  const readJson3 = (file4) => {
+  const readJson4 = (file4) => {
     try {
-      return JSON.parse(fs37.readFileSync(file4, "utf8"));
+      return JSON.parse(fs42.readFileSync(file4, "utf8"));
     } catch {
       return null;
     }
   };
   const root = cwd ? projectRoot(cwd) : null;
-  const layers = [path36.join(claudeDir2, "settings.json"), ...root ? [path36.join(root, ".claude", "settings.json"), path36.join(root, ".claude", "settings.local.json")] : []];
+  const layers = [path40.join(claudeDir2, "settings.json"), ...root ? [path40.join(root, ".claude", "settings.json"), path40.join(root, ".claude", "settings.local.json")] : []];
   const enabled = {};
-  for (const f of layers) Object.assign(enabled, readJson3(f)?.enabledPlugins ?? {});
-  const installed = readJson3(path36.join(claudeDir2, "plugins", "installed_plugins.json"))?.plugins ?? {};
+  for (const f of layers) Object.assign(enabled, readJson4(f)?.enabledPlugins ?? {});
+  const installed = readJson4(path40.join(claudeDir2, "plugins", "installed_plugins.json"))?.plugins ?? {};
   const listIn = (x) => {
     if (!x || typeof x !== "object" || Array.isArray(x)) return {};
     const inner = x.mcpServers;
@@ -8058,12 +10147,12 @@ function pluginServers(claudeDir2, cwd) {
     if (enabled[id] !== true || !Array.isArray(entries)) continue;
     const mine = entries.filter((e) => e && typeof e.installPath === "string" && (e.scope === "project" || e.scope === "local" ? !!root && typeof e.projectPath === "string" && sameFolder2(e.projectPath, root) : true));
     const at = mine.map((e) => e.installPath).at(-1);
-    if (!at || !path36.isAbsolute(at)) continue;
-    const manifest = readJson3(path36.join(at, ".claude-plugin", "plugin.json"));
-    const listFile = typeof manifest?.mcpServers === "string" ? path36.resolve(at, manifest.mcpServers) : null;
-    const inside2 = !!listFile && !path36.relative(at, listFile).startsWith("..") && !path36.isAbsolute(path36.relative(at, listFile));
-    const fromManifest = listFile ? inside2 ? listIn(readJson3(listFile)) : {} : listIn(manifest?.mcpServers);
-    const list = { ...fromManifest, ...listIn(readJson3(path36.join(at, ".mcp.json"))) };
+    if (!at || !path40.isAbsolute(at)) continue;
+    const manifest = readJson4(path40.join(at, ".claude-plugin", "plugin.json"));
+    const listFile = typeof manifest?.mcpServers === "string" ? path40.resolve(at, manifest.mcpServers) : null;
+    const inside2 = !!listFile && !path40.relative(at, listFile).startsWith("..") && !path40.isAbsolute(path40.relative(at, listFile));
+    const fromManifest = listFile ? inside2 ? listIn(readJson4(listFile)) : {} : listIn(manifest?.mcpServers);
+    const list = { ...fromManifest, ...listIn(readJson4(path40.join(at, ".mcp.json"))) };
     const folder = JSON.stringify(at).slice(1, -1);
     for (const [name, raw] of Object.entries(list)) {
       if (!raw || typeof raw !== "object" || out[name]) continue;
@@ -8078,27 +10167,27 @@ function pluginServers(claudeDir2, cwd) {
 function sharedServers(cwd, configFile = claudeConfigFile(), env = process.env, { plugins = false } = {}) {
   let cfg = {};
   try {
-    cfg = JSON.parse(fs37.readFileSync(configFile, "utf8"));
+    cfg = JSON.parse(fs42.readFileSync(configFile, "utf8"));
   } catch {
   }
   const root = projectRoot(cwd);
   const entries = Object.entries(cfg.projects ?? {});
   const project = (entries.find(([k]) => sameFolder2(k, cwd)) ?? entries.find(([k]) => sameFolder2(k, root)))?.[1];
-  const readJson3 = (file4) => {
+  const readJson4 = (file4) => {
     try {
-      return JSON.parse(fs37.readFileSync(file4, "utf8"));
+      return JSON.parse(fs42.readFileSync(file4, "utf8"));
     } catch {
       return null;
     }
   };
-  const projectFile = readJson3(path36.join(cwd, ".mcp.json"))?.mcpServers ?? readJson3(path36.join(root, ".mcp.json"))?.mcpServers ?? {};
-  const settings2 = [path36.join(root, ".claude", "settings.json"), path36.join(root, ".claude", "settings.local.json")].map(readJson3).filter(Boolean);
+  const projectFile = readJson4(path40.join(cwd, ".mcp.json"))?.mcpServers ?? readJson4(path40.join(root, ".mcp.json"))?.mcpServers ?? {};
+  const settings2 = [path40.join(root, ".claude", "settings.json"), path40.join(root, ".claude", "settings.local.json")].map(readJson4).filter(Boolean);
   const all3 = [project ?? {}, ...settings2];
   const allowAll = all3.some((a) => a.enableAllProjectMcpServers === true);
   const enabled = new Set(all3.flatMap((a) => a.enabledMcpjsonServers ?? []));
   const disabled = new Set(all3.flatMap((a) => a.disabledMcpjsonServers ?? []));
   const approved = Object.fromEntries(Object.entries(projectFile).filter(([n]) => !disabled.has(n) && (allowAll || enabled.has(n))));
-  const claudeDir2 = env.CLAUDE_CONFIG_DIR ?? path36.join(path36.dirname(configFile), ".claude");
+  const claudeDir2 = env.CLAUDE_CONFIG_DIR ?? path40.join(path40.dirname(configFile), ".claude");
   const all = { ...plugins ? pluginServers(claudeDir2, cwd) : {}, ...cfg.mcpServers ?? {}, ...approved, ...project?.mcpServers ?? {} };
   const off = new Set(project?.disabledMcpServers ?? []);
   const out = { servers: {}, claudeOnly: [] };
@@ -8125,7 +10214,7 @@ function withShared(rows, shared) {
 }
 function codexOwnServers(codexHome) {
   try {
-    const toml = fs37.readFileSync(path36.join(codexHome, "config.toml"), "utf8");
+    const toml = fs42.readFileSync(path40.join(codexHome, "config.toml"), "utf8");
     const names = /* @__PURE__ */ new Set();
     for (const m of toml.matchAll(/^\s*\[?\s*mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))[\].]/gm)) names.add(m[1] ?? m[2]);
     const at = toml.search(/^\s*mcp_servers\s*=\s*\{/m);
@@ -8148,27 +10237,27 @@ function codexOwnServers(codexHome) {
     return /* @__PURE__ */ new Set();
   }
 }
-function withoutOwn(servers, own) {
-  return Object.fromEntries(Object.entries(servers).filter(([n]) => !own.has(n)));
+function withoutOwn(servers2, own) {
+  return Object.fromEntries(Object.entries(servers2).filter(([n]) => !own.has(n)));
 }
 function toPanelRows(list) {
   return list.filter((s) => typeof s.name === "string").map((s) => {
-    const tools = Object.values(s.tools ?? {}).filter((t) => !!t).map((t) => ({ name: String(t.name ?? ""), description: t.description ?? null }));
-    const status = s.runtimeStatus === "authenticationRequired" || s.authStatus === "notLoggedIn" ? "needs-auth" : s.runtimeStatus === "failed" ? "failed" : s.runtimeStatus === "disabled" ? "disabled" : s.runtimeStatus === "starting" || s.runtimeStatus === "notStarted" ? "pending" : tools.length || s.runtimeStatus === "connected" ? "connected" : s.toolsError ? "failed" : "pending";
-    return { name: s.name, status, scope: s.pluginId ? "plugin" : "codex", toolCount: tools.length, error: s.toolsError ?? null, transport: s.httpUrl || s.httpOrigin ? "http" : "stdio", tools };
+    const tools2 = Object.values(s.tools ?? {}).filter((t) => !!t).map((t) => ({ name: String(t.name ?? ""), description: t.description ?? null }));
+    const status = s.runtimeStatus === "authenticationRequired" || s.authStatus === "notLoggedIn" ? "needs-auth" : s.runtimeStatus === "failed" ? "failed" : s.runtimeStatus === "disabled" ? "disabled" : s.runtimeStatus === "starting" || s.runtimeStatus === "notStarted" ? "pending" : tools2.length || s.runtimeStatus === "connected" ? "connected" : s.toolsError ? "failed" : "pending";
+    return { name: s.name, status, scope: s.pluginId ? "plugin" : "codex", toolCount: tools2.length, error: s.toolsError ?? null, transport: s.httpUrl || s.httpOrigin ? "http" : "stdio", tools: tools2 };
   });
 }
 
 // src/main/mcp-hub/hub.ts
-import fs38 from "node:fs";
-import http from "node:http";
+import fs43 from "node:fs";
+import http2 from "node:http";
 import https2 from "node:https";
-import path37 from "node:path";
-import { createHash as createHash3, randomBytes as randomBytes4, randomUUID as randomUUID7 } from "node:crypto";
-import { EventEmitter as EventEmitter7 } from "node:events";
+import path41 from "node:path";
+import { createHash as createHash3, randomBytes as randomBytes6, randomUUID as randomUUID8 } from "node:crypto";
+import { EventEmitter as EventEmitter10 } from "node:events";
 
 // src/main/mcp-hub/oauth.ts
-import { createHash as createHash2, randomBytes as randomBytes3 } from "node:crypto";
+import { createHash as createHash2, randomBytes as randomBytes5 } from "node:crypto";
 var TIMEOUT = 15e3;
 var NoRegistration = class extends Error {
 };
@@ -8210,9 +10299,9 @@ async function discover(serverUrl) {
   }
   const issuer = Array.isArray(prm?.authorization_servers) && https(prm.authorization_servers[0], allowLocal) ? prm.authorization_servers[0] : url.origin;
   const is = new URL(issuer);
-  const path65 = is.pathname === "/" ? "" : is.pathname.replace(/\/$/, "");
+  const path69 = is.pathname === "/" ? "" : is.pathname.replace(/\/$/, "");
   let meta = null;
-  for (const candidate of [`${is.origin}/.well-known/oauth-authorization-server${path65}`, `${is.origin}/.well-known/openid-configuration${path65}`, `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`]) {
+  for (const candidate of [`${is.origin}/.well-known/oauth-authorization-server${path69}`, `${is.origin}/.well-known/openid-configuration${path69}`, `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`]) {
     meta = await json(candidate, void 0, allowLocal).catch(() => null);
     if (meta) break;
   }
@@ -8249,8 +10338,8 @@ async function register(server, redirectUri) {
   return { client_id: r.client_id, client_secret: typeof r.client_secret === "string" ? r.client_secret : void 0, redirect_uri: redirectUri };
 }
 function authorizeUrl(server, client, resource, scopes) {
-  const verifier = randomBytes3(32).toString("base64url");
-  const state = randomBytes3(16).toString("base64url");
+  const verifier = randomBytes5(32).toString("base64url");
+  const state = randomBytes5(16).toString("base64url");
   const u = new URL(server.authorization_endpoint);
   u.searchParams.set("response_type", "code");
   u.searchParams.set("client_id", client.client_id);
@@ -8289,7 +10378,7 @@ var SIGN_IN_MS2 = 10 * 6e4;
 var PASS_REQUEST = ["content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"];
 var PASS_RESPONSE = ["content-type", "mcp-session-id", "cache-control", "location", "retry-after"];
 var serverId = (name, url) => createHash3("sha256").update(`${name}\0${url}`).digest("hex").slice(0, 20);
-var McpHub = class extends EventEmitter7 {
+var McpHub = class extends EventEmitter10 {
   constructor(dataDir, protector2) {
     super();
     this.dataDir = dataDir;
@@ -8299,7 +10388,7 @@ var McpHub = class extends EventEmitter7 {
   protector;
   server = null;
   port = 0;
-  secret = randomBytes4(24).toString("base64url");
+  secret = randomBytes6(24).toString("base64url");
   servers = /* @__PURE__ */ new Map();
   /** Sign-ins started, by their state value: finished by the server's redirect back here. */
   pending = /* @__PURE__ */ new Map();
@@ -8309,7 +10398,7 @@ var McpHub = class extends EventEmitter7 {
   renewing = /* @__PURE__ */ new Map();
   async start() {
     if (this.server) return;
-    const server = http.createServer(
+    const server = http2.createServer(
       (req, res) => void this.handle(req, res).catch(() => {
         if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" });
         res.end();
@@ -8358,11 +10447,11 @@ var McpHub = class extends EventEmitter7 {
   }
   // ------------------------------------------------------------ sign-ins, sealed on this PC
   file() {
-    return path37.join(this.dataDir(), FILE);
+    return path41.join(this.dataDir(), FILE);
   }
   stored() {
     try {
-      const raw = JSON.parse(fs38.readFileSync(this.file(), "utf8"));
+      const raw = JSON.parse(fs43.readFileSync(this.file(), "utf8"));
       return raw && typeof raw === "object" && raw.servers ? raw : { v: 1, servers: {} };
     } catch {
       return { v: 1, servers: {} };
@@ -8382,10 +10471,10 @@ var McpHub = class extends EventEmitter7 {
   write(change) {
     const raw = this.stored();
     change(raw);
-    fs38.mkdirSync(this.dataDir(), { recursive: true });
-    const tmp = `${this.file()}.${randomUUID7()}.tmp`;
-    fs38.writeFileSync(tmp, JSON.stringify(raw), { mode: 384 });
-    fs38.renameSync(tmp, this.file());
+    fs43.mkdirSync(this.dataDir(), { recursive: true });
+    const tmp = `${this.file()}.${randomUUID8()}.tmp`;
+    fs43.writeFileSync(tmp, JSON.stringify(raw), { mode: 384 });
+    fs43.renameSync(tmp, this.file());
   }
   save(url, saved) {
     if (saved && !this.protector.available()) throw new Error("This PC can't keep sign-ins encrypted right now.");
@@ -8427,9 +10516,9 @@ var McpHub = class extends EventEmitter7 {
   async callback(url, res) {
     const state = url.searchParams.get("state") ?? "";
     const job = this.pending.get(state);
-    const page = (title, text, status = 200) => {
+    const page = (title, text3, status = 200) => {
       res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-      res.end(`<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:15px system-ui;margin:15vh auto;max-width:420px;text-align:center"><h1 style="font-size:20px">${title}</h1><p>${text}</p></body>`);
+      res.end(`<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:15px system-ui;margin:15vh auto;max-width:420px;text-align:center"><h1 style="font-size:20px">${title}</h1><p>${text3}</p></body>`);
     };
     if (!job) return page("This sign-in has expired", "Start it again from the MCP servers panel in Pigeon.", 400);
     this.pending.delete(state);
@@ -8487,7 +10576,7 @@ var McpHub = class extends EventEmitter7 {
     }
     if (token2) headers.authorization = `Bearer ${token2}`;
     if (body) headers["content-length"] = String(body.length);
-    const client = target.protocol === "https:" ? https2 : http;
+    const client = target.protocol === "https:" ? https2 : http2;
     return new Promise((resolve, reject) => {
       const r = client.request(target, { method: req.method, headers, signal }, resolve);
       r.on("error", reject);
@@ -8571,8 +10660,8 @@ function hubbedFor(cwd, plugins = false) {
 function hubServers(cwd, plugins = false) {
   return Object.fromEntries(Object.entries(hubbedFor(cwd, plugins)).map(([name, h]) => [name, h.url]));
 }
-function throughHub(servers, cwd) {
-  const out = { ...servers };
+function throughHub(servers2, cwd) {
+  const out = { ...servers2 };
   for (const [name, url] of Object.entries(hubServers(cwd, true))) if (out[name]) out[name] = { url };
   return out;
 }
@@ -8588,7 +10677,9 @@ function codexEngine() {
     let settle2 = null;
     let answer = null;
     const who = shortName(a.model.label);
-    const folder = path38.basename(a.cwd);
+    const side = agentSide(a.cwd);
+    const { remote, folder, at } = side;
+    const hub2 = remote ? new CodexHub(() => side.start("codex")) : codexHub;
     const asks = /* @__PURE__ */ new Set();
     const changes = /* @__PURE__ */ new Map();
     const seen = /* @__PURE__ */ new Set();
@@ -8608,7 +10699,7 @@ function codexEngine() {
         if (stopped && turnId) void interrupt();
       } else if (method === "item/started" && item) {
         if (item.type === "fileChange") changes.set(String(item.id ?? ""), filesOf(item));
-        const s = stepOf(item, a.cwd);
+        const s = stepOf(item, at);
         if (s && !seen.has(s.id)) {
           seen.add(s.id);
           a.events.step(s);
@@ -8616,11 +10707,11 @@ function codexEngine() {
         if (item.type === "reasoning") a.events.line("Thinking");
       } else if (method === "item/completed" && item) {
         if (item.type === "agentMessage") {
-          const text = String(item.text ?? "").trim();
-          if (text) answer = text;
+          const text3 = String(item.text ?? "").trim();
+          if (text3) answer = text3;
           return;
         }
-        const s = stepOf(item, a.cwd);
+        const s = stepOf(item, at);
         if (!s) return;
         if (!seen.has(s.id)) {
           seen.add(s.id);
@@ -8654,12 +10745,12 @@ function codexEngine() {
         if (method === "item/commandExecution/requestApproval") {
           const raw = Array.isArray(params.command) ? params.command.map(String).join(" ") : String(params.command ?? "");
           const command = unwrapShell(raw);
-          const v = classifyCommand(command, a.cwd);
+          const v = remote ? await side.judge((exists3) => classifyCommand(command, at, { exists: exists3 })) : classifyCommand(command, a.cwd);
           answerWith(await a.confirm({ ...base, toolName: "Bash", title: v.destructive ? `Allow ${who}'s agent to run a command that can't be undone?` : `Allow ${who}'s agent to run this command?`, body: command || null, consequence: v.consequence ?? (typeof params.reason === "string" ? params.reason : null), destructive: v.destructive, allowAlways: !v.destructive }, ctl.signal));
         } else if (method === "item/fileChange/requestApproval") {
           const root = typeof params.grantRoot === "string" ? params.grantRoot : null;
           const files2 = changes.get(String(params.itemId ?? "")) ?? [];
-          if (codexPolicy(a.mode).autoAcceptEdits && !root && files2.length && files2.every((f) => insideFolder(f, a.cwd))) return answerWith("allow");
+          if (codexPolicy(a.mode).autoAcceptEdits && !root && files2.length && (remote ? await remote.inside(files2) : files2.every((f) => insideFolder(f, a.cwd)))) return answerWith("allow");
           answerWith(await a.confirm({ ...base, toolName: "Edit", title: root ? `Let ${who}'s agent change files outside this project?` : `Allow ${who}'s agent to change files?`, body: root ?? (files2.length ? files2.join("\n") : null), consequence: typeof params.reason === "string" ? params.reason : null, destructive: false, allowAlways: !root }, ctl.signal));
         } else if (method === "item/permissions/requestApproval") {
           answerWith(await a.confirm({ ...base, toolName: "Sandbox", title: `Let ${who}'s agent work outside its sandbox?`, body: typeof params.reason === "string" ? params.reason : null, consequence: "Codex works in a sandbox that blocks the internet and files outside the project unless you allow it.", destructive: false, allowAlways: false }, ctl.signal));
@@ -8680,30 +10771,32 @@ function codexEngine() {
     const done = new Promise((resolve) => settle2 = resolve);
     void (async () => {
       try {
-        if (!codexHub.command && !codexInstall().path) return end({ status: "failed", answer: null, error: { kind: "missing", message: "Codex isn't installed on this PC" } });
-        const s = await codexHub.get();
+        if (!remote && !codexHub.command && !codexInstall().path) return end({ status: "failed", answer: null, error: { kind: "missing", message: "Codex isn't installed on this PC" } });
+        const s = await hub2.get();
         server = s;
         if (stopped) return end({ status: "stopped", answer: null });
         const acct = await s.request("account/read", {}, 15e3).catch(() => ({ account: void 0 }));
-        if (acct.account === null) return end({ status: "failed", answer: null, error: { kind: "missing", message: "ChatGPT isn't signed in on this PC" } });
+        if (acct.account === null) return end({ status: "failed", answer: null, error: { kind: "missing", message: `ChatGPT isn't signed in on ${side.pc}` } });
         const p = codexPolicy(a.mode);
-        const servers = {
-          ...codexSharing.tools ? throughHub(withoutOwn(sharedServers(a.cwd, void 0, void 0, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path38.join(os20.homedir(), ".codex"))), a.cwd) : {},
-          ...a.agentsUrl ? { [AGENTS_SERVER]: { url: a.agentsUrl, tool_timeout_sec: AGENT_TOOL_TIMEOUT_SEC } } : {}
+        const agentsUrl = side.url(a.agentsUrl);
+        const servers2 = {
+          ...codexSharing.tools && !remote ? throughHub(withoutOwn(sharedServers(a.cwd, void 0, void 0, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path42.join(os23.homedir(), ".codex"))), a.cwd) : {},
+          ...agentsUrl ? { [AGENTS_SERVER]: { url: agentsUrl, tool_timeout_sec: AGENT_TOOL_TIMEOUT_SEC } } : {}
         };
         const r = await s.request("thread/start", {
           model: a.model.value,
-          cwd: a.cwd,
+          cwd: at,
           approvalPolicy: p.approvalPolicy,
           approvalsReviewer: p.approvalsReviewer,
           sandbox: p.sandbox,
           ephemeral: true,
-          developerInstructions: [AGENT_NOTE, codexSharing.instructions ? sharedInstructions(a.cwd) : ""].filter(Boolean).join("\n\n"),
-          config: threadConfig(null, servers)
+          developerInstructions: [AGENT_NOTE, remote ? `${onServerNote(remote)}
+${SERVER_INSTRUCTIONS}` : codexSharing.instructions ? sharedInstructions(a.cwd) : ""].filter(Boolean).join("\n\n"),
+          config: threadConfig(null, servers2, remote ? {} : void 0)
         });
         if (!r.thread?.id) throw new Error("Codex didn't start a thread");
         threadId = r.thread.id;
-        codexHub.attach(threadId, { onNote, onRequest: (id, m, prm) => void ask(id, m, prm), busy: () => !!settle2 });
+        hub2.attach(threadId, { onNote, onRequest: (id, m, prm) => void ask(id, m, prm), busy: () => !!settle2 });
         if (stopped) return end({ status: "stopped", answer: null });
         if (a.context === "chat" && a.transcript) {
           const history = historyFor(readEntries(a.transcript), null, threadId);
@@ -8715,16 +10808,18 @@ function codexEngine() {
         if (stopped) void interrupt();
       } catch (e) {
         const msg = e.message;
-        end({ status: stopped ? "stopped" : "failed", answer, error: limitError(msg) ? { kind: "limit", message: msg } : /isn't installed|ENOENT/.test(msg) ? { kind: "missing", message: "Codex isn't installed on this PC" } : { kind: "other", message: msg } });
+        end({ status: stopped ? "stopped" : "failed", answer, error: limitError(msg) ? { kind: "limit", message: msg } : /isn't installed|ENOENT/.test(msg) ? { kind: "missing", message: `Codex isn't installed on ${side.pc}` } : { kind: "other", message: msg } });
       }
     })();
     void done.then(() => {
       for (const c of asks) c.abort();
       if (threadId) {
-        codexHub.detach(threadId);
-        if (server?.alive) void server.request("thread/unsubscribe", { threadId }).catch(() => {
+        hub2.detach(threadId);
+        if (server?.alive && !remote) void server.request("thread/unsubscribe", { threadId }).catch(() => {
         });
       }
+      if (remote) hub2.stop();
+      side.release();
     });
     return {
       done,
@@ -8900,8 +10995,8 @@ var CodexSubAgents = class {
       case "item/completed": {
         if (!item) return false;
         if (item.type === "agentMessage") {
-          const text = String(item.text ?? "").trim();
-          if (text) s.report = text;
+          const text3 = String(item.text ?? "").trim();
+          if (text3) s.report = text3;
           return false;
         }
         const step = s.steps.find((x) => x.id === String(item.id ?? ""));
@@ -8931,11 +11026,11 @@ var CodexSubAgents = class {
 };
 
 // src/main/codex/session.ts
-import fs39 from "node:fs";
-import os21 from "node:os";
-import path39 from "node:path";
-import { EventEmitter as EventEmitter8 } from "node:events";
-import { randomUUID as randomUUID8 } from "node:crypto";
+import fs44 from "node:fs";
+import os24 from "node:os";
+import path43 from "node:path";
+import { EventEmitter as EventEmitter11 } from "node:events";
+import { randomUUID as randomUUID9 } from "node:crypto";
 var CODEX_NOTE = [
   "You are running inside Pigeon, a desktop app for coding-agent chats, as one of the models the user can switch between in the same chat.",
   "Earlier parts of this conversation may have been answered by Claude (Anthropic's model, through Claude Code); they are part of this chat's history, and you carry on from them.",
@@ -8966,46 +11061,61 @@ function turnPolicy(mode) {
   return { approvalPolicy: p.approvalPolicy, approvalsReviewer: p.approvalsReviewer, sandboxPolicy };
 }
 function readInstructions(file4, home) {
-  let text;
+  let text3;
   try {
-    text = fs39.readFileSync(file4, "utf8").trim();
+    text3 = fs44.readFileSync(file4, "utf8").trim();
   } catch {
     return "";
   }
-  return text.split("\n").map((line2) => {
+  return text3.split("\n").map((line2) => {
     const m = /^@(\S+)\s*$/.exec(line2.trim());
     if (!m) return line2;
-    const target = m[1].startsWith("~") ? path39.join(home, m[1].slice(1)) : path39.resolve(path39.dirname(file4), m[1]);
+    const target = m[1].startsWith("~") ? path43.join(home, m[1].slice(1)) : path43.resolve(path43.dirname(file4), m[1]);
     try {
-      return fs39.readFileSync(target, "utf8").trim().slice(0, 2e4);
+      return fs44.readFileSync(target, "utf8").trim().slice(0, 2e4);
     } catch {
       return line2;
     }
   }).join("\n");
 }
 var codexSharing = { instructions: true, tools: true };
-function sharedInstructions(cwd, home = os21.homedir()) {
+function sharedInstructions(cwd, home = os24.homedir()) {
   const parts = [];
   for (const [label, file4] of [
-    ["Your instructions for every project (~/.claude/CLAUDE.md)", path39.join(process.env.CLAUDE_CONFIG_DIR ?? path39.join(home, ".claude"), "CLAUDE.md")],
-    ["This project's instructions (CLAUDE.md)", path39.join(cwd, "CLAUDE.md")]
+    ["Your instructions for every project (~/.claude/CLAUDE.md)", path43.join(process.env.CLAUDE_CONFIG_DIR ?? path43.join(home, ".claude"), "CLAUDE.md")],
+    ["This project's instructions (CLAUDE.md)", path43.join(cwd, "CLAUDE.md")]
   ]) {
     const t = readInstructions(file4, home);
     if (t) parts.push(`## ${label}
 ${t.slice(0, 4e4)}`);
   }
-  const memory = path39.join(process.env.CLAUDE_CONFIG_DIR ?? path39.join(home, ".claude"), "projects", encodeCwd(cwd), "memory");
-  const index2 = readInstructions(path39.join(memory, "MEMORY.md"), home);
+  const memory = path43.join(process.env.CLAUDE_CONFIG_DIR ?? path43.join(home, ".claude"), "projects", encodeCwd(cwd), "memory");
+  const index2 = readInstructions(path43.join(memory, "MEMORY.md"), home);
   if (index2) parts.push(`## What Claude remembers about this project (index of ${memory}; read a file there when it's relevant)
 ${index2.slice(0, 3e4)}`);
   return parts.length ? `The user keeps these instructions for Claude Code; follow them too.
 
 ${parts.join("\n\n")}` : "";
 }
-var CodexChatSession = class extends EventEmitter8 {
+var CodexChatSession = class extends EventEmitter11 {
   constructor(opts) {
     super();
     this.opts = opts;
+    const remote = this.remote = opts.remote ?? null;
+    this.at = remote?.path ?? opts.cwd;
+    this.folderName = remote?.folder.name ?? path43.basename(opts.cwd);
+    this.machine = remote?.server.name ?? opts.machine;
+    if (remote) {
+      const side = this.side = new ServerSide(remote, "codex", {
+        cwd: opts.cwd,
+        rejoin: opts.rejoin ?? null,
+        id: () => this.id,
+        busy: () => this.busy,
+        settings: () => ({ model: this.model, mode: this.mode, effort: this.effort }),
+        away: (since) => this.wasAway(since)
+      });
+      this.hub = new CodexHub(() => side.start());
+    }
     this.id = opts.resume ?? null;
     this.created = !!opts.resume;
     this.cwd = opts.cwd;
@@ -9014,12 +11124,12 @@ var CodexChatSession = class extends EventEmitter8 {
     this.effort = opts.effort ?? null;
     this.file = opts.transcript ?? "";
     this.status = { conversationId: this.id ?? "", state: "idle", activity: null, model: this.model || null, permissionMode: this.mode, contextPercent: null, queued: [], error: null, permission: null, streamingText: "", turnTokens: null };
-    this.subagents = new CodexSubAgents(this.cwd);
+    this.subagents = new CodexSubAgents(this.at);
     this.agentLink = registerAgentHost(
       () => this.ended ? null : {
         conversationId: this.id,
         cwd: this.cwd,
-        machine: this.opts.machine,
+        machine: this.machine,
         callerName: this.model ? knownLabel(this.model) : "Codex",
         mode: this.mode,
         confirm: (request, signal) => this.confirmAgent(request, signal),
@@ -9087,6 +11197,57 @@ var CodexChatSession = class extends EventEmitter8 {
   goalStepEnded = null;
   /** The chat's goal (Persistent mode), as Codex last reported it. */
   goal = null;
+  /** The chat's folder on one of your servers, when it is on one: Codex runs there, one for each chat. */
+  remote;
+  side = null;
+  hub = codexHub;
+  /** The folder as Codex sees it, and it and the computer as the cards say them. */
+  at;
+  folderName;
+  machine;
+  /** Goes on with the Codex that carried on (or finished) on the server while Pigeon was closed. */
+  rejoin() {
+    const run5 = this.opts.rejoin;
+    this.used = true;
+    this.threadId = run5.thread ?? null;
+    if (!this.id || !this.threadId) return this.close();
+    this.turnId = run5.turn ?? null;
+    if (!this.file) this.file = path43.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+    this.writeFrom(readEntries(this.file));
+    this.browserServer();
+    this.agentsServer();
+    this.hub.attach(this.threadId, this.handlers());
+    this.set({ state: "thinking", activity: null });
+    if (this.busy) this.browserLink?.resume();
+    void this.hub.get().then(
+      async (s) => {
+        this.threadServer = s;
+        const busy = !!this.side?.proc?.wasBusy;
+        if (busy) this.wasAway(run5.seen);
+        if (run5.goal) await s.request("thread/goal/get", { threadId: this.threadId }, 15e3).then((g) => g.goal && this.setGoal(g.goal)).catch(() => {
+        });
+        if (!busy && this.busy && !this.starting) {
+          this.turnId = null;
+          this.set({ state: "idle", activity: null });
+        }
+      },
+      (e) => this.fail(e)
+    );
+  }
+  wasAway(since) {
+    if (Date.now() - since >= AWAY_MS) this.set({ away: { since: new Date(since).toISOString(), until: (/* @__PURE__ */ new Date()).toISOString() } });
+  }
+  handlers() {
+    return {
+      onNote: (m, p) => this.onNote(m, p),
+      onRequest: (id, m, p, s) => void this.onRequest(s, id, m, p),
+      busy: () => (this.busy || this.goalActive) && !this.ended
+    };
+  }
+  writeFrom(before) {
+    this.writer = new EntryWriter({ sessionId: this.id, cwd: this.cwd, threadId: this.threadId, model: this.model, version: `codex ${this.remote ? "" : codexInstall().version ?? ""}`.trim() }, lastUuid(before));
+    this.imageBudget = { left: Math.max(0, MAX_KEPT_PER_CHAT - keptImageCount(before)) };
+  }
   /** Every agent the chat has: Codex's own, and the ones it started on other models. */
   allAgents() {
     return [...this.subagents.list(), ...this.agentLink.list()];
@@ -9144,6 +11305,7 @@ var CodexChatSession = class extends EventEmitter8 {
       };
     }
     this.set({ goal: this.goal });
+    this.side?.keep({ goal: this.goal?.status === "active" });
     if (this.goal && this.goal.status !== "active" && !this.turnId && !this.starting && this.status.state === "thinking") this.set({ state: "idle", activity: null });
   }
   get busy() {
@@ -9157,7 +11319,7 @@ var CodexChatSession = class extends EventEmitter8 {
   start(first, attachments = [], context) {
     this.send(first, attachments, context);
   }
-  send(text, attachments = [], context) {
+  send(text3, attachments = [], context) {
     if (this.ended) return;
     let persist = this.persistBudget;
     this.persistBudget = null;
@@ -9168,27 +11330,27 @@ var CodexChatSession = class extends EventEmitter8 {
     if (this.busy) {
       const canJoin = persist === null && this.turnId && !this.starting && !this.stopping && this.steerRefused !== this.turnId && this.threadId && this.threadServer?.alive;
       if (canJoin) {
-        const msg = { clientId: randomUUID8(), turnId: this.turnId, text, attachments, context };
+        const msg = { clientId: randomUUID9(), turnId: this.turnId, text: text3, attachments, context };
         this.steered.push(msg);
         this.showQueued();
         this.steering = this.steering.then(() => this.steer(msg));
         return;
       }
-      this.queue.push({ text, attachments, context, persist });
+      this.queue.push({ text: text3, attachments, context, persist });
       this.showQueued();
       return;
     }
-    void this.runTurn(text, attachments, context, persist);
+    void this.runTurn(text3, attachments, context, persist);
   }
   /** What's waiting at the bottom of the chat: messages Codex hasn't taken into its turn yet, then the queue. */
   showQueued() {
     this.set({ queued: [...this.steered.map((m) => m.text), ...this.queue.map((q) => q.text)] });
   }
   /** What Codex is given for a message: your words (and the app's note, which isn't written as yours) and images. */
-  inputFor(text, attachments, context) {
-    return [{ type: "text", text: context ? `${text}
+  inputFor(text3, attachments, context) {
+    return [{ type: "text", text: context ? `${text3}
 
-${context}` : text, text_elements: [] }, ...attachments.map((a) => ({ type: "image", url: `data:${a.mediaType};base64,${a.data}` }))];
+${context}` : text3, text_elements: [] }, ...attachments.map((a) => ({ type: "image", url: `data:${a.mediaType};base64,${a.data}` }))];
   }
   /**
    * Hands a message to the turn Codex is working on (turn/steer). It is written to the transcript
@@ -9241,10 +11403,10 @@ ${m.context}` : m.text) === first);
     const left = this.steered.splice(0);
     this.steerRefused = null;
     this.stopping = false;
-    const read = (m) => !!m.accepted && this.replies > (m.repliesAtAccept ?? Infinity);
-    const rest = left.filter((m) => !read(m));
+    const read2 = (m) => !!m.accepted && this.replies > (m.repliesAtAccept ?? Infinity);
+    const rest = left.filter((m) => !read2(m));
     if (this.writer) {
-      const accepted = left.filter(read);
+      const accepted = left.filter(read2);
       if (accepted.length) {
         this.write(accepted.map((m) => this.writer.user(m.text, m.attachments)));
         if (this.id && this.threadId) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer.last });
@@ -9254,7 +11416,7 @@ ${m.context}` : m.text) === first);
     return rest;
   }
   /** One message: Codex brought up to date, your message written to the transcript, the turn started. */
-  async runTurn(text, attachments, context, persist = null) {
+  async runTurn(text3, attachments, context, persist = null) {
     const token2 = { cancelled: false };
     this.starting = token2;
     this.used = true;
@@ -9262,11 +11424,13 @@ ${m.context}` : m.text) === first);
     this.set({ state: "starting", activity: this.threadId ? null : "Starting Codex", error: null, streamingText: "", turnTokens: null });
     try {
       if (!this.id) {
-        this.id = randomUUID8();
-        this.file = path39.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
-        fs39.mkdirSync(path39.dirname(this.file), { recursive: true });
-      } else if (!this.file) this.file = path39.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
-      const server = await codexHub.get();
+        this.id = randomUUID9();
+        this.file = path43.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+        fs44.mkdirSync(path43.dirname(this.file), { recursive: true });
+      } else if (!this.file) this.file = path43.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+      await this.side?.fresh(this.created ? this.id : null);
+      if (token2.cancelled) return this.cancelledStart();
+      const server = await this.hub.get();
       if (token2.cancelled) return this.cancelledStart();
       await this.checkSignedIn(server);
       if (token2.cancelled) return this.cancelledStart();
@@ -9281,22 +11445,22 @@ ${m.context}` : m.text) === first);
       const history = historyFor(before, link && link.threadId === this.threadId ? link.seenUuid : null, this.threadId);
       if (history.length) await server.request("thread/inject_items", { threadId: this.threadId, items: history }, 12e4);
       if (token2.cancelled) return this.cancelledStart();
-      this.writer = new EntryWriter({ sessionId: this.id, cwd: this.cwd, threadId: this.threadId, model: this.model, version: `codex ${codexInstall().version ?? ""}`.trim() }, lastUuid(before));
-      this.imageBudget = { left: Math.max(0, MAX_KEPT_PER_CHAT - keptImageCount(before)) };
-      this.write([this.writer.user(text, attachments)]);
+      this.writeFrom(before);
+      this.side?.keep({ chatId: this.id, thread: this.threadId, turn: null, model: this.model });
+      this.write([this.writer.user(text3, attachments)]);
       if (!this.created) {
         this.created = true;
         this.emit("created", this.id);
       }
-      const input = this.inputFor(text, attachments, context);
+      const input = this.inputFor(text3, attachments, context);
       this.set({ state: "thinking", activity: null });
-      await codexHub.reloadServersIfChanged(server, this.threadId);
+      await this.hub.reloadServersIfChanged(server, this.threadId);
       if (token2.cancelled) return this.cancelledStart();
       this.browserLink?.resume();
       if (persist !== null) {
-        const objective = (context ? `${text}
+        const objective = (context ? `${text3}
 
-${context}` : text).slice(0, 4e3);
+${context}` : text3).slice(0, 4e3);
         this.goalStart = token2;
         let g;
         try {
@@ -9323,7 +11487,10 @@ ${context}` : text).slice(0, 4e3);
       const r = await server.request("turn/start", { threadId: this.threadId, input, model: this.model || void 0, effort: this.effort ?? void 0, ...this.policy() });
       const turnId = r.turn?.id ?? null;
       saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer.last });
-      if (turnId && !this.doneTurns.has(turnId)) this.turnId = turnId;
+      if (turnId && !this.doneTurns.has(turnId)) {
+        this.turnId = turnId;
+        this.side?.keep({ turn: turnId });
+      }
       if (this.starting === token2) this.starting = null;
       if (token2.cancelled && this.turnId) void this.interruptTurn();
     } catch (e) {
@@ -9358,12 +11525,14 @@ ${context}` : text).slice(0, 4e3);
     const p = codexPolicy(this.mode);
     const settings2 = {
       model: this.model || void 0,
-      cwd: this.cwd,
+      cwd: this.at,
       approvalPolicy: p.approvalPolicy,
       approvalsReviewer: p.approvalsReviewer,
       sandbox: p.sandbox,
-      developerInstructions: [CODEX_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
-      config: threadConfig(this.effort, { ...codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd, void 0, void 0, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path39.join(os21.homedir(), ".codex"))), this.cwd) : {}, ...this.browserServer(), ...this.agentsServer() })
+      developerInstructions: [CODEX_NOTE, this.remote ? `${onServerNote(this.remote)}
+${SERVER_INSTRUCTIONS}` : codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n"),
+      // (On a server: its own tools and settings, never this PC's or its keys.)
+      config: this.remote ? threadConfig(this.effort, { ...this.browserServer(), ...this.agentsServer() }, {}) : threadConfig(this.effort, { ...codexSharing.tools ? throughHub(withoutOwn(sharedServers(this.cwd, void 0, void 0, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path43.join(os24.homedir(), ".codex"))), this.cwd) : {}, ...this.browserServer(), ...this.agentsServer() })
     };
     if (link) {
       try {
@@ -9391,13 +11560,14 @@ ${context}` : text).slice(0, 4e3);
       if (this.id && this.created) saveLink(this.id, null);
     }
     this.threadServer = server;
-    codexHub.attach(this.threadId, { onNote: (m, p2) => this.onNote(m, p2), onRequest: (id, m, p2) => this.onRequest(server, id, m, p2), busy: () => (this.busy || this.goalActive) && !this.ended });
+    this.hub.attach(this.threadId, this.handlers());
   }
   write(entries) {
     if (!entries.length) return;
     try {
       appendEntries(this.file, entries);
       this.lastWriteAt = Date.now();
+      this.side?.mirrorSoon();
     } catch (e) {
       log("codex", `couldn't write to the transcript: ${e.message}`);
     }
@@ -9415,7 +11585,7 @@ ${context}` : text).slice(0, 4e3);
     }
     if ((method === "item/started" || method === "item/completed") && item && (item.type === "collabAgentToolCall" || item.type === "subAgentActivity")) {
       if (this.subagents.parentItem(item)) this.set({ agents: this.allAgents() });
-      if (this.threadId) for (const id of this.subagents.ids()) codexHub.adopt(id, this.threadId);
+      if (this.threadId) for (const id of this.subagents.ids()) this.hub.adopt(id, this.threadId);
     }
     switch (method) {
       case "item/agentMessage/delta":
@@ -9442,8 +11612,8 @@ ${context}` : text).slice(0, 4e3);
         if (!item || !this.writer) return;
         if (item.type === "userMessage") return this.tookIn(item);
         if (item.type === "agentMessage") {
-          const text = String(item.text ?? "").trim();
-          if (text) this.write([this.writer.assistantText(text)]);
+          const text3 = String(item.text ?? "").trim();
+          if (text3) this.write([this.writer.assistantText(text3)]);
           this.streamText = "";
           this.set({ streamingText: "" });
         } else this.write(stepsFor(this.writer, item, this.imageBudget));
@@ -9469,6 +11639,7 @@ ${context}` : text).slice(0, 4e3);
           void this.threadServer?.request("turn/interrupt", { threadId: this.threadId, turnId: stepId }).catch(() => this.goalStepEnded?.());
           return;
         }
+        if (t.id && !this.doneTurns.has(t.id)) this.side?.keep({ turn: t.id });
         const forGoal = !!this.goalStart && this.starting === this.goalStart;
         if (t.id && !this.turnId && !this.doneTurns.has(t.id) && (!this.starting || forGoal)) {
           this.turnId = t.id;
@@ -9506,13 +11677,13 @@ ${context}` : text).slice(0, 4e3);
         this.browserLink?.cancel();
         if (this.goal) this.set({ goal: this.goal = null });
         this.dropPending();
-        if (this.threadId) codexHub.detach(this.threadId);
+        if (this.threadId) this.hub.detach(this.threadId);
         this.threadId = null;
         this.threadServer = null;
         this.turnId = null;
         if (this.busy || this.starting) {
           this.starting = null;
-          this.fail(new Error("Codex stopped"));
+          this.fail(new Error(this.side?.proc?.why ?? "Codex stopped"));
         }
         return;
     }
@@ -9523,6 +11694,7 @@ ${context}` : text).slice(0, 4e3);
     this.answerPending("deny");
     if (this.id && this.threadId) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer?.last ?? null });
     this.turnId = null;
+    this.side?.keep({ turn: null });
     this.streamText = "";
     if (turn.status === "failed") {
       const msg = turn.error?.message ?? "Codex couldn't finish this reply";
@@ -9563,7 +11735,7 @@ ${context}` : text).slice(0, 4e3);
       activity: null,
       permission: null,
       streamingText: "",
-      error: notSignedIn ? { title: "Codex isn't signed in to ChatGPT", body: "Sign in under Settings > Accounts, then send your message again." } : limit ?? { title: /isn't installed/.test(e.message) ? "Codex isn't installed" : "Codex stopped", body: e.message }
+      error: (this.remote && serverTrouble(this.remote, "Codex", e.message, notSignedIn)) ?? (notSignedIn ? { title: "Codex isn't signed in to ChatGPT", body: "Sign in under Settings > Accounts, then send your message again." } : limit ?? { title: /isn't installed/.test(e.message) ? "Codex isn't installed" : "Codex stopped", body: e.message })
     });
     if (limit) this.emit("limit", e.message);
     this.leftovers("back");
@@ -9574,8 +11746,9 @@ ${context}` : text).slice(0, 4e3);
     }
   }
   // ------------------------------------------------------------ approvals
-  onRequest(server, rpcId, method, params) {
-    const folder = path39.basename(this.cwd);
+  async onRequest(server, rpcId, method, params) {
+    const folder = this.folderName;
+    const { machine } = this;
     const who = this.model ? labelFor2(this.model) : "Codex";
     const policy = codexPolicy(this.mode);
     let request = null;
@@ -9583,13 +11756,13 @@ ${context}` : text).slice(0, 4e3);
     if (method === "item/commandExecution/requestApproval") {
       const raw = Array.isArray(params.command) ? params.command.map(String).join(" ") : String(params.command ?? "");
       const command = unwrapShell(raw);
-      const v = classifyCommand(command, this.cwd);
+      const v = this.remote ? await withExists(this.remote, (exists3) => classifyCommand(command, this.at, { exists: exists3 })) : classifyCommand(command, this.cwd);
       const network = !!params.networkApprovalContext;
       request = {
         ...base,
         toolName: "Bash",
         title: v.deletesFiles ? "Allow a command that permanently deletes files?" : v.destructive ? "Allow a command that can't be undone?" : network ? `Let ${who} use the internet for this command?` : `Allow ${who} to run this command?`,
-        context: [who, "command", `in ${folder}`, this.opts.machine].join("  \xB7  "),
+        context: [who, "command", `in ${folder}`, machine].join("  \xB7  "),
         body: command || null,
         consequence: v.consequence ?? (typeof params.reason === "string" ? params.reason : null),
         destructive: v.destructive,
@@ -9598,7 +11771,7 @@ ${context}` : text).slice(0, 4e3);
     } else if (method === "item/fileChange/requestApproval") {
       const root = typeof params.grantRoot === "string" ? params.grantRoot : null;
       const files2 = this.changes.get(String(params.itemId ?? "")) ?? [];
-      if (policy.autoAcceptEdits && !root && files2.length && files2.every((f) => insideFolder(f, this.cwd))) {
+      if (policy.autoAcceptEdits && !root && files2.length && (this.remote ? await this.remote.inside(files2) : files2.every((f) => insideFolder(f, this.cwd)))) {
         server.respond(rpcId, decisionFor(method, "allow", params));
         return;
       }
@@ -9606,7 +11779,7 @@ ${context}` : text).slice(0, 4e3);
         ...base,
         toolName: "Edit",
         title: root ? `Let ${who} change files outside this project?` : `Allow ${who} to change files?`,
-        context: [who, "edit", `in ${folder}`, this.opts.machine].join("  \xB7  "),
+        context: [who, "edit", `in ${folder}`, machine].join("  \xB7  "),
         body: root ?? (files2.length ? files2.join("\n") : null),
         consequence: typeof params.reason === "string" ? params.reason : null,
         destructive: false,
@@ -9619,7 +11792,7 @@ ${context}` : text).slice(0, 4e3);
         ...base,
         toolName: "Sandbox",
         title: perms?.network ? `Let ${who} use the internet?` : `Let ${who} work outside its sandbox?`,
-        context: [who, `in ${folder}`, this.opts.machine].join("  \xB7  "),
+        context: [who, `in ${folder}`, machine].join("  \xB7  "),
         body: typeof params.reason === "string" ? params.reason : null,
         consequence: "Codex works in a sandbox that blocks the internet and files outside the project unless you allow it.",
         destructive: false,
@@ -9629,19 +11802,20 @@ ${context}` : text).slice(0, 4e3);
       server.respond(rpcId, denyFor(method));
       return;
     }
+    if (this.remote && (this.ended || !server.alive || !this.busy && !this.agentsRunning)) return server.respond(rpcId, denyFor(method));
     this.pending.push({ rpcId, method, params, request, server });
     this.showNext();
   }
   confirmBrowser(approval, signal) {
     if (signal.aborted || this.ended || this.mode === "plan") return Promise.resolve(false);
-    const requestId = randomUUID8();
+    const requestId = randomUUID9();
     const request = {
       ...approval,
       requestId,
       conversationId: this.id ?? "",
       toolName: "Browser",
       title: "Allow Codex to " + approval.title[0].toLowerCase() + approval.title.slice(1),
-      context: ["Browser", `in ${path39.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
+      context: ["Browser", `in ${this.folderName}`, this.machine].join("  \xB7  "),
       consequence: approval.why ?? "Codex acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
@@ -9726,11 +11900,13 @@ ${context}` : text).slice(0, 4e3);
   }
   async setModel(model) {
     this.model = model;
+    this.side?.keep({ model });
     this.writer?.setModel(model);
     this.set({ model });
   }
   async setPermissionMode(mode) {
     this.mode = mode;
+    this.side?.keep({ mode });
     this.agentLink.modeChanged(mode);
     if (mode === "plan") {
       this.browserLink?.cancel();
@@ -9740,6 +11916,7 @@ ${context}` : text).slice(0, 4e3);
   }
   async setEffort(level) {
     this.effort = level;
+    this.side?.keep({ effort: level });
   }
   async models() {
     return codexModels();
@@ -9748,7 +11925,7 @@ ${context}` : text).slice(0, 4e3);
   }
   // ------------------------------------------------------------ the /mcp panel
   async mcpStatus() {
-    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    const s = this.threadServer?.alive ? this.threadServer : await this.hub.get();
     const list = [];
     let cursor = null;
     for (let page = 0; page < 20; page++) {
@@ -9757,11 +11934,11 @@ ${context}` : text).slice(0, 4e3);
       cursor = r.nextCursor ?? null;
       if (!cursor) break;
     }
-    return withShared(toPanelRows(list), codexSharing.tools ? sharedServers(this.cwd, void 0, void 0, { plugins: true }) : null);
+    return withShared(toPanelRows(list), codexSharing.tools && !this.remote ? sharedServers(this.cwd, void 0, void 0, { plugins: true }) : null);
   }
   /** Codex's own sign-in to a server (it keeps it): the page to open in the browser. */
   async mcpSignIn(name) {
-    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    const s = this.threadServer?.alive ? this.threadServer : await this.hub.get();
     const r = await s.request("mcpServer/oauth/login", { name, threadId: this.threadId ?? void 0 }, 3e4);
     return { url: r.authorizationUrl ?? null, callbackExpected: false };
   }
@@ -9770,18 +11947,18 @@ ${context}` : text).slice(0, 4e3);
     throw new Error(`Codex can't turn ${name} on or off for one chat. Change it where it is set up (Claude Code's settings, or Codex's config.toml), or turn off Settings > Chats > Connected tools.`);
   }
   async mcpReconnect(_name) {
-    const s = this.threadServer?.alive ? this.threadServer : await codexHub.get();
+    const s = this.threadServer?.alive ? this.threadServer : await this.hub.get();
     await s.request("config/mcpServer/reload", {}, 3e4);
   }
   /** Pigeon's start_agent tool, with this chat's key (a start that waits may take a while). */
   agentsServer() {
-    const url = this.agentLink.url;
+    const url = this.side ? this.side.tool("agents", this.agentLink.url) : this.agentLink.url;
     return url ? { [AGENTS_SERVER]: { url, tool_timeout_sec: AGENT_TOOL_TIMEOUT_SEC } } : {};
   }
   /** A card for an agent this chat started (or one of its steps): answered like any other. */
   confirmAgent(approval, signal) {
     if (signal.aborted || this.ended) return Promise.resolve("deny");
-    const requestId = randomUUID8();
+    const requestId = randomUUID9();
     const request = { ...approval, requestId, conversationId: this.id ?? "", createdAt: (/* @__PURE__ */ new Date()).toISOString() };
     return new Promise((resolve) => {
       const cancel = () => this.respond(requestId, "deny");
@@ -9811,7 +11988,8 @@ ${context}` : text).slice(0, 4e3);
         confirm: (request, signal) => this.confirmBrowser(request, signal)
       } : null);
     }
-    return this.browserLink.url ? { [BROWSER_SERVER]: { url: this.browserLink.url } } : {};
+    const url = this.side ? this.side.tool("browser", this.browserLink.url) : this.browserLink.url;
+    return url ? { [BROWSER_SERVER]: { url } } : {};
   }
   close() {
     if (this.ended) return;
@@ -9824,11 +12002,15 @@ ${context}` : text).slice(0, 4e3);
     if (this.starting) this.starting.cancelled = true;
     this.answerPending("deny");
     if (this.threadId) {
-      codexHub.detach(this.threadId);
+      this.hub.detach(this.threadId);
       if (this.threadServer?.alive) void this.threadServer.request("thread/unsubscribe", { threadId: this.threadId }).catch(() => {
       });
     }
     if (this.id && this.threadId && this.writer) saveLink(this.id, { threadId: this.threadId, seenUuid: this.writer.last });
+    if (this.side) {
+      this.side.end();
+      this.hub.stop();
+    }
     this.set({ state: this.status.state === "error" ? "error" : "idle", activity: null, permission: null, streamingText: "" });
     this.emit("ended");
   }
@@ -9851,27 +12033,28 @@ function insideFolder(file4, folder) {
     const rest = [];
     for (; ; ) {
       try {
-        return path39.join(fs39.realpathSync.native(cur), ...rest.reverse());
+        return path43.join(fs44.realpathSync.native(cur), ...rest.reverse());
       } catch {
-        const up = path39.dirname(cur);
+        const up = path43.dirname(cur);
         if (up === cur) return p;
-        rest.push(path39.basename(cur));
+        rest.push(path43.basename(cur));
         cur = up;
       }
     }
   };
-  const root = real2(path39.resolve(folder));
-  const target = real2(path39.resolve(folder, file4));
-  const rel = path39.relative(root, target);
-  return !!rel && !rel.startsWith("..") && !path39.isAbsolute(rel);
+  const root = real2(path43.resolve(folder));
+  const target = real2(path43.resolve(folder, file4));
+  const rel = path43.relative(root, target);
+  return !!rel && !rel.startsWith("..") && !path43.isAbsolute(rel);
 }
-function threadConfig(effort, servers, keys = chatKeys()) {
+function threadConfig(effort, servers2, keys = chatKeys()) {
   const c = {};
   if (effort) c.model_reasoning_effort = effort;
-  if (Object.keys(servers).length) c.mcp_servers = servers;
+  if (Object.keys(servers2).length) c.mcp_servers = servers2;
   if (Object.keys(keys).length) c.shell_environment_policy = { set: keys };
   return Object.keys(c).length ? c : void 0;
 }
+var SERVER_INSTRUCTIONS = "Before your first step, read ~/.claude/CLAUDE.md and the CLAUDE.md in this folder on the server, if they exist: they are the user's instructions for every model.";
 var NotSignedIn = class extends Error {
   constructor() {
     super("Codex isn't signed in to ChatGPT");
@@ -9902,12 +12085,12 @@ function denyFor(method) {
 }
 
 // src/main/antigravity/links.ts
-import fs40 from "node:fs";
-import path40 from "node:path";
-var linksFile2 = () => path40.join(appDataDir(), "antigravity-sessions.json");
+import fs45 from "node:fs";
+import path44 from "node:path";
+var linksFile2 = () => path44.join(appDataDir(), "antigravity-sessions.json");
 function readAll() {
   try {
-    const v = JSON.parse(fs40.readFileSync(linksFile2(), "utf8"));
+    const v = JSON.parse(fs45.readFileSync(linksFile2(), "utf8"));
     return v && typeof v === "object" ? v : {};
   } catch {
     return {};
@@ -9922,8 +12105,8 @@ function saveAgyLink(conversationId, link) {
   if (link) all[conversationId] = link;
   else delete all[conversationId];
   try {
-    fs40.mkdirSync(path40.dirname(linksFile2()), { recursive: true });
-    fs40.writeFileSync(linksFile2(), JSON.stringify(all));
+    fs45.mkdirSync(path44.dirname(linksFile2()), { recursive: true });
+    fs45.writeFileSync(linksFile2(), JSON.stringify(all));
   } catch (e) {
     log("antigravity", `couldn't save the session links: ${e.message}`);
   }
@@ -10067,9 +12250,9 @@ var AGY_NOTE = [
 function agyMode(mode) {
   return mode === "acceptEdits" ? "accept-edits" : mode === "auto" ? "auto" : mode === "plan" ? "plan" : "default";
 }
-function toAcpServers(servers) {
+function toAcpServers(servers2) {
   const out = [];
-  for (const [name, raw] of Object.entries(servers)) {
+  for (const [name, raw] of Object.entries(servers2)) {
     const s = raw ?? {};
     if (typeof s.url === "string") {
       const headers = Object.entries(s.http_headers ?? {}).map(([k, v]) => ({ name: k, value: String(v) }));
@@ -10087,10 +12270,23 @@ function agyLimitError(message) {
   return { title: "Google's usage limit is reached", body: message, kind: "limit" };
 }
 var agyCommand = { override: null };
-var AgyChatSession = class extends EventEmitter9 {
+var AgyChatSession = class extends EventEmitter12 {
   constructor(opts) {
     super();
     this.opts = opts;
+    const remote = this.remote = opts.remote ?? null;
+    this.at = remote?.path ?? opts.cwd;
+    this.folderName = remote?.folder.name ?? path45.basename(opts.cwd);
+    this.machine = remote?.server.name ?? opts.machine;
+    if (remote)
+      this.side = new ServerSide(remote, "agy", {
+        cwd: opts.cwd,
+        rejoin: opts.rejoin ?? null,
+        id: () => this.id,
+        busy: () => this.busy,
+        settings: () => ({ model: this.model, mode: this.mode, effort: this.effort }),
+        away: (since) => this.wasAway(since)
+      });
     this.id = opts.resume ?? null;
     this.created = !!opts.resume;
     this.cwd = opts.cwd;
@@ -10103,7 +12299,7 @@ var AgyChatSession = class extends EventEmitter9 {
       () => this.ended ? null : {
         conversationId: this.id,
         cwd: this.cwd,
-        machine: this.opts.machine,
+        machine: this.machine,
         callerName: this.model ? agyLabel(this.model) : "Gemini",
         mode: this.mode,
         confirm: (request, signal) => this.confirmAgent(request, signal),
@@ -10152,6 +12348,49 @@ var AgyChatSession = class extends EventEmitter9 {
   calls = /* @__PURE__ */ new Map();
   agentLink;
   browserLink = null;
+  /** The chat's folder on one of your servers, when it is on one: Antigravity runs there. */
+  remote;
+  side = null;
+  /** The folder as Antigravity sees it, and it and the computer as the cards say them. */
+  at;
+  folderName;
+  machine;
+  /** Goes on with the Antigravity that carried on (or finished) on the server while Pigeon was closed. */
+  rejoin() {
+    const run5 = this.opts.rejoin;
+    this.used = true;
+    this.agySession = run5.thread ?? null;
+    if (!this.id || !this.agySession || !run5.request) return this.close();
+    if (!this.file) this.file = path45.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+    this.writeFrom(readEntries(this.file));
+    this.briefed = true;
+    this.browserServer();
+    this.agentsServer();
+    this.turning = true;
+    this.set({ state: "thinking", activity: null });
+    this.browserLink?.resume();
+    const { proc, ready } = this.launch();
+    this.proc = this.sessionProc = proc;
+    const answer = proc.answerTo(run5.request, "session/prompt");
+    void answer.then(
+      (r) => this.endTurn(r?.stopReason ?? "end_turn"),
+      (e) => {
+        this.turning = false;
+        this.fail(e);
+      }
+    );
+    void ready.then(
+      () => this.side?.proc?.wasBusy && this.wasAway(run5.seen),
+      () => {
+      }
+    );
+  }
+  wasAway(since) {
+    if (Date.now() - since >= AWAY_MS) this.set({ away: { since: new Date(since).toISOString(), until: (/* @__PURE__ */ new Date()).toISOString() } });
+  }
+  writeFrom(before) {
+    this.writer = new EntryWriter({ sessionId: this.id, cwd: this.cwd, threadId: `agy:${this.agySession}`, model: this.model, version: `antigravity ${this.remote ? "" : agyInstall().version ?? ""}`.trim() }, lastUuid(before));
+  }
   get agentsRunning() {
     return this.agentLink.running() > 0;
   }
@@ -10175,22 +12414,32 @@ var AgyChatSession = class extends EventEmitter9 {
   start(first, attachments = [], context) {
     this.send(first, attachments, context);
   }
-  send(text, attachments = [], context) {
+  send(text3, attachments = [], context) {
     if (this.ended) return;
     if (this.busy) {
-      this.queue.push({ text, attachments, context });
+      this.queue.push({ text: text3, attachments, context });
       this.set({ queued: this.queue.map((q) => q.text) });
       return;
     }
-    void this.runTurn(text, attachments, context);
+    void this.runTurn(text3, attachments, context);
   }
   /** The running `agy acp` (started if it isn't). */
   async process() {
     if (this.proc?.alive) return this.proc;
-    const o = agyCommand.override;
-    const exe = o?.exe ?? agyInstall().path ?? agyInstall(true).path;
-    if (!exe) throw new NotInstalled();
-    const proc = new AcpProcess(exe, o?.args ?? ["acp"], this.cwd, { ...process.env, ...o?.env ?? {} });
+    const { proc, ready } = this.launch();
+    await ready;
+    this.proc = proc;
+    return proc;
+  }
+  launch() {
+    let proc;
+    if (this.side) proc = new AcpProcess("agy", [], this.at, {}, this.side.start());
+    else {
+      const o = agyCommand.override;
+      const exe = o?.exe ?? agyInstall().path ?? agyInstall(true).path;
+      if (!exe) throw new NotInstalled();
+      proc = new AcpProcess(exe, o?.args ?? ["acp"], this.cwd, { ...process.env, ...o?.env ?? {} });
+    }
     proc.on("update", (sid, update) => {
       if (proc === this.proc && sid === this.agySession) this.onUpdate(update);
     });
@@ -10204,18 +12453,19 @@ var AgyChatSession = class extends EventEmitter9 {
       this.agySession = null;
       if (this.busy && !this.starting && !this.turning) this.fail(new Error("Antigravity stopped"));
     });
-    try {
-      const init = await proc.ready;
-      this.httpMcp = init?.agentCapabilities?.mcpCapabilities?.http !== false;
-    } catch (e) {
-      proc.close();
-      throw e;
-    }
-    this.proc = proc;
-    return proc;
+    const ready = proc.ready.then(
+      (init) => {
+        this.httpMcp = init?.agentCapabilities?.mcpCapabilities?.http !== false;
+      },
+      (e) => {
+        proc.close();
+        throw e;
+      }
+    );
+    return { proc, ready };
   }
   /** One message: Antigravity brought up to date, your message written to the transcript, the prompt sent. */
-  async runTurn(text, attachments, context) {
+  async runTurn(text3, attachments, context) {
     const token2 = { cancelled: false };
     this.starting = token2;
     this.used = true;
@@ -10223,10 +12473,12 @@ var AgyChatSession = class extends EventEmitter9 {
     this.set({ state: "starting", activity: this.agySession ? null : "Starting Gemini", error: null, streamingText: "", turnTokens: null });
     try {
       if (!this.id) {
-        this.id = randomUUID9();
-        this.file = path41.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
-        fs41.mkdirSync(path41.dirname(this.file), { recursive: true });
-      } else if (!this.file) this.file = path41.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+        this.id = randomUUID10();
+        this.file = path45.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+        fs46.mkdirSync(path45.dirname(this.file), { recursive: true });
+      } else if (!this.file) this.file = path45.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`);
+      await this.side?.fresh(this.created ? this.id : null);
+      if (token2.cancelled) return this.cancelledStart();
       const proc = await this.process();
       if (token2.cancelled) return this.cancelledStart();
       const before = readEntries(this.file);
@@ -10239,19 +12491,20 @@ var AgyChatSession = class extends EventEmitter9 {
       if (token2.cancelled) return this.cancelledStart();
       const seen = link && link.sessionId === this.agySession ? link.seenUuid : null;
       const history = historyText(before, seen, `agy:${this.agySession}`);
-      this.writer = new EntryWriter({ sessionId: this.id, cwd: this.cwd, threadId: `agy:${this.agySession}`, model: this.model, version: `antigravity ${agyInstall().version ?? ""}`.trim() }, lastUuid(before));
-      this.write([this.writer.user(text, attachments)]);
+      this.writeFrom(before);
+      this.write([this.writer.user(text3, attachments)]);
       if (!this.created) {
         this.created = true;
         this.emit("created", this.id);
       }
-      const brief = this.briefed ? "" : [AGY_NOTE, codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n");
+      const brief = this.briefed ? "" : [AGY_NOTE, this.remote ? `${onServerNote(this.remote)}
+${SERVER_INSTRUCTIONS}` : codexSharing.instructions ? sharedInstructions(this.cwd) : ""].filter(Boolean).join("\n\n");
       this.briefed = true;
       const prompt = [
         { type: "text", text: [brief && `[Pigeon app]
-${brief}`, history, context ? `${text}
+${brief}`, history, context ? `${text3}
 
-${context}` : text].filter(Boolean).join("\n\n") },
+${context}` : text3].filter(Boolean).join("\n\n") },
         ...attachments.map((a) => ({ type: "image", mimeType: a.mediaType, data: a.data }))
       ];
       saveAgyLink(this.id, { sessionId: this.agySession, seenUuid: this.writer.last });
@@ -10260,7 +12513,10 @@ ${context}` : text].filter(Boolean).join("\n\n") },
       this.browserLink?.resume();
       if (this.starting === token2) this.starting = null;
       this.turning = true;
-      const r = await proc.request("session/prompt", { sessionId: this.agySession, prompt }, null);
+      const r = await proc.request("session/prompt", { sessionId: this.agySession, prompt }, null, (request) => {
+        this.side?.proc?.settled();
+        this.side?.keep({ chatId: this.id, thread: this.agySession, request, model: this.model });
+      });
       this.endTurn(r?.stopReason ?? "end_turn");
     } catch (e) {
       if (this.starting === token2) this.starting = null;
@@ -10276,7 +12532,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
     if (link) {
       this.loading = true;
       try {
-        const r = await proc.request("session/load", { sessionId: link.sessionId, cwd: this.cwd, mcpServers }, 6e4);
+        const r = await proc.request("session/load", { sessionId: link.sessionId, cwd: this.at, mcpServers }, 6e4);
         this.modelValues = modelValuesOf(r);
         this.agySession = link.sessionId;
         this.briefed = true;
@@ -10290,7 +12546,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
     if (!this.agySession) {
       let r;
       try {
-        r = await proc.request("session/new", { cwd: this.cwd, mcpServers }, 6e4);
+        r = await proc.request("session/new", { cwd: this.at, mcpServers }, 6e4);
       } catch (e) {
         if (isAuthError(e)) throw new NotSignedIn2();
         throw e;
@@ -10327,7 +12583,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
   }
   /** The servers handed to the conversation: Claude Code's shared ones (web ones through the hub), the browser, start_agent. */
   mcpServers() {
-    const shared = codexSharing.tools ? throughHub(sharedServers(this.cwd, void 0, void 0, { plugins: true }).servers, this.cwd) : {};
+    const shared = codexSharing.tools && !this.remote ? throughHub(sharedServers(this.cwd, void 0, void 0, { plugins: true }).servers, this.cwd) : {};
     const all = toAcpServers({ ...shared, ...this.browserServer(), ...this.agentsServer() });
     return this.httpMcp ? all : all.filter((s) => s.type !== "http");
   }
@@ -10336,6 +12592,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
     try {
       appendEntries(this.file, entries);
       this.lastWriteAt = Date.now();
+      this.side?.mirrorSoon();
     } catch (e) {
       log("antigravity", `couldn't write to the transcript: ${e.message}`);
     }
@@ -10345,6 +12602,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
   flushMessage() {
     const t = this.message.text.trim();
     if (t && this.writer) this.write([this.writer.assistantText(t)]);
+    if (this.message.text && !this.calls.size) this.side?.proc?.settled(1);
     this.message = { id: null, text: "" };
     this.set({ streamingText: "" });
   }
@@ -10368,12 +12626,13 @@ ${context}` : text].filter(Boolean).join("\n\n") },
       case "tool_call_update": {
         const id = String(u.toolCallId ?? "");
         if (!id) return;
+        if (u.sessionUpdate === "tool_call") this.flushMessage();
         const call = { ...this.calls.get(id) ?? {}, ...u };
         this.calls.set(id, call);
-        if (u.sessionUpdate === "tool_call") this.flushMessage();
         if (call.status === "completed" || call.status === "failed") {
           this.calls.delete(id);
           if (this.writer) this.write(stepsForCall(this.writer, call));
+          if (!this.calls.size && !this.message.text) this.side?.proc?.settled();
           if (this.status.state === "running-tool") this.set({ state: "thinking", activity: null });
         } else if (this.status.state !== "waiting-approval") this.set({ state: "running-tool", activity: activityFor(call) });
         return;
@@ -10393,6 +12652,8 @@ ${context}` : text].filter(Boolean).join("\n\n") },
     this.flushMessage();
     for (const call of this.calls.values()) if (this.writer) this.write(stepsForCall(this.writer, { ...call, status: "failed" }));
     this.calls.clear();
+    this.side?.proc?.settled();
+    this.side?.keep({ request: 0 });
     this.browserLink?.cancel();
     this.answerPending("deny");
     if (this.id && this.agySession) saveAgyLink(this.id, { sessionId: this.agySession, seenUuid: this.writer?.last ?? null });
@@ -10433,7 +12694,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
       activity: null,
       permission: null,
       streamingText: "",
-      error: e instanceof NotSignedIn2 ? { title: "Antigravity isn't signed in to Google", body: "Sign in under Settings > Accounts, then send your message again." } : e instanceof NotInstalled ? { title: "Antigravity isn't installed", body: "Install it from Settings > Accounts (Google), then send your message again." } : limit ?? { title: "Gemini stopped", body: e.message }
+      error: (this.remote && serverTrouble(this.remote, "Antigravity", e.message, e instanceof NotSignedIn2)) ?? (e instanceof NotSignedIn2 ? { title: "Antigravity isn't signed in to Google", body: "Sign in under Settings > Accounts, then send your message again." } : e instanceof NotInstalled ? { title: "Antigravity isn't installed", body: "Install it from Settings > Accounts (Google), then send your message again." } : limit ?? { title: "Gemini stopped", body: e.message })
     });
     if (limit) this.emit("limit", e.message);
     this.returnQueue();
@@ -10443,7 +12704,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
     }
   }
   // ------------------------------------------------------------ approvals
-  onRequest(proc, rpcId, method, params) {
+  async onRequest(proc, rpcId, method, params) {
     if (method !== "session/request_permission" || params.sessionId !== this.agySession || proc !== this.proc) {
       proc.respondError(rpcId, `Pigeon doesn't handle ${method}`);
       return;
@@ -10465,16 +12726,16 @@ ${context}` : text].filter(Boolean).join("\n\n") },
     if (this.mode === "acceptEdits" && call.kind === "edit") {
       const files2 = [...(call.locations ?? []).map((l) => l.path), ...(call.content ?? []).map((c) => c.path)].filter((p) => !!p).map(plainPath);
       const yes = pickOption(options, "allow");
-      if (yes && files2.length && files2.every((f) => insideFolder(f, this.cwd))) {
+      if (yes && files2.length && (this.remote ? await this.remote.inside(files2) : files2.every((f) => insideFolder(f, this.cwd)))) {
         proc.respond(rpcId, { outcome: { outcome: "selected", optionId: yes } });
         return;
       }
     }
     if (mcp && (this.mode === "auto" || mcp.named && this.alwaysMcp.has(`${mcp.server}/${mcp.tool}`)) && allowNow()) return;
     const who = this.model ? agyLabel(this.model) : "Gemini";
-    const folder = path41.basename(this.cwd);
+    const folder = this.folderName;
     const args = call.args ?? call.rawInput ?? {};
-    const base = { requestId: `agy-${String(rpcId)}-${randomUUID9().slice(0, 8)}`, conversationId: this.id ?? "", createdAt: (/* @__PURE__ */ new Date()).toISOString() };
+    const base = { requestId: `agy-${String(rpcId)}-${randomUUID10().slice(0, 8)}`, conversationId: this.id ?? "", createdAt: (/* @__PURE__ */ new Date()).toISOString() };
     const canAlways = options.some((o) => o.kind === "allow_always");
     let request;
     if (mcp) {
@@ -10482,7 +12743,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
         ...base,
         toolName: `mcp__${mcp.server}__${mcp.tool}`,
         title: `Allow ${who} to use ${mcp.tool} (${mcp.server})?`,
-        context: [who, "MCP tool", `in ${folder}`, this.opts.machine].join("  \xB7  "),
+        context: [who, "MCP tool", `in ${folder}`, this.machine].join("  \xB7  "),
         body: Object.keys(mcp.args).length ? JSON.stringify(mcp.args, null, 2).slice(0, 2e3) : null,
         consequence: null,
         destructive: false,
@@ -10491,12 +12752,12 @@ ${context}` : text].filter(Boolean).join("\n\n") },
       };
     } else if (call.kind === "execute") {
       const command = String(args.CommandLine ?? args.command ?? call.title ?? "");
-      const v = classifyCommand(command, this.cwd);
+      const v = this.remote ? await withExists(this.remote, (exists3) => classifyCommand(command, this.at, { exists: exists3 })) : classifyCommand(command, this.cwd);
       request = {
         ...base,
         toolName: "Bash",
         title: v.deletesFiles ? "Allow a command that permanently deletes files?" : v.destructive ? "Allow a command that can't be undone?" : `Allow ${who} to run this command?`,
-        context: [who, "command", `in ${folder}`, this.opts.machine].join("  \xB7  "),
+        context: [who, "command", `in ${folder}`, this.machine].join("  \xB7  "),
         body: command || null,
         consequence: v.consequence ?? null,
         destructive: v.destructive,
@@ -10508,7 +12769,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
         ...base,
         toolName: "Edit",
         title: `Allow ${who} to change files?`,
-        context: [who, "edit", `in ${folder}`, this.opts.machine].join("  \xB7  "),
+        context: [who, "edit", `in ${folder}`, this.machine].join("  \xB7  "),
         body: files2.length ? files2.join("\n") : call.title ?? null,
         consequence: null,
         destructive: false,
@@ -10519,13 +12780,14 @@ ${context}` : text].filter(Boolean).join("\n\n") },
         ...base,
         toolName: call.name ?? "Tool",
         title: `Allow ${who} to ${call.title ? call.title[0].toLowerCase() + call.title.slice(1) : "use a tool"}?`,
-        context: [who, call.kind ?? "tool", `in ${folder}`, this.opts.machine].join("  \xB7  "),
+        context: [who, call.kind ?? "tool", `in ${folder}`, this.machine].join("  \xB7  "),
         body: Object.keys(args).length ? JSON.stringify(args, null, 2).slice(0, 2e3) : null,
         consequence: null,
         destructive: false,
         allowAlways: canAlways
       };
     }
+    if (this.remote && (this.ended || !this.turning)) return proc.respond(rpcId, { outcome: { outcome: "cancelled" } });
     this.pending.push({ rpcId, options, request, proc, mcpKey: mcp?.named ? `${mcp.server}/${mcp.tool}` : void 0 });
     this.showNext();
   }
@@ -10572,14 +12834,14 @@ ${context}` : text].filter(Boolean).join("\n\n") },
   }
   confirmBrowser(approval, signal) {
     if (signal.aborted || this.ended || this.mode === "plan") return Promise.resolve(false);
-    const requestId = randomUUID9();
+    const requestId = randomUUID10();
     const request = {
       ...approval,
       requestId,
       conversationId: this.id ?? "",
       toolName: "Browser",
       title: "Allow Gemini to " + approval.title[0].toLowerCase() + approval.title.slice(1),
-      context: ["Browser", `in ${path41.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
+      context: ["Browser", `in ${this.folderName}`, this.machine].join("  \xB7  "),
       consequence: approval.why ?? "Gemini acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
@@ -10600,7 +12862,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
   }
   confirmAgent(approval, signal) {
     if (signal.aborted || this.ended) return Promise.resolve("deny");
-    const requestId = randomUUID9();
+    const requestId = randomUUID10();
     const request = { ...approval, requestId, conversationId: this.id ?? "", createdAt: (/* @__PURE__ */ new Date()).toISOString() };
     return new Promise((resolve) => {
       const cancel = () => this.respond(requestId, "deny");
@@ -10632,12 +12894,14 @@ ${context}` : text].filter(Boolean).join("\n\n") },
   }
   async setModel(model) {
     this.model = model;
+    this.side?.keep({ model });
     this.writer?.setModel(model);
     this.set({ model });
     this.settingsApplied = false;
   }
   async setPermissionMode(mode) {
     this.mode = mode;
+    this.side?.keep({ mode });
     this.agentLink.modeChanged(mode);
     if (mode === "plan") {
       this.browserLink?.cancel();
@@ -10652,6 +12916,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
   }
   async setEffort(level) {
     this.effort = level;
+    this.side?.keep({ effort: level });
     this.settingsApplied = false;
   }
   async models() {
@@ -10663,14 +12928,14 @@ ${context}` : text].filter(Boolean).join("\n\n") },
   // ------------------------------------------------------------ the /mcp panel
   /** The servers handed to the conversation (Antigravity reports no status of its own over ACP). */
   async mcpStatus() {
-    const shared = codexSharing.tools ? sharedServers(this.cwd, void 0, void 0, { plugins: true }) : null;
+    const shared = codexSharing.tools && !this.remote ? sharedServers(this.cwd, void 0, void 0, { plugins: true }) : null;
     return Object.keys(shared?.servers ?? {}).map((name) => ({ name, status: "connected", scope: "user" }));
   }
   async mcpToggle(name, _on) {
     throw new Error(`Gemini can't turn ${name} on or off for one chat. Change it where it is set up, or turn off Settings > Chats > Connected tools.`);
   }
   agentsServer() {
-    const url = this.agentLink.url;
+    const url = this.side ? this.side.tool("agents", this.agentLink.url) : this.agentLink.url;
     return url ? { [AGENTS_SERVER]: { url } } : {};
   }
   browserServer() {
@@ -10686,7 +12951,8 @@ ${context}` : text].filter(Boolean).join("\n\n") },
         } : null
       );
     }
-    return this.browserLink.url ? { [BROWSER_SERVER]: { url: this.browserLink.url } } : {};
+    const url = this.side ? this.side.tool("browser", this.browserLink.url) : this.browserLink.url;
+    return url ? { [BROWSER_SERVER]: { url } } : {};
   }
   close() {
     if (this.ended) return;
@@ -10699,6 +12965,7 @@ ${context}` : text].filter(Boolean).join("\n\n") },
     if (this.id && this.agySession && this.writer) saveAgyLink(this.id, { sessionId: this.agySession, seenUuid: this.writer.last });
     this.proc?.close();
     this.proc = null;
+    this.side?.end();
     this.set({ state: this.status.state === "error" ? "error" : "idle", activity: null, permission: null, streamingText: "" });
     this.emit("ended");
   }
@@ -10769,7 +13036,8 @@ function agyEngine() {
     let answer = "";
     let lastMessage = null;
     const who = shortName(a.model.label);
-    const folder = path42.basename(a.cwd);
+    const side = agentSide(a.cwd);
+    const { remote, folder, at } = side;
     let mode = a.mode;
     const asks = /* @__PURE__ */ new Set();
     const calls = /* @__PURE__ */ new Map();
@@ -10795,7 +13063,7 @@ function agyEngine() {
         calls.set(id, call);
         if (!seen.has(id)) {
           seen.add(id);
-          a.events.step(agyStep(call, a.cwd));
+          a.events.step(agyStep(call, at));
         }
         if (call.status === "completed" || call.status === "failed") {
           const failed = call.status === "failed";
@@ -10829,7 +13097,7 @@ function agyEngine() {
           answerWith(await a.confirm({ ...base, toolName: `mcp__${mcp.server}__${mcp.tool}`, title: `Allow ${who}'s agent to use ${mcp.tool} (${mcp.server})?`, body: Object.keys(mcp.args).length ? JSON.stringify(mcp.args, null, 2).slice(0, 2e3) : null, consequence: null, destructive: false, allowAlways: false }, ctl.signal));
         } else if (call.kind === "execute") {
           const command = String(args.CommandLine ?? args.command ?? call.title ?? "");
-          const v = classifyCommand(command, a.cwd);
+          const v = remote ? await side.judge((exists3) => classifyCommand(command, at, { exists: exists3 })) : classifyCommand(command, a.cwd);
           answerWith(await a.confirm({ ...base, toolName: "Bash", title: v.destructive ? `Allow ${who}'s agent to run a command that can't be undone?` : `Allow ${who}'s agent to run this command?`, body: command || null, consequence: v.consequence ?? null, destructive: v.destructive, allowAlways: canAlways && !v.destructive }, ctl.signal));
         } else if (call.kind === "edit") {
           const files2 = (call.locations ?? []).map((l) => l.path).filter((x) => !!x).map(plainPath);
@@ -10845,24 +13113,25 @@ function agyEngine() {
     void (async () => {
       try {
         const o = agyCommand.override;
-        const exe = o?.exe ?? agyInstall().path ?? agyInstall(true).path;
+        const exe = remote ? "agy" : o?.exe ?? agyInstall().path ?? agyInstall(true).path;
         if (!exe) return end({ status: "failed", answer: null, error: { kind: "missing", message: "Antigravity isn't installed on this PC" } });
-        const p = new AcpProcess(exe, o?.args ?? ["acp"], a.cwd, { ...process.env, ...o?.env ?? {} });
+        const p = new AcpProcess(exe, o?.args ?? ["acp"], at, { ...process.env, ...o?.env ?? {} }, remote ? side.start("agy") : void 0);
         proc = p;
         p.on("update", onUpdate);
         p.on("request", (id, m, prm) => void ask(p, id, m, prm));
         p.on("exit", () => end(stopped ? { status: "stopped", answer: answer || null } : { status: "failed", answer: answer || null, error: { kind: "other", message: "Antigravity stopped" } }));
         await p.ready;
         if (stopped) return end({ status: "stopped", answer: null });
-        const servers = toAcpServers({
-          ...codexSharing.tools ? throughHub(sharedServers(a.cwd, void 0, void 0, { plugins: true }).servers, a.cwd) : {},
-          ...a.agentsUrl ? { [AGENTS_SERVER]: { url: a.agentsUrl } } : {}
+        const agentsUrl = side.url(a.agentsUrl);
+        const servers2 = toAcpServers({
+          ...codexSharing.tools && !remote ? throughHub(sharedServers(a.cwd, void 0, void 0, { plugins: true }).servers, a.cwd) : {},
+          ...agentsUrl ? { [AGENTS_SERVER]: { url: agentsUrl } } : {}
         });
         let r;
         try {
-          r = await p.request("session/new", { cwd: a.cwd, mcpServers: servers }, 6e4);
+          r = await p.request("session/new", { cwd: at, mcpServers: servers2 }, 6e4);
         } catch (e) {
-          if (/auth/i.test(e.message)) return end({ status: "failed", answer: null, error: { kind: "missing", message: "Antigravity isn't signed in to Google on this PC" } });
+          if (/auth/i.test(e.message)) return end({ status: "failed", answer: null, error: { kind: "missing", message: `Antigravity isn't signed in to Google on ${side.pc}` } });
           throw e;
         }
         if (!r.sessionId) throw new Error("Antigravity didn't start a conversation");
@@ -10872,20 +13141,22 @@ function agyEngine() {
         await p.request("session/set_config_option", { sessionId, configId: "model", value: baseModel(a.model.value) }, 3e4);
         if (stopped) return end({ status: "stopped", answer: null });
         const history = a.context === "chat" && a.transcript ? historyText(readEntries(a.transcript), null, "") : "";
-        const text = [`[Pigeon app]
-${[AGENT_NOTE, codexSharing.instructions ? sharedInstructions(a.cwd) : ""].filter(Boolean).join("\n\n")}`, history, a.prompt].filter(Boolean).join("\n\n");
+        const text3 = [`[Pigeon app]
+${[AGENT_NOTE, remote ? `${onServerNote(remote)}
+${SERVER_INSTRUCTIONS}` : codexSharing.instructions ? sharedInstructions(a.cwd) : ""].filter(Boolean).join("\n\n")}`, history, a.prompt].filter(Boolean).join("\n\n");
         a.events.line("Thinking");
-        const res = await p.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] }, null);
+        const res = await p.request("session/prompt", { sessionId, prompt: [{ type: "text", text: text3 }] }, null);
         if (stopped || res?.stopReason === "cancelled") return end({ status: "stopped", answer: answer || null });
         end({ status: "finished", answer: answer.trim() || null });
       } catch (e) {
         const msg = e.message;
-        end({ status: stopped ? "stopped" : "failed", answer: answer || null, error: agyLimitError(msg) ? { kind: "limit", message: msg } : { kind: "other", message: msg } });
+        end({ status: stopped ? "stopped" : "failed", answer: answer || null, error: agyLimitError(msg) ? { kind: "limit", message: msg } : { kind: notThere(msg) ? "missing" : "other", message: msg } });
       }
     })();
     void done.then(() => {
       for (const c of asks) c.abort();
       proc?.close();
+      side.release();
     });
     return {
       done,
@@ -10905,8 +13176,8 @@ ${[AGENT_NOTE, codexSharing.instructions ? sharedInstructions(a.cwd) : ""].filte
 }
 
 // src/main/windows.ts
-import fs42 from "node:fs";
-import path43 from "node:path";
+import fs47 from "node:fs";
+import path46 from "node:path";
 import { BrowserWindow, nativeTheme, screen, shell } from "electron";
 var isMac3 = process.platform === "darwin";
 var TRAFFIC_LIGHTS = { x: 18, y: 19 };
@@ -10914,11 +13185,11 @@ var LIGHT = { window: "#f3f3f6", content: "#ffffff", symbols: "#1d1d1f" };
 var DARK = { window: "#18181a", content: "#1e1e1e", symbols: "#f5f5f7" };
 var themeColors = () => nativeTheme.shouldUseDarkColors ? DARK : LIGHT;
 function boundsFile() {
-  return path43.join(appDataDir(), "window.json");
+  return path46.join(appDataDir(), "window.json");
 }
 function savedBounds() {
   try {
-    const v = JSON.parse(fs42.readFileSync(boundsFile(), "utf8"));
+    const v = JSON.parse(fs47.readFileSync(boundsFile(), "utf8"));
     const area = screen.getDisplayMatching(v.bounds).workArea;
     if (v.bounds.x < area.x - 50 || v.bounds.y < area.y - 50 || v.bounds.x > area.x + area.width - 100) return { maximized: v.maximized };
     return v;
@@ -10978,7 +13249,7 @@ function createMainWindow(files2, { show }) {
   });
   const persist = () => {
     try {
-      fs42.writeFileSync(boundsFile(), JSON.stringify({ bounds: win.getNormalBounds(), maximized: win.isMaximized() }));
+      fs47.writeFileSync(boundsFile(), JSON.stringify({ bounds: win.getNormalBounds(), maximized: win.isMaximized() }));
     } catch {
     }
   };
@@ -11095,41 +13366,41 @@ function flyoutBounds(area, screenBounds, trayBounds, height) {
 }
 
 // src/main/chat/manager.ts
-import path50 from "node:path";
-import { EventEmitter as EventEmitter11 } from "node:events";
-import fs49 from "node:fs";
+import path53 from "node:path";
+import { EventEmitter as EventEmitter14 } from "node:events";
+import fs54 from "node:fs";
 
 // src/main/chat/mcp.ts
-import os22 from "node:os";
+import os25 from "node:os";
 
 // src/main/chat/sdk.ts
-import crypto2 from "node:crypto";
-import fs43 from "node:fs";
-import path44 from "node:path";
+import crypto5 from "node:crypto";
+import fs48 from "node:fs";
+import path47 from "node:path";
 import { pathToFileURL } from "node:url";
-var PKG = path44.join("node_modules", "@anthropic-ai", "claude-agent-sdk");
+var PKG = path47.join("node_modules", "@anthropic-ai", "claude-agent-sdk");
 var mod = null;
 var loadedFrom = null;
-var hasSdk = (dir) => fs43.existsSync(path44.join(dir, "package.json")) && fs43.existsSync(path44.join(dir, "sdk.mjs"));
+var hasSdk = (dir) => fs48.existsSync(path47.join(dir, "package.json")) && fs48.existsSync(path47.join(dir, "sdk.mjs"));
 function sdkCandidates(installDir, resourcesDir = null) {
   const out = [];
   if (process.env.CONVERSATIONS_SDK_DIR) out.push(process.env.CONVERSATIONS_SDK_DIR);
-  if (installDir && !resourcesDir) out.push(path44.join(installDir, PKG));
+  if (installDir && !resourcesDir) out.push(path47.join(installDir, PKG));
   const appDir = appRepoDir();
   const root = `${appDir}-runtime`;
   try {
-    const lock = fs43.readFileSync(path44.join(appDir, "_app", "runtime", "package-lock.json"));
-    const hash = crypto2.createHash("sha256").update(lock).digest("hex").slice(0, 12);
-    if (fs43.existsSync(path44.join(root, hash, ".ready"))) out.push(path44.join(root, hash, PKG));
+    const lock = fs48.readFileSync(path47.join(appDir, "_app", "runtime", "package-lock.json"));
+    const hash = crypto5.createHash("sha256").update(lock).digest("hex").slice(0, 12);
+    if (fs48.existsSync(path47.join(root, hash, ".ready"))) out.push(path47.join(root, hash, PKG));
   } catch {
   }
   try {
-    const dirs = fs43.readdirSync(root).map((n) => path44.join(root, n)).filter((d) => fs43.existsSync(path44.join(d, ".ready"))).sort((a, b) => fs43.statSync(b).mtimeMs - fs43.statSync(a).mtimeMs);
-    for (const d of dirs) out.push(path44.join(d, PKG));
+    const dirs = fs48.readdirSync(root).map((n) => path47.join(root, n)).filter((d) => fs48.existsSync(path47.join(d, ".ready"))).sort((a, b) => fs48.statSync(b).mtimeMs - fs48.statSync(a).mtimeMs);
+    for (const d of dirs) out.push(path47.join(d, PKG));
   } catch {
   }
-  if (resourcesDir) out.push(path44.join(resourcesDir, "sdk", PKG));
-  if (installDir) out.push(path44.join(installDir, PKG));
+  if (resourcesDir) out.push(path47.join(resourcesDir, "sdk", PKG));
+  if (installDir) out.push(path47.join(installDir, PKG));
   return [...new Set(out)];
 }
 async function loadSdk(installDir, resourcesDir = null) {
@@ -11138,7 +13409,7 @@ async function loadSdk(installDir, resourcesDir = null) {
   for (const dir of sdkCandidates(installDir, resourcesDir)) {
     if (!hasSdk(dir)) continue;
     try {
-      mod = await import(pathToFileURL(path44.join(dir, "sdk.mjs")).href);
+      mod = await import(pathToFileURL(path47.join(dir, "sdk.mjs")).href);
       loadedFrom = dir;
       return { ok: true, from: dir };
     } catch (e) {
@@ -11174,7 +13445,7 @@ async function* nothing() {
 async function probeMcp(claudePath, cwd, waitMs = 8e3) {
   const env = { ...process.env, CLAUDE_SYNC_DISABLE: "1" };
   delete env.ELECTRON_RUN_AS_NODE;
-  const q = query({ prompt: nothing(), options: { cwd: cwd || os22.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user", "project", "local"], extraArgs: { chrome: null }, env } });
+  const q = query({ prompt: nothing(), options: { cwd: cwd || os25.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user", "project", "local"], extraArgs: { chrome: null }, env } });
   const timer = setTimeout(() => q.close(), waitMs + 2e4);
   try {
     const t0 = Date.now();
@@ -11194,11 +13465,11 @@ async function probeMcp(claudePath, cwd, waitMs = 8e3) {
 }
 
 // src/main/chat/models.ts
-import fs44 from "node:fs";
-import os23 from "node:os";
-import path45 from "node:path";
+import fs49 from "node:fs";
+import os26 from "node:os";
+import path48 from "node:path";
 var MAX_AGE_MS3 = 12 * 60 * 60 * 1e3;
-var file2 = () => path45.join(appDataDir(), "models.json");
+var file2 = () => path48.join(appDataDir(), "models.json");
 function toChoices3(list) {
   return list.filter((m) => m.value && m.displayName).map((m) => ({
     value: m.value,
@@ -11259,7 +13530,7 @@ var refreshing2 = null;
 function load() {
   if (cache3) return cache3;
   try {
-    const v = JSON.parse(fs44.readFileSync(file2(), "utf8"));
+    const v = JSON.parse(fs49.readFileSync(file2(), "utf8"));
     if (Array.isArray(v.models)) cache3 = { at: Number(v.at) || 0, models: v.models };
   } catch {
   }
@@ -11269,14 +13540,14 @@ function remember(models) {
   if (!models.length) return;
   cache3 = { at: Date.now(), models };
   try {
-    fs44.writeFileSync(file2(), JSON.stringify(cache3));
+    fs49.writeFileSync(file2(), JSON.stringify(cache3));
   } catch {
   }
 }
 function claudeInstalledAt(claudePath) {
   if (!claudePath) return 0;
   try {
-    return Math.min(fs44.statSync(claudePath).mtimeMs, Date.now());
+    return Math.min(fs49.statSync(claudePath).mtimeMs, Date.now());
   } catch {
     return 0;
   }
@@ -11302,7 +13573,7 @@ async function claudeWorks(claudePath) {
   let q = null;
   let timer;
   try {
-    q = query({ prompt: nothing2(), options: { cwd: os23.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
+    q = query({ prompt: nothing2(), options: { cwd: os26.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
     const running2 = q;
     timer = setTimeout(() => running2.close(), 6e4);
     return (await q.supportedModels()).length > 0;
@@ -11334,7 +13605,7 @@ function refresh2(claudePath) {
     let q = null;
     let timer;
     try {
-      q = query({ prompt: nothing2(), options: { cwd: os23.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
+      q = query({ prompt: nothing2(), options: { cwd: os26.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: ["user"], env } });
       const running2 = q;
       timer = setTimeout(() => running2.close(), 3e4);
       remember(toChoices3(await q.supportedModels()));
@@ -11350,14 +13621,14 @@ function refresh2(claudePath) {
 }
 
 // src/main/chat/session.ts
-import fs47 from "node:fs";
-import path48 from "node:path";
-import { randomUUID as randomUUID10 } from "node:crypto";
-import { EventEmitter as EventEmitter10 } from "node:events";
+import fs52 from "node:fs";
+import path51 from "node:path";
+import { randomUUID as randomUUID11 } from "node:crypto";
+import { EventEmitter as EventEmitter13 } from "node:events";
 
 // src/main/chat/agents.ts
-import fs45 from "node:fs";
-import path46 from "node:path";
+import fs50 from "node:fs";
+import path49 from "node:path";
 
 // src/shared/inline-images.ts
 var IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
@@ -11436,8 +13707,8 @@ function splitLines(buf, startOffset = 0) {
     const nl = buf.indexOf(10, start);
     if (nl === -1) break;
     if (nl > start) {
-      const text = buf.toString("utf8", start, nl).replace(/\r$/, "");
-      if (text.trim()) out.push({ text, offset: startOffset + start });
+      const text3 = buf.toString("utf8", start, nl).replace(/\r$/, "");
+      if (text3.trim()) out.push({ text: text3, offset: startOffset + start });
     }
     start = nl + 1;
   }
@@ -11884,13 +14155,13 @@ function mergeAgentLogs(parts) {
   const steps = parts.flatMap((p, i) => i < parts.length - 1 ? p.steps.map((s) => ({ ...s, pending: false })) : p.steps);
   return { brief: parts.find((p) => p.brief)?.brief ?? null, report: [...parts].reverse().find((p) => p.report)?.report ?? null, total: parts.reduce((n, p) => n + p.total, 0), steps: steps.slice(-MAX_STEPS3) };
 }
-var agentLogFile = (transcript, agentId) => path46.join(path46.dirname(transcript), path46.basename(transcript, ".jsonl"), "subagents", `agent-${agentId}.jsonl`);
+var agentLogFile = (transcript, agentId) => path49.join(path49.dirname(transcript), path49.basename(transcript, ".jsonl"), "subagents", path49.basename(`agent-${agentId}.jsonl`));
 async function workflowLogFile(transcript, agentId) {
-  const dir = path46.join(path46.dirname(transcript), path46.basename(transcript, ".jsonl"), "subagents", "workflows");
-  const runs = await fs45.promises.readdir(dir).catch(() => []);
+  const dir = path49.join(path49.dirname(transcript), path49.basename(transcript, ".jsonl"), "subagents", "workflows");
+  const runs = await fs50.promises.readdir(dir).catch(() => []);
   for (const run5 of runs) {
-    const f = path46.join(dir, run5, `agent-${agentId}.jsonl`);
-    if (await fs45.promises.stat(f).then((s) => s.isFile(), () => false)) return f;
+    const f = path49.join(dir, run5, `agent-${agentId}.jsonl`);
+    if (await fs50.promises.stat(f).then((s) => s.isFile(), () => false)) return f;
   }
   return null;
 }
@@ -11915,7 +14186,7 @@ async function readOnce(file4) {
   let size;
   let mtimeMs;
   try {
-    ({ size, mtimeMs } = await fs45.promises.stat(file4));
+    ({ size, mtimeMs } = await fs50.promises.stat(file4));
   } catch {
     logs.delete(file4);
     return null;
@@ -11923,7 +14194,7 @@ async function readOnce(file4) {
   let c = logs.get(file4);
   if (c && c.size === size && c.mtimeMs === mtimeMs) return snapshot(c.state);
   try {
-    const h = await fs45.promises.open(file4, "r");
+    const h = await fs50.promises.open(file4, "r");
     try {
       if (!c || size < c.offset) {
         c = { size: 0, mtimeMs: 0, offset: 0, state: newLog() };
@@ -11955,17 +14226,17 @@ async function readOnce(file4) {
 
 // src/main/chat/refs.ts
 import { createHash as createHash4 } from "node:crypto";
-import fs46 from "node:fs";
-import os24 from "node:os";
-import path47 from "node:path";
+import fs51 from "node:fs";
+import os27 from "node:os";
+import path50 from "node:path";
 function refsDir() {
   const account = process.env.CLAUDE_CONFIG_DIR;
   const key = account ? createHash4("sha1").update(account).digest("hex").slice(0, 12) : "main";
-  return path47.join(longPath(os24.tmpdir()), "conversations-chats", key);
+  return path50.join(longPath(os27.tmpdir()), "conversations-chats", key);
 }
 function longPath(p) {
   try {
-    return fs46.realpathSync.native(p);
+    return fs51.realpathSync.native(p);
   } catch {
     return p;
   }
@@ -11974,9 +14245,9 @@ var MAX_REFS = 5;
 var MAX_CHARS = 2e6;
 var KEEP_MS2 = 7 * 24 * 60 * 60 * 1e3;
 var REF_RE = /\bchat:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/gi;
-function refsIn(text, self) {
+function refsIn(text3, self) {
   const out = [];
-  for (const m of text.matchAll(REF_RE)) {
+  for (const m of text3.matchAll(REF_RE)) {
     const id = m[1].toLowerCase();
     if (id !== self && !out.includes(id)) out.push(id);
   }
@@ -12033,10 +14304,10 @@ function chatAsText(id, title, items, cut3 = false) {
 
 ${body}`;
 }
-function prepareRefs(text, self, lookup, dir = refsDir(), now = Date.now()) {
-  const ids = refsIn(text, self);
+function prepareRefs(text3, self, lookup, dir = refsDir(), now = Date.now()) {
+  const ids = refsIn(text3, self);
   if (!ids.length) return void 0;
-  fs46.mkdirSync(dir, { recursive: true });
+  fs51.mkdirSync(dir, { recursive: true });
   prune(dir, now);
   const lines = [];
   for (const id of ids.slice(0, MAX_REFS)) {
@@ -12045,8 +14316,8 @@ function prepareRefs(text, self, lookup, dir = refsDir(), now = Date.now()) {
       lines.push(`chat:${id}: not available here (deleted, in another workspace, or not on this computer yet).`);
       continue;
     }
-    const file4 = path47.join(dir, `${id}.md`);
-    fs46.writeFileSync(file4, chatAsText(id, chat2.title, chat2.items, chat2.cut));
+    const file4 = path50.join(dir, `${id}.md`);
+    fs51.writeFileSync(file4, chatAsText(id, chat2.title, chat2.items, chat2.cut));
     lines.push(`chat:${id} ("${cleanTitle2(chat2.title)}"): ${file4}`);
   }
   if (ids.length > MAX_REFS) lines.push(`(Only the first ${MAX_REFS} chats linked were saved.)`);
@@ -12059,10 +14330,10 @@ function prepareRefs(text, self, lookup, dir = refsDir(), now = Date.now()) {
 }
 function prune(dir, now) {
   try {
-    for (const name of fs46.readdirSync(dir)) {
-      const p = path47.join(dir, name);
+    for (const name of fs51.readdirSync(dir)) {
+      const p = path50.join(dir, name);
       try {
-        if (now - fs46.statSync(p).mtimeMs > KEEP_MS2) fs46.rmSync(p, { force: true });
+        if (now - fs51.statSync(p).mtimeMs > KEEP_MS2) fs51.rmSync(p, { force: true });
       } catch {
       }
     }
@@ -12095,6 +14366,9 @@ var InputQueue = class {
   }
 };
 var followLabel = (f) => "shell" in f ? f.label : f.text;
+var MIRROR_MS2 = 150;
+var MIRROR_EVERY_MS = 2e3;
+var AWAY_MS2 = 6e4;
 var SHELLS = { Bash: "Bash", PowerShell: "PowerShell" };
 var short = (p) => p.replace(/\\/g, "/").split("/").slice(-2).join("/");
 function describeActivity(name, input) {
@@ -12138,8 +14412,9 @@ var IN_APP_NOTE = [
   "To hand work to another model (Claude, OpenAI or Gemini), use the start_agent tool.",
   "Images you create or save as files in this chat are shown to the user in the chat: say where you saved them."
 ].join("\n");
-function systemPrompt(resuming) {
-  return { type: "preset", preset: "claude_code", append: IN_APP_NOTE, snapshot: !resuming };
+function systemPrompt(resuming, more = "") {
+  return { type: "preset", preset: "claude_code", append: more ? `${IN_APP_NOTE}
+${more}` : IN_APP_NOTE, snapshot: !resuming };
 }
 var SIGN_IN_WAIT_MS = 10 * 60 * 1e3;
 function readQuestions(input) {
@@ -12154,12 +14429,15 @@ function readQuestions(input) {
   }
   return out.length ? out : null;
 }
-var ChatSession = class extends EventEmitter10 {
+var ChatSession = class extends EventEmitter13 {
   constructor(opts) {
     super();
     this.opts = opts;
     this.id = opts.resume ?? null;
     this.cwd = opts.cwd;
+    this.remote = opts.remote ?? null;
+    this.folderName = this.remote?.folder.name ?? path51.basename(opts.cwd);
+    this.machine = this.remote?.server.name ?? opts.machine;
     this.status = {
       conversationId: this.id ?? "",
       state: "starting",
@@ -12247,6 +14525,18 @@ var ChatSession = class extends EventEmitter10 {
   browserLink = null;
   /** Agents this chat started on other models (start_agent). */
   agentLink = null;
+  /** The chat's folder on a server, when it is on one. */
+  remote;
+  /** The folder and the computer as the cards say them. */
+  folderName;
+  machine;
+  /** On a server: Claude Code's own process there, what is kept of it for a Pigeon started again, and the addresses of Pigeon's tools there. */
+  proc = null;
+  run = null;
+  offered = [];
+  mirrorTimer = null;
+  mirrorEvery = null;
+  lostSince = null;
   /** A card for an agent was shown while no turn ran: answering it leaves the chat idle. */
   idleAsk = false;
   /** Every agent the chat has: Claude Code's own, and the ones it started on other models. */
@@ -12260,11 +14550,11 @@ var ChatSession = class extends EventEmitter10 {
       () => this.ended ? null : {
         conversationId: this.id,
         cwd: this.cwd,
-        machine: this.opts.machine,
+        machine: this.machine,
         callerName: "Claude",
         mode: this.status.permissionMode === "bypassPermissions" ? "auto" : this.status.permissionMode,
         confirm: (request, signal) => this.confirmAgent(request, signal),
-        transcript: () => this.id ? path48.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`) : null
+        transcript: () => this.id ? path51.join(projectsDir(), encodeCwd(this.cwd), `${this.id}.jsonl`) : null
       }
     );
     this.agentLink.onChange(() => this.set({ agents: this.allAgents() }));
@@ -12272,6 +14562,7 @@ var ChatSession = class extends EventEmitter10 {
   }
   set(patch) {
     const was = this.busy;
+    if (this.remote && patch.error?.kind === "auth") patch.error = { title: `Claude isn\u2019t signed in on ${this.machine}`, body: "Sign in there, then press Retry. The conversation is saved up to here.", kind: "auth", server: this.remote.server.id };
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
     if (!was && this.busy && !this.stopping && !this.stopped) this.browserLink?.resume();
     this.touch();
@@ -12292,11 +14583,91 @@ var ChatSession = class extends EventEmitter10 {
     this.set({ state: "idle", activity: null });
     this.open();
   }
+  /** Goes on with the Claude Code that carried on (or finished) on the server while Pigeon was closed. */
+  rejoin() {
+    this.used = true;
+    const run5 = this.opts.rejoin;
+    this.set({ state: "thinking", activity: null, model: run5.model });
+    this.open();
+    this.proc?.once("opened", (m) => {
+      if (m.busy) this.wasAway(run5.seen);
+      else this.set({ state: "idle", activity: null });
+    });
+  }
+  /** Says in the chat that this PC wasn't there for a while. */
+  wasAway(since) {
+    if (Date.now() - since >= AWAY_MS2) this.set({ away: { since: new Date(since).toISOString(), until: (/* @__PURE__ */ new Date()).toISOString() } });
+  }
+  /** The chat's options on a server: Claude Code runs there, with Pigeon's own tools reaching back here. */
+  onServer(remote, browserUrl, agentsUrl) {
+    const back = this.opts.rejoin ?? null;
+    const browser2 = offer(remote, browserUrl, back?.tokens.browser);
+    const agents = offer(remote, agentsUrl, back?.tokens.agents);
+    this.offered = [browser2, agents].filter((x) => !!x);
+    this.run = back ?? { key: newKey2("claude"), chatId: this.id, server: remote.server.id, engine: "claude", cwd: this.cwd, model: this.opts.model ?? null, mode: this.opts.permissionMode, effort: this.opts.effort ?? null, tokens: { ...browser2 ? { browser: browser2.token } : {}, ...agents ? { agents: agents.token } : {} }, seen: 0 };
+    servers.saveRun(this.run);
+    this.conn = remote.conn;
+    this.conn.on("state", this.onLink);
+    this.mirrorEvery = setInterval(() => this.busy && this.mirrorNow(), MIRROR_EVERY_MS);
+    return {
+      ...claudeOn(remote, {
+        key: this.run.key,
+        from: back ? "turn" : void 0,
+        // What was said here since (another company's model, another PC) is there before Claude Code reads the chat.
+        before: back ? void 0 : async () => {
+          await remote.ready();
+          if (this.opts.resume) await remote.mirror(this.opts.resume).sync();
+        },
+        started: (p) => {
+          this.proc = p;
+          p.on("arrived", (l) => {
+            const uuid = l.includes('"type":"user"') ? JSON.parse(l).uuid : void 0;
+            const sent = uuid ? this.sentAhead.get(uuid) : void 0;
+            if (sent) sent.there = true;
+          });
+        }
+      }),
+      additionalDirectories: [`${remote.server.info?.home ?? "/tmp"}/.pigeon-server/files`],
+      mcpServers: {
+        ...browser2 ? { [BROWSER_SERVER]: { type: "http", url: browser2.url } } : {},
+        ...agents ? { [AGENTS_SERVER]: { type: "http", url: agents.url } } : {}
+      }
+    };
+  }
+  /** The connection this session's program is on. (Its server taken out and connected again has another.) */
+  conn = null;
+  /** The connection to the server went or came back. */
+  onLink = () => {
+    if (this.conn?.state === "lost") {
+      if (this.busy) this.lostSince ??= Date.now();
+    } else if (this.conn?.state === "on") {
+      if (this.lostSince) this.wasAway(this.lostSince);
+      this.lostSince = null;
+      this.mirrorSoon();
+    }
+  };
+  /** The copy of the chat here gets what Claude Code wrote on the server. */
+  mirrorSoon() {
+    if (!this.remote || this.mirrorTimer) return;
+    this.mirrorTimer = setTimeout(() => {
+      this.mirrorTimer = null;
+      this.mirrorNow();
+    }, MIRROR_MS2);
+  }
+  mirrorNow() {
+    if (!this.remote || !this.id || this.remote.conn.state !== "on") return;
+    this.lastWriteAt = Date.now();
+    void this.remote.mirror(this.id).sync().catch((e) => log("servers", `${this.id}: ${e.message}`));
+  }
+  /** What is kept for a Pigeon started again. */
+  keep(patch) {
+    if (this.run && !this.ended) servers.saveRun(Object.assign(this.run, patch));
+  }
   open() {
     const env = { ...process.env, ...chatKeys(), CLAUDE_SYNC_INCLUDE_HEADLESS: "1", CLAUDE_SYNC_IN_APP: "1" };
     delete env.ELECTRON_RUN_AS_NODE;
     try {
-      fs47.mkdirSync(refsDir(), { recursive: true });
+      fs52.mkdirSync(refsDir(), { recursive: true });
     } catch {
     }
     if (!this.browserLink?.url) {
@@ -12312,6 +14683,7 @@ var ChatSession = class extends EventEmitter10 {
     }
     const browserTools = this.browserLink.url;
     const agentTools2 = this.agentHost().url;
+    const there = this.remote ? this.onServer(this.remote, browserTools, agentTools2) : null;
     this.q = query({
       prompt: this.input,
       options: {
@@ -12325,7 +14697,7 @@ var ChatSession = class extends EventEmitter10 {
         permissionMode: this.opts.permissionMode,
         model: this.opts.model ?? void 0,
         effort: this.opts.effort ?? void 0,
-        systemPrompt: systemPrompt(!!this.opts.resume),
+        systemPrompt: systemPrompt(!!this.opts.resume, this.remote ? onServerNote(this.remote) : ""),
         // Where the app saves the chats a message links to: read without asking.
         additionalDirectories: [refsDir()],
         // The built-in browser (Settings > Browser), and the same Claude in Chrome integration a
@@ -12338,8 +14710,9 @@ var ChatSession = class extends EventEmitter10 {
           // Pigeon's start_agent tool: another model, Claude's or OpenAI's, as an agent.
           ...agentTools2 ? { [AGENTS_SERVER]: { type: "http", url: agentTools2 } } : {}
         },
-        ...browserForModels().chromeForClaude ? { extraArgs: { chrome: null } } : {},
+        ...browserForModels().chromeForClaude && !there ? { extraArgs: { chrome: null } } : {},
         env,
+        ...there,
         canUseTool: (toolName, input, o) => this.askPermission(toolName, input, o),
         stderr: (data) => log("claude", data.trim().slice(0, 400))
       }
@@ -12355,15 +14728,15 @@ var ChatSession = class extends EventEmitter10 {
    * A message from the composer: sent now. While Claude works, Claude Code takes it and Claude
    * reads it at its next step; an older Claude Code gets it once the turn has ended.
    */
-  send(text, attachments = [], context) {
+  send(text3, attachments = [], context) {
     if (this.q && this.busy) {
-      if (this.live && !this.followUps.length) return this.sendAhead({ text, attachments, context });
-      this.followUps.push({ text, attachments, context });
+      if (this.live && !this.followUps.length) return this.sendAhead({ text: text3, attachments, context });
+      this.followUps.push({ text: text3, attachments, context });
       this.set({ queued: this.queuedLabels() });
       return;
     }
     this.flushRecords();
-    this.handOver({ text, attachments, context });
+    this.handOver({ text: text3, attachments, context });
   }
   /** A "!" command's record: written now, or after the turn in progress, without starting one. */
   appendShell(record, label) {
@@ -12420,7 +14793,7 @@ var ChatSession = class extends EventEmitter10 {
   }
   /** A message for Claude while it works: Claude Code holds it, and Claude reads it at its next step. */
   sendAhead(item) {
-    const uuid = randomUUID10();
+    const uuid = randomUUID11();
     this.used = true;
     this.sentAhead.set(uuid, { ...item, read: false });
     this.input.push(this.userMessage(item, uuid));
@@ -12463,7 +14836,7 @@ var ChatSession = class extends EventEmitter10 {
     this.browserLink?.resume();
     this.idleAsk = false;
     this.used = true;
-    const uuid = randomUUID10();
+    const uuid = randomUUID11();
     const msg = this.userMessage(item, uuid);
     if (this.live) this.sentAhead.set(uuid, { ...item, read: false });
     this.turnDone = 0;
@@ -12503,12 +14876,24 @@ var ChatSession = class extends EventEmitter10 {
       log("chat", `session ${this.id}: Claude Code exited after a finished reply marked as an error`);
       err = null;
     }
-    if (err && !this.started && !this.stopping) void doubtClaude(this.opts.claudePath, claudeInstall().own?.path ?? null);
+    if (this.remote) {
+      if (err && this.proc?.why) err = new Error(this.proc.why);
+      if (err && this.conn?.state === "stopped" && !this.busy) err = null;
+      if (err && this.proc?.missing && !this.busy) err = null;
+      if (this.mirrorTimer) clearTimeout(this.mirrorTimer);
+      if (this.mirrorEvery) clearInterval(this.mirrorEvery);
+      this.conn?.off("state", this.onLink);
+      for (const o of this.offered) o.release();
+      if (this.run) servers.dropRun(this.run.key);
+      this.mirrorNow();
+      setTimeout(() => this.mirrorNow(), 1500);
+    }
+    if (err && !this.started && !this.stopping && !this.remote) void doubtClaude(this.opts.claudePath, claudeInstall().own?.path ?? null);
     this.browserLink?.release();
     this.clearStream();
     const lostRecords = this.followUps.filter((f) => "shell" in f).length;
     if (lostRecords) log("chat", `session ${this.id} ended with ${lostRecords} command record(s) not yet written`);
-    const unread = [...[...this.sentAhead.values()].filter((m) => !m.read), ...this.followUps.filter((f) => !("shell" in f))].map(({ text, attachments }) => ({ text, attachments }));
+    const unread = [...[...this.sentAhead.values()].filter((m) => !m.read && !(m.there && this.proc?.left)), ...this.followUps.filter((f) => !("shell" in f))].map(({ text: text3, attachments }) => ({ text: text3, attachments }));
     this.sentAhead.clear();
     this.followUps = [];
     for (const p of this.pending.values()) p.resolve({ behavior: "deny", message: "The session ended." });
@@ -12536,8 +14921,11 @@ var ChatSession = class extends EventEmitter10 {
           this.started = true;
           const isNew = !this.id;
           const before = this.id;
+          if (this.remote && !/^[\w-]{1,100}$/.test(m.session_id)) throw new Error("What the server sent made no sense.");
           this.id = m.session_id;
-          this.set({ model: m.model, permissionMode: m.permissionMode });
+          this.set({ model: m.model, permissionMode: this.opts.rejoin?.mode ?? m.permissionMode });
+          this.keep({ chatId: this.id, model: m.model });
+          this.mirrorSoon();
           const caps = m.capabilities;
           this.live = Array.isArray(caps) && caps.includes("msg_lifecycle_v1") && caps.includes("interrupt_cancel_queued_v1");
           if (this.live && this.busy) this.sendHeldAhead();
@@ -12585,6 +14973,7 @@ var ChatSession = class extends EventEmitter10 {
       }
       case "assistant": {
         this.lastWriteAt = Date.now();
+        this.mirrorSoon();
         if (!m.parent_tool_use_id) this.lastWasError = !!m.error;
         this.clearStream();
         if (this.status.streamingText) this.set({ streamingText: "" });
@@ -12600,9 +14989,11 @@ var ChatSession = class extends EventEmitter10 {
       }
       case "user":
         this.lastWriteAt = Date.now();
+        this.mirrorSoon();
         return;
       case "result": {
         this.lastWriteAt = Date.now();
+        this.mirrorSoon();
         if (this.quietResults > 0 && m.subtype === "success" && m.num_turns === 0) {
           this.quietResults--;
           if (this.mergeable > 0) this.mergeable--;
@@ -12625,9 +15016,9 @@ var ChatSession = class extends EventEmitter10 {
         this.stopped = false;
         const apiError = m.subtype === "success" && failedTurn;
         if (apiError) {
-          const text = String(m.result ?? "");
+          const text3 = String(m.result ?? "");
           const said = this.status.error;
-          this.set({ state: "error", activity: null, streamingText: "", error: this.planLimit ? limitCard(this.planLimit.resetsAt) : said?.kind === "auth" ? said : errorFor(text) });
+          this.set({ state: "error", activity: null, streamingText: "", error: this.planLimit ? limitCard(this.planLimit.resetsAt) : said?.kind === "auth" ? said : errorFor(text3) });
         } else if (m.subtype === "success" || stopped) this.set({ state: "idle", activity: null, streamingText: "" });
         else {
           const errors = "errors" in m && Array.isArray(m.errors) ? m.errors.map((x) => stripDiagnostics(String(x))).filter(Boolean).join(" ") : "";
@@ -12665,12 +15056,12 @@ var ChatSession = class extends EventEmitter10 {
       return Promise.resolve({ behavior: "deny", message: "The Pigeon app couldn't show these questions. Ask them in plain text instead.", decisionClassification: "user_reject" });
     }
     if (questions) {
-      const request2 = {
+      const request = {
         requestId,
         conversationId: this.id ?? "",
         toolName,
         title: questions.length === 1 ? "Claude has a question" : `Claude has ${questions.length} questions`,
-        context: [`in ${path48.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
+        context: [`in ${this.folderName}`, this.machine].join("  \xB7  "),
         body: questions[0].question.trim().slice(0, 1e3),
         consequence: null,
         destructive: false,
@@ -12679,22 +15070,28 @@ var ChatSession = class extends EventEmitter10 {
         questions
       };
       return new Promise((resolve) => {
-        this.pending.set(requestId, { request: request2, input, suggestions: [], resolve });
+        this.pending.set(requestId, { request, input, suggestions: [], resolve });
         this.permissionQueue.push(requestId);
         o.signal.addEventListener("abort", () => this.respond(requestId, "deny", true));
         this.showNextPermission();
       });
     }
+    if (this.remote) {
+      const { path: at } = this.remote;
+      return withExists(this.remote, (exists3) => classifyTool(toolName, input, at, { exists: exists3 })).then((v) => o.signal.aborted || this.ended ? { behavior: "deny", message: "Cancelled." } : this.askWith(v, requestId, toolName, input, o));
+    }
+    return this.askWith(classifyTool(toolName, input, this.cwd, { exists: (p) => fs52.existsSync(p) }), requestId, toolName, input, o);
+  }
+  askWith(verdict, requestId, toolName, input, o) {
     const command = typeof input.command === "string" ? input.command : null;
-    const verdict = classifyTool(toolName, input, this.cwd, { exists: (p) => fs47.existsSync(p) });
     const destructive = verdict.destructive || !!o.defaultToNo;
-    const folder = path48.basename(this.cwd);
-    const shell3 = SHELLS[toolName];
+    const folder = this.folderName;
+    const shell4 = SHELLS[toolName];
     const file4 = String(input.file_path ?? input.notebook_path ?? input.path ?? "");
     let title = o.title || `Allow ${o.displayName ?? toolName}?`;
     let what = o.displayName || toolName;
     let body = command;
-    if (shell3) title = verdict.deletesFiles ? "Allow a command that permanently deletes files?" : verdict.destructive ? "Allow a command that can't be undone?" : destructive ? "Allow a risky command?" : "Allow Claude to run a command?";
+    if (shell4) title = verdict.deletesFiles ? "Allow a command that permanently deletes files?" : verdict.destructive ? "Allow a command that can't be undone?" : destructive ? "Allow a risky command?" : "Allow Claude to run a command?";
     else if (toolName === "Read" || toolName === "NotebookRead") {
       title = `Allow Claude to read ${short(file4 || "a file")}?`;
       what = "Read file";
@@ -12729,7 +15126,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
       conversationId: this.id ?? "",
       toolName,
       title,
-      context: [shell3 ?? what, `in ${folder}`, this.opts.machine].join("  \xB7  "),
+      context: [shell4 ?? what, `in ${folder}`, this.machine].join("  \xB7  "),
       body,
       consequence,
       destructive,
@@ -12745,14 +15142,14 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
   }
   confirmBrowser(approval, signal) {
     if (signal.aborted || this.ended || this.status.permissionMode === "plan") return Promise.resolve(false);
-    const requestId = randomUUID10();
+    const requestId = randomUUID11();
     const request = {
       ...approval,
       requestId,
       conversationId: this.id ?? "",
       toolName: "Browser",
       title: "Allow Claude to " + approval.title[0].toLowerCase() + approval.title.slice(1),
-      context: ["Browser", `in ${path48.basename(this.cwd)}`, this.opts.machine].join("  \xB7  "),
+      context: ["Browser", `in ${this.folderName}`, this.machine].join("  \xB7  "),
       consequence: approval.why ?? "Claude acts in this workspace's browser.",
       destructive: false,
       allowAlways: false,
@@ -12777,7 +15174,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
   /** A card for an agent this chat started (or one of its steps), shown like any other request. */
   confirmAgent(approval, signal) {
     if (signal.aborted || this.ended) return Promise.resolve("deny");
-    const requestId = randomUUID10();
+    const requestId = randomUUID11();
     const request = { ...approval, requestId, conversationId: this.id ?? "", createdAt: (/* @__PURE__ */ new Date()).toISOString() };
     if (!this.busy) this.idleAsk = true;
     return new Promise((resolve) => {
@@ -12890,7 +15287,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
       this.sentAhead.delete(uuid);
       if (!a.read) back.push({ text: a.text, attachments: a.attachments });
     }
-    back.push(...held.map(({ text, attachments }) => ({ text, attachments })));
+    back.push(...held.map(({ text: text3, attachments }) => ({ text: text3, attachments })));
     this.set({ queued: this.queuedLabels() });
     if (back.length) this.emit("returned", back);
   }
@@ -12928,6 +15325,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
     try {
       await this.q?.setModel(model);
       this.set({ model });
+      this.keep({ model });
     } catch (e) {
       log("chat", `setModel failed: ${e.message}`);
     }
@@ -12937,6 +15335,7 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
     try {
       await this.q?.applyFlagSettings({ effortLevel: level });
       this.opts.effort = level;
+      this.keep({ effort: level });
     } catch (e) {
       log("chat", `setEffort failed: ${e.message}`);
     }
@@ -12955,6 +15354,8 @@ ${JSON.stringify(input, null, 2).slice(0, 1200)}`;
     try {
       await this.q?.setPermissionMode(mode);
       this.set({ permissionMode: mode });
+      this.keep({ mode });
+      if (this.opts.rejoin) this.opts.rejoin.mode = mode;
       this.agentLink?.modeChanged(mode);
     } catch (e) {
       log("chat", `setPermissionMode failed: ${e.message}`);
@@ -13065,16 +15466,16 @@ function plainError(msg) {
 }
 
 // src/main/chat/shell.ts
-import crypto3 from "node:crypto";
-import fs48 from "node:fs";
-import os25 from "node:os";
-import path49 from "node:path";
-import { spawn as spawn13 } from "node:child_process";
+import crypto6 from "node:crypto";
+import fs53 from "node:fs";
+import os28 from "node:os";
+import path52 from "node:path";
+import { spawn as spawn14 } from "node:child_process";
 var MAX_OUTPUT = 3e4;
 var TIME_LIMIT_MS = 10 * 6e4;
 var exists2 = (p) => {
   try {
-    return !!p && fs48.statSync(p).isFile();
+    return !!p && fs53.statSync(p).isFile();
   } catch {
     return false;
   }
@@ -13086,18 +15487,18 @@ function findShell(env = process.env, platform = process.platform) {
   }
   const candidates = [];
   if (env.CLAUDE_CODE_GIT_BASH_PATH) candidates.push(env.CLAUDE_CODE_GIT_BASH_PATH);
-  for (const dir of (env.PATH ?? env.Path ?? "").split(path49.delimiter)) {
+  for (const dir of (env.PATH ?? env.Path ?? "").split(path52.delimiter)) {
     if (!dir) continue;
-    if (exists2(path49.join(dir, "git.exe"))) {
-      candidates.push(path49.join(dir, "..", "bin", "bash.exe"), path49.join(dir, "bash.exe"));
+    if (exists2(path52.join(dir, "git.exe"))) {
+      candidates.push(path52.join(dir, "..", "bin", "bash.exe"), path52.join(dir, "bash.exe"));
     }
   }
-  for (const root of [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA && path49.join(env.LOCALAPPDATA, "Programs")]) {
-    if (root) candidates.push(path49.join(root, "Git", "bin", "bash.exe"));
+  for (const root of [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA && path52.join(env.LOCALAPPDATA, "Programs")]) {
+    if (root) candidates.push(path52.join(root, "Git", "bin", "bash.exe"));
   }
-  const bash = candidates.map((c) => path49.resolve(c)).find(exists2);
+  const bash = candidates.map((c) => path52.resolve(c)).find(exists2);
   if (bash) return { file: bash, args: (c) => ["-c", c], name: "bash" };
-  const ps = path49.join(env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const ps = path52.join(env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   if (exists2(ps)) return { file: ps, args: (c) => ["-NoProfile", "-NonInteractive", "-Command", c], name: "powershell" };
   return null;
 }
@@ -13144,7 +15545,7 @@ function shellMessages(command, r) {
 function runQuietly(file4, args) {
   return new Promise((resolve) => {
     try {
-      const p = spawn13(file4, args, { windowsHide: true, stdio: "ignore" });
+      const p = spawn14(file4, args, { windowsHide: true, stdio: "ignore" });
       const t = setTimeout(() => {
         p.kill();
         resolve();
@@ -13173,7 +15574,7 @@ async function killTree2(child, bashGroup) {
   }
   let msysPid = "";
   try {
-    msysPid = bashGroup ? fs48.readFileSync(bashGroup.pidFile, "utf8").trim() : "";
+    msysPid = bashGroup ? fs53.readFileSync(bashGroup.pidFile, "utf8").trim() : "";
   } catch {
   }
   if (bashGroup && /^\d+$/.test(msysPid)) {
@@ -13182,8 +15583,8 @@ async function killTree2(child, bashGroup) {
   if (child.pid && child.exitCode === null) await runQuietly("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
 }
 function runShell(command, cwd, opts = {}) {
-  const shell3 = opts.shell === void 0 ? findShell(opts.env) : opts.shell;
-  if (!shell3) {
+  const shell4 = opts.shell === void 0 ? findShell(opts.env) : opts.shell;
+  if (!shell4) {
     return { done: Promise.resolve({ stdout: "", stderr: "No shell was found on this PC (Git for Windows provides the one Claude Code uses).", code: null, stopped: null }), stop: () => {
     } };
   }
@@ -13192,15 +15593,15 @@ function runShell(command, cwd, opts = {}) {
   env.CHERE_INVOKING = "1";
   let stopped = null;
   let child;
-  const bashGroup = shell3.name === "bash" && process.platform === "win32" ? { bash: shell3.file, pidFile: path49.join(os25.tmpdir(), `conversations-shell-${process.pid}-${crypto3.randomUUID()}.pid`) } : null;
-  let args = shell3.args(command);
+  const bashGroup = shell4.name === "bash" && process.platform === "win32" ? { bash: shell4.file, pidFile: path52.join(os28.tmpdir(), `conversations-shell-${process.pid}-${crypto6.randomUUID()}.pid`) } : null;
+  let args = shell4.args(command);
   if (bashGroup) {
     env.CONVERSATIONS_SHELL_COMMAND = command;
     const pidPath = bashGroup.pidFile.replace(/\\/g, "/").replace(/'/g, `'\\''`);
     args = ["-c", `echo $$ > '${pidPath}'; eval "$CONVERSATIONS_SHELL_COMMAND"`];
   }
   try {
-    child = spawn13(shell3.file, args, { cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    child = spawn14(shell4.file, args, { cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
   } catch (e) {
     return { done: Promise.resolve({ stdout: "", stderr: e.message, code: null, stopped: null }), stop: () => {
     } };
@@ -13224,7 +15625,7 @@ function runShell(command, cwd, opts = {}) {
       if (settledFlag) return;
       settledFlag = true;
       clearTimeout(timer);
-      if (bashGroup) setTimeout(() => fs48.rm(bashGroup.pidFile, { force: true }, () => {
+      if (bashGroup) setTimeout(() => fs53.rm(bashGroup.pidFile, { force: true }, () => {
       }), 1e4).unref?.();
       const errText = err.text();
       resolve({ stdout: out.text(), stderr: extraErr ? `${errText}${errText && !errText.endsWith("\n") ? "\n" : ""}${extraErr}` : errText, code, stopped });
@@ -13240,13 +15641,38 @@ function runShell(command, cwd, opts = {}) {
   });
   return { done, stop: () => settledFlag ? void 0 : end("you") };
 }
-function sweepPidFiles(dir = os25.tmpdir(), olderThanMs = 6e4) {
+function runShellOn(remote, command, timeoutMs = TIME_LIMIT_MS) {
+  const out = new OutputKeeper();
+  const err = new OutputKeeper();
+  let stopped = null;
+  let run5 = null;
+  const end = (why2) => {
+    stopped ??= why2;
+    run5?.stop();
+  };
+  const timer = setTimeout(() => end("timeout"), timeoutMs);
+  const done = (async () => {
+    try {
+      await remote.ready(true);
+      if (stopped) return { stdout: "", stderr: "", code: null, stopped };
+      run5 = remote.conn.run({ command, cwd: remote.path }, (name, d) => (name === "stderr" ? err : out).add(d));
+      const r = await run5.done;
+      return { stdout: out.text(), stderr: [err.text(), r.err].filter(Boolean).join("\n"), code: r.code, stopped };
+    } catch (e) {
+      return { stdout: "", stderr: e.message, code: null, stopped };
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+  return { done, stop: () => end("you") };
+}
+function sweepPidFiles(dir = os28.tmpdir(), olderThanMs = 6e4) {
   try {
-    for (const name of fs48.readdirSync(dir)) {
+    for (const name of fs53.readdirSync(dir)) {
       if (!/^conversations-shell-\d+-[0-9a-f-]{36}\.pid$/.test(name)) continue;
-      const f = path49.join(dir, name);
+      const f = path52.join(dir, name);
       try {
-        if (Date.now() - fs48.statSync(f).mtimeMs > olderThanMs) fs48.rmSync(f, { force: true });
+        if (Date.now() - fs53.statSync(f).mtimeMs > olderThanMs) fs53.rmSync(f, { force: true });
       } catch {
       }
     }
@@ -13273,7 +15699,7 @@ var shellLabel = (command) => {
   const one = command.trim().split("\n")[0];
   return `! ${one.length > 60 ? `${one.slice(0, 59)}\u2026` : one}`;
 };
-var ChatManager = class extends EventEmitter11 {
+var ChatManager = class extends EventEmitter14 {
   constructor(deps) {
     super();
     this.deps = deps;
@@ -13352,6 +15778,10 @@ var ChatManager = class extends EventEmitter11 {
   lastAppWriteAt(id) {
     return Math.max(this.lastWrites.get(id) ?? 0, this.sessions.get(id)?.lastWriteAt ?? 0);
   }
+  /** The folder of a chat that is open now; null when it isn't. */
+  folderOf(id) {
+    return this.sessions.get(id)?.cwd ?? null;
+  }
   status(id) {
     return this.shells.get(id)?.status ?? this.starting.get(id)?.status ?? this.sessions.get(id)?.status ?? this.drafts.get(id)?.session.status ?? null;
   }
@@ -13362,7 +15792,7 @@ var ChatManager = class extends EventEmitter11 {
    * (no id) is started with the record.
    */
   async shell(args) {
-    const claudePath = this.claudeFor(args.id, args.model);
+    const claudePath = this.claudeFor(args.id, args.model, args.cwd);
     if (claudePath === null) return { ok: false, err: NEEDS_CLAUDE };
     const id = args.id;
     const key = id ?? draftShellKey(args.draftKey ?? args.cwd);
@@ -13382,7 +15812,8 @@ var ChatManager = class extends EventEmitter11 {
     const cwd = live2?.alive ? live2.cwd : args.cwd;
     const label = shellLabel(args.command);
     const base = live2?.alive ? live2.status : { conversationId: id ?? "", state: "idle", activity: null, model: null, permissionMode: args.permissionMode ?? "default", contextPercent: null, queued: [], error: null, permission: null, streamingText: "", turnTokens: null };
-    const run5 = this.deps.runShell ? this.deps.runShell(args.command, cwd) : runShell(args.command, cwd);
+    const remote = remoteFor(cwd);
+    const run5 = remote ? runShellOn(remote, args.command) : this.deps.runShell ? this.deps.runShell(args.command, cwd) : runShell(args.command, cwd);
     const entry = { run: run5, cwd: args.cwd, id, cancelled: null, status: { ...base, conversationId: id ?? "", state: "running-tool", activity: `Running ${label}`, error: null } };
     this.shells.set(key, entry);
     if (id) this.emit("status", entry.status);
@@ -13421,8 +15852,9 @@ var ChatManager = class extends EventEmitter11 {
     return [...this.shells.values()].some((e) => !e.id && e.cwd.toLowerCase() === k);
   }
   /** Claude Code's program for this chat; "" when another company's model answers and it isn't here; null when it's needed and missing. */
-  claudeFor(id, model) {
+  claudeFor(id, model, cwd) {
     const found2 = this.deps.claudePath();
+    if (remoteFor(cwd)) return found2 ?? "";
     if (found2) return found2;
     const s = id ? this.sessions.get(id) : void 0;
     const engine = model ? engineFor(model) : s?.alive ? engineOf(s) : "claude";
@@ -13438,7 +15870,7 @@ var ChatManager = class extends EventEmitter11 {
    * (they can be reconnected there), otherwise what a chat in its folder would have.
    */
   async mcp(id, cwd, opts = {}, look) {
-    const claudePath = this.claudeFor(id, opts.model);
+    const claudePath = this.claudeFor(id, opts.model, cwd);
     if (claudePath === null) throw new Error(`Claude Code isn't installed on this ${PC}`);
     let note;
     if (look?.noStart) {
@@ -13450,7 +15882,7 @@ var ChatManager = class extends EventEmitter11 {
       if (live2.s?.mcpStatus) return { live: true, servers: await this.settledStatus(live2.s, live2.fresh) };
       note = live2.err;
     }
-    if (!claudePath) return { live: false, servers: [], note: note ?? "The servers show once this chat has started." };
+    if (!claudePath || remoteFor(cwd)) return { live: false, servers: [], note: note ?? "The servers show once this chat has started." };
     const k = cwd.toLowerCase();
     let p = this.mcpProbes.get(k);
     if (!p) {
@@ -13490,7 +15922,7 @@ var ChatManager = class extends EventEmitter11 {
   async mcpAction(id, name, action, cwd = "", opts = {}, arg) {
     let s = this.sessions.get(id);
     if (!s?.alive) {
-      const claudePath = this.claudeFor(id, opts.model);
+      const claudePath = this.claudeFor(id, opts.model, s?.cwd ?? cwd);
       if (claudePath === null) return { ok: false, err: NEEDS_CLAUDE };
       const live2 = await this.ensureLive(id, s?.cwd ?? cwd, opts, claudePath);
       if (!live2.s) return { ok: false, err: live2.err ?? "Claude Code didn't start for this chat." };
@@ -13545,7 +15977,7 @@ var ChatManager = class extends EventEmitter11 {
     const p = this.deps.localTranscript(id);
     if (!p) return false;
     try {
-      const mtime = fs49.statSync(p).mtimeMs;
+      const mtime = fs54.statSync(p).mtimeMs;
       const ours = Math.max(this.sessions.get(id)?.lastWriteAt ?? 0, this.ownWrites.get(id) ?? 0);
       return Date.now() - mtime < LIVE_MS2 && mtime > ours + 3e3;
     } catch {
@@ -13555,7 +15987,7 @@ var ChatManager = class extends EventEmitter11 {
   /** When each conversation was last written by a session of this app that has since closed (a switch of engine). */
   ownWrites = /* @__PURE__ */ new Map();
   async send(args) {
-    const claudePath = this.claudeFor(args.id, args.model);
+    const claudePath = this.claudeFor(args.id, args.model, args.cwd);
     if (claudePath === null) return { ok: false, err: NEEDS_CLAUDE };
     if (!args.id) return this.startNew(args, claudePath);
     const id = args.id;
@@ -13599,9 +16031,9 @@ var ChatManager = class extends EventEmitter11 {
    * minutes), the switch goes ahead with the whole chat, and says so.
    */
   async handOff(id, args, cwd, start) {
-    const resumed = path50.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
-    const file4 = fs49.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
-    if (!this.deps.writeHandoff || !file4 || !fs49.existsSync(file4)) return;
+    const resumed = path53.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
+    const file4 = fs54.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
+    if (!this.deps.writeHandoff || !file4 || !fs54.existsSync(file4)) return;
     const tail = readForHandover(file4);
     const from = lastReplyModel(tail);
     if (!from || engineFor(from) === engineFor(args.model)) return;
@@ -13624,16 +16056,16 @@ var ChatManager = class extends EventEmitter11 {
       }
       const add = handoffEntries(readForHandover(file4), r.brief, { model: from, label: r.label }, { model: args.model, label: toLabel });
       if (!add.length) return;
-      const fd = fs49.openSync(file4, "r");
+      const fd = fs54.openSync(file4, "r");
       const last2 = Buffer.alloc(1);
       let cut3 = false;
       try {
-        const { size } = fs49.fstatSync(fd);
-        cut3 = size > 0 && fs49.readSync(fd, last2, 0, 1, size - 1) === 1 && last2[0] !== 10;
+        const { size } = fs54.fstatSync(fd);
+        cut3 = size > 0 && fs54.readSync(fd, last2, 0, 1, size - 1) === 1 && last2[0] !== 10;
       } finally {
-        fs49.closeSync(fd);
+        fs54.closeSync(fd);
       }
-      if (cut3) fs49.appendFileSync(file4, "\n");
+      if (cut3) fs54.appendFileSync(file4, "\n");
       appendEntries(file4, add);
       this.ownWrites.set(id, Date.now());
       log("chat", `${id}: ${from} wrote a handoff for ${args.model} (${r.brief.length} characters)`);
@@ -13717,21 +16149,21 @@ var ChatManager = class extends EventEmitter11 {
    * than fits, the app writes the summary it would otherwise thrash over (codex/history.ts).
    */
   fitForClaude(id, cwd) {
-    const resumed = path50.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
-    const file4 = fs49.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
+    const resumed = path53.join(projectsDir(), encodeCwd(cwd), `${id}.jsonl`);
+    const file4 = fs54.existsSync(resumed) ? resumed : this.deps.localTranscript(id);
     if (!file4 || !lastReplyIsCodex(file4)) return;
     try {
       const add = claudeHandover(readForHandover(file4));
       if (!add.length) return;
-      const fd = fs49.openSync(file4, "r");
+      const fd = fs54.openSync(file4, "r");
       const end = Buffer.alloc(1);
       try {
-        const size = fs49.fstatSync(fd).size;
-        if (size) fs49.readSync(fd, end, 0, 1, size - 1);
+        const size = fs54.fstatSync(fd).size;
+        if (size) fs54.readSync(fd, end, 0, 1, size - 1);
       } finally {
-        fs49.closeSync(fd);
+        fs54.closeSync(fd);
       }
-      if (end[0] && end[0] !== 10) fs49.appendFileSync(file4, "\n");
+      if (end[0] && end[0] !== 10) fs54.appendFileSync(file4, "\n");
       appendEntries(file4, add);
       this.ownWrites.set(id, Date.now());
       log("chat", `${id}: Codex's part was too long for Claude to read whole: summarised before Claude takes over`);
@@ -13775,10 +16207,25 @@ var ChatManager = class extends EventEmitter11 {
   sessionFor(id) {
     return this.sessions.get(id) ?? this.drafts.get(id)?.session;
   }
-  create(opts) {
+  /** A chat whose program carried on on a server while Pigeon was closed: open again, as if it had never been away. */
+  adopt(run5) {
+    const remote = remoteFor(run5.cwd);
+    const id = run5.chatId;
+    if (!remote || !id || this.isOpenInApp(id)) return false;
+    const s = this.create({ resume: id, cwd: run5.cwd, claudePath: "", machine: this.deps.machine(), model: run5.model, permissionMode: run5.mode, effort: run5.effort, rejoin: run5 });
+    if (!s.rejoin) return false;
+    this.attach(s);
+    this.sessions.set(id, s);
+    s.rejoin();
+    this.emit("owned", id, run5.cwd);
+    log("chat", `${id} goes on with ${ENGINE_NAME[engineOf(s)]} on ${remote.server.name}`);
+    return true;
+  }
+  create(asked) {
+    const opts = { ...asked, remote: remoteFor(asked.cwd) };
     if (this.deps.createSession) return this.deps.createSession(opts);
-    if (engineFor(opts.model) === "codex") return new CodexChatSession({ ...opts, transcript: opts.resume ? this.deps.localTranscript(opts.resume) ?? path50.join(projectsDir(), encodeCwd(opts.cwd), `${opts.resume}.jsonl`) : void 0 });
-    if (engineFor(opts.model) === "agy") return new AgyChatSession({ ...opts, transcript: opts.resume ? this.deps.localTranscript(opts.resume) ?? path50.join(projectsDir(), encodeCwd(opts.cwd), `${opts.resume}.jsonl`) : void 0 });
+    if (engineFor(opts.model) === "codex") return new CodexChatSession({ ...opts, transcript: opts.resume ? this.deps.localTranscript(opts.resume) ?? path53.join(projectsDir(), encodeCwd(opts.cwd), `${opts.resume}.jsonl`) : void 0 });
+    if (engineFor(opts.model) === "agy") return new AgyChatSession({ ...opts, transcript: opts.resume ? this.deps.localTranscript(opts.resume) ?? path53.join(projectsDir(), encodeCwd(opts.cwd), `${opts.resume}.jsonl`) : void 0 });
     return new ChatSession(opts);
   }
   /** When each session's Claude Code started, and in what order (`seq`): the latest runs the newest installed. */
@@ -13885,7 +16332,7 @@ var ChatManager = class extends EventEmitter11 {
     if (own) return own;
     const parts = [];
     for (const x of [...s?.pastIds ?? [], id]) {
-      for (const t of [this.deps.localTranscript(x), s ? path50.join(projectsDir(), encodeCwd(s.cwd), `${x}.jsonl`) : null]) {
+      for (const t of [this.deps.localTranscript(x), s ? path53.join(projectsDir(), encodeCwd(s.cwd), `${x}.jsonl`) : null]) {
         const inWorkflow = async () => {
           const f = await workflowLogFile(t, agentId);
           return f ? readAgentLog(f) : null;
@@ -13931,7 +16378,7 @@ var ChatManager = class extends EventEmitter11 {
       const list = await live2.commands();
       if (list.length) return list;
     }
-    return commandsFor(this.deps.claudePath(), cwd);
+    return commandsFor(remoteFor(cwd) ? null : this.deps.claudePath(), cwd);
   }
   /** Pause, resume or clear a chat's goal (Persistent mode). */
   async goalAction(id, action) {
@@ -13944,7 +16391,7 @@ var ChatManager = class extends EventEmitter11 {
   async models() {
     let claude = [];
     const installed = claudeInstalledAt(this.deps.claudePath());
-    const live2 = [...this.sessions.values()].filter((s) => engineOf(s) === "claude" && (this.startedAt.get(s)?.at ?? 0) >= installed).sort((a, b) => (this.startedAt.get(b)?.seq ?? 0) - (this.startedAt.get(a)?.seq ?? 0));
+    const live2 = [...this.sessions.values()].filter((s) => engineOf(s) === "claude" && !s.remote && (this.startedAt.get(s)?.at ?? 0) >= installed).sort((a, b) => (this.startedAt.get(b)?.seq ?? 0) - (this.startedAt.get(a)?.seq ?? 0));
     for (const s of live2) {
       const list = await Promise.race([s.models(), new Promise((r) => setTimeout(() => r([]), 3e3))]);
       if (list.length) {
@@ -13981,7 +16428,7 @@ var ENGINE_NAME = { codex: "Codex", agy: "Antigravity", claude: "Claude Code" };
 async function waitQuiet(file4, quietMs = 500, capMs = 1e4) {
   const look = () => {
     try {
-      const st = fs49.statSync(file4);
+      const st = fs54.statSync(file4);
       return `${st.size}:${st.mtimeMs}`;
     } catch {
       return "none";
@@ -14003,9 +16450,9 @@ async function waitQuiet(file4, quietMs = 500, capMs = 1e4) {
 // src/main/tool-updates.ts
 import { execFile as execFile9, execFileSync as execFileSync3 } from "node:child_process";
 import { createHash as createHash5 } from "node:crypto";
-import fs50 from "node:fs";
-import os26 from "node:os";
-import path51 from "node:path";
+import fs55 from "node:fs";
+import os29 from "node:os";
+import path54 from "node:path";
 import { Readable as Readable2, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 var HOUR = 60 * 6e4;
@@ -14050,7 +16497,7 @@ async function fetchTo(r, file4) {
         next(null, chunk);
       }
     });
-    await pipeline(Readable2.fromWeb(res.body), watch, fs50.createWriteStream(file4));
+    await pipeline(Readable2.fromWeb(res.body), watch, fs55.createWriteStream(file4));
   } finally {
     clearTimeout(timer);
   }
@@ -14067,38 +16514,38 @@ var alive2 = (pid) => {
     return e.code === "EPERM";
   }
 };
-function channelOf(pkg, env, home = os26.homedir()) {
+function channelOf(pkg, env, home = os29.homedir()) {
   if (!pkg.endsWith("/claude-code")) return "latest";
   try {
-    return JSON.parse(fs50.readFileSync(path51.join(env.CLAUDE_CONFIG_DIR || path51.join(home, ".claude"), "settings.json"), "utf8")).autoUpdatesChannel === "stable" ? "stable" : "latest";
+    return JSON.parse(fs55.readFileSync(path54.join(env.CLAUDE_CONFIG_DIR || path54.join(home, ".claude"), "settings.json"), "utf8")).autoUpdatesChannel === "stable" ? "stable" : "latest";
   } catch {
     return "latest";
   }
 }
-var MANAGED = isWin3 ? path51.join(process.env.ProgramFiles || "C:\\Program Files", "ClaudeCode", "managed-settings.json") : process.platform === "darwin" ? "/Library/Application Support/ClaudeCode/managed-settings.json" : "/etc/claude-code/managed-settings.json";
-function updatesOff(id, env, home = os26.homedir(), managed = MANAGED) {
+var MANAGED = isWin3 ? path54.join(process.env.ProgramFiles || "C:\\Program Files", "ClaudeCode", "managed-settings.json") : process.platform === "darwin" ? "/Library/Application Support/ClaudeCode/managed-settings.json" : "/etc/claude-code/managed-settings.json";
+function updatesOff(id, env, home = os29.homedir(), managed = MANAGED) {
   const on = (v) => typeof v === "string" && /^(1|true|yes|on)$/i.test(v.trim());
-  const read = (f) => {
+  const read2 = (f) => {
     try {
-      return fs50.readFileSync(f, "utf8");
+      return fs55.readFileSync(f, "utf8");
     } catch {
       return "";
     }
   };
   const json2 = (f) => {
     try {
-      return JSON.parse(read(f));
+      return JSON.parse(read2(f));
     } catch {
       return {};
     }
   };
-  if (id === "claude" && !isWin3 && [".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bashrc", ".profile"].some((f) => /^\s*export\s+DISABLE_(AUTOUPDATER|UPDATES)=["']?(1|true|yes|on)\b/im.test(read(path51.join(home, f))))) return true;
+  if (id === "claude" && !isWin3 && [".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bashrc", ".profile"].some((f) => /^\s*export\s+DISABLE_(AUTOUPDATER|UPDATES)=["']?(1|true|yes|on)\b/im.test(read2(path54.join(home, f))))) return true;
   if (id === "agy") return on(env.AGY_CLI_DISABLE_AUTO_UPDATE);
-  if (id === "codex") return /^\s*check_for_update_on_startup\s*=\s*false\b/m.test(read(path51.join(env.CODEX_HOME || path51.join(home, ".codex"), "config.toml")));
-  const dir = env.CLAUDE_CONFIG_DIR || path51.join(home, ".claude");
-  const set = [path51.join(dir, "settings.json"), managed].map((f) => json2(f).env ?? {});
+  if (id === "codex") return /^\s*check_for_update_on_startup\s*=\s*false\b/m.test(read2(path54.join(env.CODEX_HOME || path54.join(home, ".codex"), "config.toml")));
+  const dir = env.CLAUDE_CONFIG_DIR || path54.join(home, ".claude");
+  const set = [path54.join(dir, "settings.json"), managed].map((f) => json2(f).env ?? {});
   if ([env, ...set].some((e) => on(e.DISABLE_AUTOUPDATER) || on(e.DISABLE_UPDATES))) return true;
-  const own = json2(env.CLAUDE_CONFIG_DIR ? path51.join(dir, ".claude.json") : path51.join(home, ".claude.json"));
+  const own = json2(env.CLAUDE_CONFIG_DIR ? path54.join(dir, ".claude.json") : path54.join(home, ".claude.json"));
   return own.autoUpdates === false && own.autoUpdatesProtectedForNative !== true;
 }
 var ToolUpdater = class {
@@ -14107,31 +16554,31 @@ var ToolUpdater = class {
   }
   d;
   running = null;
-  file = (name) => path51.join(this.d.root, name);
+  file = (name) => path54.join(this.d.root, name);
   state() {
     try {
-      return JSON.parse(fs50.readFileSync(this.file("state.json"), "utf8")) ?? {};
+      return JSON.parse(fs55.readFileSync(this.file("state.json"), "utf8")) ?? {};
     } catch {
       return {};
     }
   }
   keep(id, k) {
     const all = this.state();
-    fs50.writeFileSync(this.file("state.json"), JSON.stringify({ ...all, [id]: { ...all[id], ...k } }));
+    fs55.writeFileSync(this.file("state.json"), JSON.stringify({ ...all, [id]: { ...all[id], ...k } }));
   }
   /** One copy of the app at a time (each workspace's window is one); one that has ended holds nothing. */
   claim() {
     const lock = this.file("lock");
     for (let i = 0; i < 2; i++) {
       try {
-        fs50.writeFileSync(lock, String(process.pid), { flag: "wx" });
+        fs55.writeFileSync(lock, String(process.pid), { flag: "wx" });
         return true;
       } catch {
       }
       try {
-        const pid = Number(fs50.readFileSync(lock, "utf8"));
-        if (pid && pid !== process.pid && alive2(pid) && Date.now() - fs50.statSync(lock).mtimeMs < 12 * HOUR) return false;
-        fs50.rmSync(lock, { force: true });
+        const pid = Number(fs55.readFileSync(lock, "utf8"));
+        if (pid && pid !== process.pid && alive2(pid) && Date.now() - fs55.statSync(lock).mtimeMs < 12 * HOUR) return false;
+        fs55.rmSync(lock, { force: true });
       } catch {
       }
     }
@@ -14142,7 +16589,7 @@ var ToolUpdater = class {
     return this.running ??= this.all(minAgeMs).catch((e) => this.d.log(`updates couldn't be looked for: ${e.message}`)).finally(() => this.running = null);
   }
   async all(minAgeMs) {
-    fs50.mkdirSync(this.d.root, { recursive: true });
+    fs55.mkdirSync(this.d.root, { recursive: true });
     if (!this.claim()) return;
     try {
       const due = (id) => !this.d.off(id) && Date.now() - (this.state()[id]?.checkedAt ?? 0) >= minAgeMs;
@@ -14162,14 +16609,14 @@ var ToolUpdater = class {
         }
       }
     } finally {
-      fs50.rmSync(this.file("lock"), { force: true });
+      fs55.rmSync(this.file("lock"), { force: true });
     }
   }
   async one(t) {
     const own = await t.own();
     if (!own?.version) return;
     const dir = this.file(t.id);
-    fs50.mkdirSync(dir, { recursive: true });
+    fs55.mkdirSync(dir, { recursive: true });
     const usable = () => versionsIn(dir).filter((v) => newerThan(v, own.version) && !asideReason(t.id, v, this.d.root));
     const best = (list) => list.reduce((a, b) => !a || newerThan(b, a) ? b : a, null);
     this.tidy(t.id, best(usable()));
@@ -14187,26 +16634,26 @@ var ToolUpdater = class {
     if (seen?.failed?.version === newest.version && Date.now() - seen.failed.at < 24 * HOUR) return;
     if (Date.now() - (seen?.gotAt ?? 0) < 12 * HOUR) return;
     if (t.works && !await t.works(own.path)) return this.d.log(`${t.id} ${newest.version} is out, but yours doesn't answer now: another time`);
-    const disk = fs50.statfsSync(dir);
+    const disk = fs55.statfsSync(dir);
     if (disk.bavail * disk.bsize < newest.bytes * 2 + 2 * 1024 ** 3) return this.d.log(`${t.id} ${newest.version} is out, but the disk is too full for it`);
-    const part = path51.join(dir, `${process.pid}.part`);
-    fs50.rmSync(part, { recursive: true, force: true });
-    fs50.mkdirSync(part);
+    const part = path54.join(dir, `${process.pid}.part`);
+    fs55.rmSync(part, { recursive: true, force: true });
+    fs55.mkdirSync(part);
     try {
-      const packed = path51.join(part, "package.tgz");
+      const packed = path54.join(part, "package.tgz");
       await (this.d.fetchTo ?? fetchTo)(newest, packed);
-      const tar = isWin3 ? path51.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "/usr/bin/tar";
-      const u = await run4(fs50.existsSync(tar) ? tar : "tar", ["-xzf", packed, "-C", part], process.env, 10 * 6e4);
+      const tar = isWin3 ? path54.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "/usr/bin/tar";
+      const u = await run4(fs55.existsSync(tar) ? tar : "tar", ["-xzf", packed, "-C", part], process.env, 10 * 6e4);
       if (!u.ok) throw new Error(`it couldn't be unpacked: ${u.out.slice(-200)}`);
-      const whole = path51.join(part, "package");
-      const exe = t.exeIn(whole);
+      const whole2 = path54.join(part, "package");
+      const exe = t.exeIn(whole2);
       if (!exe) throw new Error("its program isn't where it was expected");
       const says = await (this.d.versionOf ?? ((e) => versionOf(e, this.d.env())))(exe);
       if (says !== newest.version) throw new Error(`it doesn't start (${says ?? "no answer"})`);
       if (t.works && !await t.works(exe)) throw new Error("it starts, but doesn't answer");
       const now = /* @__PURE__ */ new Date();
-      fs50.utimesSync(exe, now, now);
-      await rename2(whole, path51.join(dir, newest.version));
+      fs55.utimesSync(exe, now, now);
+      await rename2(whole2, path54.join(dir, newest.version));
       this.keep(t.id, { checkedAt: Date.now(), gotAt: Date.now() });
       this.tidy(t.id, newest.version);
       this.d.log(`${t.id} ${newest.version} is here (yours is ${own.version}): chats use it from now on`);
@@ -14215,7 +16662,7 @@ var ToolUpdater = class {
       throw e;
     } finally {
       try {
-        fs50.rmSync(part, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+        fs55.rmSync(part, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
       } catch {
       }
     }
@@ -14223,17 +16670,17 @@ var ToolUpdater = class {
   /** Copies nobody needs: two days after another took over (a chat may be running on one), and never one that is running. */
   tidy(id, used) {
     const dir = this.file(id);
-    if (!fs50.existsSync(dir)) return;
+    if (!fs55.existsSync(dir)) return;
     const before = this.state()[id]?.old ?? {};
     const old = {};
-    for (const name of fs50.readdirSync(dir)) {
-      const at = path51.join(dir, name);
+    for (const name of fs55.readdirSync(dir)) {
+      const at = path54.join(dir, name);
       try {
-        if (/^\d+\.part$/.test(name)) fs50.rmSync(at, { recursive: true, force: true });
+        if (/^\d+\.part$/.test(name)) fs55.rmSync(at, { recursive: true, force: true });
         if (!/^\d+\.\d+\.\d+$/.test(name) || name === used) continue;
         old[name] = before[name] ?? Date.now();
         if (Date.now() - old[name] < 48 * HOUR || this.busy(at)) continue;
-        fs50.rmSync(at, { recursive: true, force: true });
+        fs55.rmSync(at, { recursive: true, force: true });
         delete old[name];
       } catch {
       }
@@ -14243,9 +16690,9 @@ var ToolUpdater = class {
   /** Whether a program in this folder is running. */
   busy(dir) {
     try {
-      if (!isWin3) return execFileSync3("ps", ["-axww", "-o", "args="], { encoding: "utf8", timeout: 1e4, maxBuffer: 32 * 1024 * 1024 }).includes(dir + path51.sep);
+      if (!isWin3) return execFileSync3("ps", ["-axww", "-o", "args="], { encoding: "utf8", timeout: 1e4, maxBuffer: 32 * 1024 * 1024 }).includes(dir + path54.sep);
       const exe = this.d.tools.map((t) => t.exeIn(dir)).find(Boolean);
-      if (exe) fs50.closeSync(fs50.openSync(exe, "r+"));
+      if (exe) fs55.closeSync(fs55.openSync(exe, "r+"));
       return false;
     } catch {
       return true;
@@ -14260,7 +16707,7 @@ async function versionOf(exe, base) {
 async function rename2(from, to) {
   for (let i = 0; ; i++) {
     try {
-      return fs50.renameSync(from, to);
+      return fs55.renameSync(from, to);
     } catch (e) {
       if (i === 20) throw e;
       await new Promise((r) => setTimeout(r, 500));
@@ -14269,10 +16716,10 @@ async function rename2(from, to) {
 }
 
 // src/main/chat/usage.ts
-import fs51 from "node:fs";
-import os27 from "node:os";
-import path52 from "node:path";
-var file3 = () => path52.join(appDataDir(), "usage.json");
+import fs56 from "node:fs";
+import os30 from "node:os";
+import path55 from "node:path";
+var file3 = () => path55.join(appDataDir(), "usage.json");
 var clamp = (n) => Math.max(0, Math.min(100, Math.round(n)));
 function meter(key, label, w) {
   if (!w || typeof w.utilization !== "number" || !Number.isFinite(w.utilization)) return null;
@@ -14302,7 +16749,7 @@ var lastAskAt = 0;
 function lastUsage2() {
   if (last === void 0) {
     try {
-      const saved = JSON.parse(fs51.readFileSync(file3(), "utf8"));
+      const saved = JSON.parse(fs56.readFileSync(file3(), "utf8"));
       last = saved && Array.isArray(saved.meters) && typeof saved.at === "number" ? saved : null;
     } catch {
       last = null;
@@ -14321,7 +16768,7 @@ function refreshUsage(claudePath, minGapMs = 6e4) {
   inflight = (async () => {
     const env = { ...process.env, CLAUDE_SYNC_DISABLE: "1" };
     delete env.ELECTRON_RUN_AS_NODE;
-    const q = query({ prompt: nothing3(), options: { cwd: os27.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: [], env } });
+    const q = query({ prompt: nothing3(), options: { cwd: os30.homedir(), pathToClaudeCodeExecutable: claudePath, settingSources: [], env } });
     const timer = setTimeout(() => q.close(), 3e4);
     try {
       const qq = q;
@@ -14341,8 +16788,8 @@ function refreshUsage(claudePath, minGapMs = 6e4) {
       if (words(next) !== words(lastUsage2())) log("chat", `usage: ${words(next)}`);
       last = next;
       try {
-        if (next) fs51.writeFileSync(file3(), JSON.stringify(next));
-        else fs51.rmSync(file3(), { force: true });
+        if (next) fs56.writeFileSync(file3(), JSON.stringify(next));
+        else fs56.rmSync(file3(), { force: true });
       } catch {
       }
       return next;
@@ -14360,8 +16807,8 @@ function refreshUsage(claudePath, minGapMs = 6e4) {
 }
 
 // src/main/composer-state.ts
-import fs52 from "node:fs";
-import path53 from "node:path";
+import fs57 from "node:fs";
+import path56 from "node:path";
 var MAX_KEYS = 400;
 var MAX_DRAFT = 1e5;
 var RESERVED2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
@@ -14387,7 +16834,7 @@ function put(map, key, value) {
   return next;
 }
 var ComposerStore = class {
-  constructor(file4 = path53.join(appDataDir(), "composer.json")) {
+  constructor(file4 = path56.join(appDataDir(), "composer.json")) {
     this.file = file4;
   }
   file;
@@ -14398,7 +16845,7 @@ var ComposerStore = class {
     if (!this.loaded) {
       this.loaded = true;
       try {
-        const raw = JSON.parse(fs52.readFileSync(this.file, "utf8"));
+        const raw = JSON.parse(fs57.readFileSync(this.file, "utf8"));
         let drafts = {};
         let prefs = {};
         for (const [k, v] of Object.entries(raw.drafts ?? {})) if (isComposerKey(k) && typeof v === "string" && v) drafts = put(drafts, k, v.slice(0, MAX_DRAFT));
@@ -14446,13 +16893,13 @@ var ComposerStore = class {
     if (!this.loaded) return;
     const tmp = `${this.file}.${process.pid}.tmp`;
     try {
-      fs52.mkdirSync(path53.dirname(this.file), { recursive: true });
-      fs52.writeFileSync(tmp, JSON.stringify(this.state));
-      fs52.renameSync(tmp, this.file);
+      fs57.mkdirSync(path56.dirname(this.file), { recursive: true });
+      fs57.writeFileSync(tmp, JSON.stringify(this.state));
+      fs57.renameSync(tmp, this.file);
     } catch (e) {
       log("app", `could not save the composer's drafts: ${e.message}`);
       try {
-        fs52.rmSync(tmp, { force: true });
+        fs57.rmSync(tmp, { force: true });
       } catch {
       }
     }
@@ -14460,19 +16907,19 @@ var ComposerStore = class {
 };
 
 // src/main/chat/notify.ts
-import path54 from "node:path";
+import path57 from "node:path";
 import { app as app3, Notification } from "electron";
-var PROTOCOL = appProtocol();
+var PROTOCOL2 = appProtocol();
 var xmlEscape = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function registerProtocol() {
   if (isStore()) return;
-  if (app3.isPackaged) app3.setAsDefaultProtocolClient(PROTOCOL);
-  else if (process.env.CONVERSATIONS_REGISTER_PROTOCOL === "1") app3.setAsDefaultProtocolClient(PROTOCOL, process.execPath, [path54.resolve(process.argv[1] ?? ".")]);
+  if (app3.isPackaged) app3.setAsDefaultProtocolClient(PROTOCOL2);
+  else if (process.env.CONVERSATIONS_REGISTER_PROTOCOL === "1") app3.setAsDefaultProtocolClient(PROTOCOL2, process.execPath, [path57.resolve(process.argv[1] ?? ".")]);
 }
 function parseProtocolArgs(argv) {
-  const url = argv.find((a) => a.startsWith(`${PROTOCOL}://`));
+  const url = argv.find((a) => a.startsWith(`${PROTOCOL2}://`));
   if (!url) return null;
-  const m = url.slice(PROTOCOL.length).match(/^:\/\/(review|deny)\/([^/?#]+)/);
+  const m = url.slice(PROTOCOL2.length).match(/^:\/\/(review|deny)\/([^/?#]+)/);
   return m ? { action: m[1], requestId: decodeURIComponent(m[2]) } : null;
 }
 var shown = /* @__PURE__ */ new Map();
@@ -14487,11 +16934,11 @@ function notifyApproval(p, conversationTitle, onClick, workspace = "main", onDen
     title: heading,
     body,
     silent: false,
-    toastXml: process.platform === "win32" ? `<toast launch="${PROTOCOL}://review/${id}" activationType="protocol">
+    toastXml: process.platform === "win32" ? `<toast launch="${PROTOCOL2}://review/${id}" activationType="protocol">
   <visual><binding template="ToastGeneric"><text>${heading}</text><text>${xmlEscape(body)}</text></binding></visual>
   <actions>
-    <action content="${asking3 ? "Answer" : "Review"}" activationType="protocol" arguments="${PROTOCOL}://review/${id}"/>
-    ${asking3 ? "" : `<action content="Deny" activationType="protocol" arguments="${PROTOCOL}://deny/${id}"/>`}
+    <action content="${asking3 ? "Answer" : "Review"}" activationType="protocol" arguments="${PROTOCOL2}://review/${id}"/>
+    ${asking3 ? "" : `<action content="Deny" activationType="protocol" arguments="${PROTOCOL2}://deny/${id}"/>`}
   </actions>
 </toast>` : void 0,
     // A Mac's buttons are the notification's own (it shows them as an alert: see
@@ -14595,8 +17042,8 @@ var StartupQueue = class {
 };
 
 // src/shell/stages.ts
-import fs53 from "node:fs";
-import path55 from "node:path";
+import fs58 from "node:fs";
+import path58 from "node:path";
 var RUNNING_MARK = "running.json";
 var processAlive2 = (pid) => {
   try {
@@ -14608,24 +17055,24 @@ var processAlive2 = (pid) => {
 };
 var ownMark = (pid) => `running-${pid}.json`;
 function writeRunningMark(root, stage, pid = process.pid) {
-  fs53.mkdirSync(root, { recursive: true });
+  fs58.mkdirSync(root, { recursive: true });
   const body = JSON.stringify({ pid, stage, at: (/* @__PURE__ */ new Date()).toISOString() });
   for (const name of [ownMark(pid), RUNNING_MARK]) {
-    const tmp = path55.join(root, `${name}.${pid}.tmp`);
-    fs53.writeFileSync(tmp, body);
-    fs53.renameSync(tmp, path55.join(root, name));
+    const tmp = path58.join(root, `${name}.${pid}.tmp`);
+    fs58.writeFileSync(tmp, body);
+    fs58.renameSync(tmp, path58.join(root, name));
   }
 }
 var markerNames = (root) => {
   try {
-    return fs53.readdirSync(root).filter((f) => f === RUNNING_MARK || /^running-\d+\.json$/.test(f));
+    return fs58.readdirSync(root).filter((f) => f === RUNNING_MARK || /^running-\d+\.json$/.test(f));
   } catch {
     return [];
   }
 };
 var readMarker = (root, f) => {
   try {
-    const m = JSON.parse(fs53.readFileSync(path55.join(root, f), "utf8"));
+    const m = JSON.parse(fs58.readFileSync(path58.join(root, f), "utf8"));
     return typeof m?.pid === "number" && typeof m?.stage === "string" ? m : null;
   } catch {
     return null;
@@ -14638,9 +17085,9 @@ function readRunningMarks(root, alive3 = processAlive2) {
 function stagesToRemove(root, inUse, alive3 = processAlive2, keepAlso = []) {
   let names;
   try {
-    names = fs53.readdirSync(root).filter((d) => {
+    names = fs58.readdirSync(root).filter((d) => {
       try {
-        return fs53.statSync(path55.join(root, d)).isDirectory();
+        return fs58.statSync(path58.join(root, d)).isDirectory();
       } catch {
         return false;
       }
@@ -14648,21 +17095,21 @@ function stagesToRemove(root, inUse, alive3 = processAlive2, keepAlso = []) {
   } catch {
     return [];
   }
-  const keep = /* @__PURE__ */ new Set([path55.basename(inUse)]);
-  for (const mark of readRunningMarks(root, alive3)) keep.add(path55.basename(mark.stage));
-  for (const k of keepAlso) keep.add(path55.basename(k));
-  const older = names.filter((d) => !keep.has(d) && !d.endsWith(".tmp")).map((d) => ({ d, t: fs53.statSync(path55.join(root, d)).mtimeMs })).sort((a, b) => b.t - a.t);
-  return older.slice(1).map((o) => path55.join(root, o.d));
+  const keep = /* @__PURE__ */ new Set([path58.basename(inUse)]);
+  for (const mark of readRunningMarks(root, alive3)) keep.add(path58.basename(mark.stage));
+  for (const k of keepAlso) keep.add(path58.basename(k));
+  const older = names.filter((d) => !keep.has(d) && !d.endsWith(".tmp")).map((d) => ({ d, t: fs58.statSync(path58.join(root, d)).mtimeMs })).sort((a, b) => b.t - a.t);
+  return older.slice(1).map((o) => path58.join(root, o.d));
 }
 function cleanStages(root, inUse, alive3 = processAlive2, keepAlso = []) {
   const gone2 = [];
   for (const f of markerNames(root)) {
     const m = readMarker(root, f);
-    if (f !== RUNNING_MARK && (!m || !alive3(m.pid))) fs53.rmSync(path55.join(root, f), { force: true });
+    if (f !== RUNNING_MARK && (!m || !alive3(m.pid))) fs58.rmSync(path58.join(root, f), { force: true });
   }
   for (const p of stagesToRemove(root, inUse, alive3, keepAlso)) {
     try {
-      fs53.rmSync(p, { recursive: true, force: true });
+      fs58.rmSync(p, { recursive: true, force: true });
       gone2.push(p);
     } catch {
     }
@@ -14670,10 +17117,399 @@ function cleanStages(root, inUse, alive3 = processAlive2, keepAlso = []) {
   return gone2;
 }
 
+// src/main/servers/ipc.ts
+import path59 from "node:path";
+import { dialog as dialog3, shell as shell2 } from "electron";
+
+// src/main/auth.ts
+import { spawn as spawn15 } from "node:child_process";
+var cache4 = /* @__PURE__ */ new Map();
+var inFlight = /* @__PURE__ */ new Map();
+var generation = /* @__PURE__ */ new Map();
+var genOf = (id) => generation.get(id) ?? 0;
+var TTL = 6e4;
+var TTL_UNKNOWN = 3e4;
+function authEnv(w) {
+  const env = { ...baseEnv(), ...workspaceEnv(w) };
+  delete env.ELECTRON_RUN_AS_NODE;
+  return env;
+}
+function parseAuthStatus(out) {
+  try {
+    const j = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1));
+    if (typeof j?.loggedIn !== "boolean") return null;
+    const email = j.loggedIn && typeof j.email === "string" ? j.email : null;
+    return { loggedIn: j.loggedIn, email, key: [j.loggedIn, j.authMethod, j.orgId, email].map((x) => String(x ?? "")).join("|") };
+  } catch {
+    return null;
+  }
+}
+function authStatus(w, claudePath, fresh2 = false, timeoutMs = 5e3) {
+  const hit = cache4.get(w.id);
+  if (!fresh2 && hit && Date.now() - hit.at < (hit.state ? TTL : TTL_UNKNOWN)) return Promise.resolve(hit.state);
+  if (!claudePath) return Promise.resolve(null);
+  const gen = genOf(w.id);
+  const running2 = inFlight.get(w.id);
+  if (running2 && running2.gen === gen) return running2.p;
+  const p = new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    const finish2 = (state) => {
+      if (done) return;
+      done = true;
+      if (genOf(w.id) === gen) {
+        cache4.set(w.id, { at: Date.now(), state });
+        if (inFlight.get(w.id)?.gen === gen) inFlight.delete(w.id);
+      }
+      resolve(state);
+    };
+    try {
+      const child = spawn15(claudePath, ["auth", "status", "--json"], { env: authEnv(w), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const timer = setTimeout(() => {
+        child.kill();
+        finish2(null);
+      }, timeoutMs);
+      child.stdout.on("data", (d) => out += d);
+      child.on("error", () => {
+        clearTimeout(timer);
+        finish2(null);
+      });
+      child.on("close", () => {
+        clearTimeout(timer);
+        finish2(parseAuthStatus(out));
+      });
+    } catch {
+      finish2(null);
+    }
+  });
+  inFlight.set(w.id, { gen, p });
+  return p;
+}
+var logins = /* @__PURE__ */ new Map();
+var URL_RE = /https:\/\/\S*oauth\S*(?=\s)/;
+var ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+var plain = (s) => s.replace(ANSI_RE, "");
+function isClaudeSignInUrl(u) {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/i.test(x.hostname);
+  } catch {
+    return false;
+  }
+}
+function startLogin(w, claudePath, argv = ["auth", "login", "--claudeai"]) {
+  cancelLogin(w.id);
+  let child;
+  try {
+    child = spawn15(claudePath, argv, { env: authEnv(w), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  } catch (e) {
+    return Promise.resolve({ ok: false, err: e.message });
+  }
+  const run5 = { child, out: "", submitting: false, exited: new Promise((resolve) => child.on("close", (code) => resolve(code))) };
+  child.stdin.on("error", () => {
+  });
+  logins.set(w.id, run5);
+  const stale = setTimeout(() => {
+    run5.timedOut = true;
+    cancelLogin(w.id, run5);
+  }, 15 * 6e4);
+  stale.unref?.();
+  void run5.exited.then(() => {
+    clearTimeout(stale);
+    if (logins.get(w.id) === run5) logins.delete(w.id);
+  });
+  return new Promise((resolve) => {
+    const onData = (d) => {
+      run5.out += d;
+      const m = URL_RE.exec(plain(run5.out));
+      if (m && !isClaudeSignInUrl(m[0])) {
+        clearTimeout(timer);
+        cancelLogin(w.id, run5);
+        resolve({ ok: false, err: "Claude Code offered a sign-in page that isn't Claude's" });
+        return;
+      }
+      if (m) {
+        clearTimeout(timer);
+        child.stdout.off("data", onData);
+        child.stderr.off("data", onData);
+        child.stdout.on("data", (x) => run5.out += x);
+        child.stderr.on("data", (x) => run5.out += x);
+        resolve({ ok: true, url: m[0] });
+      }
+    };
+    child.stdout.on("data", onData);
+    child.stderr.on("data", onData);
+    const timer = setTimeout(() => {
+      cancelLogin(w.id, run5);
+      resolve({ ok: false, err: "Claude Code didn't start the sign-in" });
+    }, 3e4);
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      resolve({ ok: false, err: e.message });
+    });
+    void run5.exited.then((code) => {
+      clearTimeout(timer);
+      resolve({ ok: false, err: lastLine(run5.out) || `Claude Code stopped (${code})` });
+    });
+  });
+}
+async function submitLoginCode(id, code) {
+  const run5 = logins.get(id);
+  if (!run5) return { ok: false, err: "That sign-in has ended: start it again" };
+  if (run5.submitting) return { ok: false, err: "Already signing in with a code" };
+  const clean = code.trim();
+  if (!clean || clean.length > 1e3 || /[\r\n]/.test(clean)) return { ok: false, err: "That doesn't look like the code from the sign-in page" };
+  const before = run5.out.length;
+  run5.submitting = true;
+  run5.child.stdin.write(`${clean}
+`);
+  let slow;
+  const code_ = await Promise.race([run5.exited, new Promise((r) => slow = setTimeout(() => r("slow"), 6e4))]).finally(() => clearTimeout(slow));
+  if (code_ === 0) return { ok: true };
+  if (code_ === "slow") {
+    cancelLogin(id, run5);
+    return { ok: false, err: "Claude didn't answer in time: start the sign-in again" };
+  }
+  return { ok: false, err: lastLine(run5.out.slice(before)) || "The sign-in didn't work: start it again" };
+}
+function loginEnded(id) {
+  const run5 = logins.get(id);
+  if (!run5) return null;
+  return run5.exited.then((code) => ({
+    code,
+    byCode: run5.submitting,
+    cancelled: !!run5.cancelled && !run5.timedOut,
+    out: run5.timedOut ? "The sign-in timed out: start it again" : lastLine(run5.out)
+  }));
+}
+var signingIn2 = () => logins.size > 0;
+function cancelAllLogins() {
+  for (const id of [...logins.keys()]) cancelLogin(id);
+}
+function cancelLogin(id, only) {
+  const run5 = logins.get(id);
+  if (!run5 || only && run5 !== only) return;
+  logins.delete(id);
+  run5.cancelled = true;
+  try {
+    run5.child.kill();
+  } catch {
+  }
+}
+function lastLine(out) {
+  const lines = plain(out).replace(/https:\/\/\S+/g, "").split(/\r?\n|>/).map((l) => l.trim()).filter((l) => l && !/^Paste code|^Opening browser|^If the browser/i.test(l));
+  return (lines.pop() ?? "").slice(0, 200);
+}
+function logout(w, claudePath, timeoutMs = 15e3, argv = ["auth", "logout"]) {
+  cancelLogin(w.id);
+  generation.set(w.id, genOf(w.id) + 1);
+  inFlight.delete(w.id);
+  return new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    const finish2 = (r) => {
+      if (done) return;
+      done = true;
+      cache4.delete(w.id);
+      generation.set(w.id, genOf(w.id) + 1);
+      resolve(r);
+    };
+    try {
+      const child = spawn15(claudePath, argv, { env: authEnv(w), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const timer = setTimeout(() => {
+        child.kill();
+        finish2({ ok: false, err: "Claude Code didn't answer: try again" });
+      }, timeoutMs);
+      child.stdout.on("data", (d) => out += d);
+      child.stderr.on("data", (d) => out += d);
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        finish2({ ok: false, err: e.message });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        finish2(code === 0 ? { ok: true } : { ok: false, err: lastLine(out) || `Claude Code ended with code ${code}` });
+      });
+    } catch (e) {
+      finish2({ ok: false, err: e.message });
+    }
+  });
+}
+
+// src/main/servers/signin.ts
+var ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+var isGoogleSignInUrl = (u) => {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && x.hostname === "accounts.google.com";
+  } catch {
+    return false;
+  }
+};
+var HOW = {
+  claude: { args: ["auth", "login", "--claudeai"], name: "Claude Code", mine: isClaudeSignInUrl },
+  codex: { args: ["login", "--device-auth"], name: "Codex", mine: isChatGptSignInUrl, code: /^\s*([A-Z0-9]{4,5}-[A-Z0-9]{4,6})\s*$/m },
+  agy: { args: ["login", "--no-browser"], name: "Antigravity", mine: isGoogleSignInUrl }
+};
+var logins2 = /* @__PURE__ */ new Map();
+var keyOf = (s, tool) => `${s.id}:${tool}`;
+var lastWords = (out) => out.split("\n").map((l) => l.trim()).filter((l) => l && !/^paste /i.test(l)).pop()?.replace(/^error:\s*/i, "").slice(0, 300) ?? "";
+async function signInOnServer(s, tool, ended) {
+  cancelSignIn(s, tool);
+  const how = HOW[tool];
+  try {
+    await s.connect(true);
+  } catch (e) {
+    return { ok: false, err: e.message };
+  }
+  return new Promise((resolve) => {
+    const l = { run: null, out: "", cancelled: false, timer: setTimeout(() => cancelSignIn(s, tool), 15 * 6e4) };
+    let answered = false;
+    const answer = (r) => {
+      if (answered) return;
+      answered = true;
+      clearTimeout(slow);
+      resolve(r);
+      if (!r.ok) cancelSignIn(s, tool);
+    };
+    const slow = setTimeout(() => answer({ ok: false, err: `${how.name} didn\u2019t start the sign-in.` }), 45e3);
+    l.run = s.conn.run({ tool, args: how.args, input: true }, (_name, d) => {
+      l.out = (l.out + d.replace(ANSI, "")).slice(-2e4);
+      if (answered) return;
+      const url = /https:\/\/\S+(?=\s)/.exec(l.out)?.[0];
+      const code = how.code?.exec(l.out)?.[1];
+      if (!url || how.code && !code) return;
+      if (!how.mine(url)) return answer({ ok: false, err: `${how.name} gave a sign-in page that isn\u2019t its company\u2019s.` });
+      answer({ ok: true, url, ...how.code ? { code } : { takesCode: true } });
+    });
+    logins2.set(keyOf(s, tool), l);
+    void l.run.done.then(async ({ code, err }) => {
+      clearTimeout(l.timer);
+      if (logins2.get(keyOf(s, tool)) === l) logins2.delete(keyOf(s, tool));
+      if (code !== 0 && !l.cancelled) log("servers", `${how.name}'s sign-in on ${s.name} ended with ${code ?? err}`);
+      answer({ ok: false, err: err ?? (lastWords(l.out) || `${how.name} stopped (${code}).`) });
+      await s.signedIn();
+      ended();
+    });
+  });
+}
+async function signInCode(s, tool, code) {
+  const l = logins2.get(keyOf(s, tool));
+  if (!l) return { ok: false, err: "That sign-in has ended. Start it again." };
+  const clean = code.trim();
+  if (!clean || clean.length > 4e3 || /[\r\n]/.test(clean)) return { ok: false, err: "That doesn\u2019t look like the code from the sign-in page." };
+  const before = l.out.length;
+  l.run.write(`${clean}
+`);
+  let slow;
+  const r = await Promise.race([l.run.done, new Promise((ok) => slow = setTimeout(() => ok(null), 6e4))]).finally(() => clearTimeout(slow));
+  if (r?.code === 0) return { ok: true };
+  if (!r) {
+    cancelSignIn(s, tool);
+    return { ok: false, err: "It didn\u2019t answer in time. Start the sign-in again." };
+  }
+  return { ok: false, err: r.err ?? (lastWords(l.out.slice(before)) || "The sign-in didn\u2019t work. Start it again.") };
+}
+function cancelSignIn(s, tool) {
+  const l = logins2.get(keyOf(s, tool));
+  if (!l) return;
+  l.cancelled = true;
+  logins2.delete(keyOf(s, tool));
+  l.run.stop();
+}
+
+// src/main/servers/ipc.ts
+var NOT_HERE2 = "That server isn\u2019t in Pigeon any more.";
+var isTool = (v) => SERVER_TOOLS.includes(v);
+var text2 = (v, max) => typeof v === "string" && v.length <= max && !/[\u0000-\u001f]/.test(v) ? v : "";
+function registerServers(o) {
+  const { handle: handle2, broadcast: broadcast2 } = o;
+  servers.on("changed", () => broadcast2("servers", servers.list()));
+  servers.on("ask", (a) => broadcast2("server-ask", a));
+  servers.on("asked", (id) => broadcast2("server-asked", id));
+  const on = (id, f, no) => {
+    const s = servers.get(id);
+    return s ? f(s) : no;
+  };
+  const prepared = (r) => {
+    if (r.ok) void servers.get(r.id)?.prepare().catch((e) => log("servers", e.message));
+    return r;
+  };
+  handle2("server:list", () => servers.list());
+  handle2("server:connect", async (v) => {
+    const n = v ?? {};
+    const name = text2(n.name, 60);
+    if (o.isPc(name.trim())) return { ok: false, err: "One of your PCs has that name. Choose another." };
+    const auth = n.auth === "password" ? "password" : "key";
+    const password = typeof n.password === "string" && n.password.length <= 1e3 ? n.password : null;
+    if (auth === "password" && !password) return { ok: false, err: "Type the password." };
+    return prepared(await servers.add({ address: text2(n.address, 300), name, auth, password, remember: n.remember === true, keyFile: text2(n.keyFile, 1e3) || null }));
+  });
+  handle2("server:confirm", async (id) => prepared(await servers.confirm(String(id))));
+  handle2("server:cancel", (id) => servers.forgetUnfinished(String(id)));
+  handle2("server:retry", (id) => on(id, (s) => servers.tryConnect(s), { ok: false, err: NOT_HERE2 }));
+  handle2(
+    "server:password",
+    (id, password, remember2) => on(
+      id,
+      async (s) => {
+        if (typeof password !== "string" || !password || password.length > 1e3) return { ok: false, err: "Type the password." };
+        s.setPassword(password, remember2 === true);
+        return servers.tryConnect(s);
+      },
+      { ok: false, err: NOT_HERE2 }
+    )
+  );
+  handle2(
+    "server:setup",
+    (id) => on(
+      id,
+      async (s) => {
+        const r = await servers.tryConnect(s);
+        if (r.ok) await s.prepare();
+        return r;
+      },
+      { ok: false, err: NOT_HERE2 }
+    )
+  );
+  handle2("server:signIn", async (id, tool) => {
+    const s = servers.get(id);
+    if (!s || !isTool(tool)) return { ok: false, err: NOT_HERE2 };
+    const r = await signInOnServer(s, tool, () => broadcast2("server-signed-in", { id: s.id, tool, ok: !!s.setup.signedIn?.[tool]?.in }));
+    if (r.ok && r.url) void shell2.openExternal(r.url).catch(() => {
+    });
+    return r;
+  });
+  handle2("server:signInCode", (id, tool, code) => {
+    const s = servers.get(id);
+    return s && isTool(tool) && typeof code === "string" ? signInCode(s, tool, code) : { ok: false, err: NOT_HERE2 };
+  });
+  handle2("server:signInCancel", (id, tool) => {
+    const s = servers.get(id);
+    if (s && isTool(tool)) cancelSignIn(s, tool);
+  });
+  handle2("server:folders", (id, p) => servers.folders(String(id), text2(p, 4e3)));
+  handle2("server:openFolder", async (id, p) => {
+    const r = await servers.openFolder(String(id), text2(p, 4e3));
+    if (!r.ok) return r;
+    o.addProject(r.folder.projectId, r.folder.dir);
+    return { ok: true, id: r.folder.projectId };
+  });
+  handle2("server:remove", (id) => servers.remove(String(id)));
+  handle2("server:answer", (id, a) => servers.answer(String(id), typeof a === "string" && a.length <= 1e3 ? a : null));
+  handle2("server:asked", () => servers.asked());
+  handle2("server:pickKey", async () => {
+    const win = o.window();
+    const opts = { title: "Which SSH key?", buttonLabel: "Use this key", defaultPath: path59.join(process.env.USERPROFILE ?? process.env.HOME ?? "", ".ssh"), properties: ["openFile", "showHiddenFiles"] };
+    const r = win ? await dialog3.showOpenDialog(win, opts) : await dialog3.showOpenDialog(opts);
+    return r.filePaths[0]?.replace(/\.pub$/i, "") ?? null;
+  });
+}
+
 // src/main/inline-images.ts
 import { createHash as createHash6 } from "node:crypto";
-import fs54 from "node:fs";
-import path56 from "node:path";
+import fs59 from "node:fs";
+import path60 from "node:path";
 var MAX_THUMB_BYTES = 2 * 1024 * 1024;
 function sniffImage(buf) {
   if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
@@ -14685,7 +17521,7 @@ function sniffImage(buf) {
 var digestOf = (buf) => createHash6("sha1").update(buf).digest("hex").slice(0, 20);
 function real(p) {
   try {
-    return fs54.realpathSync.native(p);
+    return fs59.realpathSync.native(p);
   } catch {
     return null;
   }
@@ -14695,7 +17531,7 @@ function chatImageRoots(c) {
   const known = [...trusted, ...c.knownFolders.filter((f) => !!f && !!normalisePath(f))];
   const out = [...trusted];
   if (c.cwd && normalisePath(c.cwd) && known.some((k) => isInside(c.cwd, k))) out.push(c.cwd);
-  if (c.codexHome && normalisePath(c.codexHome)) out.push(path56.join(c.codexHome, "generated_images"));
+  if (c.codexHome && normalisePath(c.codexHome)) out.push(path60.join(c.codexHome, "generated_images"));
   return [...new Set(out)];
 }
 function linksStayInside(p, roots) {
@@ -14703,29 +17539,29 @@ function linksStayInside(p, roots) {
   for (let hops = 0; at && hops <= 16; hops++) {
     const root = roots.map((r) => normalisePath(r)).filter((r) => !!r && isInside(at, r)).sort((a, b) => b.length - a.length)[0];
     if (!root) return false;
-    const rest = path56.relative(root, at).split(/[\\/]/).filter(Boolean);
+    const rest = path60.relative(root, at).split(/[\\/]/).filter(Boolean);
     let cur = root;
     let followed = null;
     for (let i = 0; i < rest.length; i++) {
-      cur = path56.join(cur, rest[i]);
+      cur = path60.join(cur, rest[i]);
       let st;
       try {
-        st = fs54.lstatSync(cur);
+        st = fs59.lstatSync(cur);
       } catch {
         return false;
       }
       if (!st.isSymbolicLink()) continue;
       let target;
       try {
-        target = fs54.readlinkSync(cur);
+        target = fs59.readlinkSync(cur);
       } catch {
         return false;
       }
       target = target.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
       if (!isSafeLocalPath(target)) return false;
-      const whole = path56.isAbsolute(target) ? target : path56.join(path56.dirname(cur), target);
-      if (!normalisePath(whole) || !roots.some((r) => isInside(whole, r))) return false;
-      followed = path56.join(whole, ...rest.slice(i + 1));
+      const whole2 = path60.isAbsolute(target) ? target : path60.join(path60.dirname(cur), target);
+      if (!normalisePath(whole2) || !roots.some((r) => isInside(whole2, r))) return false;
+      followed = path60.join(whole2, ...rest.slice(i + 1));
       break;
     }
     if (!followed) return true;
@@ -14773,8 +17609,8 @@ function decodable(buf) {
   return !!s && s.width > 0 && s.height > 0 && s.width <= MAX_SIDE && s.height <= MAX_SIDE && s.width * s.height <= MAX_PIXELS;
 }
 function allowedImagePath(p, roots) {
-  if (typeof p !== "string" || !p || p.length > 4e3 || !IMAGE_EXT.test(p) || !normalisePath(p) || !path56.isAbsolute(p)) return null;
-  const safeRoots = roots.filter((r) => !!r && !!normalisePath(r) && path56.isAbsolute(r));
+  if (typeof p !== "string" || !p || p.length > 4e3 || !IMAGE_EXT.test(p) || !normalisePath(p) || !path60.isAbsolute(p)) return null;
+  const safeRoots = roots.filter((r) => !!r && !!normalisePath(r) && path60.isAbsolute(r));
   const rootForms = safeRoots.map((r) => ({ given: r, real: real(r) }));
   if (!rootForms.some((r) => isInside(p, r.given) || r.real && isInside(p, r.real))) return null;
   if (!linksStayInside(p, rootForms.flatMap((r) => [r.given, r.real]).filter((r) => !!r))) return null;
@@ -14787,12 +17623,12 @@ async function readFileImage(p, roots, thumbnail2) {
   if (!file4) return null;
   let fh = null;
   try {
-    fh = await fs54.promises.open(file4, "r");
+    fh = await fs59.promises.open(file4, "r");
     const st = await fh.stat();
     if (!st.isFile() || st.size === 0 || st.size > MAX_IMAGE_BYTES) return null;
     const again = real(file4);
     if (!again || again !== file4) return null;
-    const there = fs54.statSync(again);
+    const there = fs59.statSync(again);
     if (there.ino !== st.ino || there.dev !== st.dev) return null;
     const buf = Buffer.alloc(st.size);
     let at = 0;
@@ -14829,8 +17665,8 @@ async function keptImage2(dataUrl, thumbnail2) {
 }
 
 // src/main/agents/server.ts
-import http2 from "node:http";
-import { randomBytes as randomBytes5 } from "node:crypto";
+import http3 from "node:http";
+import { randomBytes as randomBytes7 } from "node:crypto";
 var KEEP_ALIVE_MS = 15e3;
 async function agentTools() {
   const models = await startableModels().catch(() => []);
@@ -14882,8 +17718,8 @@ async function callTool(key, name, args, signal) {
   return { text: `No tool called ${name}`, isError: true };
 }
 async function startAgentServer(version) {
-  const secret = randomBytes5(24).toString("base64url");
-  const server = http2.createServer((req, res) => {
+  const secret = randomBytes7(24).toString("base64url");
+  const server = http3.createServer((req, res) => {
     const address = server.address();
     const match = /^\/mcp\/([\w-]+)\/([\w-]{8,80})$/.exec(req.url ?? "");
     const plain2 = (status) => {
@@ -14995,7 +17831,7 @@ data: ${JSON.stringify(body)}
 }
 
 // src/main/agents/claude-agent.ts
-import fs55 from "node:fs";
+import fs60 from "node:fs";
 var WRITES = /* @__PURE__ */ new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 function claudeEngine(deps) {
   return (a) => {
@@ -15004,10 +17840,12 @@ function claudeEngine(deps) {
     let q = null;
     const who = shortName(a.model.label);
     const fileOf = /* @__PURE__ */ new Map();
+    const side = agentSide(a.cwd);
+    const { remote } = side;
     const canUseTool = async (toolName, input, o) => {
       if (toolName.startsWith(`mcp__${AGENTS_SERVER}__`)) return { behavior: "allow", updatedInput: input };
       if (toolName === "AskUserQuestion") return { behavior: "deny", message: "Nobody can answer questions here: you are an agent working for another model. Decide yourself, or say what you need in your answer." };
-      const verdict = classifyTool(toolName, input, a.cwd, { exists: (p) => fs55.existsSync(p) });
+      const verdict = remote ? await side.judge((exists3) => classifyTool(toolName, input, side.at, { exists: exists3 })) : classifyTool(toolName, input, a.cwd, { exists: (p) => fs60.existsSync(p) });
       const destructive = verdict.destructive || !!o.defaultToNo;
       const call = describeCall(toolName, input);
       const command = typeof input.command === "string" ? input.command : null;
@@ -15016,7 +17854,7 @@ function claudeEngine(deps) {
         {
           toolName,
           title: destructive ? `Allow ${who}'s agent to do something that can't be undone?` : `Allow ${who}'s agent to ${what}?`,
-          context: [`${a.model.label} agent`, `in ${a.cwd.split(/[\\/]/).pop() ?? a.cwd}`, a.machine].join("  \xB7  "),
+          context: [`${a.model.label} agent`, `in ${side.folder}`, a.machine].join("  \xB7  "),
           body: command ?? call.detail ?? (toolName.startsWith("mcp__") ? JSON.stringify(input, null, 2).slice(0, 1200) : null),
           consequence: verdict.consequence ?? null,
           destructive,
@@ -15030,7 +17868,7 @@ function claudeEngine(deps) {
       return { behavior: "allow", updatedInput: input, updatedPermissions: forSession };
     };
     const done = (async () => {
-      const claudePath = deps.claudePath();
+      const claudePath = remote ? "claude" : deps.claudePath();
       if (!claudePath) return { status: "failed", answer: null, error: { kind: "missing", message: "Claude Code isn't installed on this PC" } };
       const env = { ...process.env, ...chatKeys(), CLAUDE_SYNC_DISABLE: "1" };
       delete env.ELECTRON_RUN_AS_NODE;
@@ -15038,6 +17876,7 @@ function claudeEngine(deps) {
       let planLimit = false;
       let authFailed = false;
       let lastWasError = false;
+      const agentsUrl = side.url(a.agentsUrl);
       try {
         q = query({
           prompt: a.prompt,
@@ -15050,12 +17889,21 @@ function claudeEngine(deps) {
             // The whole chat: Claude Code reads the chat's transcript and carries on from it, without writing to it.
             ...a.context === "chat" && a.conversationId ? { resume: a.conversationId, forkSession: true } : {},
             settingSources: ["user", "project", "local"],
-            systemPrompt: { type: "preset", preset: "claude_code", append: AGENT_NOTE },
-            mcpServers: a.agentsUrl ? { [AGENTS_SERVER]: { type: "http", url: a.agentsUrl } } : {},
+            systemPrompt: { type: "preset", preset: "claude_code", append: remote ? `${AGENT_NOTE}
+${onServerNote(remote)}` : AGENT_NOTE },
+            mcpServers: agentsUrl ? { [AGENTS_SERVER]: { type: "http", url: agentsUrl } } : {},
             abortController: abort,
             canUseTool,
             env,
-            stderr: (data) => log("agent", data.trim().slice(0, 400))
+            stderr: (data) => log("agent", data.trim().slice(0, 400)),
+            // On the chat's server: there, with the server's own copy of the chat brought up to date first.
+            ...remote ? claudeOn(remote, {
+              key: newKey2("agent"),
+              before: async () => {
+                await remote.ready();
+                if (a.context === "chat" && a.conversationId) await remote.mirror(a.conversationId).sync();
+              }
+            }) : {}
           }
         });
         if (stopped) q.close();
@@ -15091,12 +17939,12 @@ function claudeEngine(deps) {
             if (info?.status === "rejected" && info.overageStatus !== "allowed" && info.overageStatus !== "allowed_warning") planLimit = true;
           } else if (t === "result") {
             const r = m;
-            const text = typeof r.result === "string" ? r.result : "";
+            const text3 = typeof r.result === "string" ? r.result : "";
             if (stopped) return { status: "stopped", answer };
-            if (r.subtype === "success" && (!r.is_error || !planLimit && endedNormally(r, lastWasError))) return { status: "finished", answer: text || answer };
-            const errors = [text, ...Array.isArray(r.errors) ? r.errors.map(String) : []].filter(Boolean).join(" ");
+            if (r.subtype === "success" && (!r.is_error || !planLimit && endedNormally(r, lastWasError))) return { status: "finished", answer: text3 || answer };
+            const errors = [text3, ...Array.isArray(r.errors) ? r.errors.map(String) : []].filter(Boolean).join(" ");
             if (planLimit || isLimitError(errors)) return { status: "failed", answer, error: { kind: "limit", message: errors || "Claude's usage limit is reached." } };
-            if (authFailed || isAuthError2(errors)) return { status: "failed", answer, error: { kind: "missing", message: "Claude Code isn't signed in on this PC" } };
+            if (authFailed || isAuthError2(errors)) return { status: "failed", answer, error: { kind: "missing", message: `Claude Code isn't signed in on ${side.pc}` } };
             return { status: "failed", answer, error: { kind: "other", message: errors || `Claude Code stopped (${r.subtype ?? "unknown"})` } };
           }
         }
@@ -15105,13 +17953,14 @@ function claudeEngine(deps) {
         if (stopped) return { status: "stopped", answer };
         const msg = e.message;
         if (/isn't installed/.test(msg)) return { status: "failed", answer, error: { kind: "missing", message: msg } };
-        if (isAuthError2(msg)) return { status: "failed", answer, error: { kind: "missing", message: "Claude Code isn't signed in on this PC" } };
+        if (isAuthError2(msg)) return { status: "failed", answer, error: { kind: "missing", message: `Claude Code isn't signed in on ${side.pc}` } };
         return { status: "failed", answer, error: { kind: isLimitError(msg) ? "limit" : "other", message: msg } };
       } finally {
         try {
           q?.close();
         } catch {
         }
+        side.release();
       }
     })();
     return {
@@ -15144,10 +17993,10 @@ function claudeEngine(deps) {
 
 // src/main/chat/own-copy.ts
 import { execFile as execFile10 } from "node:child_process";
-import { randomUUID as randomUUID11 } from "node:crypto";
-import fs56 from "node:fs";
-import os28 from "node:os";
-import path57 from "node:path";
+import { randomUUID as randomUUID12 } from "node:crypto";
+import fs61 from "node:fs";
+import os31 from "node:os";
+import path61 from "node:path";
 var GitError = class extends Error {
   constructor(message, code, stdout) {
     super(message);
@@ -15169,15 +18018,15 @@ function git3(cwd, args, opts = {}) {
 }
 async function gitTop(cwd) {
   try {
-    return path57.resolve((await git3(cwd, ["rev-parse", "--show-toplevel"])).trim());
+    return path61.resolve((await git3(cwd, ["rev-parse", "--show-toplevel"])).trim());
   } catch {
     return null;
   }
 }
-var storeFile = () => path57.join(appDataDir(), "own-copies.json");
+var storeFile = () => path61.join(appDataDir(), "own-copies.json");
 function readCopies() {
   try {
-    const v = JSON.parse(fs56.readFileSync(storeFile(), "utf8"));
+    const v = JSON.parse(fs61.readFileSync(storeFile(), "utf8"));
     return v && typeof v === "object" && !Array.isArray(v) ? v : {};
   } catch {
     return {};
@@ -15188,21 +18037,21 @@ function copyFor(conversationId) {
 }
 function openCopy(conversationId) {
   const c = copyFor(conversationId);
-  return c?.state === "open" && fs56.existsSync(c.path) ? c : null;
+  return c?.state === "open" && fs61.existsSync(c.path) ? c : null;
 }
 function saveCopy(conversationId, copy) {
   try {
     const all = readCopies();
     if (copy) all[conversationId] = copy;
     else delete all[conversationId];
-    fs56.mkdirSync(path57.dirname(storeFile()), { recursive: true });
-    fs56.writeFileSync(storeFile(), JSON.stringify(all, null, 2));
+    fs61.mkdirSync(path61.dirname(storeFile()), { recursive: true });
+    fs61.writeFileSync(storeFile(), JSON.stringify(all, null, 2));
   } catch (e) {
     log("copy", `couldn't save the own copies: ${e.message}`);
   }
 }
-function branchSlug(text) {
-  const words = text.toLowerCase().normalize("NFKD").replace(/[^\w\s-]/g, " ").split(/[\s_]+/).filter((w) => w && !/^(the|a|an|to|of|and|please|can|you|could|i|me|my)$/.test(w));
+function branchSlug(text3) {
+  const words = text3.toLowerCase().normalize("NFKD").replace(/[^\w\s-]/g, " ").split(/[\s_]+/).filter((w) => w && !/^(the|a|an|to|of|and|please|can|you|could|i|me|my)$/.test(w));
   return words.slice(0, 5).join("-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "chat";
 }
 async function cannotCopy(cwd) {
@@ -15220,7 +18069,7 @@ async function cannotCopy(cwd) {
   }
   return null;
 }
-async function createCopy(cwd, firstWords, root = path57.join(appDataDir(), "copies")) {
+async function createCopy(cwd, firstWords, root = path61.join(appDataDir(), "copies")) {
   const why2 = await cannotCopy(cwd);
   if (why2) throw new Error(why2);
   const repo = await gitTop(cwd);
@@ -15232,13 +18081,13 @@ async function createCopy(cwd, firstWords, root = path57.join(appDataDir(), "cop
   );
   let branch = `claude/${slug}`;
   for (let n = 2; taken.has(branch); n++) branch = `claude/${slug}-${n}`;
-  fs56.mkdirSync(root, { recursive: true });
-  const holder = fs56.mkdtempSync(path57.join(root, `${slug.slice(0, 20)}-`));
-  const dir = path57.join(holder, path57.basename(repo));
+  fs61.mkdirSync(root, { recursive: true });
+  const holder = fs61.mkdtempSync(path61.join(root, `${slug.slice(0, 20)}-`));
+  const dir = path61.join(holder, path61.basename(repo));
   try {
     await git3(repo, ["worktree", "add", "-b", branch, dir, baseCommit], { timeoutMs: 18e4 });
   } catch (e) {
-    fs56.rmSync(holder, { recursive: true, force: true });
+    fs61.rmSync(holder, { recursive: true, force: true });
     throw new Error(`Couldn't make its own copy: ${e.message}`);
   }
   await copyEnvFiles(repo, dir);
@@ -15246,15 +18095,15 @@ async function createCopy(cwd, firstWords, root = path57.join(appDataDir(), "cop
 }
 async function copyEnvFiles(repo, dir) {
   try {
-    for (const name of fs56.readdirSync(repo)) {
-      if (!/^\.env(\..+)?$/.test(name) || fs56.existsSync(path57.join(dir, name))) continue;
-      const from = path57.join(repo, name);
-      if (!fs56.statSync(from).isFile()) continue;
+    for (const name of fs61.readdirSync(repo)) {
+      if (!/^\.env(\..+)?$/.test(name) || fs61.existsSync(path61.join(dir, name))) continue;
+      const from = path61.join(repo, name);
+      if (!fs61.statSync(from).isFile()) continue;
       const ignored = await git3(repo, ["check-ignore", "-q", "--", name]).then(
         () => true,
         () => false
       );
-      if (ignored) fs56.copyFileSync(from, path57.join(dir, name));
+      if (ignored) fs61.copyFileSync(from, path61.join(dir, name));
     }
   } catch (e) {
     log("copy", `couldn't copy the .env files: ${e.message}`);
@@ -15273,7 +18122,7 @@ function snapshot2(copy, fresh2 = false) {
   return entry.tip;
 }
 async function takeSnapshot(copy) {
-  const index2 = path57.join(os28.tmpdir(), `conversations-copy-${randomUUID11()}.index`);
+  const index2 = path61.join(os31.tmpdir(), `conversations-copy-${randomUUID12()}.index`);
   const env = { ...process.env, GIT_INDEX_FILE: index2 };
   try {
     await git3(copy.path, ["read-tree", "HEAD"], { env });
@@ -15283,7 +18132,7 @@ async function takeSnapshot(copy) {
     if ((await git3(copy.path, ["rev-parse", "HEAD^{tree}"])).trim() === tree) return head;
     return (await withName((e) => git3(copy.path, ["commit-tree", tree, "-p", head, "-m", "Conversations: changes not yet committed"], { env: { ...e, GIT_INDEX_FILE: index2 } }))).trim();
   } finally {
-    fs56.rmSync(index2, { force: true });
+    fs61.rmSync(index2, { force: true });
   }
 }
 async function withName(step) {
@@ -15326,7 +18175,7 @@ async function checkMerge(copy, fresh2 = false) {
 }
 async function mergeCopy(copy, title) {
   const on = (await git3(copy.repo, ["symbolic-ref", "-q", "--short", "HEAD"]).catch(() => "")).trim();
-  if (on !== copy.base) return { ok: false, err: `${path57.basename(copy.repo)} is on ${on || "no branch"} now, not ${copy.base}. Switch it back to ${copy.base} to merge.` };
+  if (on !== copy.base) return { ok: false, err: `${path61.basename(copy.repo)} is on ${on || "no branch"} now, not ${copy.base}. Switch it back to ${copy.base} to merge.` };
   const files2 = (await copyChanges(copy, true)).length;
   if (!files2) return { ok: false, err: "Its own copy has no changes to merge." };
   if ((await git3(copy.path, ["status", "--porcelain"])).trim()) {
@@ -15344,18 +18193,18 @@ async function mergeCopy(copy, title) {
     await withName((env) => git3(copy.repo, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${copy.branch} (its own copy)`, copy.branch], { env, timeoutMs: 10 * 6e4 }));
   } catch (e) {
     const mergeHead = (await git3(copy.repo, ["rev-parse", "--git-path", "MERGE_HEAD"]).catch(() => "")).trim();
-    if (mergeHead && fs56.existsSync(path57.resolve(copy.repo, mergeHead))) await git3(copy.repo, ["merge", "--abort"]).catch(() => {
+    if (mergeHead && fs61.existsSync(path61.resolve(copy.repo, mergeHead))) await git3(copy.repo, ["merge", "--abort"]).catch(() => {
     });
     const msg = e.message;
     if (/CONFLICT/.test(msg)) return { ok: false, err: `Can't merge by itself: files changed on ${copy.base} too. Nothing has been merged.`, conflicts: [] };
-    if (/would be overwritten|commit your changes or stash/i.test(msg)) return { ok: false, err: `${path57.basename(copy.repo)} has changes not yet committed in the same files. Commit or set them aside, then merge.` };
+    if (/would be overwritten|commit your changes or stash/i.test(msg)) return { ok: false, err: `${path61.basename(copy.repo)} has changes not yet committed in the same files. Commit or set them aside, then merge.` };
     return { ok: false, err: `Couldn't merge: ${msg}` };
   }
   await removeCopy(copy, "merged");
   return { ok: true, files: files2 };
 }
 async function discardCopy(copy) {
-  if (fs56.existsSync(copy.path)) {
+  if (fs61.existsSync(copy.path)) {
     try {
       const tip = await snapshot2(copy, true);
       await git3(copy.repo, ["update-ref", `refs/heads/${copy.branch}`, tip]);
@@ -15372,43 +18221,43 @@ async function removeCopy(copy, branch) {
       await git3(copy.repo, ["worktree", "remove", "--force", copy.path], { timeoutMs: 12e4 });
       break;
     } catch (e) {
-      if (i < 4 && fs56.existsSync(copy.path) && !/is not a working tree/.test(e.message)) {
+      if (i < 4 && fs61.existsSync(copy.path) && !/is not a working tree/.test(e.message)) {
         await new Promise((r) => setTimeout(r, 750));
         continue;
       }
       if (!/is not a working tree/.test(e.message)) log("copy", `couldn't remove ${copy.path}: ${e.message}`);
-      fs56.rmSync(copy.path, { recursive: true, force: true, maxRetries: 3 });
+      fs61.rmSync(copy.path, { recursive: true, force: true, maxRetries: 3 });
       await git3(copy.repo, ["worktree", "prune"]).catch(() => {
       });
       break;
     }
   }
   try {
-    fs56.rmdirSync(path57.dirname(copy.path));
+    fs61.rmdirSync(path61.dirname(copy.path));
   } catch {
   }
   if (branch !== "keep") await git3(copy.repo, ["branch", branch === "delete" ? "-D" : "-d", copy.branch]).catch((e) => log("copy", `branch ${copy.branch} kept: ${e.message}`));
 }
 async function tidyCopies() {
-  for (const c of Object.values(readCopies())) if (c.state !== "open" && fs56.existsSync(c.path)) await removeCopy(c, c.state === "discarded" ? "keep" : "merged").catch(() => {
+  for (const c of Object.values(readCopies())) if (c.state !== "open" && fs61.existsSync(c.path)) await removeCopy(c, c.state === "discarded" ? "keep" : "merged").catch(() => {
   });
 }
 
 // src/main/browser/pane.ts
 import { app as app4, WebContentsView, session as electronSession } from "electron";
-import { EventEmitter as EventEmitter12 } from "node:events";
-import fs58 from "node:fs";
-import os29 from "node:os";
-import path59 from "node:path";
-import { createHash as createHash8, randomBytes as randomBytes8 } from "node:crypto";
+import { EventEmitter as EventEmitter15 } from "node:events";
+import fs63 from "node:fs";
+import os32 from "node:os";
+import path63 from "node:path";
+import { createHash as createHash8, randomBytes as randomBytes10 } from "node:crypto";
 
 // src/main/browser/vault.ts
-import fs57 from "node:fs";
-import path58 from "node:path";
-import { constants, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash as createHash7, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, privateDecrypt, publicEncrypt, randomBytes as randomBytes7, randomUUID as randomUUID12, timingSafeEqual } from "node:crypto";
+import fs62 from "node:fs";
+import path62 from "node:path";
+import { constants, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash as createHash7, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, privateDecrypt, publicEncrypt, randomBytes as randomBytes9, randomUUID as randomUUID13, timingSafeEqual } from "node:crypto";
 
 // src/main/browser/words.ts
-import { randomBytes as randomBytes6, scrypt as scryptCb } from "node:crypto";
+import { randomBytes as randomBytes8, scrypt as scryptCb } from "node:crypto";
 var WORDS = [
   "acorn",
   "actor",
@@ -15668,10 +18517,10 @@ var WORDS = [
   "zipper"
 ];
 function newPhrase() {
-  return [...randomBytes6(12)].map((b) => WORDS[b]);
+  return [...randomBytes8(12)].map((b) => WORDS[b]);
 }
-function readPhrase(text) {
-  const words = text.toLowerCase().replace(/[0-9.,;:()\-_]+/g, " ").split(/\s+/).filter(Boolean);
+function readPhrase(text3) {
+  const words = text3.toLowerCase().replace(/[0-9.,;:()\-_]+/g, " ").split(/\s+/).filter(Boolean);
   if (words.length !== 12) return null;
   return words.every((w) => WORDS.includes(w)) ? words : null;
 }
@@ -17744,7 +20593,7 @@ var VaultUnavailable = class extends Error {
 var VaultLocked = class extends Error {
 };
 var sealAes = (key, plain2) => {
-  const iv = randomBytes7(12);
+  const iv = randomBytes9(12);
   const c = createCipheriv2("aes-256-gcm", key, iv);
   const body = Buffer.concat([c.update(plain2), c.final()]);
   return Buffer.concat([iv, c.getAuthTag(), body]).toString("base64");
@@ -17767,7 +20616,7 @@ var sleep3 = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0
 var isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var str4 = (v, max = 1e5) => typeof v === "string" && v.length <= max;
 var idOk = (s) => typeof s === "string" && /^[A-Za-z0-9_-]{6,80}$/.test(s);
-var newId2 = () => randomUUID12().replace(/-/g, "").slice(0, 24);
+var newId2 = () => randomUUID13().replace(/-/g, "").slice(0, 24);
 var fresh = (at, windowMs = JOIN_VALID_MS) => {
   if (!str4(at, 40)) return false;
   const t = Date.parse(at);
@@ -17795,7 +20644,7 @@ var Vault = class {
     return this.protector.available();
   }
   file() {
-    return path58.join(this.dataDir, FILE2);
+    return path62.join(this.dataDir, FILE2);
   }
   // ------------------------------------------------------------ the local file
   /** This PC's passwords, or null when it has none (no file, or only a waiting PC's id and key). */
@@ -17805,21 +20654,21 @@ var Vault = class {
   }
   read() {
     if (!this.protector.available()) throw new VaultUnavailable("This PC can't keep passwords encrypted for you right now.");
-    let text;
+    let text3;
     try {
-      text = fs57.readFileSync(this.file(), "utf8");
+      text3 = fs62.readFileSync(this.file(), "utf8");
     } catch (e) {
       if (e.code === "ENOENT") return null;
       throw new VaultUnavailable("The saved passwords couldn't be read.");
     }
     let f;
     try {
-      f = JSON.parse(text);
+      f = JSON.parse(text3);
       if (f.v !== 4) throw new Error("old");
     } catch {
       throw new VaultUnavailable("The saved passwords couldn't be opened on this PC. You can reset them in Settings > Passwords.");
     }
-    this.resealOld(f, text);
+    this.resealOld(f, text3);
     return f;
   }
   /**
@@ -17827,7 +20676,7 @@ var Vault = class {
    * with the lock every window shares, so any window can open it from now on. Only what this
    * window can open; the rest waits for the window that sealed it.
    */
-  resealOld(f, text) {
+  resealOld(f, text3) {
     const reseal = this.protector.reseal?.bind(this.protector);
     if (!reseal) return;
     let changed = false;
@@ -17847,7 +20696,7 @@ var Vault = class {
     for (const a of Object.values(f.answering ?? {})) a.priv = again(a.priv) ?? a.priv;
     if (!changed) return;
     try {
-      if (fs57.readFileSync(this.file(), "utf8") === text) this.write(f);
+      if (fs62.readFileSync(this.file(), "utf8") === text3) this.write(f);
     } catch {
     }
   }
@@ -17866,21 +20715,21 @@ var Vault = class {
    * (antivirus) is tried again.
    */
   write(f, { backup = true } = {}) {
-    fs57.mkdirSync(this.dataDir, { recursive: true });
-    const tmp = `${this.file()}.${randomUUID12()}.tmp`;
-    const fd = fs57.openSync(tmp, "w");
+    fs62.mkdirSync(this.dataDir, { recursive: true });
+    const tmp = `${this.file()}.${randomUUID13()}.tmp`;
+    const fd = fs62.openSync(tmp, "w");
     try {
-      fs57.writeSync(fd, JSON.stringify(f));
-      fs57.fsyncSync(fd);
+      fs62.writeSync(fd, JSON.stringify(f));
+      fs62.fsyncSync(fd);
     } finally {
-      fs57.closeSync(fd);
+      fs62.closeSync(fd);
     }
     try {
-      if (backup && fs57.existsSync(this.file())) fs57.copyFileSync(this.file(), `${this.file()}.bak`);
-      else fs57.rmSync(`${this.file()}.bak`, { force: true });
+      if (backup && fs62.existsSync(this.file())) fs62.copyFileSync(this.file(), `${this.file()}.bak`);
+      else fs62.rmSync(`${this.file()}.bak`, { force: true });
       for (let attempt = 0; ; attempt++) {
         try {
-          fs57.renameSync(tmp, this.file());
+          fs62.renameSync(tmp, this.file());
           return;
         } catch (e) {
           if (attempt >= 4 || !["EPERM", "EBUSY", "EACCES"].includes(e.code ?? "")) throw e;
@@ -17888,7 +20737,7 @@ var Vault = class {
         }
       }
     } catch (e) {
-      fs57.rmSync(tmp, { force: true });
+      fs62.rmSync(tmp, { force: true });
       throw e;
     }
   }
@@ -17926,11 +20775,11 @@ var Vault = class {
     return helloKey(sig, challenge);
   }
   async newLock(preferHello, reason) {
-    const challenge = randomBytes7(32);
+    const challenge = randomBytes9(32);
     const sig = preferHello ? await this.hello(challenge, reason) : "unavailable";
     if (sig === "refused") throw new VaultLocked("The user didn't confirm with Windows Hello, so nothing changed.");
     if (Buffer.isBuffer(sig)) return { lock: "hello", lockData: challenge.toString("base64"), key: helloKey(sig, challenge) };
-    const key = randomBytes7(32);
+    const key = randomBytes9(32);
     return { lock: "os", lockData: this.protector.encrypt(key.toString("base64")).toString("base64"), key };
   }
   async unlock(f, reason) {
@@ -17944,8 +20793,8 @@ var Vault = class {
   }
   async create(preferHello) {
     const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: RSA_BYTES * 8 });
-    const W = randomBytes7(32);
-    const L = randomBytes7(32);
+    const W = randomBytes9(32);
+    const L = randomBytes9(32);
     const lock = await this.newLock(preferHello, "Turn on saved passwords for the built-in browser");
     return {
       v: 4,
@@ -17975,10 +20824,10 @@ var Vault = class {
     const f = this.vault();
     if (!f) return { logins: [], never: [] };
     const L = this.listKey(f);
-    const logins2 = [];
+    const logins3 = [];
     for (const l of Object.values(f.logins)) {
       const m = this.meta(L, l);
-      if (m) logins2.push({ id: l.id, origin: m.origin, username: m.username, created: m.created, used: m.used });
+      if (m) logins3.push({ id: l.id, origin: m.origin, username: m.username, created: m.created, used: m.used });
     }
     const never = [];
     for (const n of Object.values(f.never)) {
@@ -17988,7 +20837,7 @@ var Vault = class {
       } catch {
       }
     }
-    return { logins: logins2.sort((a, b) => (b.used ?? b.created).localeCompare(a.used ?? a.created)), never: never.sort() };
+    return { logins: logins3.sort((a, b) => (b.used ?? b.created).localeCompare(a.used ?? a.created)), never: never.sort() };
   }
   forOrigin(origin) {
     return this.list().logins.filter((l) => l.origin === origin);
@@ -17997,7 +20846,7 @@ var Vault = class {
     return this.list().never.includes(origin);
   }
   sealLogin(f, L, id, meta, password) {
-    const messageKey = randomBytes7(32);
+    const messageKey = randomBytes9(32);
     const wrapped = publicEncrypt({ key: Buffer.from(f.keys.pub, "base64"), format: "der", type: "spki", padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, messageKey);
     const sealedMeta = sealAes(L, Buffer.from(JSON.stringify(meta)));
     const secret = Buffer.concat([wrapped, Buffer.from(sealAes(messageKey, Buffer.from(password, "utf8")), "base64")]).toString("base64");
@@ -18112,7 +20961,7 @@ var Vault = class {
     const f = this.vault();
     if (!f || !Object.keys(f.logins).length) throw new VaultUnavailable("There are no saved passwords to export.");
     if (f.lock === "os") {
-      const sig = await this.hello(randomBytes7(32), "Export every saved password to a file");
+      const sig = await this.hello(randomBytes9(32), "Export every saved password to a file");
       if (sig === "refused") throw new VaultLocked("The user didn't confirm with Windows Hello, so nothing was exported.");
       if (sig === "unavailable") throw new VaultLocked("Exporting needs Windows Hello (a PIN, fingerprint or face) set up on this PC.");
     }
@@ -18194,7 +21043,7 @@ var Vault = class {
     let sealed;
     if (meta.chats) sealed = "L:" + sealAes(L, Buffer.from(value, "utf8"));
     else {
-      const messageKey = randomBytes7(32);
+      const messageKey = randomBytes9(32);
       const wrapped = publicEncrypt({ key: Buffer.from(f.keys.pub, "base64"), format: "der", type: "spki", padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, messageKey);
       sealed = "P:" + Buffer.concat([wrapped, Buffer.from(sealAes(messageKey, Buffer.from(value, "utf8")), "base64")]).toString("base64");
     }
@@ -18296,7 +21145,7 @@ var Vault = class {
     if (confirm) {
       if (f.lock === "hello") await this.unlock(f, `Copy ${m?.name ?? "a key"}`);
       else {
-        const sig = await this.hello(randomBytes7(32), `Copy ${m?.name ?? "a key"}`);
+        const sig = await this.hello(randomBytes9(32), `Copy ${m?.name ?? "a key"}`);
         if (sig === "refused") throw new VaultLocked("The user didn't confirm with Windows Hello.");
         if (sig === "unavailable") throw new VaultLocked("Copying a key needs Windows Hello set up on this PC (or turn Ask for Windows Hello to copy off).");
       }
@@ -18343,7 +21192,7 @@ var Vault = class {
     this.write(f);
   }
   reset() {
-    if (!fs57.existsSync(this.file())) return fs57.rmSync(`${this.file()}.bak`, { force: true });
+    if (!fs62.existsSync(this.file())) return fs62.rmSync(`${this.file()}.bak`, { force: true });
     let opens = false;
     try {
       const f = this.read();
@@ -18352,9 +21201,9 @@ var Vault = class {
     } catch {
     }
     if (opens) {
-      fs57.rmSync(this.file(), { force: true });
-      fs57.rmSync(`${this.file()}.bak`, { force: true });
-    } else fs57.renameSync(this.file(), `${this.file()}.reset-${Date.now()}`);
+      fs62.rmSync(this.file(), { force: true });
+      fs62.rmSync(`${this.file()}.bak`, { force: true });
+    } else fs62.renameSync(this.file(), `${this.file()}.reset-${Date.now()}`);
   }
   // ------------------------------------------------------------ between the workspace's PCs
   /** Whether the shared keys are exactly this PC's (all of them, not only their id). */
@@ -18482,7 +21331,7 @@ var Vault = class {
     if (!a || !readable || !fresh(a.created, JOIN_VALID_MS - 6e4)) {
       const { publicKey, privateKey } = generateKeyPairSync("x25519");
       const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
-      const nonce = randomBytes7(16).toString("base64");
+      const nonce = randomBytes9(16).toString("base64");
       a = {
         priv: this.protector.encrypt(privateKey.export({ type: "pkcs8", format: "der" }).toString("base64")).toString("base64"),
         pub,
@@ -18576,7 +21425,7 @@ var Vault = class {
     f.answered = { count: recent.count + 1, since: recent.since };
     const { publicKey, privateKey } = generateKeyPairSync("x25519");
     const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
-    const nonce = randomBytes7(16).toString("base64");
+    const nonce = randomBytes9(16).toString("base64");
     const priv = this.protector.encrypt(privateKey.export({ type: "pkcs8", format: "der" }).toString("base64")).toString("base64");
     f.answering = { ...f.answering ?? {}, [pcId]: { priv, pub, nonce, created: (/* @__PURE__ */ new Date()).toISOString(), reqPub: req.pub, reqCommit: req.commit, reqName: nameOf(req.name) } };
     this.write(f);
@@ -18686,7 +21535,7 @@ var Vault = class {
     const { W } = await this.unlock(f, "Make a recovery phrase for this workspace's saved passwords");
     const L = this.listKey(f);
     const words = newPhrase();
-    const salt = randomBytes7(16);
+    const salt = randomBytes9(16);
     const key = await phraseKey(words, salt);
     const wrapped = sealAes(key, Buffer.from(JSON.stringify({ w: W.toString("base64"), l: L.toString("base64"), keys: f.keys.id })));
     const set = (/* @__PURE__ */ new Date()).toISOString();
@@ -18708,7 +21557,7 @@ var Vault = class {
     if (!f?.shared) return [];
     return [{ path: "keys.json", value: f.keys }];
   }
-  async useRecovery(text, files2, preferHello) {
+  async useRecovery(text3, files2, preferHello) {
     const existing = this.vault();
     if (existing && this.sameKeys(existing, files2["keys.json"])) throw new Error("This PC already has this workspace's passwords.");
     const f = this.read() ?? this.blank();
@@ -18716,7 +21565,7 @@ var Vault = class {
     if (tries && tries.count >= MAX_TRIES && Date.now() - Date.parse(tries.since) < 60 * 6e4) throw new VaultLocked("Five wrong tries in a row: try again in an hour.");
     const rec = files2["recovery.json"];
     if (!isObj(rec) || !str4(rec.salt, 100) || !str4(rec.wrapped)) throw new VaultUnavailable("No recovery phrase has been set for this workspace.");
-    const words = readPhrase(text);
+    const words = readPhrase(text3);
     if (!words) throw new Error("One of the words isn't a recovery phrase word: check the spelling, and that there are 12.");
     let got;
     try {
@@ -19028,7 +21877,7 @@ var HIT_TEST = (ref, x, y) => String.raw`(() => {
   const host = el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null;
   return hit === el || el.contains(hit) || hit === host || (hit.contains(el) && hit.closest("label") === hit) ? "ok" : "covered";
 })()`;
-var TYPE_ACTIVE = (text) => String.raw`(() => {
+var TYPE_ACTIVE = (text3) => String.raw`(() => {
   ${TARGET_STATE}
   if (!confirmed(null)) return "changed";
   const field = activeTarget();
@@ -19037,7 +21886,7 @@ var TYPE_ACTIVE = (text) => String.raw`(() => {
   if (field.matches("iframe,frame")) return "frame";
   const editable = field.isContentEditable || field.matches("textarea,input:not([type=button],[type=checkbox],[type=radio],[type=reset],[type=submit],[type=file],[type=image],[type=range],[type=color])");
   if (!editable) return "unsupported";
-  return document.execCommand("insertText", false, ${JSON.stringify(text)}) ? "ok" : "unsupported";
+  return document.execCommand("insertText", false, ${JSON.stringify(text3)}) ? "ok" : "unsupported";
 })()`;
 var FOCUS_STATE = String.raw`(() => {
   ${TARGET_STATE}
@@ -19354,34 +22203,34 @@ function inPlan(url, domains) {
 }
 var VIEW_STATE = "[Math.round(scrollX), Math.round(scrollY), innerWidth, innerHeight].join(',')";
 var MAX_UPLOAD = 2 * 1024 ** 3;
-var SNAPSHOTS = path59.join(os29.tmpdir(), "conversations-uploads");
+var SNAPSHOTS = path63.join(os32.tmpdir(), "conversations-uploads");
 function fileHash(file4) {
   return new Promise((ok, no) => {
     const h = createHash8("sha256");
-    fs58.createReadStream(file4).on("data", (c) => h.update(c)).on("error", no).on("end", () => ok(h.digest("hex")));
+    fs63.createReadStream(file4).on("data", (c) => h.update(c)).on("error", no).on("end", () => ok(h.digest("hex")));
   });
 }
 async function uploadSnapshot(real2) {
   try {
-    for (const d of fs58.readdirSync(SNAPSHOTS)) {
-      const full = path59.join(SNAPSHOTS, d);
-      if (Date.now() - fs58.statSync(full).mtimeMs > 864e5) fs58.rmSync(full, { recursive: true, force: true });
+    for (const d of fs63.readdirSync(SNAPSHOTS)) {
+      const full = path63.join(SNAPSHOTS, d);
+      if (Date.now() - fs63.statSync(full).mtimeMs > 864e5) fs63.rmSync(full, { recursive: true, force: true });
     }
   } catch {
   }
-  const dir = path59.join(SNAPSHOTS, randomBytes8(8).toString("hex"));
-  await fs58.promises.mkdir(dir, { recursive: true });
-  const file4 = path59.join(dir, path59.basename(real2));
+  const dir = path63.join(SNAPSHOTS, randomBytes10(8).toString("hex"));
+  await fs63.promises.mkdir(dir, { recursive: true });
+  const file4 = path63.join(dir, path63.basename(real2));
   const drop = () => {
     try {
-      fs58.chmodSync(file4, 384);
+      fs63.chmodSync(file4, 384);
     } catch {
     }
-    fs58.rmSync(dir, { recursive: true, force: true });
+    fs63.rmSync(dir, { recursive: true, force: true });
   };
   try {
-    await fs58.promises.copyFile(real2, file4, fs58.constants.COPYFILE_EXCL);
-    await fs58.promises.chmod(file4, 256);
+    await fs63.promises.copyFile(real2, file4, fs63.constants.COPYFILE_EXCL);
+    await fs63.promises.chmod(file4, 256);
     return { file: file4, hash: await fileHash(file4), drop };
   } catch (e) {
     drop();
@@ -19399,19 +22248,19 @@ function uploadPathRefused(file4, platform = process.platform) {
 }
 var realDir = (d) => {
   try {
-    return fs58.realpathSync.native(d);
+    return fs63.realpathSync.native(d);
   } catch {
     return d;
   }
 };
-function uploadRefused(real2, appData, home = os29.homedir()) {
-  const lower = path59.resolve(real2).toLowerCase();
+function uploadRefused(real2, appData, home = os32.homedir()) {
+  const lower = path63.resolve(real2).toLowerCase();
   const h = home.toLowerCase();
   const inside2 = (dir) => {
     const d = dir.toLowerCase();
-    return lower === d || lower.startsWith(d + path59.sep);
+    return lower === d || lower.startsWith(d + path63.sep);
   };
-  const under = (...parts) => path59.join(h, ...parts);
+  const under = (...parts) => path63.join(h, ...parts);
   const folders3 = [
     under(".ssh"),
     under(".gnupg"),
@@ -19443,7 +22292,7 @@ function uploadRefused(real2, appData, home = os29.homedir()) {
     under("appdata", "local", "conversations-app-runtime"),
     under(".pigeon"),
     // the Store version's (shared/dirs.ts)
-    realDir(path59.join(home, ".pigeon")),
+    realDir(path63.join(home, ".pigeon")),
     // (it may be a link to another disk)
     under("library", "keychains"),
     under("library", "application support", "google", "chrome"),
@@ -19452,7 +22301,7 @@ function uploadRefused(real2, appData, home = os29.homedir()) {
     appData
   ];
   if (folders3.some(inside2) || /[\\/]\.claude-[^\\/]+([\\/]|$)/i.test(lower)) return "it is in a folder that holds keys, sign-ins or the app's own data";
-  const name = path59.basename(lower);
+  const name = path63.basename(lower);
   if (/^(\.env(\..*)?|\.npmrc|\.netrc|\.pypirc|\.pgpass|\.vault-token|\.git-credentials|\.claude\.json|id_[a-z0-9]+(\.pub)?|known_hosts|wallet\.dat|login data|cookies|.*credential.*|.*secret.*|.*\.(pem|key|p12|pfx|kdbx|keychain|ppk|asc|gpg|ovpn))$/.test(name))
     return "its name says it holds a key or secret";
   return null;
@@ -19470,9 +22319,9 @@ var PASSWORD_REFUSAL = "That's a password field: models never type or read passw
 var FRAME_REFUSAL = "The keyboard is in a frame on the page, and the app doesn't type into frames. Ask the user to interact with that frame.";
 var PLAN_REFUSAL = "This chat is in Plan mode: read only. Reading the page (read_page, find, get_page_text, screenshots) still works; actions wait until the user leaves Plan mode.";
 var NO_TAB = "This chat has no tab yet: call tabs_context_mcp with createIfEmpty: true (or tabs_create_mcp), then use the tabId it gives.";
-function parseModifiers(text, platform = process.platform) {
+function parseModifiers(text3, platform = process.platform) {
   const out = /* @__PURE__ */ new Set();
-  for (const part of text.toLowerCase().split("+").map((p) => p.trim()).filter(Boolean)) {
+  for (const part of text3.toLowerCase().split("+").map((p) => p.trim()).filter(Boolean)) {
     if (part === "ctrl" || part === "control") out.add("control");
     else if (part === "shift") out.add("shift");
     else if (part === "alt" || part === "option") out.add("alt");
@@ -19510,8 +22359,8 @@ var KEY_NAMES = {
 };
 var SHIFTED = { "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")", "-": "_", "=": "+", "[": "{", "]": "}", "\\": "|", ";": ":", "'": '"', ",": "<", ".": ">", "/": "?", "`": "~" };
 var MOVING = /* @__PURE__ */ new Set(["Tab", "Escape", "Up", "Down", "Left", "Right", "PageUp", "PageDown", "Home", "End"]);
-function parseKeys(text, platform = process.platform) {
-  const keys = text.trim().split(/\s+/).filter(Boolean);
+function parseKeys(text3, platform = process.platform) {
+  const keys = text3.trim().split(/\s+/).filter(Boolean);
   if (!keys.length || keys.length > 100) throw new AgentRefused('Give the keys to press, separated by spaces (such as "Backspace Backspace" or "ctrl+a").');
   return keys.map((k) => {
     const plus = k === "+" || k.endsWith("++");
@@ -19533,7 +22382,7 @@ function parseKeys(text, platform = process.platform) {
     return { code, char, modifiers, edits: !(MOVING.has(code) && !command && !modifiers.includes("alt")) && !/^F\d/.test(code) };
   });
 }
-var BrowserPane = class _BrowserPane extends EventEmitter12 {
+var BrowserPane = class _BrowserPane extends EventEmitter15 {
   constructor(win, workspaceId, preferences2, vault = () => null) {
     super();
     this.win = win;
@@ -20021,13 +22870,13 @@ var BrowserPane = class _BrowserPane extends EventEmitter12 {
       return { ok: false, err: e.message };
     }
   }
-  notify(id, text) {
+  notify(id, text3) {
     const t = this.tabs.get(id);
     if (!t) return;
     clearTimeout(this.noticeTimers.get(id));
-    t.tab.notice = text;
+    t.tab.notice = text3;
     this.changed();
-    if (text) this.noticeTimers.set(id, setTimeout(() => this.notify(id, null), 1e4));
+    if (text3) this.noticeTimers.set(id, setTimeout(() => this.notify(id, null), 1e4));
   }
   /**
    * Signs in for a model with your saved password (B7): Windows Hello first (or, without it, the
@@ -20102,9 +22951,9 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     setTimeout(() => this.fillGuards.get(id) === guard && this.fillGuards.delete(id), 6e4);
   }
   /** Whether an address carries the password in any form a browser writes it (decoded first, never guessed encodings). */
-  static carries(text, password) {
+  static carries(text3, password) {
     if (!password) return false;
-    if (text.includes(password)) return true;
+    if (text3.includes(password)) return true;
     const decoded = (s) => {
       try {
         return decodeURIComponent(s.replace(/\+/g, " "));
@@ -20112,9 +22961,9 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
         return s;
       }
     };
-    if (decoded(text).includes(password)) return true;
+    if (decoded(text3).includes(password)) return true;
     try {
-      const u = new URL(text);
+      const u = new URL(text3);
       for (const v of u.searchParams.values()) if (v.includes(password)) return true;
       return decoded(u.pathname).includes(password) || decoded(u.hash).includes(password);
     } catch {
@@ -20146,11 +22995,11 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     return { url: this.redact(id, wc.getURL()), title: this.redact(id, wc.getTitle()), ...blocked ? { stopped: `The page tried to go to ${this.redact(id, blocked)}, which is blocked for models in this workspace, so it stayed here.` } : {} };
   }
   /** An address or title as a model may see it: a password just filled in never in it (a stopped request's address can still show). */
-  redact(id, text) {
+  redact(id, text3) {
     const g = this.fillGuards.get(id);
-    if (!g || !_BrowserPane.carries(text, g.password)) return text;
+    if (!g || !_BrowserPane.carries(text3, g.password)) return text3;
     try {
-      const u = new URL(text);
+      const u = new URL(text3);
       return `${u.origin}${u.pathname} (the rest of this address is hidden: it held a password)`;
     } catch {
       return "(hidden: it held a password)";
@@ -20597,7 +23446,7 @@ ${steps.map((s) => `- ${s}`).join("\n")}`,
     return this.result(id, wc);
   }
   /** type: text into what has the keyboard, at its cursor (never a password field or a frame). */
-  async agentType(key, owner, text) {
+  async agentType(key, owner, text3) {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireReadable(wc);
     this.notInPlan(key, owner);
@@ -20608,23 +23457,23 @@ ${steps.map((s) => `- ${s}`).join("\n")}`,
     const url = wc.getURL();
     await this.gate(key, owner, signal, { title: "Type into " + (target.name || "the field") + " on " + hostOf(url) + "?", body: `${url}
 
-${text}` }, { url });
+${text3}` }, { url });
     this.stillUsable(key, id, signal);
     this.requireReadable(wc);
     this.agentState(id, "working", "typing" + (target.name ? " in " + target.name.slice(0, 40) : ""));
     this.blockedNav.delete(id);
-    await this.perform(wc, TYPE_ACTIVE(text));
+    await this.perform(wc, TYPE_ACTIVE(text3));
     await this.pause(200);
     await this.settled(wc);
     this.stillUsable(key, id, signal);
     return this.result(id, wc);
   }
   /** key: keys and shortcuts ("Backspace Delete", "ctrl+a"), repeated, as real key presses. */
-  async agentKey(key, owner, text, repeat) {
+  async agentKey(key, owner, text3, repeat) {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireReadable(wc);
     this.notInPlan(key, owner);
-    const combos = parseKeys(text);
+    const combos = parseKeys(text3);
     const focus = await this.prepareTarget(wc, null);
     const edits = combos.some((c) => c.edits);
     if (edits && focus.secret) throw new AgentRefused(PASSWORD_REFUSAL);
@@ -20634,12 +23483,12 @@ ${text}` }, { url });
     if (destination) this.requireSite(destination);
     const url = wc.getURL();
     await this.gate(key, owner, signal, {
-      title: "Press " + text.trim() + (repeat > 1 ? ` ${repeat} times` : "") + " on " + hostOf(url) + (focus.name ? " in " + focus.name : "") + "?",
+      title: "Press " + text3.trim() + (repeat > 1 ? ` ${repeat} times` : "") + " on " + hostOf(url) + (focus.name ? " in " + focus.name : "") + "?",
       body: [url, destination].filter(Boolean).join("\n")
     }, { url, label: activates ? `${focus.name} ${focus.formWords}` : "", destination });
     this.stillUsable(key, id, signal);
     this.requireReadable(wc);
-    this.agentState(id, "working", "pressing " + text.trim().slice(0, 40));
+    this.agentState(id, "working", "pressing " + text3.trim().slice(0, 40));
     this.blockedNav.delete(id);
     let on = JSON.stringify([focus.name, focus.destination, focus.type]);
     let sent = 0;
@@ -20886,7 +23735,7 @@ ${script}`,
     if (this.modeNow(key, owner) === "plan") throw new AgentRefused(PLAN_REFUSAL);
     await this.freshAfterScript(id, wc, "handing it your files");
     if (!files2.length || files2.length > 20 || files2.some((f) => typeof f !== "string" || !f || f.length > 1e3)) throw new AgentRefused("Give the files' full paths on this PC (up to 20).");
-    const home = fs58.realpathSync.native(os29.homedir());
+    const home = fs63.realpathSync.native(os32.homedir());
     const picked = [];
     for (const file4 of files2) {
       const bad = uploadPathRefused(file4);
@@ -20894,15 +23743,15 @@ ${script}`,
       let real2;
       let st;
       try {
-        real2 = fs58.realpathSync.native(file4);
-        st = fs58.statSync(real2);
+        real2 = fs63.realpathSync.native(file4);
+        st = fs63.statSync(real2);
       } catch {
         throw new AgentRefused(`There's no such file on this PC: ${file4}`);
       }
       if (!st.isFile()) throw new AgentRefused(`${file4} is a folder, not a file.`);
       if (st.size > MAX_UPLOAD) throw new AgentRefused(`${file4} is larger than 2 GB.`);
       const no = uploadPathRefused(real2) ?? [appDataDir(), app4.getPath("userData")].map((d) => uploadRefused(real2, realDir(d), home)).find(Boolean);
-      if (no) throw new AgentRefused(`The app never uploads ${path59.basename(real2)}: ${no}. Ask the user to upload it themselves if they mean to.`);
+      if (no) throw new AgentRefused(`The app never uploads ${path63.basename(real2)}: ${no}. Ask the user to upload it themselves if they mean to.`);
       picked.push({ real: real2, st });
     }
     await this.prepareTarget(wc, ref);
@@ -20918,15 +23767,15 @@ ${script}`,
         try {
           snaps.push(await uploadSnapshot(p.real));
         } catch (e) {
-          throw new AgentRefused(`${path59.basename(p.real)} couldn't be read (${e.message}).`);
+          throw new AgentRefused(`${path63.basename(p.real)} couldn't be read (${e.message}).`);
         }
       }
       const size = (n) => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
       const total = picked.reduce((s, p) => s + p.st.size, 0);
-      const shelf = picked.every(({ real: real2 }) => ["documents", "downloads", "desktop"].some((d) => real2.toLowerCase().startsWith(path59.join(home, d).toLowerCase() + path59.sep) || real2.toLowerCase().startsWith(path59.join(home, d).toLowerCase() + " ")));
+      const shelf = picked.every(({ real: real2 }) => ["documents", "downloads", "desktop"].some((d) => real2.toLowerCase().startsWith(path63.join(home, d).toLowerCase() + path63.sep) || real2.toLowerCase().startsWith(path63.join(home, d).toLowerCase() + " ")));
       const url = wc.getURL();
       await this.gate(key, owner, signal, {
-        title: picked.length === 1 ? `Upload ${shownName(path59.basename(picked[0].real))} (${size(total)}) to ${hostOf(url)}?` : `Upload ${picked.length} files (${size(total)}) to ${hostOf(url)}?`,
+        title: picked.length === 1 ? `Upload ${shownName(path63.basename(picked[0].real))} (${size(total)}) to ${hostOf(url)}?` : `Upload ${picked.length} files (${size(total)}) to ${hostOf(url)}?`,
         body: `${picked.map((p) => shownName(p.real)).join("\n")}
 
 ${url}`,
@@ -20936,7 +23785,7 @@ ${url}`,
       this.requireReadable(wc);
       await this.freshAfterScript(id, wc, "handing it your files");
       await this.show(id, wc, at, "uploading to", "the file field");
-      const nonce = randomBytes8(12).toString("hex");
+      const nonce = randomBytes10(12).toString("hex");
       const marked = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: MARK_UPLOAD(ref, nonce) }]).catch(() => "changed");
       if (!marked || marked === "changed") throw new AgentRefused("The page changed while you were asked. Read it again.");
       const dbg = wc.debugger;
@@ -21120,13 +23969,13 @@ var hostOf = (u) => {
 };
 
 // src/main/browser/tools.ts
-import http3 from "node:http";
-import { randomBytes as randomBytes9 } from "node:crypto";
+import http4 from "node:http";
+import { randomBytes as randomBytes11 } from "node:crypto";
 var TAB_ID = (what) => ({ type: "number", description: `Tab ID to ${what}. Must be a tab in the current group. Use tabs_context_mcp first if you don't have a valid tab ID.` });
 var REF_DESCRIPTION = 'Element reference ID from read_page or find tools (e.g., "ref_38", "ref_412877")';
 var ACTS = { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
 var READS = { readOnlyHint: true, openWorldHint: true };
-var TOOLS2 = [
+var TOOLS3 = [
   {
     name: "tabs_context_mcp",
     description: "Get context information about the current MCP tab group. Returns all tab IDs inside the group if it exists. CRITICAL: You must get the context at least once before using other browser automation tools so you know what tabs exist. Each new conversation should create its own new tab (using tabs_create_mcp) rather than reusing existing tabs, unless the user explicitly asks to use an existing tab.",
@@ -21286,16 +24135,16 @@ var TOOLS2 = [
   }
 ];
 var MAX_CHARS2 = 5e4;
-function truncated(text, max, hint) {
-  if (text.length <= max) return text;
-  let at = text.lastIndexOf("\n", max);
+function truncated(text3, max, hint) {
+  if (text3.length <= max) return text3;
+  let at = text3.lastIndexOf("\n", max);
   if (at <= 0) at = Math.max(0, max);
-  return text.slice(0, at) + `
+  return text3.slice(0, at) + `
 
-[output truncated at ${max} of ${text.length} characters. Pass a larger max_chars (default 50000) to see more, ${hint}.]`;
+[output truncated at ${max} of ${text3.length} characters. Pass a larger max_chars (default 50000) to see more, ${hint}.]`;
 }
 var queues = /* @__PURE__ */ new Map();
-var refused2 = (text) => ({ isError: true, content: [{ type: "text", text }] });
+var refused2 = (text3) => ({ isError: true, content: [{ type: "text", text: text3 }] });
 function runTool2(pane, key, owner, name, args) {
   const run5 = (queues.get(key) ?? Promise.resolve()).then(() => owner.signal.aborted ? refused2("This browser request was cancelled.") : runToolNow(pane, key, owner, name, args));
   const tail = run5.catch(() => {
@@ -21307,7 +24156,7 @@ function runTool2(pane, key, owner, name, args) {
 var IN_TAB = /* @__PURE__ */ new Set(["navigate", "read_page", "find", "computer", "form_input", "get_page_text", "javascript_tool", "file_upload"]);
 async function runToolNow(pane, key, owner, name, args) {
   if (IN_TAB.has(name)) await pane.yourTurn(key, owner);
-  const text = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
+  const text3 = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
   const image = (r) => ({ content: [{ type: "image", data: r.data, mimeType: "image/png" }, { type: "text", text: r.note }] });
   const refOf = (value, required = true) => {
     if (value === void 0 && !required) return void 0;
@@ -21324,17 +24173,17 @@ async function runToolNow(pane, key, owner, name, args) {
     if (IN_TAB.has(name)) pane.requireTab(key, owner, args.tabId);
     switch (name) {
       case "tabs_context_mcp":
-        return text(pane.agentTabsContext(key, owner, args.createIfEmpty === true));
+        return text3(pane.agentTabsContext(key, owner, args.createIfEmpty === true));
       case "tabs_create_mcp":
-        return text(pane.agentTabsCreate(key, owner));
+        return text3(pane.agentTabsCreate(key, owner));
       case "navigate":
         if (typeof args.url !== "string" || !args.url.trim() || args.url.length > 8e3) return refused2('Give a URL (or "back" or "forward").');
-        return text(await pane.agentNavigate(key, owner, args.url, args.force === true));
+        return text3(await pane.agentNavigate(key, owner, args.url, args.force === true));
       case "read_page": {
         const depth = typeof args.depth === "number" && args.depth >= 0 ? Math.min(Math.floor(args.depth), 200) : 15;
         const r = await pane.agentReadPage(key, owner, { filter: args.filter === "interactive" ? "interactive" : "all", depth, ref: args.ref_id === void 0 ? null : refOf(args.ref_id) });
         const tree = truncated(r.text || "(nothing on this part of the page)", chars(args.max_chars), "or use depth/ref_id to focus on part of the page");
-        return text(`Page: ${r.title}
+        return text3(`Page: ${r.title}
 URL: ${r.url}
 
 ${tree}
@@ -21350,7 +24199,7 @@ URL: ${r.url}
 
 No matching elements found`);
         const lines = r.matches.map((m) => `- ref_${m.ref}: ${m.role}${m.name ? ` "${m.name}"` : ""}${m.attrs ? ` (${m.attrs})` : ""} - ${m.why}`);
-        return text(`Page: ${r.title}
+        return text3(`Page: ${r.title}
 URL: ${r.url}
 
 Found ${r.total} matching element${r.total === 1 ? "" : "s"}${r.total > r.matches.length ? ` (showing first ${r.matches.length}, use a more specific query to narrow results)` : ""}
@@ -21360,7 +24209,7 @@ ${lines.join("\n")}`);
       case "get_page_text": {
         const r = await pane.agentPageText(key, owner);
         const body = truncated(r.text || "(no text content found: the page may contain only images, videos, or canvas-based content)", chars(args.max_chars), "or use read_page with a ref_id to focus on a smaller section");
-        return text(`Title: ${r.title}
+        return text3(`Title: ${r.title}
 URL: ${r.url}
 Source element: <${r.source}>${r.fellBack ? " (the page's main content element had almost no text, so this is all of <body>)" : ""}
 ---
@@ -21376,17 +24225,17 @@ ${body}`);
           case "right_click":
           case "double_click":
           case "triple_click":
-            return text(await pane.agentClick(key, owner, { ...aim(), button: action === "right_click" ? "right" : "left", count: action === "double_click" ? 2 : action === "triple_click" ? 3 : 1, modifiers }));
+            return text3(await pane.agentClick(key, owner, { ...aim(), button: action === "right_click" ? "right" : "left", count: action === "double_click" ? 2 : action === "triple_click" ? 3 : 1, modifiers }));
           case "hover":
-            return text(await pane.agentHover(key, owner, aim()));
+            return text3(await pane.agentHover(key, owner, aim()));
           case "type":
             if (typeof args.text !== "string" || !args.text || args.text.length > 1e4) return refused2("Give the text to type (up to 10,000 characters).");
-            return text(await pane.agentType(key, owner, args.text));
+            return text3(await pane.agentType(key, owner, args.text));
           case "key": {
             if (typeof args.text !== "string" || !args.text.trim()) return refused2('Give the key(s) to press in text (such as "Enter" or "ctrl+a").');
             const repeat = args.repeat === void 0 ? 1 : Number(args.repeat);
             if (!Number.isInteger(repeat) || repeat < 1 || repeat > 100) return refused2("repeat must be a whole number from 1 to 100.");
-            return text(await pane.agentKey(key, owner, args.text, repeat));
+            return text3(await pane.agentKey(key, owner, args.text, repeat));
           }
           case "screenshot":
             return image(await pane.agentScreenshot(key, owner, scale));
@@ -21395,19 +24244,19 @@ ${body}`);
           case "wait": {
             const duration = Number(args.duration);
             if (!Number.isFinite(duration) || duration < 0 || duration > 10) return refused2("duration must be a number of seconds from 0 to 10.");
-            return text(await pane.agentWait(key, owner, duration));
+            return text3(await pane.agentWait(key, owner, duration));
           }
           case "scroll": {
             const direction = args.scroll_direction;
             if (direction !== "up" && direction !== "down" && direction !== "left" && direction !== "right") return refused2("scroll_direction must be up, down, left or right.");
             const amount = args.scroll_amount === void 0 ? 3 : Number(args.scroll_amount);
             if (!Number.isFinite(amount) || amount < 1 || amount > 10) return refused2("scroll_amount must be from 1 to 10.");
-            return text(await pane.agentScroll(key, owner, direction, amount, args.coordinate === void 0 ? void 0 : point(args.coordinate, "coordinate")));
+            return text3(await pane.agentScroll(key, owner, direction, amount, args.coordinate === void 0 ? void 0 : point(args.coordinate, "coordinate")));
           }
           case "left_click_drag":
-            return text(await pane.agentDrag(key, owner, point(args.start_coordinate, "start_coordinate"), point(args.coordinate, "coordinate"), modifiers));
+            return text3(await pane.agentDrag(key, owner, point(args.start_coordinate, "start_coordinate"), point(args.coordinate, "coordinate"), modifiers));
           case "scroll_to":
-            return text(await pane.agentScrollTo(key, owner, refOf(args.ref)));
+            return text3(await pane.agentScrollTo(key, owner, refOf(args.ref)));
           default:
             return refused2(`Invalid computer action: ${String(action)}`);
         }
@@ -21416,23 +24265,23 @@ ${body}`);
         const value = args.value;
         if (typeof value !== "string" && typeof value !== "boolean" && typeof value !== "number") return refused2("Value parameter is required");
         if (typeof value === "string" && value.length > 1e4) return refused2("Use a value of up to 10,000 characters.");
-        return text(await pane.agentFormInput(key, owner, refOf(args.ref), value));
+        return text3(await pane.agentFormInput(key, owner, refOf(args.ref), value));
       }
       case "javascript_tool":
         if (args.action !== "javascript_exec") return refused2("'javascript_exec' is the only supported action");
         if (typeof args.text !== "string" || !args.text.trim() || args.text.length > 4e3) return refused2("Give code of up to 4,000 characters (the user reads all of it before it runs).");
-        return text(await pane.agentScript(key, owner, args.text));
+        return text3(await pane.agentScript(key, owner, args.text));
       case "file_upload": {
         const paths = args.paths;
         if (!Array.isArray(paths) || !paths.length || !paths.every((p) => typeof p === "string")) return refused2("Give paths: the full paths of the files on this PC.");
-        return text(await pane.agentUpload(key, owner, refOf(args.ref), paths));
+        return text3(await pane.agentUpload(key, owner, refOf(args.ref), paths));
       }
       case "update_plan":
         if (!Array.isArray(args.domains) || !Array.isArray(args.approach))
           return refused2(JSON.stringify({ type: "validation_error", message: "Invalid plan format. Both 'domains' and 'approach' are required arrays." }));
-        return text(await pane.agentPlan(key, owner, args.domains.slice(0, 50), args.approach.slice(0, 20)));
+        return text3(await pane.agentPlan(key, owner, args.domains.slice(0, 50), args.approach.slice(0, 20)));
       case "browser_sign_in":
-        return text(await pane.agentSignIn(key, owner));
+        return text3(await pane.agentSignIn(key, owner));
       default:
         return { content: [{ type: "text", text: `No tool called ${name}` }], isError: true };
     }
@@ -21445,8 +24294,8 @@ function isRecord2(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 async function startToolServer(pane, owners2, version) {
-  const secret = randomBytes9(24).toString("base64url");
-  const server = http3.createServer((req, res) => {
+  const secret = randomBytes11(24).toString("base64url");
+  const server = http4.createServer((req, res) => {
     const respond = (status, body) => {
       if (res.destroyed) return;
       res.writeHead(status, body === void 0 ? {} : { "content-type": "application/json" });
@@ -21490,7 +24339,7 @@ async function startToolServer(pane, owners2, version) {
           case "ping":
             return ok({});
           case "tools/list":
-            return ok({ tools: TOOLS2 });
+            return ok({ tools: TOOLS3 });
           case "tools/call": {
             if (typeof params.name !== "string" || params.arguments !== void 0 && !isRecord2(params.arguments))
               return error(id, -32602, "Invalid tool parameters");
@@ -21620,12 +24469,12 @@ function helloSign(challenge, reason) {
 }
 
 // src/main/browser/vault-sync.ts
-import fs59 from "node:fs";
-import path60 from "node:path";
-import { randomUUID as randomUUID13 } from "node:crypto";
-import { EventEmitter as EventEmitter13 } from "node:events";
+import fs64 from "node:fs";
+import path64 from "node:path";
+import { randomUUID as randomUUID14 } from "node:crypto";
+import { EventEmitter as EventEmitter16 } from "node:events";
 var EVERY_MS2 = 5 * 6e4;
-var PasswordSync = class extends EventEmitter13 {
+var PasswordSync = class extends EventEmitter16 {
   constructor(vault, preferHello, pcName, dataDir) {
     super();
     this.vault = vault;
@@ -21680,16 +24529,16 @@ var PasswordSync = class extends EventEmitter13 {
   }
   async write(changes, message) {
     if (!changes.length) return true;
-    const dir = path60.join(this.dataDir(), "tmp");
-    fs59.mkdirSync(dir, { recursive: true });
-    const file4 = path60.join(dir, `browser-${randomUUID13()}.json`);
-    fs59.writeFileSync(file4, JSON.stringify(changes), { mode: 384 });
+    const dir = path64.join(this.dataDir(), "tmp");
+    fs64.mkdirSync(dir, { recursive: true });
+    const file4 = path64.join(dir, `browser-${randomUUID14()}.json`);
+    fs64.writeFileSync(file4, JSON.stringify(changes), { mode: 384 });
     try {
       const r = await runEngineSerial(["browser-write", "--file", file4, "--message", message, "--json"], { timeoutMs: 2 * 6e4 });
       if (!r.json?.ok) log("browser", `saved passwords didn't sync: ${r.json?.err ?? r.stderr.slice(0, 200)}`);
       return !!r.json?.ok;
     } finally {
-      fs59.rmSync(file4, { force: true });
+      fs64.rmSync(file4, { force: true });
     }
   }
   /** One sync: this PC's request moved on (if it's asking), then saves and removals both ways. One at a time. `byYou`: you acted in Settings. */
@@ -21791,35 +24640,35 @@ var PasswordSync = class extends EventEmitter13 {
     this.pendingRecovery = null;
   }
   /** Lets this PC in with the recovery phrase (B16). */
-  async useRecovery(text) {
+  async useRecovery(text3) {
     const files2 = await this.readOrThrow();
-    await this.write(await this.vault().useRecovery(text, files2, this.preferHello()), "this PC let in with the recovery phrase");
+    await this.write(await this.vault().useRecovery(text3, files2, this.preferHello()), "this PC let in with the recovery phrase");
     return this.sync();
   }
 };
 
 // src/main/browser/import.ts
-import fs60 from "node:fs";
+import fs65 from "node:fs";
 import { createHash as createHash10 } from "node:crypto";
 var MAX_ROWS = 5e4;
-function parseCsv(text) {
+function parseCsv(text3) {
   const rows = [];
   let row = [];
   let field = "";
-  let quoted = false;
-  const s = text.charCodeAt(0) === 65279 ? text.slice(1) : text;
+  let quoted2 = false;
+  const s = text3.charCodeAt(0) === 65279 ? text3.slice(1) : text3;
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (quoted) {
+    if (quoted2) {
       if (c === '"') {
         if (s[i + 1] === '"') {
           field += '"';
           i++;
-        } else quoted = false;
+        } else quoted2 = false;
       } else field += c;
       continue;
     }
-    if (c === '"' && field === "") quoted = true;
+    if (c === '"' && field === "") quoted2 = true;
     else if (c === ",") {
       row.push(field);
       field = "";
@@ -21848,9 +24697,9 @@ function originOf(url) {
     return null;
   }
 }
-function readExport(text) {
-  if (text.includes("\uFFFD") || text.includes("\0")) throw new Error("That file isn't saved as UTF-8 text (it may have been re-saved from Excel). Export the passwords from the browser again and choose that file.");
-  const rows = parseCsv(text);
+function readExport(text3) {
+  if (text3.includes("\uFFFD") || text3.includes("\0")) throw new Error("That file isn't saved as UTF-8 text (it may have been re-saved from Excel). Export the passwords from the browser again and choose that file.");
+  const rows = parseCsv(text3);
   if (rows.length < 1) throw new Error("That file is empty.");
   if (rows.length > MAX_ROWS + 1) throw new Error(`That file has more than ${MAX_ROWS.toLocaleString("en-GB")} rows: too many to import at once.`);
   const head = rows[0].map((h) => h.trim().toLowerCase());
@@ -21866,7 +24715,7 @@ function readExport(text) {
   const pass = col("login_password", "password", "pass");
   const type = source2 === "Bitwarden" ? col("type") : -1;
   if (url < 0 || pass < 0) throw new Error("This doesn't look like an exported password file: it needs a column for the site and one for the password.");
-  const logins2 = [];
+  const logins3 = [];
   const seen = /* @__PURE__ */ new Map();
   let unreadable = 0;
   for (const r of rows.slice(1)) {
@@ -21884,55 +24733,55 @@ function readExport(text) {
     const key = `${origin}\0${username}`;
     const at = seen.get(key);
     if (at !== void 0) {
-      logins2[at] = { origin, username, password };
+      logins3[at] = { origin, username, password };
       continue;
     }
-    seen.set(key, logins2.length);
-    logins2.push({ origin, username, password });
+    seen.set(key, logins3.length);
+    logins3.push({ origin, username, password });
   }
-  return { source: source2, logins: logins2, unreadable };
+  return { source: source2, logins: logins3, unreadable };
 }
 var fileStamp = (st) => [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs].join(":");
 function unchangedExport(file4, stamp) {
-  const current2 = fs60.lstatSync(file4, { throwIfNoEntry: false });
+  const current2 = fs65.lstatSync(file4, { throwIfNoEntry: false });
   return !!current2?.isFile() && fileStamp(current2) === stamp;
 }
 function readFile(file4, expected) {
-  if (!fs60.statSync(file4).isFile()) throw new Error("Choose a regular CSV file.");
-  const fd = fs60.openSync(file4, fs60.constants.O_RDONLY | (fs60.constants.O_NONBLOCK ?? 0));
+  if (!fs65.statSync(file4).isFile()) throw new Error("Choose a regular CSV file.");
+  const fd = fs65.openSync(file4, fs65.constants.O_RDONLY | (fs65.constants.O_NONBLOCK ?? 0));
   try {
-    const st = fs60.fstatSync(fd);
+    const st = fs65.fstatSync(fd);
     if (!st.isFile()) throw new Error("Choose a regular CSV file.");
     if (st.size > 20 * 1024 * 1024) throw new Error("That file is too large to be an exported password file.");
     const buffer = Buffer.alloc(st.size + 1);
     try {
       let used = 0;
       while (used < buffer.length) {
-        const n = fs60.readSync(fd, buffer, used, buffer.length - used, null);
+        const n = fs65.readSync(fd, buffer, used, buffer.length - used, null);
         if (!n) break;
         used += n;
       }
       if (used !== st.size) throw new Error("The file changed while it was being read. Choose it again.");
       const bytes = buffer.subarray(0, used);
-      const fingerprint = createHash10("sha256").update(bytes).digest("hex");
-      if (expected !== void 0 && fingerprint !== expected) throw new Error("The file changed after preview. Cancel and choose it again.");
+      const fingerprint2 = createHash10("sha256").update(bytes).digest("hex");
+      if (expected !== void 0 && fingerprint2 !== expected) throw new Error("The file changed after preview. Cancel and choose it again.");
       const parsed = readExport(bytes.toString("utf8"));
       if (!parsed.logins.length) throw new Error("No sign-ins with a website and a password were found in that file.");
-      return { fingerprint, stamp: fileStamp(st), parsed };
+      return { fingerprint: fingerprint2, stamp: fileStamp(st), parsed };
     } finally {
       buffer.fill(0);
     }
   } finally {
-    fs60.closeSync(fd);
+    fs65.closeSync(fd);
   }
 }
 function previewExport(file4, vault) {
-  const { fingerprint, stamp, parsed } = readFile(file4);
+  const { fingerprint: fingerprint2, stamp, parsed } = readFile(file4);
   const counts = vault.importPreview(parsed.logins);
-  return { fingerprint, stamp, preview: { source: parsed.source, total: counts.total, already: counts.already, unreadable: parsed.unreadable } };
+  return { fingerprint: fingerprint2, stamp, preview: { source: parsed.source, total: counts.total, already: counts.already, unreadable: parsed.unreadable } };
 }
-function confirmedLogins(file4, fingerprint) {
-  return readFile(file4, fingerprint).parsed.logins;
+function confirmedLogins(file4, fingerprint2) {
+  return readFile(file4, fingerprint2).parsed.logins;
 }
 
 // src/main/browser/google.ts
@@ -21956,10 +24805,10 @@ async function googleAccounts(workspaceId) {
     return null;
   }
 }
-function parseAccountList(text) {
+function parseAccountList(text3) {
   let data;
   try {
-    data = JSON.parse(text);
+    data = JSON.parse(text3);
   } catch {
     return null;
   }
@@ -22024,9 +24873,9 @@ async function openCallback(url, fetcher = fetch, timeoutMs = 15e3) {
 }
 
 // src/main/automations/runner.ts
-import fs61 from "node:fs";
-import path61 from "node:path";
-import { randomUUID as randomUUID14 } from "node:crypto";
+import fs66 from "node:fs";
+import path65 from "node:path";
+import { randomUUID as randomUUID15 } from "node:crypto";
 
 // src/shared/schedule.ts
 var HOUR_STEPS = [1, 2, 3, 4, 6, 8, 12];
@@ -22110,7 +24959,7 @@ var AutomationRunner = class {
   }
   load() {
     try {
-      const v = JSON.parse(fs61.readFileSync(this.d.file, "utf8"));
+      const v = JSON.parse(fs66.readFileSync(this.d.file, "utf8"));
       const runs = Array.isArray(v.runs) ? v.runs : [];
       for (const r of runs)
         if (r.state === "running" || r.state === "waiting") Object.assign(r, { state: "failed", endedAt: r.endedAt ?? (/* @__PURE__ */ new Date()).toISOString(), summary: "Stopped: the app closed during the run" });
@@ -22122,10 +24971,10 @@ var AutomationRunner = class {
   save() {
     this.data.runs = this.data.runs.slice(-KEEP_RUNS);
     try {
-      fs61.mkdirSync(path61.dirname(this.d.file), { recursive: true });
+      fs66.mkdirSync(path65.dirname(this.d.file), { recursive: true });
       const tmp = `${this.d.file}.${process.pid}.tmp`;
-      fs61.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
-      fs61.renameSync(tmp, this.d.file);
+      fs66.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
+      fs66.renameSync(tmp, this.d.file);
     } catch (e) {
       this.d.log(`couldn't save the automations: ${e.message}`);
     }
@@ -22139,7 +24988,7 @@ var AutomationRunner = class {
     return this.data.automations.find((a) => a.id === id) ?? null;
   }
   create(a) {
-    const made = { ...a, id: randomUUID14(), machine: a.machine ?? this.d.machine(), createdAt: this.now().toISOString(), lastAt: null };
+    const made = { ...a, id: randomUUID15(), machine: a.machine ?? this.d.machine(), createdAt: this.now().toISOString(), lastAt: null };
     this.data.automations.push(made);
     this.save();
     return made;
@@ -22191,13 +25040,13 @@ var AutomationRunner = class {
       if (!due) continue;
       a.lastAt = due.toISOString();
       if (now.getTime() - due.getTime() > LATE_OK_MS) {
-        this.data.runs.push({ id: randomUUID14(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
+        this.data.runs.push({ id: randomUUID15(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: `Skipped: ${this.d.machine()} was off`, files: null, durationMs: null, switchedTo: null, reviewed: true });
         this.d.log(`${a.name}: the ${due.toISOString()} run was missed (the app was closed)`);
         this.save();
       } else
         void this.run(a, due).then((r) => {
           if ("err" in r) {
-            this.data.runs.push({ id: randomUUID14(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: "Skipped: the last run was still going", files: null, durationMs: null, switchedTo: null, reviewed: true });
+            this.data.runs.push({ id: randomUUID15(), automationId: a.id, at: due.toISOString(), endedAt: due.toISOString(), conversationId: null, state: "skipped", summary: "Skipped: the last run was still going", files: null, durationMs: null, switchedTo: null, reviewed: true });
             this.save();
           }
         });
@@ -22206,7 +25055,7 @@ var AutomationRunner = class {
   /** Starts a run now (Run now, Test run, or its time came). */
   async run(a, at = this.now()) {
     if (this.data.runs.some((r2) => r2.automationId === a.id && (r2.state === "running" || r2.state === "waiting"))) return { err: "It is running already." };
-    const run5 = { id: randomUUID14(), automationId: a.id, at: at.toISOString(), endedAt: null, conversationId: null, state: "running", summary: null, files: null, durationMs: null, switchedTo: null, reviewed: false };
+    const run5 = { id: randomUUID15(), automationId: a.id, at: at.toISOString(), endedAt: null, conversationId: null, state: "running", summary: null, files: null, durationMs: null, switchedTo: null, reviewed: false };
     this.data.runs.push(run5);
     this.save();
     const r = await this.d.start(a).catch((e) => ({ ok: false, err: e.message, conversationId: void 0 }));
@@ -22308,26 +25157,26 @@ var AutomationRunner = class {
 };
 
 // src/main/automations/last-reply.ts
-import fs62 from "node:fs";
+import fs67 from "node:fs";
 var TAIL = 256 * 1024;
 function lastReplyLine(file4) {
   if (!file4) return null;
-  let text;
+  let text3;
   try {
-    const fd = fs62.openSync(file4, "r");
+    const fd = fs67.openSync(file4, "r");
     try {
-      const size = fs62.fstatSync(fd).size;
+      const size = fs67.fstatSync(fd).size;
       const start = Math.max(0, size - TAIL);
       const buf = Buffer.alloc(size - start);
-      fs62.readSync(fd, buf, 0, buf.length, start);
-      text = buf.toString("utf8");
+      fs67.readSync(fd, buf, 0, buf.length, start);
+      text3 = buf.toString("utf8");
     } finally {
-      fs62.closeSync(fd);
+      fs67.closeSync(fd);
     }
   } catch {
     return null;
   }
-  const lines = text.split(/\r?\n/);
+  const lines = text3.split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i--) {
     let e;
     try {
@@ -22344,248 +25193,33 @@ function lastReplyLine(file4) {
   return null;
 }
 
-// src/main/auth.ts
-import { spawn as spawn14 } from "node:child_process";
-var cache4 = /* @__PURE__ */ new Map();
-var inFlight = /* @__PURE__ */ new Map();
-var generation = /* @__PURE__ */ new Map();
-var genOf = (id) => generation.get(id) ?? 0;
-var TTL = 6e4;
-var TTL_UNKNOWN = 3e4;
-function authEnv(w) {
-  const env = { ...baseEnv(), ...workspaceEnv(w) };
-  delete env.ELECTRON_RUN_AS_NODE;
-  return env;
-}
-function parseAuthStatus(out) {
-  try {
-    const j = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1));
-    if (typeof j?.loggedIn !== "boolean") return null;
-    const email = j.loggedIn && typeof j.email === "string" ? j.email : null;
-    return { loggedIn: j.loggedIn, email, key: [j.loggedIn, j.authMethod, j.orgId, email].map((x) => String(x ?? "")).join("|") };
-  } catch {
-    return null;
-  }
-}
-function authStatus(w, claudePath, fresh2 = false, timeoutMs = 5e3) {
-  const hit = cache4.get(w.id);
-  if (!fresh2 && hit && Date.now() - hit.at < (hit.state ? TTL : TTL_UNKNOWN)) return Promise.resolve(hit.state);
-  if (!claudePath) return Promise.resolve(null);
-  const gen = genOf(w.id);
-  const running2 = inFlight.get(w.id);
-  if (running2 && running2.gen === gen) return running2.p;
-  const p = new Promise((resolve) => {
-    let out = "";
-    let done = false;
-    const finish2 = (state) => {
-      if (done) return;
-      done = true;
-      if (genOf(w.id) === gen) {
-        cache4.set(w.id, { at: Date.now(), state });
-        if (inFlight.get(w.id)?.gen === gen) inFlight.delete(w.id);
-      }
-      resolve(state);
-    };
-    try {
-      const child = spawn14(claudePath, ["auth", "status", "--json"], { env: authEnv(w), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-      const timer = setTimeout(() => {
-        child.kill();
-        finish2(null);
-      }, timeoutMs);
-      child.stdout.on("data", (d) => out += d);
-      child.on("error", () => {
-        clearTimeout(timer);
-        finish2(null);
-      });
-      child.on("close", () => {
-        clearTimeout(timer);
-        finish2(parseAuthStatus(out));
-      });
-    } catch {
-      finish2(null);
-    }
-  });
-  inFlight.set(w.id, { gen, p });
-  return p;
-}
-var logins = /* @__PURE__ */ new Map();
-var URL_RE = /https:\/\/\S*oauth\S*(?=\s)/;
-var ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-var plain = (s) => s.replace(ANSI_RE, "");
-function isClaudeSignInUrl(u) {
-  try {
-    const x = new URL(u);
-    return x.protocol === "https:" && /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/i.test(x.hostname);
-  } catch {
-    return false;
-  }
-}
-function startLogin(w, claudePath, argv = ["auth", "login", "--claudeai"]) {
-  cancelLogin(w.id);
-  let child;
-  try {
-    child = spawn14(claudePath, argv, { env: authEnv(w), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-  } catch (e) {
-    return Promise.resolve({ ok: false, err: e.message });
-  }
-  const run5 = { child, out: "", submitting: false, exited: new Promise((resolve) => child.on("close", (code) => resolve(code))) };
-  child.stdin.on("error", () => {
-  });
-  logins.set(w.id, run5);
-  const stale = setTimeout(() => {
-    run5.timedOut = true;
-    cancelLogin(w.id, run5);
-  }, 15 * 6e4);
-  stale.unref?.();
-  void run5.exited.then(() => {
-    clearTimeout(stale);
-    if (logins.get(w.id) === run5) logins.delete(w.id);
-  });
-  return new Promise((resolve) => {
-    const onData = (d) => {
-      run5.out += d;
-      const m = URL_RE.exec(plain(run5.out));
-      if (m && !isClaudeSignInUrl(m[0])) {
-        clearTimeout(timer);
-        cancelLogin(w.id, run5);
-        resolve({ ok: false, err: "Claude Code offered a sign-in page that isn't Claude's" });
-        return;
-      }
-      if (m) {
-        clearTimeout(timer);
-        child.stdout.off("data", onData);
-        child.stderr.off("data", onData);
-        child.stdout.on("data", (x) => run5.out += x);
-        child.stderr.on("data", (x) => run5.out += x);
-        resolve({ ok: true, url: m[0] });
-      }
-    };
-    child.stdout.on("data", onData);
-    child.stderr.on("data", onData);
-    const timer = setTimeout(() => {
-      cancelLogin(w.id, run5);
-      resolve({ ok: false, err: "Claude Code didn't start the sign-in" });
-    }, 3e4);
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      resolve({ ok: false, err: e.message });
-    });
-    void run5.exited.then((code) => {
-      clearTimeout(timer);
-      resolve({ ok: false, err: lastLine(run5.out) || `Claude Code stopped (${code})` });
-    });
-  });
-}
-async function submitLoginCode(id, code) {
-  const run5 = logins.get(id);
-  if (!run5) return { ok: false, err: "That sign-in has ended: start it again" };
-  if (run5.submitting) return { ok: false, err: "Already signing in with a code" };
-  const clean = code.trim();
-  if (!clean || clean.length > 1e3 || /[\r\n]/.test(clean)) return { ok: false, err: "That doesn't look like the code from the sign-in page" };
-  const before = run5.out.length;
-  run5.submitting = true;
-  run5.child.stdin.write(`${clean}
-`);
-  let slow;
-  const code_ = await Promise.race([run5.exited, new Promise((r) => slow = setTimeout(() => r("slow"), 6e4))]).finally(() => clearTimeout(slow));
-  if (code_ === 0) return { ok: true };
-  if (code_ === "slow") {
-    cancelLogin(id, run5);
-    return { ok: false, err: "Claude didn't answer in time: start the sign-in again" };
-  }
-  return { ok: false, err: lastLine(run5.out.slice(before)) || "The sign-in didn't work: start it again" };
-}
-function loginEnded(id) {
-  const run5 = logins.get(id);
-  if (!run5) return null;
-  return run5.exited.then((code) => ({
-    code,
-    byCode: run5.submitting,
-    cancelled: !!run5.cancelled && !run5.timedOut,
-    out: run5.timedOut ? "The sign-in timed out: start it again" : lastLine(run5.out)
-  }));
-}
-var signingIn2 = () => logins.size > 0;
-function cancelAllLogins() {
-  for (const id of [...logins.keys()]) cancelLogin(id);
-}
-function cancelLogin(id, only) {
-  const run5 = logins.get(id);
-  if (!run5 || only && run5 !== only) return;
-  logins.delete(id);
-  run5.cancelled = true;
-  try {
-    run5.child.kill();
-  } catch {
-  }
-}
-function lastLine(out) {
-  const lines = plain(out).replace(/https:\/\/\S+/g, "").split(/\r?\n|>/).map((l) => l.trim()).filter((l) => l && !/^Paste code|^Opening browser|^If the browser/i.test(l));
-  return (lines.pop() ?? "").slice(0, 200);
-}
-function logout(w, claudePath, timeoutMs = 15e3, argv = ["auth", "logout"]) {
-  cancelLogin(w.id);
-  generation.set(w.id, genOf(w.id) + 1);
-  inFlight.delete(w.id);
-  return new Promise((resolve) => {
-    let out = "";
-    let done = false;
-    const finish2 = (r) => {
-      if (done) return;
-      done = true;
-      cache4.delete(w.id);
-      generation.set(w.id, genOf(w.id) + 1);
-      resolve(r);
-    };
-    try {
-      const child = spawn14(claudePath, argv, { env: authEnv(w), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-      const timer = setTimeout(() => {
-        child.kill();
-        finish2({ ok: false, err: "Claude Code didn't answer: try again" });
-      }, timeoutMs);
-      child.stdout.on("data", (d) => out += d);
-      child.stderr.on("data", (d) => out += d);
-      child.on("error", (e) => {
-        clearTimeout(timer);
-        finish2({ ok: false, err: e.message });
-      });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        finish2(code === 0 ? { ok: true } : { ok: false, err: lastLine(out) || `Claude Code ended with code ${code}` });
-      });
-    } catch (e) {
-      finish2({ ok: false, err: e.message });
-    }
-  });
-}
-
 // src/shared/login-path.ts
-import { spawn as spawn15 } from "node:child_process";
-import fs63 from "node:fs";
-import os30 from "node:os";
-import path62 from "node:path";
-var MARK = "__CONVERSATIONS_PATH__";
-function usualMacFolders(home = os30.homedir()) {
-  return ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", path62.posix.join(home, ".local", "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+import { spawn as spawn16 } from "node:child_process";
+import fs68 from "node:fs";
+import os33 from "node:os";
+import path66 from "node:path";
+var MARK2 = "__CONVERSATIONS_PATH__";
+function usualMacFolders(home = os33.homedir()) {
+  return ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", path66.posix.join(home, ".local", "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 }
 function parseShellPath(out) {
-  const start = out.indexOf(MARK);
-  const end = out.indexOf(MARK, start + MARK.length);
+  const start = out.indexOf(MARK2);
+  const end = out.indexOf(MARK2, start + MARK2.length);
   if (start < 0 || end < 0) return null;
-  const value = out.slice(start + MARK.length, end).trim();
+  const value = out.slice(start + MARK2.length, end).trim();
   return value || null;
 }
 function mergePath2(shellPath, current2, usual) {
   const parts = [...(shellPath ?? "").split(":"), ...(current2 ?? "").split(":"), ...usual];
   return [...new Set(parts.map((p) => p.trim()).filter(Boolean))].join(":");
 }
-function readLoginShellPath(shell3 = process.env.SHELL && fs63.existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/zsh", timeoutMs = 1e4) {
+function readLoginShellPath(shell4 = process.env.SHELL && fs68.existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/zsh", timeoutMs = 1e4) {
   return new Promise((resolve) => {
     let out = "";
     let done = false;
     let child;
     try {
-      child = spawn15(shell3, ["-ilc", `printf '%s%s%s' '${MARK}' "$PATH" '${MARK}'`], {
+      child = spawn16(shell4, ["-ilc", `printf '%s%s%s' '${MARK2}' "$PATH" '${MARK2}'`], {
         stdio: ["ignore", "pipe", "ignore"],
         detached: true,
         env: { ...process.env, DISABLE_AUTO_UPDATE: "true", ZSH_DISABLE_COMPFIX: "true" }
@@ -22624,7 +25258,7 @@ function useLoginShellPath(cacheFile) {
   const given = process.env.PATH;
   let remembered = null;
   try {
-    if (cacheFile) remembered = JSON.parse(fs63.readFileSync(cacheFile, "utf8"))?.path ?? null;
+    if (cacheFile) remembered = JSON.parse(fs68.readFileSync(cacheFile, "utf8"))?.path ?? null;
   } catch {
   }
   process.env.PATH = mergePath2(remembered, given, usualMacFolders());
@@ -22633,16 +25267,16 @@ function useLoginShellPath(cacheFile) {
     process.env.PATH = mergePath2(fresh2, given, usualMacFolders());
     if (!cacheFile) return;
     try {
-      fs63.mkdirSync(path62.dirname(cacheFile), { recursive: true });
-      fs63.writeFileSync(cacheFile, JSON.stringify({ path: fresh2, at: (/* @__PURE__ */ new Date()).toISOString() }));
+      fs68.mkdirSync(path66.dirname(cacheFile), { recursive: true });
+      fs68.writeFileSync(cacheFile, JSON.stringify({ path: fresh2, at: (/* @__PURE__ */ new Date()).toISOString() }));
     } catch {
     }
   });
 }
 
 // src/main/remote/phone-link.ts
-import fs64 from "node:fs";
-import path63 from "node:path";
+import fs69 from "node:fs";
+import path67 from "node:path";
 
 // src/shared/relay-crypto.ts
 var subtle = () => globalThis.crypto.subtle;
@@ -22653,8 +25287,8 @@ function b64u(bytes) {
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-function unb64u(text) {
-  const s = atob(text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4));
+function unb64u(text3) {
+  const s = atob(text3.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text3.length + 3) % 4));
   const out = new Uint8Array(s.length);
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
   return out;
@@ -22698,8 +25332,8 @@ async function seal(key, body) {
   const ct = new Uint8Array(await subtle().encrypt({ name: "AES-GCM", iv }, key, plain2));
   return `${b64u(iv)}.${b64u(ct)}`;
 }
-async function open(key, text, seen) {
-  const [iv, ct] = text.split(".");
+async function open(key, text3, seen) {
+  const [iv, ct] = text3.split(".");
   if (!iv || !ct) throw new Error("not a sealed message");
   const plain2 = await subtle().decrypt({ name: "AES-GCM", iv: unb64u(iv) }, key, unb64u(ct));
   const msg = JSON.parse(dec.decode(plain2));
@@ -22730,7 +25364,7 @@ var PART = 7e5;
 var MAX_PENDING_PER_PEER = 2;
 var MAX_PENDING_BYTES = 6e7;
 var MAX_KEYS2 = 64;
-var PING_MS = 25e3;
+var PING_MS2 = 25e3;
 var PONG_WAIT_MS = 1e4;
 var RelayLink = class {
   constructor(o) {
@@ -22840,7 +25474,7 @@ var RelayLink = class {
       this.setState("open");
       this.cleanup();
       this.pingSentAt = 0;
-      this.pinger = setInterval(() => this.ping(ws), PING_MS);
+      this.pinger = setInterval(() => this.ping(ws), PING_MS2);
     });
     ws.addEventListener("message", (e) => void this.received(String(e.data)));
     ws.addEventListener("close", (e) => {
@@ -23045,29 +25679,29 @@ function remoteRefusal(channel, args) {
 }
 var REMOTE_EVENTS = /* @__PURE__ */ new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed", "codex-usage", "codex-account", "agy-account", "chat-resume", "model-switched", "copy-changed"]);
 var phoneVersion = (channel) => `${channel}#phone`;
-var settingsPath = () => path63.join(appDataDir(), "phone-link-settings.json");
-function readJson2(p) {
+var settingsPath = () => path67.join(appDataDir(), "phone-link-settings.json");
+function readJson3(p) {
   try {
-    return JSON.parse(fs64.readFileSync(p, "utf8"));
+    return JSON.parse(fs69.readFileSync(p, "utf8"));
   } catch {
     return null;
   }
 }
 function thisPc() {
-  const c = readJson2(path63.join(syncDir(), "config.json")) ?? {};
+  const c = readJson3(path67.join(syncDir(), "config.json")) ?? {};
   return { name: c.machine || (process.env.COMPUTERNAME ?? "This PC"), slug: c.slug ?? null };
 }
-var devicesDir = () => path63.join(repoDir(), "_devices");
+var devicesDir = () => path67.join(repoDir(), "_devices");
 function readRelayConfig() {
-  const c = readJson2(path63.join(devicesDir(), "relay.json"));
+  const c = readJson3(path67.join(devicesDir(), "relay.json"));
   return c && typeof c.url === "string" && typeof c.room === "string" ? c : null;
 }
 function readPhones() {
-  const dir = path63.join(devicesDir(), "phones");
+  const dir = path67.join(devicesDir(), "phones");
   const out = [];
   try {
-    for (const f of fs64.readdirSync(dir)) {
-      const r = f.endsWith(".json") ? readJson2(path63.join(dir, f)) : null;
+    for (const f of fs69.readdirSync(dir)) {
+      const r = f.endsWith(".json") ? readJson3(path67.join(dir, f)) : null;
       if (r && typeof r.id === "string" && typeof r.key === "string" && f === `${r.id}.json`) out.push(r);
     }
   } catch {
@@ -23083,24 +25717,24 @@ async function readRequestFresh(id) {
   const r = await runEngineSerial(["devices-read", "--json", "--fresh", "--path", `requests/${id}.json`]);
   return r.json?.ok ? r.json.value ?? null : null;
 }
-var trustPath = () => path63.join(appDataDir(), "phone-link-trust.json");
+var trustPath = () => path67.join(appDataDir(), "phone-link-trust.json");
 function loadTrust() {
-  const t = readJson2(trustPath());
+  const t = readJson3(trustPath());
   return { trusted: Array.isArray(t?.trusted) ? t.trusted : [], removed: Array.isArray(t?.removed) ? t.removed : [] };
 }
 function saveTrust(t) {
-  fs64.writeFileSync(trustPath(), JSON.stringify(t, null, 2));
+  fs69.writeFileSync(trustPath(), JSON.stringify(t, null, 2));
 }
 function cleanName(name) {
   const s = String(name ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
   return s || "Phone";
 }
 async function identity() {
-  const p = path63.join(appDataDir(), "phone-link-key.json");
-  let s = readJson2(p);
+  const p = path67.join(appDataDir(), "phone-link-key.json");
+  let s = readJson3(p);
   if (!s || s.v !== 1) {
     s = await newIdentity();
-    fs64.writeFileSync(p, JSON.stringify(s), { mode: 384 });
+    fs69.writeFileSync(p, JSON.stringify(s), { mode: 384 });
   }
   return loadIdentity(s);
 }
@@ -23117,7 +25751,7 @@ var PhoneLink = class {
   /** One pairing (the check on GitHub and "Allow this phone?") at a time. */
   dialogOpen = false;
   trust = loadTrust();
-  settings = { keepAwake: false, ...readJson2(settingsPath()) ?? {} };
+  settings = { keepAwake: false, ...readJson3(settingsPath()) ?? {} };
   /** Phones allowed in the repository (by any PC); `phones` holds only those this PC trusts too. */
   allowedAnywhere = /* @__PURE__ */ new Map();
   /** When GitHub was last asked for requests (at most every 15 s), and phones it had none for. */
@@ -23151,7 +25785,7 @@ var PhoneLink = class {
   async request(id) {
     if ((this.noRequestUntil.get(id) ?? 0) > Date.now()) return null;
     let req;
-    if (Date.now() - this.lastRequestFetch < 15e3) req = readJson2(path63.join(devicesDir(), "requests", `${id}.json`));
+    if (Date.now() - this.lastRequestFetch < 15e3) req = readJson3(path67.join(devicesDir(), "requests", `${id}.json`));
     else {
       this.lastRequestFetch = Date.now();
       req = await readRequestFresh(id);
@@ -23182,7 +25816,7 @@ var PhoneLink = class {
   }
   setKeepAwake(on) {
     this.settings = { ...this.settings, keepAwake: on };
-    fs64.writeFileSync(settingsPath(), JSON.stringify(this.settings, null, 2));
+    fs69.writeFileSync(settingsPath(), JSON.stringify(this.settings, null, 2));
     this.o.onKeepAwake?.(on);
   }
   async start() {
@@ -23199,7 +25833,7 @@ var PhoneLink = class {
         writes.push({ path: "relay.json", value: cfg });
       }
       if (pc.slug) {
-        const mine = readJson2(path63.join(devicesDir(), "keys", `${pc.slug}.json`));
+        const mine = readJson3(path67.join(devicesDir(), "keys", `${pc.slug}.json`));
         if (mine?.key !== this.me.publicKey) writes.push({ path: `keys/${pc.slug}.json`, value: { name: pc.name, key: this.me.publicKey, device: this.me.id } });
       }
       if (writes.length) {
@@ -23373,29 +26007,29 @@ var PhoneLink = class {
 };
 
 // src/main/main.ts
-void useLoginShellPath(path64.join(appDataDir(), "login-path.json"));
+void useLoginShellPath(path68.join(appDataDir(), "login-path.json"));
 process.on("uncaughtException", (e) => log("app", `uncaught exception: ${e?.stack || e}`));
 process.on("unhandledRejection", (e) => log("app", `unhandled rejection: ${e?.stack || e}`));
-var HERE = path64.dirname(fileURLToPath(import.meta.url));
-var DIST = path64.resolve(HERE, "..");
+var HERE = path68.dirname(fileURLToPath(import.meta.url));
+var DIST = path68.resolve(HERE, "..");
 var files = {
-  preload: path64.join(DIST, "preload", "preload.cjs"),
-  page: process.env.CONVERSATIONS_DEV_URL || path64.join(DIST, "renderer", "index.html")
+  preload: path68.join(DIST, "preload", "preload.cjs"),
+  page: process.env.CONVERSATIONS_DEV_URL || path68.join(DIST, "renderer", "index.html")
 };
-var RESOURCES = app5.isPackaged ? process.resourcesPath : path64.resolve(DIST, "..", "resources");
+var RESOURCES = app5.isPackaged ? process.resourcesPath : path68.resolve(DIST, "..", "resources");
 var iconFile = (name) => {
-  const own = path64.join(DIST, "icons", name);
-  return !DIST.includes("app.asar") && fs65.existsSync(own) ? own : path64.join(RESOURCES, name);
+  const own = path68.join(DIST, "icons", name);
+  return !DIST.includes("app.asar") && fs70.existsSync(own) ? own : path68.join(RESOURCES, name);
 };
 files.icon = iconFile("icon.ico");
 var APP_VERSION = (() => {
   try {
-    return JSON.parse(fs65.readFileSync(path64.join(DIST, "app.json"), "utf8")).version || app5.getVersion();
+    return JSON.parse(fs70.readFileSync(path68.join(DIST, "app.json"), "utf8")).version || app5.getVersion();
   } catch {
     return app5.getVersion();
   }
 })();
-if (process.env.CONVERSATIONS_DATA_DIR || isMac || isStore()) app5.setPath("userData", path64.join(appDataDir(), "electron"));
+if (process.env.CONVERSATIONS_DATA_DIR || isMac || isStore()) app5.setPath("userData", path68.join(appDataDir(), "electron"));
 if (!app5.requestSingleInstanceLock()) {
   app5.quit();
   process.exit(0);
@@ -23410,7 +26044,7 @@ markOpen(currentWorkspace().id);
   const home = codexHomeFor(currentWorkspace());
   if (home) {
     try {
-      fs65.mkdirSync(home, { recursive: true });
+      fs70.mkdirSync(home, { recursive: true });
     } catch {
     }
   }
@@ -23436,22 +26070,36 @@ var pending = overlay.pending;
 function localTranscript(id) {
   if (!index.ready) return null;
   const p = index.db.prepare("SELECT local_path FROM conversations WHERE id = ?").get(id)?.local_path ?? null;
-  if (p && fs65.existsSync(p)) return p;
+  if (p && fs70.existsSync(p)) return p;
   const c = copyFor(id);
-  const moved = c ? path64.join(projectsDir(), encodeCwd(c.repo), `${id}.jsonl`) : null;
-  return moved && fs65.existsSync(moved) ? moved : p;
+  const moved2 = c ? path68.join(projectsDir(), encodeCwd(c.repo), `${id}.jsonl`) : null;
+  return moved2 && fs70.existsSync(moved2) ? moved2 : p;
 }
 function recordedCwdOnThisPc(id) {
   if (!index.ready) return null;
   const cwd = index.db.prepare("SELECT cwd FROM conversations WHERE id = ?").get(id)?.cwd ?? null;
   try {
-    return cwd && fs65.statSync(cwd).isDirectory() ? cwd : null;
+    return cwd && fs70.statSync(cwd).isDirectory() ? cwd : null;
   } catch {
     return null;
   }
 }
 var pickedFolder = null;
 async function prepareResume(id, projectFolder) {
+  const remote = remoteFor(projectFolder) ?? remoteOf(id);
+  if (!remote) return prepareHere(id, projectFolder);
+  try {
+    await remote.ready(true);
+    const r = await prepareHere(id, remote.dir);
+    const at = r?.cwd ? remoteFor(r.cwd) : null;
+    if (at) await at.mirror(id).sync();
+    return r;
+  } catch (e) {
+    return { refuse: e.message };
+  }
+}
+var remoteOf = (id) => servers.forTranscript(localTranscript(id)) ?? remoteFor(chat.folderOf(id));
+async function prepareHere(id, projectFolder) {
   const recorded2 = recordedCwdOnThisPc(id);
   const pulled = await pullConversation(id, recorded2 ?? projectFolder);
   if (pulled?.live) {
@@ -23467,9 +26115,9 @@ async function prepareResume(id, projectFolder) {
     const label = index.ready ? conversationDetail(index.db, id, ctx(), folders2())?.row.projectLabel ?? "this project" : "this project";
     const chosen = just ?? await chooseFolder(mainWin, label);
     if (!chosen) return { refuse: NEEDS_FOLDER };
-    const moved = await pullConversation(id, chosen, true);
-    if (moved?.ok && moved.dest) folder = folderForTranscript(moved.dest, [chosen]);
-    else log("chat", `moving ${id.slice(0, 8)} to ${chosen} failed: ${moved?.live ? "it is open" : moved?.err ?? "no engine"}`);
+    const moved2 = await pullConversation(id, chosen, true);
+    if (moved2?.ok && moved2.dest) folder = folderForTranscript(moved2.dest, [chosen]);
+    else log("chat", `moving ${id.slice(0, 8)} to ${chosen} failed: ${moved2?.live ? "it is open" : moved2?.err ?? "no engine"}`);
   }
   return folder ? { cwd: folder } : { refuse: NO_FOLDER };
 }
@@ -23480,15 +26128,19 @@ var chat = new ChatManager({
   machine: () => thisMachine(),
   localTranscript,
   syncBeforeResume: prepareResume,
-  terminalHas: (id) => isOpenInTerminal(id)
+  terminalHas: async (id) => {
+    const remote = remoteOf(id);
+    if (!remote) return isOpenInTerminal(id);
+    return remote.conn.state === "on" ? remote.conn.ask("inTerminal", { id }, 5e3).catch(() => false) : false;
+  }
 });
-var ownedFile = () => path64.join(appDataDir(), "app-owned.json");
+var ownedFile = () => path68.join(appDataDir(), "app-owned.json");
 var ownedMarked = null;
 var ownedMarking = /* @__PURE__ */ new Set();
 async function markAppOwned(id) {
   if (!ownedMarked) {
     try {
-      const v = JSON.parse(fs65.readFileSync(ownedFile(), "utf8"));
+      const v = JSON.parse(fs70.readFileSync(ownedFile(), "utf8"));
       ownedMarked = new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
     } catch {
       ownedMarked = /* @__PURE__ */ new Set();
@@ -23502,8 +26154,8 @@ async function markAppOwned(id) {
     if (r.ok && !r.json?.nothing) {
       ownedMarked.add(id);
       const tmp = `${ownedFile()}.${process.pid}.tmp`;
-      fs65.writeFileSync(tmp, JSON.stringify([...ownedMarked]));
-      fs65.renameSync(tmp, ownedFile());
+      fs70.writeFileSync(tmp, JSON.stringify([...ownedMarked]));
+      fs70.renameSync(tmp, ownedFile());
     } else log("chat", `couldn't mark ${id.slice(0, 8)} as an app conversation: ${r.json?.nothing ? "the sync engine doesn't know the field yet" : r.stderr.split("\n")[0]}`);
   } catch (e) {
     log("chat", `marking ${id.slice(0, 8)} failed: ${e.message}`);
@@ -23534,7 +26186,7 @@ var projectsSeen = null;
 var projects = () => {
   const s = settings.get();
   if (!projectsSeen || projectsSeen.settings !== s || Date.now() - projectsSeen.at > 5e3)
-    projectsSeen = { at: Date.now(), settings: s, view: projectView({ added: s.projects, names: s.projectNames, folders: folders2(), generic: isGenericFolder }) };
+    projectsSeen = { at: Date.now(), settings: s, view: projectView({ added: s.projects, names: s.projectNames, folders: folders2(), generic: isGenericFolder, servers: servers.projects() }) };
   return projectsSeen.view;
 };
 var devices = () => index.ready ? deviceSummaries(index.db, ctx(), readDevices(repoDir())) : [];
@@ -23548,7 +26200,7 @@ function inferredFolders() {
     for (const r of rows) {
       if (map[r.p]) continue;
       try {
-        if (fs65.statSync(r.cwd).isDirectory()) map[r.p] = r.cwd;
+        if (fs70.statSync(r.cwd).isDirectory()) map[r.p] = r.cwd;
       } catch {
       }
     }
@@ -23579,13 +26231,16 @@ function nearestReset(u) {
 }
 var switchesOnLimit = (id) => (id ? automations.forChat(id)?.switchOnLimit : void 0) ?? settings.get().switchOnLimit;
 var companySignedIn = async (company) => company === "OpenAI" ? (await codexAccount()).signedIn : company === "Google" ? (await agyAccount()).signedIn : true;
+var toolOf = (company) => company === "OpenAI" ? "codex" : company === "Google" ? "agy" : "claude";
+var signedInAt = async (company, there) => there ? !!(await there.server.signedIn())?.[toolOf(company)]?.in : companySignedIn(company);
 var limits = new LimitSwitcher({
   enabled: switchesOnLimit,
   // And when every plan is at its limit, carrying on by itself at the first reset (not for automations' runs).
   resumeEnabled: (id) => !automations.forChat(id) && settings.get().carryOnAtReset,
   models: () => chat.models(),
-  signedIn: companySignedIn,
-  resetAt: async (company) => nearestReset(company === "OpenAI" ? await codexUsage(true) : company === "Google" ? await agyUsage(true) : lastUsage2()),
+  signedIn: (company, id) => signedInAt(company, remoteOf(id)),
+  // (A server's sign-in may be another account's: when that one has room again isn't known here.)
+  resetAt: async (company, id) => remoteOf(id) ? null : nearestReset(company === "OpenAI" ? await codexUsage(true) : company === "Google" ? await agyUsage(true) : lastUsage2()),
   waiting: (id, wait) => broadcast("chat-resume", { conversationId: id, at: wait ? new Date(wait.at).toISOString() : null, label: wait?.label ?? null }),
   status: (id) => chat.status(id),
   chosenModel: (id) => composer.get().prefs[id]?.model,
@@ -23603,14 +26258,14 @@ var limits = new LimitSwitcher({
     broadcast("model-switched", { conversationId: id, model });
     automations.runner.switched(id, model);
   },
-  toast: (text) => broadcast("toast", { text }),
-  log: (text) => log("chat", text)
+  toast: (text3) => broadcast("toast", { text: text3 }),
+  log: (text3) => log("chat", text3)
 });
 function withOwnCopy(d) {
   const c = d ? openCopy(d.row.id) : null;
   if (!d || !c) return d;
   const parts = d.subtitle.split("  \xB7  ");
-  parts.splice(1, 1, `Own copy of ${path64.basename(c.repo)}`, `branch ${c.branch}`);
+  parts.splice(1, 1, `Own copy of ${path68.basename(c.repo)}`, `branch ${c.branch}`);
   return { ...d, row: { ...d.row, ownCopy: true }, subtitle: parts.join("  \xB7  "), folder: c.path, canContinue: true };
 }
 var WORKING2 = /* @__PURE__ */ new Set(["starting", "thinking", "running-tool", "writing", "waiting-approval"]);
@@ -23627,16 +26282,16 @@ async function withCopyHeld(id, busy, step) {
   }
 }
 function moveTranscriptHome(id, c) {
-  const from = path64.join(projectsDir(), encodeCwd(c.path));
-  const to = path64.join(projectsDir(), encodeCwd(c.repo));
+  const from = path68.join(projectsDir(), encodeCwd(c.path));
+  const to = path68.join(projectsDir(), encodeCwd(c.repo));
   try {
-    fs65.mkdirSync(to, { recursive: true });
+    fs70.mkdirSync(to, { recursive: true });
     for (const name of [`${id}.jsonl`, id]) {
-      const src = path64.join(from, name);
-      if (!fs65.existsSync(src) || fs65.existsSync(path64.join(to, name))) continue;
-      fs65.renameSync(src, path64.join(to, name));
+      const src = path68.join(from, name);
+      if (!fs70.existsSync(src) || fs70.existsSync(path68.join(to, name))) continue;
+      fs70.renameSync(src, path68.join(to, name));
     }
-    if (fs65.existsSync(from) && !fs65.readdirSync(from).length) fs65.rmdirSync(from);
+    if (fs70.existsSync(from) && !fs70.readdirSync(from).length) fs70.rmdirSync(from);
   } catch (e) {
     log("copy", `couldn't move ${id.slice(0, 8)}'s transcript to ${c.repo}: ${e.message}`);
   }
@@ -23651,6 +26306,7 @@ function registerOwnCopy() {
   handle("copy:can", async (projectId, folder) => {
     const dir = typeof folder === "string" && isUsableFolder(folder) ? folder : isProjectId(projectId) ? folders2()[projectId] ?? null : null;
     if (!dir) return { ok: false, err: "Pick the project's folder first." };
+    if (remoteFor(dir)) return { ok: false, err: "Chats on a server work in the folder itself." };
     const why2 = await cannotCopy(dir);
     return why2 ? { ok: false, err: why2 } : { ok: true };
   });
@@ -23658,8 +26314,8 @@ function registerOwnCopy() {
     if (!isUuid(id)) return null;
     const c = copyFor(id);
     if (!c) return null;
-    const base = { state: c.state, branch: c.branch, base: c.base, project: path64.basename(c.repo), endedAt: c.endedAt ?? null, fileCount: c.files ?? null };
-    if (c.state !== "open" || !fs65.existsSync(c.path)) return { ...base, files: null, mergesCleanly: null, conflicts: [] };
+    const base = { state: c.state, branch: c.branch, base: c.base, project: path68.basename(c.repo), endedAt: c.endedAt ?? null, fileCount: c.files ?? null };
+    if (c.state !== "open" || !fs70.existsSync(c.path)) return { ...base, files: null, mergesCleanly: null, conflicts: [] };
     try {
       const [files2, check] = await Promise.all([copyChanges(c), checkMerge(c)]);
       return { ...base, files: files2, mergesCleanly: check.clean, conflicts: check.conflicts };
@@ -23802,16 +26458,16 @@ function registerBrowser() {
     const workspace = settingsWorkspace(event, id);
     const vault = vaultFor(workspace.dataDir);
     if (!vault.available) throw new Error("This PC can't keep passwords encrypted right now, so none can be imported.");
-    const picked = await dialog3.showOpenDialog(settingsWin, { title: "Choose the exported passwords file", properties: ["openFile"], filters: [{ name: "Exported passwords", extensions: ["csv"] }, { name: "All files", extensions: ["*"] }] });
+    const picked = await dialog4.showOpenDialog(settingsWin, { title: "Choose the exported passwords file", properties: ["openFile"], filters: [{ name: "Exported passwords", extensions: ["csv"] }, { name: "All files", extensions: ["*"] }] });
     const file4 = picked.filePaths[0];
     if (picked.canceled || !file4) return null;
     settingsWorkspace(event, id);
     dropImports();
-    const { fingerprint, stamp, preview } = previewExport(file4, vault);
-    const token2 = randomUUID15();
-    pendingImports.set(token2, { workspaceId: workspace.id, file: file4, fingerprint, stamp, timer: setTimeout(() => pendingImports.delete(token2), 10 * 6e4) });
+    const { fingerprint: fingerprint2, stamp, preview } = previewExport(file4, vault);
+    const token2 = randomUUID16();
+    pendingImports.set(token2, { workspaceId: workspace.id, file: file4, fingerprint: fingerprint2, stamp, timer: setTimeout(() => pendingImports.delete(token2), 10 * 6e4) });
     if (settingsWin && !settingsWin.listeners("closed").includes(dropImports)) settingsWin.once("closed", dropImports);
-    return { token: token2, fileName: path64.basename(file4), folder: path64.basename(path64.dirname(file4)), ...preview };
+    return { token: token2, fileName: path68.basename(file4), folder: path68.basename(path68.dirname(file4)), ...preview };
   });
   ipcMain.handle("browser:importRun", async (event, id, token2, options) => {
     const workspace = settingsWorkspace(event, id);
@@ -23838,7 +26494,7 @@ function registerBrowser() {
     if (o.deleteFile === true) {
       try {
         if (unchangedExport(job.file, job.stamp)) {
-          await shell2.trashItem(job.file);
+          await shell3.trashItem(job.file);
           deleted = true;
         }
       } catch {
@@ -23853,13 +26509,13 @@ function registerBrowser() {
   });
   ipcMain.handle("browser:exportPasswords", async (event, id) => {
     const workspace = settingsWorkspace(event, id);
-    const safeName = workspace.name.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 60) || "Workspace";
-    const picked = await dialog3.showSaveDialog(settingsWin, { title: "Export saved passwords", defaultPath: path64.join(app5.getPath("downloads"), `${safeName} passwords.csv`), filters: [{ name: "CSV", extensions: ["csv"] }] });
+    const safeName2 = workspace.name.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 60) || "Workspace";
+    const picked = await dialog4.showSaveDialog(settingsWin, { title: "Export saved passwords", defaultPath: path68.join(app5.getPath("downloads"), `${safeName2} passwords.csv`), filters: [{ name: "CSV", extensions: ["csv"] }] });
     if (picked.canceled || !picked.filePath) return null;
     const out = await vaultFor(workspace.dataDir).exportCsv();
-    fs65.writeFileSync(picked.filePath, out.csv);
+    fs70.writeFileSync(picked.filePath, out.csv);
     out.csv = "";
-    return { count: out.count, damaged: out.damaged, fileName: path64.basename(picked.filePath) };
+    return { count: out.count, damaged: out.damaged, fileName: path68.basename(picked.filePath) };
   });
   setChatKeys(() => readBrowserPreferences(currentWorkspace().dataDir).keysToChats ? vaultFor(currentWorkspace().dataDir).chatSecrets() : {});
   const keysChanged = (workspaceId) => {
@@ -23912,12 +26568,12 @@ function registerBrowser() {
   });
   ipcMain.handle("keys:importEnv", async (event, id) => {
     const workspace = settingsWorkspace(event, id);
-    const picked = await dialog3.showOpenDialog(settingsWin, { title: "Choose a .env file", properties: ["openFile", "showHiddenFiles"], filters: [{ name: "Environment files", extensions: ["env", "txt", "*"] }] });
+    const picked = await dialog4.showOpenDialog(settingsWin, { title: "Choose a .env file", properties: ["openFile", "showHiddenFiles"], filters: [{ name: "Environment files", extensions: ["env", "txt", "*"] }] });
     const file4 = picked.filePaths[0];
     if (picked.canceled || !file4) return null;
-    const st = fs65.statSync(file4);
+    const st = fs70.statSync(file4);
     if (!st.isFile() || st.size > 1024 * 1024) throw new Error("That file is too large to be a .env file.");
-    const pairs = parseEnvFile(fs65.readFileSync(file4, "utf8"));
+    const pairs = parseEnvFile(fs70.readFileSync(file4, "utf8"));
     const vault = vaultFor(workspace.dataDir);
     const preferHello = readBrowserPreferences(workspace.dataDir).helloFirst;
     const had = new Map(vault.secretList().map((k) => [k.name.toLowerCase(), k.chats]));
@@ -23930,7 +26586,7 @@ function registerBrowser() {
       saved++;
     }
     if (saved) keysChanged(workspace.id);
-    return { saved, added, fileName: path64.basename(file4) };
+    return { saved, added, fileName: path68.basename(file4) };
   });
   ipcMain.handle("browser:googleAccounts", async (event, id) => {
     const accounts = await googleAccounts(settingsWorkspace(event, id).id);
@@ -24049,17 +26705,19 @@ function registerBrowser() {
       return { enabled: s.agentsStartModels, claude: s.agentsStartClaude, openai: s.agentsStartOpenAI, google: s.agentsStartGoogle };
     },
     engines: { Anthropic: claudeEngine({ claudePath: () => claudeInstall().path }), OpenAI: codexEngine(), Google: agyEngine() },
-    ready: async (company) => {
+    ready: async (company, cwd) => {
+      const there = remoteFor(cwd);
+      if (there) return there.has(toolOf(company)) ? null : `${company === "Anthropic" ? "Claude Code" : company === "Google" ? "Antigravity" : "Codex"} isn't installed on ${there.server.name}`;
       if (company === "Anthropic") return claudeInstall().path ? null : `Claude Code isn't installed on this ${PC}`;
       if (company === "Google") return agyInstall().path ? null : `Antigravity isn't installed on this ${PC}`;
       return codexHub.command || codexInstall().path ? null : `Codex isn't installed on this ${PC}`;
     },
     // At a usage limit an agent moves on as a chat does, by the same switch.
     switchOnLimit: switchesOnLimit,
-    signedIn: companySignedIn,
-    moved: (text) => {
-      log("agents", text);
-      broadcast("toast", { text });
+    signedIn: (company, cwd) => signedInAt(company, remoteFor(cwd)),
+    moved: (text3) => {
+      log("agents", text3);
+      broadcast("toast", { text: text3 });
     }
   });
   void startAgentServer(APP_VERSION).then(
@@ -24134,8 +26792,9 @@ function registerBrowser() {
 }
 async function startAutomation(a) {
   let cwd = a.folder && isUsableFolder(a.folder) ? a.folder : a.projectId ? folders2()[a.projectId] ?? null : null;
-  if (!cwd || !fs65.existsSync(cwd)) return { ok: false, err: `${a.projectId?.split("/").pop() ?? "Its project"} has no folder on this ${PC}` };
+  if (!cwd || !fs70.existsSync(cwd)) return { ok: false, err: `${a.projectId?.split("/").pop() ?? "Its project"} has no folder on this ${PC}` };
   let copy = null;
+  if (a.ownCopy && remoteFor(cwd)) return { ok: false, err: "Chats on a server work in the folder itself. Turn off \u201CIts own copy\u201D for this automation." };
   if (a.ownCopy) {
     try {
       copy = await createCopy(cwd, a.name);
@@ -24173,7 +26832,7 @@ function notifyRun(title, body, conversationId) {
 }
 var automations = {
   runner: new AutomationRunner({
-    file: path64.join(appDataDir(), "automations.json"),
+    file: path68.join(appDataDir(), "automations.json"),
     machine: () => thisMachine(),
     start: (a) => startAutomation(a),
     status: (id) => chat.status(id),
@@ -24184,7 +26843,7 @@ var automations = {
     },
     notify: notifyRun,
     changed: () => broadcast("automations-changed", null),
-    log: (text) => log("auto", text),
+    log: (text3) => log("auto", text3),
     // Nothing runs until the welcome (licence and terms) is finished.
     ready: () => !needsWelcome()
   }),
@@ -24268,10 +26927,10 @@ async function updateUsage(minGapMs = 6e4) {
 }
 var welcomeWin = null;
 var needsWelcome = () => !settings.get().welcomed || !!firstRun?.pending();
-var holdFile = () => path64.join(folders("main").syncHome, "hold");
+var holdFile = () => path68.join(folders("main").syncHome, "hold");
 var releaseHold = () => {
   try {
-    fs65.rmSync(holdFile(), { force: true });
+    fs70.rmSync(holdFile(), { force: true });
   } catch (e) {
     log("sync", `the hold on the sync couldn't be removed yet: ${e.message}`);
   }
@@ -24285,8 +26944,8 @@ function startFirstRun() {
     setDone: () => void settings.set({ storeSetupDone: true }),
     hold: () => {
       if (settings.get().welcomed) return;
-      fs65.mkdirSync(path64.dirname(holdFile()), { recursive: true });
-      fs65.writeFileSync(holdFile(), "");
+      fs70.mkdirSync(path68.dirname(holdFile()), { recursive: true });
+      fs70.writeFileSync(holdFile(), "");
     },
     changed: (s) => {
       broadcast("setup", s);
@@ -24383,7 +27042,7 @@ function makeMain(show) {
 }
 function appIcon(name) {
   const p = iconFile(name);
-  return fs65.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
+  return fs70.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
 }
 function toggleFlyout() {
   if (!tray) return;
@@ -24451,9 +27110,9 @@ var newer = (a, b) => {
   return false;
 };
 var appRefreshAt = 0;
-var manualUpdatesFile = () => path64.join(appRepoDir(), ".git", "conversations-manual-updates");
-var autoUpdates = () => !fs65.existsSync(manualUpdatesFile());
-var updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs65.existsSync(path64.join(appRepoDir(), ".git"));
+var manualUpdatesFile = () => path68.join(appRepoDir(), ".git", "conversations-manual-updates");
+var autoUpdates = () => !fs70.existsSync(manualUpdatesFile());
+var updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs70.existsSync(path68.join(appRepoDir(), ".git"));
 var updatesState = () => ({ on: autoUpdates(), available: updatesHere() });
 var toolsOff = (id) => !autoUpdates() || updatesOff(id, baseEnv());
 var offNow = /* @__PURE__ */ new Map();
@@ -24466,7 +27125,7 @@ var toolUpdater = new ToolUpdater({
   root: copiesRoot(),
   env: () => baseEnv(),
   off: toolsOff,
-  log: (text) => log("tools", text),
+  log: (text3) => log("tools", text3),
   agy: () => !agyInstall().path || chat.workingIds().size ? null : updateAgy(),
   tools: [
     { id: "claude", pkg: "@anthropic-ai/claude-code", own: async () => (await refreshClaude()).own, exeIn: claudeIn, works: claudeWorks },
@@ -24488,7 +27147,7 @@ function checkNow() {
     if (!updatesHere()) return resolve({ ready: updateReady, current: APP_VERSION, error: "Updates aren't checked from this copy of Pigeon." });
     let out = "";
     let settled = false;
-    const child = spawn16(process.execPath, [engineScriptPath(), "app", "--json", "--now"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn17(process.execPath, [engineScriptPath(), "app", "--json", "--now"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     const finish2 = async (error) => {
       if (settled) return;
       settled = true;
@@ -24526,7 +27185,7 @@ function refreshAppRepo() {
   if (engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) return;
   if (Date.now() - appRefreshAt < 10 * 6e4) return;
   appRefreshAt = Date.now();
-  const child = spawn16(process.execPath, [engineScriptPath(), "app", "--json"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: "ignore" });
+  const child = spawn17(process.execPath, [engineScriptPath(), "app", "--json"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: "ignore" });
   child.on("error", (e) => log("app", `could not update the app's repository: ${e.message}`));
   child.on("exit", () => void retrySdk());
 }
@@ -24540,7 +27199,7 @@ async function retrySdk() {
 function checkForUpdate() {
   refreshAppRepo();
   void retrySdk();
-  const source2 = fs65.existsSync(path64.join(appRepoDir(), ".git")) ? appRepoDir() : baseRepoDir();
+  const source2 = fs70.existsSync(path68.join(appRepoDir(), ".git")) ? appRepoDir() : baseRepoDir();
   return new Promise(
     (done) => execFile12("git", ["-C", source2, "show", "HEAD:_app/dist/app.json"], { windowsHide: true, timeout: 2e4 }, (err, stdout) => {
       done();
@@ -24562,7 +27221,7 @@ function openWorkspaceWindow(id, extra = []) {
   const env = baseEnv();
   for (const k of ["CONVERSATIONS_RELAUNCH", "CONVERSATIONS_BASE_ENV", "CONVERSATIONS_CLAUDE_LAUNCHER", "ELECTRON_RUN_AS_NODE"]) delete env[k];
   try {
-    const child = spawn16(process.execPath, startArgs(process.argv, id, extra), { env, detached: true, stdio: "ignore" });
+    const child = spawn17(process.execPath, startArgs(process.argv, id, extra), { env, detached: true, stdio: "ignore" });
     child.on("error", (e) => log("app", `could not open workspace ${id} in its own window: ${e.message}`));
     child.unref();
     return true;
@@ -24584,12 +27243,20 @@ function restartOthers() {
   for (const w of listWorkspaces().workspaces) if (w.id !== self && openElsewhere(w.id)) openWorkspaceWindow(w.id, ["--restart-for-update"]);
 }
 var restartForUpdate = () => restart({ others: true });
+function leaveServers() {
+  try {
+    servers.leave();
+  } catch (e) {
+    log("servers", `leaving: ${e.message}`);
+  }
+}
 function userQuit() {
   closeMark();
   quit();
 }
 function quit() {
   quitting = true;
+  leaveServers();
   chat.closeAll();
   cancelAllLogins();
   codexHub.stop();
@@ -24600,7 +27267,7 @@ function quit() {
 var loginChoiceFile = () => sharedDataFile("start-at-login.json");
 function sharedStartAtLogin() {
   try {
-    const v = JSON.parse(fs65.readFileSync(loginChoiceFile(), "utf8"))?.on;
+    const v = JSON.parse(fs70.readFileSync(loginChoiceFile(), "utf8"))?.on;
     return typeof v === "boolean" ? v : null;
   } catch {
     return null;
@@ -24610,8 +27277,8 @@ function saveStartAtLogin(on) {
   try {
     const f = loginChoiceFile();
     const tmp = `${f}.${process.pid}.tmp`;
-    fs65.writeFileSync(tmp, JSON.stringify({ on }));
-    fs65.renameSync(tmp, f);
+    fs70.writeFileSync(tmp, JSON.stringify({ on }));
+    fs70.renameSync(tmp, f);
   } catch (e) {
     log("app", `could not keep the start-at-login choice: ${e.message}`);
   }
@@ -24763,13 +27430,13 @@ Only allow your own phone, and only if it shows the same code.`,
     cancelId: 1,
     noLink: true
   };
-  const r = win ? await dialog3.showMessageBox(win, opts) : await dialog3.showMessageBox(opts);
+  const r = win ? await dialog4.showMessageBox(win, opts) : await dialog4.showMessageBox(opts);
   return r.response === 0;
 }
 var BAD_ID = "That conversation id isn't valid";
 function isUsableFolder(p) {
   try {
-    return path64.isAbsolute(p) && fs65.statSync(p).isDirectory();
+    return path68.isAbsolute(p) && fs70.statSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -24818,10 +27485,10 @@ var thumbnail = async (buf, type) => {
 imageShrink.fn = (data) => decodable(data) ? smaller(nativeImage.createFromBuffer(data), 1024, Math.floor(MAX_KEPT_IMAGE * 3 / 4), false) : null;
 function registerIpc() {
   handle("app:info", appInfo);
-  handle("app:openExternal", (url) => typeof url === "string" && /^https?:\/\//.test(url) ? shell2.openExternal(url) : void 0);
+  handle("app:openExternal", (url) => typeof url === "string" && /^https?:\/\//.test(url) ? shell3.openExternal(url) : void 0);
   handle("app:openPath", (p) => {
     try {
-      if (typeof p === "string" && path64.isAbsolute(p) && fs65.statSync(p).isDirectory()) return shell2.openPath(p);
+      if (typeof p === "string" && path68.isAbsolute(p) && fs70.statSync(p).isDirectory()) return shell3.openPath(p);
     } catch {
     }
     return "Only folders can be opened";
@@ -24831,8 +27498,8 @@ function registerIpc() {
   handle("app:setAutoUpdates", (on) => {
     if (typeof on !== "boolean" || !updatesHere()) return updatesState();
     try {
-      if (on) fs65.rmSync(manualUpdatesFile(), { force: true });
-      else fs65.writeFileSync(manualUpdatesFile(), (/* @__PURE__ */ new Date()).toISOString());
+      if (on) fs70.rmSync(manualUpdatesFile(), { force: true });
+      else fs70.writeFileSync(manualUpdatesFile(), (/* @__PURE__ */ new Date()).toISOString());
     } catch (e) {
       log("app", `could not change automatic updates: ${e.message}`);
     }
@@ -24928,7 +27595,7 @@ function registerIpc() {
   handle("codex:signIn", async () => {
     const r = await startChatGptSignIn(() => broadcast("codex-account", { ok: false, err: "The ChatGPT sign-in timed out. Start it again." }));
     if (!r.ok || !r.url) return { ok: false, err: r.err ?? "Couldn't start the ChatGPT sign-in" };
-    await shell2.openExternal(r.url);
+    await shell3.openExternal(r.url);
     return { ok: true };
   });
   const codexWorkspace = (id) => isWorkspaceId(id) ? listWorkspaces().workspaces.find((x) => x.id === id) : void 0;
@@ -24948,7 +27615,7 @@ function registerIpc() {
     const r = w.id === currentWorkspace().id ? await startChatGptSignIn(() => tell(false)) : await startWorkspaceChatGptSignIn(w.id, codexHomeFor(w), tell);
     if (!r.ok || !r.url) return { ok: false, err: r.err ?? "Couldn't start the ChatGPT sign-in" };
     if (w.id !== currentWorkspace().id && !workspaceSignInWaiting(w.id)) return { ok: false, err: "The ChatGPT sign-in was called off." };
-    await shell2.openExternal(r.url);
+    await shell3.openExternal(r.url);
     return { ok: true };
   });
   const importSources = () => ({ claudeProjects: claudeProjects(folders("main").claudeDir), codexSessions: codexSessions(baseEnv().CODEX_HOME || void 0) });
@@ -24957,10 +27624,10 @@ function registerIpc() {
     if (!w) return { claude: null, codex: null };
     return importPlan(importSources(), w.id === "main" ? readLeftOut(leftOutFile()) ?? /* @__PURE__ */ new Set() : void 0);
   });
-  const leftOutFile = () => path64.join(folders("main").syncHome, LEFT_OUT);
+  const leftOutFile = () => path68.join(folders("main").syncHome, LEFT_OUT);
   const bringBackLeftOut = async (chosen) => {
     const left = readLeftOut(leftOutFile()) ?? /* @__PURE__ */ new Set();
-    const ids = !left.size ? [] : (await claudeChats(importSources().claudeProjects)).filter((c) => !chosen || chosen.some((f) => sameFolder(f, c.folder))).map((c) => path64.basename(c.file, ".jsonl").toLowerCase()).filter((x) => left.has(x));
+    const ids = !left.size ? [] : (await claudeChats(importSources().claudeProjects)).filter((c) => !chosen || chosen.some((f) => sameFolder(f, c.folder))).map((c) => path68.basename(c.file, ".jsonl").toLowerCase()).filter((x) => left.has(x));
     bringBack(leftOutFile(), ids);
     return ids.length;
   };
@@ -25023,7 +27690,7 @@ function registerIpc() {
     return r;
   });
   handle("agy:usage", () => agyUsage());
-  handle("codex:claudeOnly", () => sharedServers(os31.homedir()).claudeOnly);
+  handle("codex:claudeOnly", () => sharedServers(os34.homedir()).claudeOnly);
   const signingOut = /* @__PURE__ */ new Set();
   handle("workspace:signOut", async (id, confirmed) => {
     if (!isWorkspaceId(id)) return { ok: false, err: "There's no such workspace" };
@@ -25053,7 +27720,7 @@ function registerIpc() {
     const forWindow = workspacesForWindow().workspaces;
     const next = all.find((w) => w.id !== id && !w.disconnected && forWindow.some((f) => f.id === w.id && f.setUp));
     if (!next) return { ok: false, err: "Add another workspace first: Pigeon needs one to show" };
-    if (id === "main" && !fs65.existsSync(path64.join(appRepoDir(), ".git"))) return { ok: false, err: `This ${PC} still gets the app's updates through this workspace: it can be disconnected after its next update` };
+    if (id === "main" && !fs70.existsSync(path68.join(appRepoDir(), ".git"))) return { ok: false, err: `This ${PC} still gets the app's updates through this workspace: it can be disconnected after its next update` };
     if (id !== currentWorkspace().id) {
       if (openElsewhere(id)) return { ok: false, err: `${target.name} is open in another window. Quit it there first: right-click its tray icon, then Quit ${target.name}.` };
       setDisconnected(id, true);
@@ -25082,7 +27749,7 @@ function registerIpc() {
     log("app", `reconnected workspace ${id}`);
     broadcast("workspaces-changed", null);
     const w = listWorkspaces().workspaces.find((x) => x.id === id);
-    return { ok: true, synced: !!w && fs65.existsSync(path64.join(w.syncHome, "config.json")) };
+    return { ok: true, synced: !!w && fs70.existsSync(path68.join(w.syncHome, "config.json")) };
   });
   handle("workspace:rename", (id, name) => {
     if (!isWorkspaceId(id) || typeof name !== "string" || !name.trim()) return;
@@ -25095,7 +27762,7 @@ function registerIpc() {
   const pickFolder = async (opts) => {
     const win = BrowserWindow3.getFocusedWindow() ?? mainWin;
     await showPointer();
-    const r = win ? await dialog3.showOpenDialog(win, opts) : await dialog3.showOpenDialog(opts);
+    const r = win ? await dialog4.showOpenDialog(win, opts) : await dialog4.showOpenDialog(opts);
     const p = r.filePaths[0];
     return p && isUsableFolder(p) ? p : null;
   };
@@ -25106,12 +27773,12 @@ function registerIpc() {
     broadcast("index-changed", []);
   };
   handle("project:place", async (choose) => {
-    const usual = path64.join(app5.getPath("documents"), "Pigeon");
-    const parent = choose === true ? await pickFolder({ title: "Where should the project\u2019s folder go?", buttonLabel: "Use this place", defaultPath: fs65.existsSync(usual) ? usual : app5.getPath("documents"), properties: ["openDirectory", "createDirectory"] }) : usual;
+    const usual = path68.join(app5.getPath("documents"), "Pigeon");
+    const parent = choose === true ? await pickFolder({ title: "Where should the project\u2019s folder go?", buttonLabel: "Use this place", defaultPath: fs70.existsSync(usual) ? usual : app5.getPath("documents"), properties: ["openDirectory", "createDirectory"] }) : usual;
     return parent ? { parent, shown: shownPath(parent) } : null;
   });
   handle("project:create", (name, parent) => {
-    if (typeof parent !== "string" || parent.length > 1e3 || !path64.isAbsolute(parent)) return { ok: false, err: "Choose where its folder goes." };
+    if (typeof parent !== "string" || parent.length > 1e3 || !path68.isAbsolute(parent)) return { ok: false, err: "Choose where its folder goes." };
     const r = createProject(parent, name, folders2(), projects().labels);
     if (!r.ok) return r;
     if (settings.get().projectNames[r.id]) settings.set({ projectNames: without(settings.get().projectNames, r.id) });
@@ -25123,7 +27790,7 @@ function registerIpc() {
     if (!folder) return null;
     const known = folders2();
     const p = projectFor(folder, known);
-    const at = known[p.id] && fs65.existsSync(known[p.id]) ? null : p.id.startsWith("folder:") || !isGenericFolder(p.top) ? p.top : null;
+    const at = known[p.id] && fs70.existsSync(known[p.id]) ? null : p.id.startsWith("folder:") || !isGenericFolder(p.top) ? p.top : null;
     addProject(p.id, at);
     return { id: p.id, folder: p.other ? folder : null };
   });
@@ -25143,25 +27810,26 @@ function registerIpc() {
   });
   handle("project:show", async (id) => {
     const folder = isProjectId(id) ? folders2()[id] : null;
-    if (!folder || !fs65.existsSync(folder)) return { ok: false, err: "Its folder isn\u2019t there any more." };
-    const err = await shell2.openPath(folder);
+    if (remoteFor(folder)) return { ok: false, err: "Its folder is on your server." };
+    if (!folder || !fs70.existsSync(folder)) return { ok: false, err: "Its folder isn\u2019t there any more." };
+    const err = await shell3.openPath(folder);
     return err ? { ok: false, err } : { ok: true };
   });
   handle("app:pickFiles", async () => {
     const win = BrowserWindow3.getFocusedWindow() ?? mainWin;
     const opts = { title: "Attach", properties: ["openFile", "multiSelections"] };
-    const r = win ? await dialog3.showOpenDialog(win, opts) : await dialog3.showOpenDialog(opts);
+    const r = win ? await dialog4.showOpenDialog(win, opts) : await dialog4.showOpenDialog(opts);
     const images = [];
     const paths = [];
     for (const p of r.filePaths) {
-      const type = IMAGE_TYPES[path64.extname(p).toLowerCase()];
+      const type = IMAGE_TYPES[path68.extname(p).toLowerCase()];
       let size = 0;
       try {
-        size = fs65.statSync(p).size;
+        size = fs70.statSync(p).size;
       } catch {
         continue;
       }
-      if (type && size <= MAX_PICKED_IMAGE_BYTES) images.push({ name: path64.basename(p), mediaType: type, data: fs65.readFileSync(p).toString("base64") });
+      if (type && size <= MAX_PICKED_IMAGE_BYTES) images.push({ name: path68.basename(p), mediaType: type, data: fs70.readFileSync(p).toString("base64") });
       else paths.push(p);
     }
     return { images, paths };
@@ -25173,7 +27841,7 @@ function registerIpc() {
     showMain();
     if (isUuid(conversationId)) mainWin?.webContents.send("event:open-conversation", conversationId);
   });
-  handle("app:copyText", (text) => clipboard.writeText(String(text ?? "")));
+  handle("app:copyText", (text3) => clipboard.writeText(String(text3 ?? "")));
   handle("app:checkClaude", async () => {
     const c = await refreshClaude(true);
     return { found: c.found, version: c.version, path: c.path, signedIn: await claudeSignedIn(c, true), defaultModel: claudeDefaultModel() };
@@ -25218,6 +27886,8 @@ function registerIpc() {
   handle("list:detail", (id) => {
     if (!index.ready || !isUuid(id)) return null;
     shownId = id;
+    const there = remoteOf(id);
+    if (there?.conn.state === "on" && !chat.isOpenInApp(id)) void there.mirror(id).sync().catch((e) => log("servers", `${id}: ${e.message}`));
     return withOwnCopy(conversationDetail(index.db, id, ctx(), folders2()));
   });
   handle("list:items", (id, before, limit) => {
@@ -25231,8 +27901,8 @@ function registerIpc() {
     quickWrite("mark seen", () => markSeen(index.db, id));
     broadcast("index-changed", [id]);
   });
-  handle("list:search", (text, opts) => {
-    const q = String(text ?? "").slice(0, 500);
+  handle("list:search", (text3, opts) => {
+    const q = String(text3 ?? "").slice(0, 500);
     if (!index.ready) return { query: q, hits: [], suggestion: null, searchedConversations: 0, pcCount: 0, tookMs: 0 };
     return search(index.db, q, ctx(), { includeTools: !!opts?.includeTools });
   });
@@ -25252,7 +27922,7 @@ function registerIpc() {
       ownCopy: copy?.state === "open" ? copy.path : null,
       cwd: row.cwd,
       knownFolders: Object.values(known),
-      codexHome: codexHub.env.CODEX_HOME ?? path64.join(os31.homedir(), ".codex")
+      codexHome: codexHub.env.CODEX_HOME ?? path68.join(os34.homedir(), ".codex")
     });
     return readFileImage(file4, roots, thumb);
   });
@@ -25277,13 +27947,15 @@ function registerIpc() {
   handle("sync:now", () => scheduler.syncNow());
   handle("sync:signIn", () => isMac ? macGitHubSignIn() : scheduler.signIn());
   handle("sync:setPaused", (paused) => scheduler.setPaused(paused === true));
-  handle("sync:openLog", () => shell2.openPath(path64.join(syncDir(), "sync.log")));
+  handle("sync:openLog", () => shell3.openPath(path68.join(syncDir(), "sync.log")));
   handle("sync:setUploadQuiet", (seconds) => scheduler.setUploadQuiet(typeof seconds === "number" ? seconds : NaN));
   handle("cli:open", async (id) => {
     if (!isUuid(id)) return { ok: false, message: BAD_ID };
     const d = conversationDetail(index.db, id, ctx(), folders2());
     if (!d) return { ok: false, message: `That conversation isn't on this ${PC} yet` };
     if (chat.agentsRunning(id)) return { ok: false, message: "Claude's agents are still working in this chat. Stop them or let them finish, then open it in the CLI." };
+    const there = remoteOf(id) ?? remoteFor(d.folder);
+    if (there) return openOnServer(there, id);
     return openInCli({
       id,
       projectId: d.row.projectId,
@@ -25304,13 +27976,31 @@ function registerIpc() {
       folder = await chooseFolder(mainWin, pid.split("/").pop() ?? "the project", false);
       if (folder && !isGenericFolder(folder)) settings.set({ folders: { ...settings.get().folders, [pid]: folder } });
     }
-    return newChatInCli(folder ?? app5.getPath("home"));
+    const there = remoteFor(folder);
+    return there ? openOnServer(there, null) : newChatInCli(folder ?? app5.getPath("home"));
   });
-  handle("chat:send", async (rawId, text, opts) => {
+  const openOnServer = async (there, id) => {
+    try {
+      await there.ready(true);
+      if (id) {
+        await chat.release(id);
+        await there.mirror(id).sync();
+      }
+      const name = `open-${randomUUID16().slice(0, 8)}.sh`;
+      await there.conn.ask("put", { name, d: Buffer.from(terminalScript(there.path, id ? ["--resume", id] : [])).toString("base64") });
+      const dir = path68.join(appDataDir(), "servers", there.server.id);
+      const { exe, args } = terminalSsh(there.server.stored, `.pigeon-server/files/${name}`, dir);
+      launchInTerminal(dir, exe, args);
+      return { ok: true, message: `Claude Code started on ${there.server.name}` };
+    } catch (e) {
+      return { ok: false, message: e.message };
+    }
+  };
+  handle("chat:send", async (rawId, text3, opts) => {
     if (rawId !== null && !isUuid(rawId)) return { ok: false, err: BAD_ID };
     const id = rawId;
     if (id && copyBusy.has(id)) return { ok: false, err: COPY_BUSY };
-    const value = String(text ?? "").trim();
+    const value = String(text3 ?? "").trim();
     const attachments = validAttachments(opts?.attachments);
     if (attachments === null) return { ok: false, err: "Only PNG, JPEG, GIF or WebP images can be attached, at most 10 at a time" };
     if (!value && !attachments.length) return { ok: false, err: "Nothing to send" };
@@ -25318,14 +28008,16 @@ function registerIpc() {
     let cwd = null;
     if (id) {
       const d = conversationDetail(index.db, id, ctx(), folders2());
-      if (!d) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
+      const open2 = d ? null : chat.folderOf(id);
+      if (!d && !open2) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
       const own = copyFor(id);
-      cwd = openCopy(id)?.path ?? (own && fs65.existsSync(own.repo) ? own.repo : d.folder);
-      if (!cwd || !fs65.existsSync(cwd)) {
+      cwd = remoteOf(id)?.dir ?? openCopy(id)?.path ?? (own && fs70.existsSync(own.repo) ? own.repo : d ? d.folder : open2);
+      if (!cwd || !fs70.existsSync(cwd)) {
         const local2 = localTranscript(id);
         cwd = local2 ? folderForTranscript(local2, []) : null;
       }
-      if (!cwd || !fs65.existsSync(cwd)) {
+      if (!cwd || !fs70.existsSync(cwd)) {
+        if (!d) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
         cwd = await chooseFolder(mainWin, d.row.projectLabel);
         if (!cwd) return { ok: false, err: `Chat needs a folder to work in on this ${PC}` };
         pickedFolder = { id, folder: cwd, at: Date.now() };
@@ -25341,8 +28033,16 @@ function registerIpc() {
         cwd = await chooseFolder(mainWin, pid.split("/").pop() ?? "the project", false);
         if (cwd && !isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [pid]: cwd } });
       }
-      if (cwd && !fs65.existsSync(cwd)) return { ok: false, err: `The folder ${cwd} isn\u2019t there any more. Choose another with Change folder.` };
+      if (cwd && !fs70.existsSync(cwd)) return { ok: false, err: `The folder ${cwd} isn\u2019t there any more. Choose another with Change folder.` };
       cwd ??= app5.getPath("home");
+    }
+    const there = remoteFor(cwd);
+    if (there && !id) {
+      try {
+        await there.ready(true);
+      } catch (e) {
+        return { ok: false, err: e.message };
+      }
     }
     const askedMode = opts?.permissionMode;
     const askedModel = opts?.model;
@@ -25367,6 +28067,11 @@ function registerIpc() {
     let context;
     try {
       context = prepareRefs(value, id, (ref) => chatForRef(index.db, ref, ctx()));
+      if (context && there) {
+        await there.ready(true);
+        const files2 = refsIn(value, id).map((ref) => path68.join(refsDir(), `${ref}.md`)).filter((f) => context.includes(f));
+        for (const [from, to] of (await there.put(files2)).at) context = context.replaceAll(from, to);
+      }
     } catch (e) {
       log("chat", `chat links: ${e.message}`);
     }
@@ -25391,6 +28096,13 @@ function registerIpc() {
       });
     }
     return sent;
+  });
+  registerServers({
+    handle,
+    broadcast,
+    window: () => mainWin,
+    isPc: (name) => devices().some((d) => d.name.toLowerCase() === name.toLowerCase()),
+    addProject
   });
   registerOwnCopy();
   registerAutomations();
@@ -25425,7 +28137,7 @@ function registerIpc() {
       const d = conversationDetail(index.db, id, ctx(), folders2());
       cwd = d?.folder ?? d?.row.cwd ?? null;
     } else if (isProjectId(projectId)) cwd = folders2()[projectId] ?? null;
-    if (!cwd || !fs65.existsSync(cwd)) cwd = app5.getPath("home");
+    if (!cwd || !fs70.existsSync(cwd)) cwd = app5.getPath("home");
     return { id, cwd };
   };
   handle("chat:commands", (rawId, projectId, folder) => {
@@ -25439,7 +28151,7 @@ function registerIpc() {
   }
   const withHub = (r, cwd, codex) => {
     const hub2 = currentHub();
-    if (!hub2 || !r.servers) return r;
+    if (!hub2 || !r.servers || remoteFor(cwd)) return r;
     const hubbed = hubbedFor(cwd, codex);
     return {
       ...r,
@@ -25480,7 +28192,7 @@ function registerIpc() {
           shown2 = browser().open(page, { show: true });
         } catch {
         }
-        if (shown2 == null) void shell2.openExternal(page).catch(() => {
+        if (shown2 == null) void shell3.openExternal(page).catch(() => {
         });
       }
       return { ...r, opened: !!page };
@@ -25503,7 +28215,7 @@ function registerIpc() {
     const hub2 = currentHub();
     const cwd = chatFolder(rawId, null, null).cwd;
     const codex = chat.isCodex(rawId, startWith.model);
-    const shared = hub2 ? hubbedFor(cwd, codex)[name] : void 0;
+    const shared = hub2 && !remoteFor(cwd) ? hubbedFor(cwd, codex)[name] : void 0;
     if (hub2 && shared && (action === "signin" || action === "signout" || action === "callback")) {
       try {
         if (action === "signin") {
@@ -25638,11 +28350,11 @@ function drawNow(w) {
   const wc = w.webContents;
   const t0 = Date.now();
   const state = `window ${w.isVisible() ? "shown" : "hidden"}${w.isMinimized() ? ", minimized" : ""}`;
-  const read = wc.executeJavaScript("document.visibilityState").then(
+  const read2 = wc.executeJavaScript("document.visibilityState").then(
     (v) => `${v} (${state}, answered in ${Date.now() - t0} ms)`,
     () => `unknown (${state})`
   );
-  void Promise.race([read, new Promise((r) => setTimeout(() => r(`unknown (${state}, no answer in 50 ms)`), 50))]).then((seen) => {
+  void Promise.race([read2, new Promise((r) => setTimeout(() => r(`unknown (${state}, no answer in 50 ms)`), 50))]).then((seen) => {
     log("app", `alert mode: the page was ${seen}`);
     if (wc.isDestroyed() || drawing?.w !== w) return;
     wc.setBackgroundThrottling(false);
@@ -25658,12 +28370,12 @@ function alertChat(id, why2, again = false) {
   if (!composer.get().prefs[id]?.alert || quitting) return;
   if (again && (why2 === "needs-you" ? !chat.pendingPermissions().some((p) => p.conversationId === id) : chat.isRunning(id))) return;
   const title = index.ready ? index.db.prepare("SELECT title FROM conversations WHERE id = ?").get(id)?.title ?? "A chat" : "A chat";
-  const text = `\u201C${title}\u201D ${why2 === "finished" ? "finished" : why2 === "stopped" ? "stopped" : "needs you"}`;
+  const text3 = `\u201C${title}\u201D ${why2 === "finished" ? "finished" : why2 === "stopped" ? "stopped" : "needs you"}`;
   const w = ensureMain(false);
   const here = w.isVisible() && !w.isMinimized() && w.isFocused();
   const sinceRaised = Date.now() - lastRaisedAt;
   if (here || sinceRaised < RAISE_GAP_MS) {
-    if (!again) w.webContents.send("event:alert", { id, raised: false, text, why: why2 });
+    if (!again) w.webContents.send("event:alert", { id, raised: false, text: text3, why: why2 });
     if (!here && !again) setTimeout(() => !w.isDestroyed() && !w.isFocused() && alertChat(id, why2, true), RAISE_GAP_MS - sinceRaised + 100).unref();
     return;
   }
@@ -25682,7 +28394,7 @@ function alertChat(id, why2, again = false) {
         w.moveTop();
         w.setAlwaysOnTop(false);
       }
-      w.webContents.send("event:alert", { id, raised: true, text, why: why2 });
+      w.webContents.send("event:alert", { id, raised: true, text: text3, why: why2 });
       if (!BrowserWindow3.getFocusedWindow()) takeKeyboardWhenIdle(w, minimized);
     },
     minimized ? 0 : DRAW_FIRST_MS
@@ -25745,7 +28457,9 @@ app5.on("open-url", (e, url) => {
 });
 app5.on("window-all-closed", () => {
 });
+if (process.platform === "win32") app5.on("browser-window-created", (_e, w) => w.on("session-end", leaveServers));
 app5.on("before-quit", () => {
+  leaveServers();
   if (isMac && !quitting) {
     chat.closeAll();
     scheduler?.stop();
@@ -25763,30 +28477,30 @@ var forwarderStage = process.env.CONVERSATIONS_FORWARDER_STAGE || null;
 delete process.env.CONVERSATIONS_FORWARDER_STAGE;
 function tidyShortcuts() {
   try {
-    const dir = path64.join(app5.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
-    const stray = path64.join(dir, "Electron.lnk");
-    if (fs65.existsSync(stray) && /[\\/]conversations-app[\\/]_app[\\/]node_modules[\\/]electron[\\/]dist[\\/]electron\.exe$/i.test(shell2.readShortcutLink(stray).target)) {
-      fs65.rmSync(stray, { force: true });
+    const dir = path68.join(app5.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    const stray = path68.join(dir, "Electron.lnk");
+    if (fs70.existsSync(stray) && /[\\/]conversations-app[\\/]_app[\\/]node_modules[\\/]electron[\\/]dist[\\/]electron\.exe$/i.test(shell3.readShortcutLink(stray).target)) {
+      fs70.rmSync(stray, { force: true });
       log("app", "removed the Electron shortcut left by a run from the source");
     }
   } catch (e) {
     log("app", `could not check the Electron shortcut: ${e.message}`);
   }
   try {
-    const dir = path64.join(app5.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    const dir = path68.join(app5.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
     const kept = keepTaskbarShortcut({
       dir,
       exe: process.execPath,
       appId: APP_ID,
-      exists: fs65.existsSync,
-      target: (f) => shell2.readShortcutLink(f).target,
+      exists: fs70.existsSync,
+      target: (f) => shell3.readShortcutLink(f).target,
       create: (f, link) => {
-        const made = shell2.writeShortcutLink(f, "create", link);
+        const made = shell3.writeShortcutLink(f, "create", link);
         if (!made) log("app", `could not write ${f}`);
         return made;
       },
       // (attrib says what went wrong on its output, and still ends as if all went well.)
-      hide: (f) => execFile12(path64.join(process.env.SystemRoot || "C:\\Windows", "System32", "attrib.exe"), ["+h", f], { windowsHide: true }, (e, out) => {
+      hide: (f) => execFile12(path68.join(process.env.SystemRoot || "C:\\Windows", "System32", "attrib.exe"), ["+h", f], { windowsHide: true }, (e, out) => {
         if (e || out.trim()) log("app", `could not hide ${f}: ${e?.message ?? out.trim()}`);
       })
     });
@@ -25815,7 +28529,7 @@ void app5.whenReady().then(async () => {
   settings.on("change", applySettings);
   if (app5.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin && !needsWelcome());
   if (isMac) {
-    Menu2.setApplicationMenu(macAppMenu({ settings: () => openSettings(), reportProblem: () => void shell2.openExternal(reportProblemUrl(APP_VERSION, "Mac")), quit: () => userQuit(), quitLabel: workspaceLabel() ? `Quit ${workspaceLabel()}` : `Quit ${app5.name}` }));
+    Menu2.setApplicationMenu(macAppMenu({ settings: () => openSettings(), reportProblem: () => void shell3.openExternal(reportProblemUrl(APP_VERSION, "Mac")), quit: () => userQuit(), quitLabel: workspaceLabel() ? `Quit ${workspaceLabel()}` : `Quit ${app5.name}` }));
     const dockIcon = appIcon("icon-mac.png");
     if (!dockIcon.isEmpty()) {
       try {
@@ -25828,10 +28542,11 @@ void app5.whenReady().then(async () => {
   electronSession3.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
   electronSession3.defaultSession.setPermissionCheckHandler(() => false);
   void refreshClaude();
+  servers.load(protector, fs70.readFileSync(path68.join(HERE, "server-helper.mjs"), "utf8").replace(/\r\n/g, "\n"));
   registerIpc();
   log("app", `starting ${APP_VERSION} on ${thisMachine()}; data in ${appDataDir()}`);
   try {
-    await index.start(path64.join(HERE, "index-worker.mjs"));
+    await index.start(path68.join(HERE, "index-worker.mjs"));
     index.watchLive(liveConversationIds);
   } catch (e) {
     log("index", `the index is not available: ${e.stack || e}`);
@@ -25885,11 +28600,11 @@ void app5.whenReady().then(async () => {
   setTimeout(checkForUpdate, 15e3).unref();
   setInterval(checkForUpdate, 2 * 6e4).unref();
   const mainHere = listWorkspaces().workspaces[0];
-  if (currentWorkspace().id !== "main" && !mainHere.disconnected && fs65.existsSync(path64.join(mainHere.syncHome, "config.json"))) {
+  if (currentWorkspace().id !== "main" && !mainHere.disconnected && fs70.existsSync(path68.join(mainHere.syncHome, "config.json"))) {
     const keepMainCurrent = () => {
       const open2 = openNow();
       if (open2.includes("main") || open2.some((id) => id < currentWorkspace().id)) return;
-      const child = spawn16(process.execPath, [baseEngine(), "pull-all", "--json"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: "ignore" });
+      const child = spawn17(process.execPath, [baseEngine(), "pull-all", "--json"], { env: { ...baseEnv(), ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: "ignore" });
       child.on("error", (e) => log("sync", `main workspace sync could not start: ${e.message}`));
     };
     setTimeout(keepMainCurrent, 45e3).unref();
@@ -25939,9 +28654,13 @@ void app5.whenReady().then(async () => {
     index.own(id, cwd);
     void markAppOwned(id);
   });
+  servers.on("rejoin", (r, p) => {
+    if (!(r.engine === "claude" || p.busy || p.waiting || r.goal) || !chat.adopt(r)) servers.end(r);
+  });
+  servers.connectAll();
   chat.on("closed", () => scheduler?.retrySoon());
   chat.on("limit", (id, model, mode, cwd) => automations.runner.switchPending(id, limits.atLimit(id, model, mode, cwd)));
-  chat.on("handoff-failed", (_id, text) => broadcast("toast", { text }));
+  chat.on("handoff-failed", (_id, text3) => broadcast("toast", { text: text3 }));
   chat.on("changed", () => updateTrayBadge());
   chat.on("permission", (p) => {
     updateTrayBadge();
@@ -25963,7 +28682,7 @@ void app5.whenReady().then(async () => {
   else ensureMain(!hidden);
   if (settings.get().removeOther) {
     settings.set({ removeOther: false });
-    void shell2.openExternal("ms-settings:appsfeatures");
+    void shell3.openExternal("ms-settings:appsfeatures");
   }
   if (!askedFor(process.argv)) {
     const here = workspacesForWindow().workspaces;
@@ -25992,7 +28711,9 @@ void app5.whenReady().then(async () => {
   }
   secondInstances.finish();
   powerMonitor.on("resume", () => markingOpen && markOpen(currentWorkspace().id));
-  fs65.watchFile(registryPath(), { interval: 2e3 }, () => {
+  powerMonitor.on("resume", () => servers.check());
+  app5.on("browser-window-focus", () => servers.check());
+  fs70.watchFile(registryPath(), { interval: 2e3 }, () => {
     broadcast("workspaces-changed", null);
     refreshLabels();
   });

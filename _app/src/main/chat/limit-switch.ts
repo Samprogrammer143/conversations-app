@@ -21,9 +21,9 @@ export interface LimitDeps {
   resumeEnabled?: (id: string) => boolean;
   models: () => Promise<ModelChoice[]>;
   /** Whether this company's program is signed in here. */
-  signedIn: (company: Company) => Promise<boolean>;
+  signedIn: (company: Company, id: string) => Promise<boolean>;
   /** When this company's plan has room again (ms), if known. */
-  resetAt?: (company: Company) => Promise<number | null>;
+  resetAt?: (company: Company, id: string) => Promise<number | null>;
   status: (id: string) => ChatStatus | null;
   /** The model chosen in the chat's message box. */
   chosenModel: (id: string) => string | undefined;
@@ -153,7 +153,7 @@ export class LimitSwitcher {
       to = matchingModel(model, models, [...skip]);
       if (!to) break;
       const c = to.company ?? companyOfId(to.value);
-      if (await this.d.signedIn(c)) break;
+      if (await this.d.signedIn(c, id)) break;
       notSignedIn ??= c;
       skip.add(c);
     }
@@ -203,7 +203,7 @@ export class LimitSwitcher {
     const models = await this.d.models();
     let best: { at: number; company: Company } | null = null;
     for (const c of this.triedFor(id)) {
-      const at = await this.d.resetAt(c).catch(() => null);
+      const at = await this.d.resetAt(c, id).catch(() => null);
       if (at && at > Date.now() && at - Date.now() < LONGEST_WAIT_MS && (!best || at < best.at)) best = { at, company: c };
     }
     if (!best) {

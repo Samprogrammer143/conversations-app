@@ -10,6 +10,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
 import readline from "node:readline";
 import { log } from "../log";
+import type { RemoteProcess } from "../servers/remote-process";
 
 export interface RpcError {
   code: number;
@@ -37,16 +38,24 @@ export class CodexRpcError extends Error {
  */
 export class AppServer extends EventEmitter {
   private child: ChildProcessWithoutNullStreams;
+  /** On a server it may be one that ran before this app started: its earlier requests' numbers aren't used again. */
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private ended = false;
   readonly ready: Promise<{ codexHome?: string; userAgent?: string }>;
 
-  constructor(exe: string, env: NodeJS.ProcessEnv, cwd: string, args: string[] = ["app-server"]) {
+  /** `there`: one on a server, instead of starting one here. */
+  constructor(exe: string, env: NodeJS.ProcessEnv, cwd: string, args: string[] = ["app-server"], private there?: RemoteProcess) {
     super();
-    this.child = spawn(exe, args, { env, cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-    const rl = readline.createInterface({ input: this.child.stdout });
-    rl.on("line", (line) => this.onLine(line));
+    if (there) {
+      this.child = there as unknown as ChildProcessWithoutNullStreams;
+      this.nextId = Date.now();
+      there.on("line", (line: string) => this.onLine(line));
+    } else {
+      const child = spawn(exe, args, { env, cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      this.child = child;
+      readline.createInterface({ input: child.stdout }).on("line", (line) => this.onLine(line));
+    }
     this.child.stderr.on("data", (d: Buffer) => {
       const s = String(d).replace(/\x1b\[[0-9;]*m/g, "").trim();
       if (s) log("codex", s.slice(0, 400));
@@ -54,7 +63,7 @@ export class AppServer extends EventEmitter {
     this.child.on("error", (e) => this.end(e.message));
     // A write that lands as Codex goes (EPIPE) is the process ending, not a crash of the app.
     this.child.stdin.on("error", (e) => this.end(e.message));
-    this.child.on("exit", (code) => this.end(`Codex ended (code ${code})`));
+    this.child.on("exit", (code) => this.end(there?.why ?? `Codex ended (code ${code})`));
     // Nothing is sent before the handshake: Codex refuses requests until then.
     this.ready = this.request<{ codexHome?: string; userAgent?: string }>("initialize", { clientInfo: { name: "conversations", title: "Pigeon", version: "1" }, capabilities: null }).then((r) => {
       this.notify("initialized", {});
@@ -73,8 +82,14 @@ export class AppServer extends EventEmitter {
     if (this.ended) return Promise.reject(new Error("Codex isn't running"));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
-      const timer = timeoutMs ? setTimeout(() => this.fail(id, new Error(`Codex didn't answer ${method}`)), timeoutMs) : null;
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, method, timer });
+      const p: Pending = { resolve: resolve as (v: unknown) => void, reject, method, timer: null };
+      const wait = () => {
+        // (While its server can't be reached, it waits.)
+        if (this.there?.away) p.timer = setTimeout(wait, timeoutMs!);
+        else this.fail(id, new Error(`Codex didn't answer ${method}`));
+      };
+      if (timeoutMs) p.timer = setTimeout(wait, timeoutMs);
+      this.pending.set(id, p);
       this.write({ id, method, params });
     });
   }

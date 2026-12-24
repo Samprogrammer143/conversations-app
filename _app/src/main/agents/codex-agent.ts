@@ -5,9 +5,11 @@
 
 import os from "node:os";
 import path from "node:path";
-import { codexHub } from "../codex/server";
+import { CodexHub, codexHub } from "../codex/server";
+import { agentSide } from "../servers/side";
+import { onServerNote } from "../servers/run";
 import { codexInstall } from "../codex/locate";
-import { codexPolicy, codexSharing, decisionFor, denyFor, filesOf, insideFolder, limitError, sharedInstructions, threadConfig, turnPolicy } from "../codex/session";
+import { codexPolicy, codexSharing, decisionFor, denyFor, filesOf, insideFolder, limitError, SERVER_INSTRUCTIONS, sharedInstructions, threadConfig, turnPolicy } from "../codex/session";
 import { historyFor, readEntries, unwrapShell } from "../codex/history";
 import { itemFailed, stepOf } from "../codex/steps";
 import { codexOwnServers, sharedServers, withoutOwn } from "../codex/mcp";
@@ -30,7 +32,10 @@ export function codexEngine(): Engine {
     let settle: ((o: EngineOutcome) => void) | null = null;
     let answer: string | null = null;
     const who = shortName(a.model.label);
-    const folder = path.basename(a.cwd);
+    const side = agentSide(a.cwd);
+    const { remote, folder, at } = side;
+    // On the chat's server: a Codex of its own there.
+    const hub = remote ? new CodexHub(() => side.start("codex")) : codexHub;
     const asks = new Set<AbortController>();
     const changes = new Map<string, string[]>();
     const seen = new Set<string>();
@@ -54,7 +59,7 @@ export function codexEngine(): Engine {
         if (stopped && turnId) void interrupt();
       } else if (method === "item/started" && item) {
         if (item.type === "fileChange") changes.set(String(item.id ?? ""), filesOf(item));
-        const s = stepOf(item, a.cwd);
+        const s = stepOf(item, at);
         if (s && !seen.has(s.id)) {
           seen.add(s.id);
           a.events.step(s);
@@ -66,7 +71,7 @@ export function codexEngine(): Engine {
           if (text) answer = text;
           return;
         }
-        const s = stepOf(item, a.cwd);
+        const s = stepOf(item, at);
         if (!s) return;
         if (!seen.has(s.id)) {
           seen.add(s.id);
@@ -102,12 +107,12 @@ export function codexEngine(): Engine {
         if (method === "item/commandExecution/requestApproval") {
           const raw = Array.isArray(params.command) ? (params.command as unknown[]).map(String).join(" ") : String(params.command ?? "");
           const command = unwrapShell(raw);
-          const v = classifyCommand(command, a.cwd);
+          const v = remote ? await side.judge((exists) => classifyCommand(command, at, { exists })) : classifyCommand(command, a.cwd);
           answerWith(await a.confirm({ ...base, toolName: "Bash", title: v.destructive ? `Allow ${who}'s agent to run a command that can't be undone?` : `Allow ${who}'s agent to run this command?`, body: command || null, consequence: v.consequence ?? (typeof params.reason === "string" ? params.reason : null), destructive: v.destructive, allowAlways: !v.destructive }, ctl.signal));
         } else if (method === "item/fileChange/requestApproval") {
           const root = typeof params.grantRoot === "string" ? params.grantRoot : null;
           const files = changes.get(String(params.itemId ?? "")) ?? [];
-          if (codexPolicy(a.mode).autoAcceptEdits && !root && files.length && files.every((f) => insideFolder(f, a.cwd))) return answerWith("allow");
+          if (codexPolicy(a.mode).autoAcceptEdits && !root && files.length && (remote ? await remote.inside(files) : files.every((f) => insideFolder(f, a.cwd)))) return answerWith("allow");
           answerWith(await a.confirm({ ...base, toolName: "Edit", title: root ? `Let ${who}'s agent change files outside this project?` : `Allow ${who}'s agent to change files?`, body: root ?? (files.length ? files.join("\n") : null), consequence: typeof params.reason === "string" ? params.reason : null, destructive: false, allowAlways: !root }, ctl.signal));
         } else if (method === "item/permissions/requestApproval") {
           answerWith(await a.confirm({ ...base, toolName: "Sandbox", title: `Let ${who}'s agent work outside its sandbox?`, body: typeof params.reason === "string" ? params.reason : null, consequence: "Codex works in a sandbox that blocks the internet and files outside the project unless you allow it.", destructive: false, allowAlways: false }, ctl.signal));
@@ -130,30 +135,31 @@ export function codexEngine(): Engine {
     const done = new Promise<EngineOutcome>((resolve) => (settle = resolve));
     void (async () => {
       try {
-        if (!codexHub.command && !codexInstall().path) return end({ status: "failed", answer: null, error: { kind: "missing", message: "Codex isn't installed on this PC" } });
-        const s = await codexHub.get();
+        if (!remote && !codexHub.command && !codexInstall().path) return end({ status: "failed", answer: null, error: { kind: "missing", message: "Codex isn't installed on this PC" } });
+        const s = await hub.get();
         server = s;
         if (stopped) return end({ status: "stopped", answer: null });
         const acct = await s.request<{ account?: unknown }>("account/read", {}, 15_000).catch(() => ({ account: undefined }));
-        if (acct.account === null) return end({ status: "failed", answer: null, error: { kind: "missing", message: "ChatGPT isn't signed in on this PC" } });
+        if (acct.account === null) return end({ status: "failed", answer: null, error: { kind: "missing", message: `ChatGPT isn't signed in on ${side.pc}` } });
         const p = codexPolicy(a.mode);
+        const agentsUrl = side.url(a.agentsUrl);
         const servers = {
-          ...(codexSharing.tools ? throughHub(withoutOwn(sharedServers(a.cwd, undefined, undefined, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))), a.cwd) : {}),
-          ...(a.agentsUrl ? { [AGENTS_SERVER]: { url: a.agentsUrl, tool_timeout_sec: AGENT_TOOL_TIMEOUT_SEC } } : {}),
+          ...(codexSharing.tools && !remote ? throughHub(withoutOwn(sharedServers(a.cwd, undefined, undefined, { plugins: true }).servers, codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))), a.cwd) : {}),
+          ...(agentsUrl ? { [AGENTS_SERVER]: { url: agentsUrl, tool_timeout_sec: AGENT_TOOL_TIMEOUT_SEC } } : {}),
         };
         const r = await s.request<{ thread?: { id?: string } }>("thread/start", {
           model: a.model.value,
-          cwd: a.cwd,
+          cwd: at,
           approvalPolicy: p.approvalPolicy,
           approvalsReviewer: p.approvalsReviewer,
           sandbox: p.sandbox,
           ephemeral: true,
-          developerInstructions: [AGENT_NOTE, codexSharing.instructions ? sharedInstructions(a.cwd) : ""].filter(Boolean).join("\n\n"),
-          config: threadConfig(null, servers),
+          developerInstructions: [AGENT_NOTE, remote ? `${onServerNote(remote)}\n${SERVER_INSTRUCTIONS}` : codexSharing.instructions ? sharedInstructions(a.cwd) : ""].filter(Boolean).join("\n\n"),
+          config: threadConfig(null, servers, remote ? {} : undefined),
         });
         if (!r.thread?.id) throw new Error("Codex didn't start a thread");
         threadId = r.thread.id;
-        codexHub.attach(threadId, { onNote, onRequest: (id, m, prm) => void ask(id, m, prm), busy: () => !!settle });
+        hub.attach(threadId, { onNote, onRequest: (id, m, prm) => void ask(id, m, prm), busy: () => !!settle });
         if (stopped) return end({ status: "stopped", answer: null });
         // The whole chat, handed over as a model switch hands it.
         if (a.context === "chat" && a.transcript) {
@@ -166,16 +172,18 @@ export function codexEngine(): Engine {
         if (stopped) void interrupt();
       } catch (e) {
         const msg = (e as Error).message;
-        end({ status: stopped ? "stopped" : "failed", answer, error: limitError(msg) ? { kind: "limit", message: msg } : /isn't installed|ENOENT/.test(msg) ? { kind: "missing", message: "Codex isn't installed on this PC" } : { kind: "other", message: msg } });
+        end({ status: stopped ? "stopped" : "failed", answer, error: limitError(msg) ? { kind: "limit", message: msg } : /isn't installed|ENOENT/.test(msg) ? { kind: "missing", message: `Codex isn't installed on ${side.pc}` } : { kind: "other", message: msg } });
       }
     })();
 
     void done.then(() => {
       for (const c of asks) c.abort();
       if (threadId) {
-        codexHub.detach(threadId);
-        if (server?.alive) void server.request("thread/unsubscribe", { threadId }).catch(() => {});
+        hub.detach(threadId);
+        if (server?.alive && !remote) void server.request("thread/unsubscribe", { threadId }).catch(() => {});
       }
+      if (remote) hub.stop();
+      side.release();
     });
 
     return {

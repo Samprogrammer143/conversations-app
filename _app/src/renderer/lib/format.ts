@@ -79,6 +79,15 @@ export function bytes(n: number | null | undefined): string {
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** "2 h 14 min" */
+export function howLong(ms: number): string {
+  const min = Math.max(1, Math.round(ms / 60_000));
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
+  return `${plural(Math.floor(h / 24), "day")}${h % 24 ? ` ${h % 24} h` : ""}`;
+}
+
 /** "claude-opus-5-5" -> "Opus 5.5". */
 export function modelLabel(model: string | null | undefined): string | null {
   if (!model) return null;

@@ -6,6 +6,8 @@
 //   "slow"               works until cancelled
 //   "quota"              the prompt fails as a spent quota would
 //   "die"                exits mid-turn, with an approval waiting
+//   "count"              a reply in eight chunks, over five seconds or so
+//   "later <command>"    says "First.", then as approve, but only after two seconds
 //   anything else        replies "echo: <line>" (in two chunks)
 // FAKE_AGY_NEW_MS: session/new takes this long.
 // FAKE_AGY_SIGNED_OUT=1: session/new and session/load refuse with "Authentication required".
@@ -58,8 +60,19 @@ async function prompt(id, p) {
     while (!cancelled) await sleep(20);
     return finish("cancelled");
   }
-  if (line.startsWith("approve ") || line === "die") {
-    const command = line === "die" ? "rm -rf build" : line.slice(8);
+  if (line === "count") {
+    for (let i = 1; i <= 8; i++) {
+      update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `slow ${i} ` }, messageId: "step-1" });
+      await sleep(700);
+    }
+    return finish("end_turn");
+  }
+  if (line.startsWith("later ")) {
+    update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "First." }, messageId: "step-1" });
+    await sleep(2000);
+  }
+  if (line.startsWith("approve ") || line.startsWith("later ") || line === "die") {
+    const command = line === "die" ? "rm -rf build" : line.replace(/^\w+ /, "");
     const call = { toolCallId: "call_1", name: "run_command", args: { CommandLine: command }, kind: "execute", title: command, status: "pending" };
     update(sid, { sessionUpdate: "tool_call", ...call, status: "in_progress" });
     if (line === "die") {

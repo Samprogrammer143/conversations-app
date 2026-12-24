@@ -7,6 +7,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
 import readline from "node:readline";
 import { log } from "../log";
+import type { RemoteProcess } from "../servers/remote-process";
 
 /** How long a request may take before it counts as lost; a prompt isn't limited (its turn streams). */
 const REQUEST_MS = 120_000;
@@ -36,17 +37,25 @@ export class AcpProcess extends EventEmitter {
   readonly ready: Promise<AcpInit>;
   private stderrTail = "";
 
-  constructor(exe: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  /** `there`: one on a server, instead of starting one here. */
+  constructor(exe: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, private there?: RemoteProcess) {
     super();
-    this.child = spawn(exe, args, { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-    const rl = readline.createInterface({ input: this.child.stdout });
-    rl.on("line", (line) => this.onLine(line));
+    if (there) {
+      this.child = there as unknown as ChildProcessWithoutNullStreams;
+      // (It may be one that ran before this app started: its earlier requests' numbers aren't used again.)
+      this.nextId = Date.now();
+      there.on("line", (line: string) => this.onLine(line));
+    } else {
+      const child = spawn(exe, args, { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      this.child = child;
+      readline.createInterface({ input: child.stdout }).on("line", (line) => this.onLine(line));
+    }
     this.child.stderr.on("data", (d: Buffer) => {
       this.stderrTail = (this.stderrTail + String(d)).slice(-2000);
     });
     this.child.on("error", (e) => this.end(e.message));
     this.child.stdin.on("error", (e) => this.end(e.message));
-    this.child.on("exit", (code) => this.end(`Antigravity ended (code ${code})`));
+    this.child.on("exit", (code) => this.end(there?.why ?? `Antigravity ended (code ${code})`));
     this.ready = this.request<AcpInit>("initialize", {
       protocolVersion: 1,
       // The agent edits and reads files itself; the app doesn't offer its own file or terminal access.
@@ -65,16 +74,28 @@ export class AcpProcess extends EventEmitter {
     return this.stderrTail.trim().split("\n").slice(-3).join(" ");
   }
 
-  request<T = unknown>(method: string, params: unknown, timeoutMs: number | null = REQUEST_MS): Promise<T> {
+  /** `sent`: told the request's number, before it goes. */
+  request<T = unknown>(method: string, params: unknown, timeoutMs: number | null = REQUEST_MS, sent?: (id: number) => void): Promise<T> {
     if (this.ended) return Promise.reject(new AcpError("Antigravity isn't running"));
     const id = this.nextId++;
+    sent?.(id);
+    const answer = this.answerTo<T>(id, method, timeoutMs);
+    this.send({ jsonrpc: "2.0", id, method, params });
+    return answer;
+  }
+
+  /** The answer to a request made before (by the app before it was started again, too). */
+  answerTo<T = unknown>(id: number, method: string, timeoutMs: number | null = null): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      const timer = timeoutMs ? setTimeout(() => {
+      const w: { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout | null } = { resolve: resolve as (v: unknown) => void, reject, timer: null };
+      const late = () => {
+        // (While its server can't be reached, it waits.)
+        if (this.there?.away) return void (w.timer = setTimeout(late, timeoutMs!));
         this.waiting.delete(id);
         reject(new AcpError(`Antigravity didn't answer ${method} in time`));
-      }, timeoutMs) : null;
-      this.waiting.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
-      this.send({ jsonrpc: "2.0", id, method, params });
+      };
+      if (timeoutMs) w.timer = setTimeout(late, timeoutMs);
+      this.waiting.set(id, w);
     });
   }
 

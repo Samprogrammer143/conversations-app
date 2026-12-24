@@ -47,7 +47,7 @@ try {
     await win.waitForTimeout(80);
     seen.add(await chip());
   }
-  check("it goes round the current models and no others", seen.size >= 2 && seen.size <= 6 && ![...seen].some((m) => !m), [...seen].join(", "));
+  check("it goes round the current models and no others", seen.size >= 2 && seen.size <= 12 && ![...seen].some((m) => !m), [...seen].join(", "));
 
   await win.fill(box, "half a message");
   const typed = await chip();

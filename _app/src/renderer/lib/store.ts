@@ -3,7 +3,8 @@
 
 import type { BrowserState } from "../../shared/api";
 import { create } from "zustand";
-import type { Attachment, WorkspaceInfo } from "../../shared/types";
+import type { Attachment, ServerAsk, ServerInfo, WorkspaceInfo } from "../../shared/types";
+import type { ServerSheet } from "../features/Servers";
 import type { AppInfo, ComposerPrefs, ComposerState, ConversationDetail, ConversationRow, ListFilter, ListQuery, ListResult, PlanUsage, SearchResult, Settings, SidebarData, SyncStatus } from "../../shared/types";
 import { api } from "./api";
 import { pcWord } from "./platform";
@@ -86,6 +87,12 @@ interface State {
   /** The + menu beside Projects (id null), or one project's own menu. */
   projectMenu: { id: string | null; x: number; y: number } | null;
   renamingProject: string | null;
+  /** Your own servers (null: not known, or this is the phone, which isn't told). */
+  servers: ServerInfo[] | null;
+  serverSheet: ServerSheet | null;
+  serverMenu: { id: string; x: number; y: number } | null;
+  /** What ssh asks while it connects, the oldest first. */
+  serverAsks: ServerAsk[];
   /** The New project sheet, and the one that brings in earlier chats. */
   newProject: boolean;
   importingChats: boolean;
@@ -213,6 +220,10 @@ export const useStore = create<State>((set, get) => ({
   renamingTag: null,
   projectMenu: null,
   renamingProject: null,
+  servers: null,
+  serverSheet: null,
+  serverMenu: null,
+  serverAsks: [],
   newProject: false,
   importingChats: false,
   welcome: false,
@@ -308,6 +319,14 @@ export const useStore = create<State>((set, get) => ({
     set({ info, settings, sidebar, sync, welcome: info.firstRun, composer: { drafts: { ...composer.drafts, ...get().composer.drafts }, prefs: { ...composer.prefs, ...get().composer.prefs } } });
     window.addEventListener("beforeunload", flushDrafts);
     void get().loadWorkspaces();
+    if (document.body.dataset.platform !== "android") {
+      const heard = (a: ServerAsk) => !get().serverAsks.some((x) => x.id === a.id) && set({ serverAsks: [...get().serverAsks, a] });
+      api.on("servers", (servers) => set({ servers }));
+      api.on("server-ask", heard);
+      api.on("server-asked", (id) => set({ serverAsks: get().serverAsks.filter((a) => a.id !== id) }));
+      void api.server.list().then((servers) => set({ servers }), () => {});
+      void api.server.asked().then((all) => all.forEach(heard), () => {});
+    }
     api.on("workspaces-changed", () => {
       void get().loadWorkspaces();
       // (Claude Code may just have been installed from Settings.)

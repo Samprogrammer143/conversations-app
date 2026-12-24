@@ -48,7 +48,7 @@ import { ChatManager, type McpAction, type ResumePrep } from "./chat/manager";
 import { claudeWorks, knownModels, refresh as refreshModels } from "./chat/models";
 import { allowCopies, claudeIn, copiesRoot } from "./tool-copies";
 import { ToolUpdater, updatesOff, type ToolId } from "./tool-updates";
-import { prepareRefs } from "./chat/refs";
+import { prepareRefs, refsDir, refsIn } from "./chat/refs";
 import { lastUsage, refreshUsage } from "./chat/usage";
 import { ComposerStore, isComposerKey } from "./composer-state";
 import { sweepPidFiles } from "./chat/shell";
@@ -65,6 +65,9 @@ import { cleanStages, writeRunningMark } from "../shell/stages";
 import { log, logPath } from "./log";
 import { loadSdk, sdkLoadedFrom } from "./chat/sdk";
 import { codexHub, codexWorks } from "./codex/server";
+import { remoteFor, servers, type Program, type RemoteFolder, type Run } from "./servers";
+import { registerServers } from "./servers/ipc";
+import { terminalScript, terminalSsh } from "./servers/ssh";
 import { chatImageRoots, decodable, keptImage, MAX_THUMB_BYTES, readFileImage, type Thumbnail } from "./inline-images";
 import { imageShrink, MAX_KEPT_IMAGE } from "./codex/history";
 import { codexInstall, programIn } from "./codex/locate";
@@ -221,6 +224,24 @@ let pickedFolder: { id: string; folder: string; at: number } | null = null;
  * ran, when that is on this PC; otherwise the project's folder).
  */
 async function prepareResume(id: string, projectFolder: string): Promise<ResumePrep> {
+  // On a server: that first (it may need your password), then as ever, then both copies the same.
+  const remote = remoteFor(projectFolder) ?? remoteOf(id);
+  if (!remote) return prepareHere(id, projectFolder);
+  try {
+    await remote.ready(true);
+    const r = await prepareHere(id, remote.dir);
+    const at = r?.cwd ? remoteFor(r.cwd) : null;
+    if (at) await at.mirror(id).sync();
+    return r;
+  } catch (e) {
+    return { refuse: (e as Error).message };
+  }
+}
+/** The server folder a chat works in, by its transcript here. */
+// (A new chat on a server has no copy here for its first moment.)
+const remoteOf = (id: string) => servers.forTranscript(localTranscript(id)) ?? remoteFor(chat.folderOf(id));
+
+async function prepareHere(id: string, projectFolder: string): Promise<ResumePrep> {
   const recorded = recordedCwdOnThisPc(id);
   const pulled = await pullConversation(id, recorded ?? projectFolder);
   if (pulled?.live) {
@@ -254,7 +275,11 @@ const chat = new ChatManager({
   machine: () => thisMachine(),
   localTranscript,
   syncBeforeResume: prepareResume,
-  terminalHas: (id) => isOpenInTerminal(id),
+  terminalHas: async (id) => {
+    const remote = remoteOf(id);
+    if (!remote) return isOpenInTerminal(id);
+    return remote.conn.state === "on" ? remote.conn.ask<boolean>("inTerminal", { id }, 5000).catch(() => false) : false;
+  },
 });
 
 // Conversations the app has chatted in are marked for every PC (the _state log's
@@ -318,7 +343,7 @@ let projectsSeen: { at: number; settings: Settings; view: ProjectView } | null =
 const projects = (): ProjectView => {
   const s = settings.get();
   if (!projectsSeen || projectsSeen.settings !== s || Date.now() - projectsSeen.at > 5000)
-    projectsSeen = { at: Date.now(), settings: s, view: projectView({ added: s.projects, names: s.projectNames, folders: folders(), generic: isGenericFolder }) };
+    projectsSeen = { at: Date.now(), settings: s, view: projectView({ added: s.projects, names: s.projectNames, folders: folders(), generic: isGenericFolder, servers: servers.projects() }) };
   return projectsSeen.view;
 };
 const devices = () => (index.ready ? deviceSummaries(index.db, ctx(), readDevices(repoDir())) : []);
@@ -385,14 +410,18 @@ function nearestReset(u: PlanUsage | null): number | null {
 /** Does this chat (or an agent of it) move to another company's model at a limit? An automation's run follows its own switch; every other chat, Settings. */
 const switchesOnLimit = (id: string | null) => (id ? automations.forChat(id)?.switchOnLimit : undefined) ?? settings.get().switchOnLimit;
 const companySignedIn = async (company: "Anthropic" | "OpenAI" | "Google") => (company === "OpenAI" ? (await codexAccount()).signedIn : company === "Google" ? (await agyAccount()).signedIn : true);
+const toolOf = (company: "Anthropic" | "OpenAI" | "Google") => (company === "OpenAI" ? "codex" : company === "Google" ? "agy" : "claude") as "claude" | "codex" | "agy";
+/** The same where a chat works: on its server, or here. */
+const signedInAt = async (company: "Anthropic" | "OpenAI" | "Google", there: RemoteFolder | null | undefined) => (there ? !!(await there.server.signedIn())?.[toolOf(company)]?.in : companySignedIn(company));
 /** A chat stopped at its plan's usage limit: carry on with the other company (chat/limit-switch.ts). */
 const limits = new LimitSwitcher({
   enabled: switchesOnLimit,
   // And when every plan is at its limit, carrying on by itself at the first reset (not for automations' runs).
   resumeEnabled: (id) => !automations.forChat(id) && settings.get().carryOnAtReset,
   models: () => chat.models(),
-  signedIn: companySignedIn,
-  resetAt: async (company) => nearestReset(company === "OpenAI" ? await codexUsage(true) : company === "Google" ? await agyUsage(true) : lastUsage()),
+  signedIn: (company, id) => signedInAt(company, remoteOf(id)),
+  // (A server's sign-in may be another account's: when that one has room again isn't known here.)
+  resetAt: async (company, id) => remoteOf(id) ? null : nearestReset(company === "OpenAI" ? await codexUsage(true) : company === "Google" ? await agyUsage(true) : lastUsage()),
   waiting: (id, wait) => broadcast("chat-resume", { conversationId: id, at: wait ? new Date(wait.at).toISOString() : null, label: wait?.label ?? null }),
   status: (id) => chat.status(id),
   chosenModel: (id) => composer.get().prefs[id]?.model,
@@ -477,6 +506,7 @@ function registerOwnCopy() {
   handle("copy:can", async (projectId: unknown, folder: unknown) => {
     const dir = typeof folder === "string" && isUsableFolder(folder) ? folder : isProjectId(projectId) ? (folders()[projectId] ?? null) : null;
     if (!dir) return { ok: false, err: "Pick the project's folder first." };
+    if (remoteFor(dir)) return { ok: false, err: "Chats on a server work in the folder itself." };
     const why = await cannotCopy(dir);
     return why ? { ok: false, err: why } : { ok: true };
   });
@@ -901,14 +931,17 @@ function registerBrowser() {
       return { enabled: s.agentsStartModels, claude: s.agentsStartClaude, openai: s.agentsStartOpenAI, google: s.agentsStartGoogle };
     },
     engines: { Anthropic: claudeEngine({ claudePath: () => claudeInstall().path }), OpenAI: codexEngine(), Google: agyEngine() },
-    ready: async (company) => {
+    ready: async (company, cwd) => {
+      // (A chat on a server: what is there counts, not what is on this PC.)
+      const there = remoteFor(cwd);
+      if (there) return there.has(toolOf(company)) ? null : `${company === "Anthropic" ? "Claude Code" : company === "Google" ? "Antigravity" : "Codex"} isn't installed on ${there.server.name}`;
       if (company === "Anthropic") return claudeInstall().path ? null : `Claude Code isn't installed on this ${PC}`;
       if (company === "Google") return agyInstall().path ? null : `Antigravity isn't installed on this ${PC}`;
       return codexHub.command || codexInstall().path ? null : `Codex isn't installed on this ${PC}`;
     },
     // At a usage limit an agent moves on as a chat does, by the same switch.
     switchOnLimit: switchesOnLimit,
-    signedIn: companySignedIn,
+    signedIn: (company, cwd) => signedInAt(company, remoteFor(cwd)),
     moved: (text) => {
       log("agents", text);
       broadcast("toast", { text });
@@ -992,6 +1025,7 @@ async function startAutomation(a: Automation): Promise<{ ok: boolean; conversati
   let cwd = a.folder && isUsableFolder(a.folder) ? a.folder : a.projectId ? (folders()[a.projectId] ?? null) : null;
   if (!cwd || !fs.existsSync(cwd)) return { ok: false, err: `${a.projectId?.split("/").pop() ?? "Its project"} has no folder on this ${PC}` };
   let copy: OwnCopy | null = null;
+  if (a.ownCopy && remoteFor(cwd)) return { ok: false, err: "Chats on a server work in the folder itself. Turn off “Its own copy” for this automation." };
   if (a.ownCopy) {
     try {
       copy = await createCopy(cwd, a.name);
@@ -1532,6 +1566,15 @@ function restartOthers() {
 }
 const restartForUpdate = () => restart({ others: true });
 
+/** (Never in the way of quitting: a full disk, say, must not keep Pigeon open.) */
+function leaveServers() {
+  try {
+    servers.leave();
+  } catch (e) {
+    log("servers", `leaving: ${(e as Error).message}`);
+  }
+}
+
 /** Quit from the tray: this workspace is no longer open, so a later start doesn't open it again. */
 function userQuit() {
   closeMark();
@@ -1540,6 +1583,8 @@ function userQuit() {
 
 function quit() {
   quitting = true;
+  // First: what runs on your servers carries on without this app.
+  leaveServers();
   chat.closeAll();
   cancelAllLogins();
   codexHub.stop();
@@ -2185,6 +2230,7 @@ function registerIpc() {
   });
   handle("project:show", async (id: unknown) => {
     const folder = isProjectId(id) ? folders()[id] : null;
+    if (remoteFor(folder)) return { ok: false, err: "Its folder is on your server." };
     if (!folder || !fs.existsSync(folder)) return { ok: false, err: "Its folder isn’t there any more." };
     const err = await shell.openPath(folder);
     return err ? { ok: false, err } : { ok: true };
@@ -2266,6 +2312,9 @@ function registerIpc() {
   handle("list:detail", (id: unknown) => {
     if (!index.ready || !isUuid(id)) return null;
     shownId = id;
+    // On a server: what another PC (or a terminal there) added to it since.
+    const there = remoteOf(id);
+    if (there?.conn.state === "on" && !chat.isOpenInApp(id)) void there.mirror(id).sync().catch((e: Error) => log("servers", `${id}: ${e.message}`));
     return withOwnCopy(conversationDetail(index.db, id, ctx(), folders()));
   });
   handle("list:items", (id: unknown, before: unknown, limit: unknown) => {
@@ -2340,6 +2389,8 @@ function registerIpc() {
     const d = conversationDetail(index.db, id, ctx(), folders());
     if (!d) return { ok: false, message: `That conversation isn't on this ${PC} yet` };
     if (chat.agentsRunning(id)) return { ok: false, message: "Claude's agents are still working in this chat. Stop them or let them finish, then open it in the CLI." };
+    const there = remoteOf(id) ?? remoteFor(d.folder);
+    if (there) return openOnServer(there, id);
     return openInCli({
       id,
       projectId: d.row.projectId,
@@ -2360,8 +2411,27 @@ function registerIpc() {
       folder = await chooseFolder(mainWin, pid.split("/").pop() ?? "the project", false);
       if (folder && !isGenericFolder(folder)) settings.set({ folders: { ...settings.get().folders, [pid]: folder } });
     }
-    return newChatInCli(folder ?? app.getPath("home"));
+    const there = remoteFor(folder);
+    return there ? openOnServer(there, null) : newChatInCli(folder ?? app.getPath("home"));
   });
+  /** A chat on a server, in a terminal here: ssh there, in its folder, with the server's Claude Code. */
+  const openOnServer = async (there: NonNullable<ReturnType<typeof remoteFor>>, id: string | null) => {
+    try {
+      await there.ready(true);
+      if (id) {
+        await chat.release(id);
+        await there.mirror(id).sync();
+      }
+      const name = `open-${randomUUID().slice(0, 8)}.sh`;
+      await there.conn.ask("put", { name, d: Buffer.from(terminalScript(there.path, id ? ["--resume", id] : [])).toString("base64") });
+      const dir = path.join(appDataDir(), "servers", there.server.id);
+      const { exe, args } = terminalSsh(there.server.stored, `.pigeon-server/files/${name}`, dir);
+      launchInTerminal(dir, exe, args);
+      return { ok: true, message: `Claude Code started on ${there.server.name}` };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  };
 
   handle("chat:send", async (rawId: unknown, text: unknown, opts?: { projectId?: unknown; folder?: unknown; asBranch?: unknown; model?: unknown; permissionMode?: unknown; effort?: unknown; attachments?: unknown; shell?: unknown; draftKey?: unknown; handoff?: unknown; persistent?: unknown }) => {
     if (rawId !== null && !isUuid(rawId)) return { ok: false, err: BAD_ID };
@@ -2375,11 +2445,14 @@ function registerIpc() {
     let cwd: string | null = null;
     if (id) {
       const d = conversationDetail(index.db, id, ctx(), folders());
-      if (!d) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
+      // (A new one you are quicker than the list with: it is open, so its folder is known.)
+      const open = d ? null : chat.folderOf(id);
+      if (!d && !open) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
       // Working in its own copy: there, whatever the project's folder is. Its copy merged or
       // discarded: back in the project, by the path its transcript was moved under.
       const own = copyFor(id);
-      cwd = openCopy(id)?.path ?? (own && fs.existsSync(own.repo) ? own.repo : d.folder);
+      // (On a server: always its folder there, whatever the lists say.)
+      cwd = remoteOf(id)?.dir ?? openCopy(id)?.path ?? (own && fs.existsSync(own.repo) ? own.repo : d ? d.folder : open);
       // Last used in a folder only another PC has (or a project this PC has no folder for):
       // the chat's own file on this PC says which folder it belongs to here.
       if (!cwd || !fs.existsSync(cwd)) {
@@ -2387,6 +2460,7 @@ function registerIpc() {
         cwd = local ? folderForTranscript(local, []) : null;
       }
       if (!cwd || !fs.existsSync(cwd)) {
+        if (!d) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
         cwd = await chooseFolder(mainWin, d.row.projectLabel);
         if (!cwd) return { ok: false, err: `Chat needs a folder to work in on this ${PC}` };
         pickedFolder = { id, folder: cwd, at: Date.now() };
@@ -2406,6 +2480,15 @@ function registerIpc() {
       // Its folder was moved or deleted: said, never a chat somewhere else instead.
       if (cwd && !fs.existsSync(cwd)) return { ok: false, err: `The folder ${cwd} isn’t there any more. Choose another with Change folder.` };
       cwd ??= app.getPath("home");
+    }
+    // On a server: connected first (a chat that goes on does it while it starts, where Stop works).
+    const there = remoteFor(cwd);
+    if (there && !id) {
+      try {
+        await there.ready(true);
+      } catch (e) {
+        return { ok: false, err: (e as Error).message };
+      }
     }
     // Only the modes the app offers; anything else (bypassPermissions, dontAsk, auto) falls back to the setting.
     const askedMode = opts?.permissionMode;
@@ -2434,6 +2517,12 @@ function registerIpc() {
     let context: string | undefined;
     try {
       context = prepareRefs(value, id, (ref) => chatForRef(index.db, ref, ctx()));
+      // (Their copies go to the server the chat is on.)
+      if (context && there) {
+        await there.ready(true);
+        const files = refsIn(value, id).map((ref) => path.join(refsDir(), `${ref}.md`)).filter((f) => context!.includes(f));
+        for (const [from, to] of (await there.put(files)).at) context = context.replaceAll(from, to);
+      }
     } catch (e) {
       log("chat", `chat links: ${(e as Error).message}`);
     }
@@ -2463,6 +2552,13 @@ function registerIpc() {
       } else await removeCopy(copy, "delete").catch(() => {});
     }
     return sent;
+  });
+  registerServers({
+    handle,
+    broadcast,
+    window: () => mainWin,
+    isPc: (name) => devices().some((d) => d.name.toLowerCase() === name.toLowerCase()),
+    addProject,
   });
   registerOwnCopy();
   registerAutomations();
@@ -2522,7 +2618,7 @@ function registerIpc() {
    */
   const withHub = <T extends { servers?: McpServerInfo[] }>(r: T, cwd: string, codex: boolean): T => {
     const hub = currentHub();
-    if (!hub || !r.servers) return r;
+    if (!hub || !r.servers || remoteFor(cwd)) return r;
     const hubbed = hubbedFor(cwd, codex);
     return {
       ...r,
@@ -2594,7 +2690,7 @@ function registerIpc() {
     const hub = currentHub();
     const cwd = chatFolder(rawId, null, null).cwd;
     const codex = chat.isCodex(rawId, startWith.model);
-    const shared = hub ? hubbedFor(cwd, codex)[name] : undefined;
+    const shared = hub && !remoteFor(cwd) ? hubbedFor(cwd, codex)[name] : undefined;
     if (hub && shared && (action === "signin" || action === "signout" || action === "callback")) {
       try {
         if (action === "signin") {
@@ -2890,9 +2986,13 @@ app.on("open-url", (e, url) => {
 app.on("window-all-closed", () => {
   /* the tray keeps running */
 });
+// (Windows shutting down says so to the windows only.)
+if (process.platform === "win32") app.on("browser-window-created", (_e, w) => w.on("session-end", leaveServers));
 app.on("before-quit", () => {
   // A Mac can quit the app from outside it (the Dock's Quit, logging out): it tidies up as
   // the app's own Quit does, but the workspace stays marked open, as after a Windows shutdown.
+  // What runs on your servers carries on, however the app is ended.
+  leaveServers();
   if (isMac && !quitting) {
     chat.closeAll();
     scheduler?.stop();
@@ -2996,6 +3096,7 @@ void app.whenReady().then(async () => {
   electronSession.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
   electronSession.defaultSession.setPermissionCheckHandler(() => false);
   void refreshClaude();
+  servers.load(protector, fs.readFileSync(path.join(HERE, "server-helper.mjs"), "utf8").replace(/\r\n/g, "\n"));
   registerIpc();
   log("app", `starting ${APP_VERSION} on ${thisMachine()}; data in ${appDataDir()}`);
 
@@ -3131,6 +3232,12 @@ void app.whenReady().then(async () => {
     void markAppOwned(id);
   });
   // pull-all leaves conversations the app has open alone; once one closes, it is brought up to date.
+  // Your servers: connected once the chats can be gone on with. What ran there meanwhile is.
+  servers.on("rejoin", (r: Run, p: Program) => {
+    // (Codex's and Antigravity's have nothing to go on with once they are done: the chat has it all.)
+    if (!(r.engine === "claude" || p.busy || p.waiting || r.goal) || !chat.adopt(r)) servers.end(r);
+  });
+  servers.connectAll();
   chat.on("closed", () => scheduler?.retrySoon());
   chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => automations.runner.switchPending(id, limits.atLimit(id, model, mode, cwd)));
   chat.on("handoff-failed", (_id: string, text: string) => broadcast("toast", { text }));
@@ -3198,6 +3305,8 @@ void app.whenReady().then(async () => {
   secondInstances.finish();
   // Back from sleep: this window's record is current again at once (it went quiet meanwhile).
   powerMonitor.on("resume", () => markingOpen && markOpen(currentWorkspace().id));
+  powerMonitor.on("resume", () => servers.check());
+  app.on("browser-window-focus", () => servers.check());
   // Another window may add, rename or switch workspaces: this one's menu, title and tray follow.
   fs.watchFile(registryPath(), { interval: 2000 }, () => {
     broadcast("workspaces-changed", null);

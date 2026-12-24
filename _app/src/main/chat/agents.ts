@@ -321,7 +321,7 @@ export function mergeAgentLogs(parts: AgentDetail[]): AgentDetail | null {
 }
 
 /** Where a conversation's agent keeps its log. */
-export const agentLogFile = (transcript: string, agentId: string) => path.join(path.dirname(transcript), path.basename(transcript, ".jsonl"), "subagents", `agent-${agentId}.jsonl`);
+export const agentLogFile = (transcript: string, agentId: string) => path.join(path.dirname(transcript), path.basename(transcript, ".jsonl"), "subagents", path.basename(`agent-${agentId}.jsonl`));
 
 /** A workflow's agents keep theirs in a folder per workflow, whose name isn't told: looked for. */
 export async function workflowLogFile(transcript: string, agentId: string): Promise<string | null> {

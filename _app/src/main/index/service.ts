@@ -75,7 +75,7 @@ export class IndexService extends EventEmitter {
   private spawnWorker(): Promise<void> {
     const worker = new Worker(this.workerFile, {
       env: isStore() ? { ...process.env, PIGEON_STORE_WORKER: "1" } : undefined, // (its folders are elsewhere: shared/dirs.ts)
-      workerData: { dbPath: this.dbPath, opts: { projectsDir: projectsDir(), repoDir: repoDir(), home: os.homedir(), thisMachine: thisMachine(), leftOutFile: path.join(syncDir(), LEFT_OUT) } },
+      workerData: { dbPath: this.dbPath, opts: { serversFile: path.join(appDataDir(), "servers.json"), projectsDir: projectsDir(), repoDir: repoDir(), home: os.homedir(), thisMachine: thisMachine(), leftOutFile: path.join(syncDir(), LEFT_OUT) } },
     });
     this.worker = worker;
     return new Promise((resolve, reject) => {

@@ -9,7 +9,8 @@ import { IconButton } from "../components/controls";
 import { Markdown } from "../components/Markdown";
 import { api } from "../lib/api";
 import { sentLabel, useStore } from "../lib/store";
-import { SEP, dayLabel, modelLabel, time24 } from "../lib/format";
+import { SEP, dayLabel, howLong, modelLabel, time24 } from "../lib/format";
+import { pcWord } from "../lib/platform";
 import { AgentPill } from "./AgentCall";
 import { ImageStrip, ImageViewer, useTurnImages, type ShownImage } from "./InlineImages";
 
@@ -160,13 +161,21 @@ function UserImages({ images, conversationId }: { images: { key: string; mediaTy
   );
 }
 
-type Block = { kind: "you"; item: Extract<TranscriptItem, { kind: "user" }> } | { kind: "claude"; items: TranscriptItem[] } | { kind: "other"; item: TranscriptItem };
+type Block = { kind: "you"; item: Extract<TranscriptItem, { kind: "user" }> } | { kind: "claude"; items: TranscriptItem[] } | { kind: "other"; item: TranscriptItem } | { kind: "away"; away: Away };
 
 /** Groups items into turns: your prompt, then everything Claude did until the next prompt. */
-function toBlocks(items: TranscriptItem[]): Block[] {
+function toBlocks(items: TranscriptItem[], away: Away | null = null): Block[] {
   const out: Block[] = [];
   let claude: TranscriptItem[] | null = null;
+  // Before the first thing done while this PC was away (nothing was: no line; not loaded that far back: none either).
+  const time = (it: TranscriptItem) => ("ts" in it && it.ts ? Date.parse(it.ts) : NaN);
+  const first = away ? items.findIndex((it) => time(it) > Date.parse(away.since)) : -1;
+  const meanwhile = first > 0 && time(items[first]) <= Date.parse(away!.until) && items[first].kind !== "user" ? items[first] : null;
   for (const it of items) {
+    if (it === meanwhile) {
+      claude = null;
+      out.push({ kind: "away", away: away! });
+    }
     if (it.kind === "user") {
       claude = null;
       out.push({ kind: "you", item: it });
@@ -192,6 +201,8 @@ function toBlocks(items: TranscriptItem[]): Block[] {
 function ClaudeTurn({ items, last, running, conversationId }: { items: TranscriptItem[]; last: boolean; running: boolean; conversationId: string | null }) {
   const meta = items.find((i) => i.kind === "meta") as Extract<TranscriptItem, { kind: "meta" }> | undefined;
   const text = items.filter((i) => i.kind === "text").map((i) => (i as { markdown: string }).markdown).join("\n\n");
+  // (On a server of yours: that is where it was written.)
+  const server = useStore((s) => (s.detail?.row.id === conversationId ? s.detail?.row.server : undefined));
   const showMeta = !!meta && !!text && !(last && running);
   const images = useTurnImages(conversationId, items, running && last, ({ OpenAI: "Codex", Google: "Gemini", Anthropic: "Claude" } as const)[companyOf(meta?.model) ?? "Anthropic"]);
   return (
@@ -210,7 +221,7 @@ function ClaudeTurn({ items, last, running, conversationId }: { items: Transcrip
       {showMeta && (
         <div className="turn-meta">
           <IconButton icon="copy" label="Copy reply" size={14} onClick={() => copy(text)} />
-          <span>{[modelLabel(meta.model), time24(meta.ts), meta.pc].filter(Boolean).join(SEP)}</span>
+          <span>{[modelLabel(meta.model), time24(meta.ts), server ?? meta.pc].filter(Boolean).join(SEP)}</span>
         </div>
       )}
     </div>
@@ -353,6 +364,14 @@ const Command = memo(function Command({ item }: { item: Extract<TranscriptItem, 
   );
 });
 
+/** Where this PC lost sight of a chat on a server while the model went on there (Figma V6). */
+export interface Away {
+  since: string;
+  until: string;
+  /** "Claude" */
+  who: string;
+}
+
 function Other({ item }: { item: TranscriptItem }) {
   if (item.kind === "shell") return <Shell item={item} />;
   if (item.kind === "command") return <Command item={item} />;
@@ -394,6 +413,7 @@ export function Transcript({
   tail = null,
   tailKey = null,
   marks = [],
+  away = null,
 }: {
   id: string;
   bottomPad: number;
@@ -409,6 +429,7 @@ export function Transcript({
   tailKey?: string | null;
   /** Quiet lines at a moment in the chat ("Merged into main"): before the first message sent after it. */
   marks?: { key: string; at: string; node: ReactNode }[];
+  away?: Away | null;
 }) {
   const [items, setItems] = useState<TranscriptItem[]>([]);
   const [firstSeq, setFirstSeq] = useState(0);
@@ -544,7 +565,7 @@ export function Transcript({
     window.dispatchEvent(new CustomEvent("app:new-count", { detail: newCount }));
   }, [newCount]);
 
-  const blocks = toBlocks(items);
+  const blocks = toBlocks(items, away);
   const lastClaude = blocks.map((b) => b.kind).lastIndexOf("claude");
   const switches = companySwitches(blocks);
   // Each mark goes before the first message of yours sent after it; the rest after the last turn.
@@ -582,6 +603,12 @@ export function Transcript({
                   {b.item.text && <div className="bubble selectable">{b.item.text}</div>}
                 </div>
               </Fragment>
+            );
+          if (b.kind === "away")
+            return (
+              <div className="away-line" role="note" key="away">
+                {`This ${pcWord()} was away for ${howLong(Date.parse(b.away.until) - Date.parse(b.away.since))}. ${b.away.who} carried on.`}
+              </div>
             );
           if (b.kind === "claude") return <ClaudeTurn key={`c${b.items[0].seq}`} items={b.items} last={i === lastClaude} running={running} conversationId={id} />;
           return <Other key={`o${b.item.seq}`} item={b.item} />;

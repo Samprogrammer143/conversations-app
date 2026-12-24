@@ -16,6 +16,8 @@ in between.
 - **A built-in browser that Claude and Codex both use** beside the chat. Your passwords
   are saved and filled in for them, and they never see them. Saved sign-ins sync between
   your devices, encrypted, through your own repository.
+- **Your own server:** connect a cloud machine or any Linux computer over SSH. Agents work
+  with the files there, and carry on when your PC is asleep or off.
 - **Scheduled automations** that run a chat for you.
 - **A phone app** that connects by itself to whichever of your PCs is on, and can do
   everything from there.

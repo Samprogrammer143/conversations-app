@@ -506,6 +506,11 @@
   height: 1px;
   background: var(--separator-default);
 }
+.away-line {
+  align-self: center;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
 .parts-pill {
   align-self: flex-start;
   display: inline-flex;
@@ -533,6 +538,12 @@
 }
 .banner > .icon {
   color: var(--icon-secondary);
+}
+.banner.server-banner > .icon {
+  color: var(--status-warning);
+}
+.server-banner .btn {
+  flex: none;
 }
 .banner.accent > .icon {
   color: var(--accent-glyph);

@@ -16,7 +16,7 @@ import { probeMcp } from "./mcp";
 import { claudeInstalledAt, commandsFor, knownModels, remember, type ModelChoice } from "./models";
 import type { Decision, EffortLevel, PermissionMode } from "../validate";
 import { ChatSession, type ReturnedMessage, type SessionOptions } from "./session";
-import { runShell, shellMessages, type RunningShell } from "./shell";
+import { runShell, runShellOn, shellMessages, type RunningShell } from "./shell";
 import { log } from "../log";
 import { projectsDir } from "../paths";
 import { encodeCwd } from "../resume-folder";
@@ -29,6 +29,7 @@ import { agyModels, isAgyModel, knownAgyModels } from "../antigravity/models";
 import { codexModels, isCodexModel, knownCodexModels } from "../codex/models";
 import { encodeCwd as encodeFolder } from "../resume-folder";
 import { agentDetail as startedAgentDetail, isStartedAgent, stopAgentById } from "../agents/start";
+import { remoteFor, type RemoteFolder, type Run } from "../servers";
 
 export interface ChatManagerLike extends EventEmitter {
   isRunning(id: string): boolean;
@@ -72,6 +73,10 @@ export interface SessionLike extends EventEmitter {
   lastWriteAt: number;
   /** "codex" for a chat an OpenAI model answers through Codex, "agy" for a Gemini model through Antigravity; Claude Code otherwise. */
   readonly engine?: "codex" | "agy";
+  /** The chat's folder on one of your servers, when it is on one. */
+  readonly remote?: RemoteFolder | null;
+  /** Goes on with what ran on the server while Pigeon was closed. */
+  rejoin?(): void;
   /** Something has been handed to it (a message or a command's record), not just started for /mcp. */
   readonly used?: boolean;
   /** Agents still at work: they end with the session, so it isn't closed as idle. */
@@ -275,6 +280,11 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     return Math.max(this.lastWrites.get(id) ?? 0, this.sessions.get(id)?.lastWriteAt ?? 0);
   }
 
+  /** The folder of a chat that is open now; null when it isn't. */
+  folderOf(id: string): string | null {
+    return this.sessions.get(id)?.cwd ?? null;
+  }
+
   status(id: string) {
     return this.shells.get(id)?.status ?? this.starting.get(id)?.status ?? this.sessions.get(id)?.status ?? this.drafts.get(id)?.session.status ?? null;
   }
@@ -286,7 +296,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
    * (no id) is started with the record.
    */
   async shell(args: StartArgs & { command: string; draftKey?: string }): Promise<SendResult> {
-    const claudePath = this.claudeFor(args.id, args.model);
+    const claudePath = this.claudeFor(args.id, args.model, args.cwd);
     if (claudePath === null) return { ok: false, err: NEEDS_CLAUDE };
     const id = args.id;
     const key = id ?? draftShellKey(args.draftKey ?? args.cwd);
@@ -310,7 +320,8 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     const base: ChatStatus = live?.alive
       ? live.status
       : { conversationId: id ?? "", state: "idle", activity: null, model: null, permissionMode: args.permissionMode ?? "default", contextPercent: null, queued: [], error: null, permission: null, streamingText: "", turnTokens: null };
-    const run = this.deps.runShell ? this.deps.runShell(args.command, cwd) : runShell(args.command, cwd);
+    const remote = remoteFor(cwd);
+    const run = remote ? runShellOn(remote, args.command) : this.deps.runShell ? this.deps.runShell(args.command, cwd) : runShell(args.command, cwd);
     const entry: ShellRun = { run, cwd: args.cwd, id, cancelled: null, status: { ...base, conversationId: id ?? "", state: "running-tool", activity: `Running ${label}`, error: null } };
     this.shells.set(key, entry);
     if (id) this.emit("status", entry.status);
@@ -358,8 +369,10 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
   }
 
   /** Claude Code's program for this chat; "" when another company's model answers and it isn't here; null when it's needed and missing. */
-  private claudeFor(id: string | null, model: string | null | undefined): string | null {
+  private claudeFor(id: string | null, model: string | null | undefined, cwd: string): string | null {
     const found = this.deps.claudePath();
+    // (On a server, it is the server's Claude Code that counts.)
+    if (remoteFor(cwd)) return found ?? "";
     if (found) return found;
     const s = id ? this.sessions.get(id) : undefined;
     const engine = model ? engineFor(model) : s?.alive ? engineOf(s) : "claude";
@@ -377,7 +390,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
    * (they can be reconnected there), otherwise what a chat in its folder would have.
    */
   async mcp(id: string | null, cwd: string, opts: Pick<StartArgs, "model" | "effort" | "permissionMode"> = {}, look?: { noStart?: boolean }): Promise<McpPanelData> {
-    const claudePath = this.claudeFor(id, opts.model);
+    const claudePath = this.claudeFor(id, opts.model, cwd);
     if (claudePath === null) throw new Error(`Claude Code isn't installed on this ${PC}`);
     let note: string | undefined;
     // Looking again while a sign-in waits: only the running Claude Code (a new one wouldn't be waiting for the browser).
@@ -393,7 +406,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       note = live.err;
     }
     // (What a chat in the folder would have is Claude Code's to say.)
-    if (!claudePath) return { live: false, servers: [], note: note ?? "The servers show once this chat has started." };
+    if (!claudePath || remoteFor(cwd)) return { live: false, servers: [], note: note ?? "The servers show once this chat has started." };
     // One look per folder at a time: asking again while it runs gets the same answer.
     const k = cwd.toLowerCase();
     let p = this.mcpProbes.get(k);
@@ -438,7 +451,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     let s = this.sessions.get(id);
     if (!s?.alive) {
       // It stopped since the panel opened (idle for a while): start it again for this.
-      const claudePath = this.claudeFor(id, opts.model);
+      const claudePath = this.claudeFor(id, opts.model, s?.cwd ?? cwd);
       if (claudePath === null) return { ok: false, err: NEEDS_CLAUDE };
       const live = await this.ensureLive(id, s?.cwd ?? cwd, opts, claudePath);
       if (!live.s) return { ok: false, err: live.err ?? "Claude Code didn't start for this chat." };
@@ -510,7 +523,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
   private ownWrites = new Map<string, number>();
 
   async send(args: StartArgs): Promise<SendResult> {
-    const claudePath = this.claudeFor(args.id, args.model);
+    const claudePath = this.claudeFor(args.id, args.model, args.cwd);
     if (claudePath === null) return { ok: false, err: NEEDS_CLAUDE };
     if (!args.id) return this.startNew(args, claudePath);
     const id = args.id;
@@ -766,7 +779,23 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     return this.sessions.get(id) ?? this.drafts.get(id)?.session;
   }
 
-  private create(opts: SessionOptions): SessionLike {
+  /** A chat whose program carried on on a server while Pigeon was closed: open again, as if it had never been away. */
+  adopt(run: Run): boolean {
+    const remote = remoteFor(run.cwd);
+    const id = run.chatId;
+    if (!remote || !id || this.isOpenInApp(id)) return false;
+    const s = this.create({ resume: id, cwd: run.cwd, claudePath: "", machine: this.deps.machine(), model: run.model, permissionMode: run.mode as PermissionMode, effort: run.effort as EffortLevel | null, rejoin: run });
+    if (!s.rejoin) return false;
+    this.attach(s);
+    this.sessions.set(id, s);
+    s.rejoin();
+    this.emit("owned", id, run.cwd);
+    log("chat", `${id} goes on with ${ENGINE_NAME[engineOf(s)]} on ${remote.server.name}`);
+    return true;
+  }
+
+  private create(asked: SessionOptions): SessionLike {
+    const opts = { ...asked, remote: remoteFor(asked.cwd) };
     if (this.deps.createSession) return this.deps.createSession(opts);
     if (engineFor(opts.model) === "codex") return new CodexChatSession({ ...opts, transcript: opts.resume ? (this.deps.localTranscript(opts.resume) ?? path.join(projectsDir(), encodeFolder(opts.cwd), `${opts.resume}.jsonl`)) : undefined });
     if (engineFor(opts.model) === "agy") return new AgyChatSession({ ...opts, transcript: opts.resume ? (this.deps.localTranscript(opts.resume) ?? path.join(projectsDir(), encodeFolder(opts.cwd), `${opts.resume}.jsonl`)) : undefined });
@@ -952,7 +981,8 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       const list = await live.commands();
       if (list.length) return list;
     }
-    return commandsFor(this.deps.claudePath(), cwd);
+    // (A server's commands are known once a chat has run there.)
+    return commandsFor(remoteFor(cwd) ? null : this.deps.claudePath(), cwd);
   }
 
   /** Pause, resume or clear a chat's goal (Persistent mode). */
@@ -973,7 +1003,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     let claude: ModelChoice[] = [];
     const installed = claudeInstalledAt(this.deps.claudePath());
     const live = [...this.sessions.values()]
-      .filter((s) => engineOf(s) === "claude" && (this.startedAt.get(s)?.at ?? 0) >= installed)
+      .filter((s) => engineOf(s) === "claude" && !s.remote && (this.startedAt.get(s)?.at ?? 0) >= installed)
       .sort((a, b) => (this.startedAt.get(b)?.seq ?? 0) - (this.startedAt.get(a)?.seq ?? 0));
     for (const s of live) {
       const list = await Promise.race([s.models(), new Promise<ModelChoice[]>((r) => setTimeout(() => r([]), 3000))]);

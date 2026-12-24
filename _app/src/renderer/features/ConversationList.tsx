@@ -6,6 +6,7 @@ import { Icon } from "../components/Icon";
 import { Button, GlassCircle, IconButton, Segmented } from "../components/controls";
 import { useStore, visibleRows } from "../lib/store";
 import { api } from "../lib/api";
+import { openServerFolder } from "./Servers";
 import { SEP, groupLabel, plural, rowTime } from "../lib/format";
 import { keyLabel } from "../lib/keys";
 import { computerWord, pcWord } from "../lib/platform";
@@ -74,7 +75,7 @@ const Row = memo(function Row({ row, selected, last, renaming }: { row: Conversa
         <span className="row-preview ellipsis">{row.preview}</span>
         <span className="row-meta">
           <span className="row-where">
-            <Icon name={/laptop/i.test(pc) ? "laptop" : "monitor"} size={14} />
+            <Icon name={row.server ? "hard-drive" : /laptop/i.test(pc) ? "laptop" : "monitor"} size={14} />
             <span>{pc}</span>
             <span className="dot">·</span>
             <span className="ellipsis">{row.ownCopy ? `${row.projectLabel} · own copy` : row.projectLabel}</span>
@@ -113,6 +114,7 @@ function emptyLine(filter: Filter, scope: Scope): string {
 }
 
 export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarToggle: boolean; onOpen?: () => void }) {
+  const server = useStore((s) => (s.scope.kind === "device" ? s.servers?.find((x) => x.name === (s.scope as { name: string }).name) : undefined));
   const list = useStore((s) => s.list);
   const hidden = useStore((s) => s.hidden);
   const scope = useStore((s) => s.scope);
@@ -294,7 +296,13 @@ export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarTog
               <Icon name={filter === "live" ? "terminal" : filter === "updated" ? "cloud-download" : scope.kind === "pinned" ? "pin" : "message-square"} size={16} />
             </span>
             <div className="title">{emptyTitle(filter, scope, title)}</div>
-            <div className="line">{emptyLine(filter, scope)}</div>
+            <div className="line">{server && filter === "all" ? "Open a folder on it to start a chat there." : emptyLine(filter, scope)}</div>
+            {server && filter === "all" && (
+              <button type="button" className="btn btn-primary" onClick={() => openServerFolder(server)}>
+                <Icon name="folder-open" />
+                Open a folder…
+              </button>
+            )}
             {scope.kind === "project" && scope.id !== "folder:*" && filter === "all" && (
               <button type="button" className="btn btn-primary" onClick={() => useStore.getState().startDraft(scope.id)}>
                 <Icon name="plus" />

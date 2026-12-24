@@ -116,7 +116,7 @@ export function FlyoutApp() {
       )}
       {rows.map((r) => (
         <button type="button" className="fly-row" key={r.id} onClick={() => void api.app.showMain(r.id)}>
-          <Tile glyph={/laptop/i.test(r.lastPc ?? "") ? "laptop" : "monitor"} />
+          <Tile glyph={r.server ? "hard-drive" : /laptop/i.test(r.lastPc ?? "") ? "laptop" : "monitor"} />
           <span className="text">
             <span className="t1 ellipsis">{r.title}</span>
             <span className="t2 ellipsis">{[r.lastPc, r.projectLabel].filter(Boolean).join(SEP)}</span>

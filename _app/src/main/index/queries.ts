@@ -83,6 +83,8 @@ function toRow(r: Row, ctx: QueryContext): ConversationRow {
   try {
     pcs = JSON.parse(r.pcs);
   } catch {}
+  // (A chat on one of your servers is that server's, whichever PC asked.)
+  const server = ctx.projects?.servers?.[r.project_id]?.server;
   return {
     id: r.id,
     title,
@@ -92,7 +94,8 @@ function toRow(r: Row, ctx: QueryContext): ConversationRow {
     folderLabel: r.folder_key && r.folder_key !== r.project_label && !r.folder_key.startsWith("_") ? r.folder_key : null,
     lastAt: r.last_at,
     startedAt: r.started_at,
-    lastPc: r.last_pc,
+    lastPc: server ?? r.last_pc,
+    ...(server ? { server } : {}),
     pcs,
     prompts: r.prompts,
     bytes: r.bytes,
@@ -162,7 +165,9 @@ export function sidebarData(db: DatabaseSync, ctx: QueryContext, devices: Device
       otherCount += p.count;
       continue;
     }
-    projects.push({ id, label: p.label, kind: isFolderId(id) ? "folder" : "repo", count: p.count, folder: folders[id] ?? null, onThisPc: local.has(id), added: added.includes(id), ...whereabouts(folders[id] ?? null) });
+    const s = ctx.projects?.servers?.[id];
+    const at = s ? { where: `${s.shown} on ${s.server}${s.gone ? " (no longer in Pigeon)" : ""}`, path: null, server: { id: s.id, name: s.server, gone: s.gone } } : whereabouts(folders[id] ?? null);
+    projects.push({ id, label: p.label, kind: isFolderId(id) ? "folder" : "repo", count: p.count, folder: folders[id] ?? null, onThisPc: local.has(id), added: added.includes(id), ...at });
   }
   // The newest one with no chats yet first (you've just made it), then the busiest.
   projects.sort((a, b) => Number(!b.count) - Number(!a.count) || (!a.count ? added.indexOf(a.id) - added.indexOf(b.id) : b.count - a.count) || a.label.localeCompare(b.label));
@@ -253,11 +258,11 @@ export function conversationDetail(db: DatabaseSync, id: string, ctx: QueryConte
   const r = db.prepare(`${BASE} AND c.id = ?`).get(id) as unknown as Row | undefined;
   if (!r) return null;
   const row = toRow(r, ctx);
-  const where = row.folderLabel ?? row.projectLabel;
-  const who = row.runningHere || (row.live && row.lastPc === ctx.thisMachine) ? `Live on this ${PC}` : `Last on ${row.lastPc === ctx.thisMachine ? `this ${PC}` : row.lastPc ?? "another PC"}`;
+  const where = row.server ? row.projectLabel : (row.folderLabel ?? row.projectLabel);
+  const who = row.server ? row.server : row.runningHere || (row.live && row.lastPc === ctx.thisMachine) ? `Live on this ${PC}` : `Last on ${row.lastPc === ctx.thisMachine ? `this ${PC}` : row.lastPc ?? "another PC"}`;
   const subtitle = [who, where, `${row.prompts} prompt${row.prompts === 1 ? "" : "s"}`].join("  ·  ");
   const folder = folders[row.projectId] ?? (r.cwd && r.local_path ? r.cwd : null);
-  const recentElsewhere = row.lastPc && row.lastPc !== ctx.thisMachine && row.lastAt && ctx.now - Date.parse(row.lastAt) < LIVE_MS ? { pc: row.lastPc, at: row.lastAt } : null;
+  const recentElsewhere = !row.server && row.lastPc && row.lastPc !== ctx.thisMachine && row.lastAt && ctx.now - Date.parse(row.lastAt) < LIVE_MS ? { pc: row.lastPc, at: row.lastAt } : null;
   return {
     row,
     subtitle,

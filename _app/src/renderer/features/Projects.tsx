@@ -9,6 +9,7 @@ import { api } from "../lib/api";
 import { isMac } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { useStore } from "../lib/store";
+import { openServerFolder } from "./Servers";
 import { useDismiss } from "./Tags";
 
 const errorText = (e: unknown) => (e as Error).message.replace(/^Error invoking remote method '[^']+': Error: /, "");
@@ -28,7 +29,7 @@ export async function showProjectFolder(id: string) {
   if (!r.ok) useStore.getState().toast({ text: r.err ?? "Its folder couldn’t be opened.", icon: "alert" });
 }
 
-interface Item {
+export interface MenuItem {
   icon: string;
   title: string;
   hint?: string;
@@ -41,29 +42,35 @@ interface Item {
 export function ProjectMenu() {
   const menu = useStore((s) => s.projectMenu);
   const project = useStore((s) => (s.projectMenu?.id ? s.sidebar?.projects.find((p) => p.id === s.projectMenu!.id) : undefined));
+  const servers = useStore((s) => s.servers);
   const close = useMemo(() => () => useStore.setState({ projectMenu: null }), []);
+  if (!menu || (menu.id && !project)) return null;
+  const onServers = (servers ?? []).map((s): MenuItem => ({ icon: "hard-drive", title: `Open a folder on ${s.name}…`, hint: "Its chats work on that server", run: () => openServerFolder(s) }));
+  return <PopMenu key={menu.id ?? "add"} label={project ? project.label : "Add a project"} items={project ? projectItems(project) : [...ADD.slice(0, 2), ...onServers, ...ADD.slice(2)]} x={menu.x} y={menu.y} close={close} />;
+}
+
+/** A menu in the sidebar, where it was asked for. */
+export function PopMenu({ label, items, x, y, close }: { label: string; items: MenuItem[]; x: number; y: number; close: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(0);
-  useDismiss(ref, !!menu, close);
+  useDismiss(ref, true, close);
   useEffect(() => {
     setActive(0);
-    if (menu) ref.current?.focus();
-  }, [menu]);
-  if (!menu || (menu.id && !project)) return null;
-  const items = project ? projectItems(project) : ADD;
-  const pick = (it: Item) => {
+    ref.current?.focus();
+  }, [x, y]);
+  const pick = (it: MenuItem) => {
     close();
     it.run();
   };
-  const height = items.length * (project ? 28 : 44) + 10;
+  const height = items.reduce((h, it) => h + (it.hint ? 44 : 28), 10);
   return (
     <div
       className="menu context project-menu"
       role="menu"
-      aria-label={project ? project.label : "Add a project"}
+      aria-label={label}
       ref={ref}
       tabIndex={-1}
-      style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 288)), top: Math.max(8, Math.min(menu.y, window.innerHeight - height - 8)) }}
+      style={{ left: Math.max(8, Math.min(x, window.innerWidth - 288)), top: Math.max(8, Math.min(y, window.innerHeight - height - 8)) }}
       onKeyDown={(e) => {
         // The menu's keys are its own: Delete or F2 here must never reach the selected chat.
         e.stopPropagation();
@@ -77,7 +84,10 @@ export function ProjectMenu() {
         } else if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           pick(items[active]);
-        } else if (e.key === "F2" && project) pick(items.find((x) => x.shortcut === "F2") ?? items[active]);
+        } else if (e.key === "F2") {
+          const rename = items.find((it) => it.shortcut === "F2");
+          if (rename) pick(rename);
+        }
       }}
     >
       {items.map((it, i) => (
@@ -98,14 +108,15 @@ export function ProjectMenu() {
   );
 }
 
-const ADD: Item[] = [
+const ADD: MenuItem[] = [
   { icon: "plus", title: "New project…", hint: "Makes an empty folder for it", run: () => useStore.setState({ newProject: true }) },
   { icon: "folder-open", title: "Open a folder…", hint: `Use one that’s already on this ${pcWord()}`, run: () => void openProjectFolder() },
   { icon: "cloud-download", title: "Bring in earlier chats…", hint: "From Claude Code or Codex", run: () => useStore.setState({ importingChats: true }) },
 ];
 
-function projectItems(p: ProjectSummary): Item[] {
-  const here = !!p.folder && p.kind !== "home";
+function projectItems(p: ProjectSummary): MenuItem[] {
+  // (One on a server has only a stand-in here: nothing to show.)
+  const here = !!p.folder && p.kind !== "home" && !p.server;
   return [
     { icon: "square-pen", title: "New chat", run: () => useStore.getState().startDraft(p.id) },
     ...(p.kind === "home" ? [] : [{ icon: "pencil", title: "Rename…", shortcut: "F2", run: () => useStore.setState({ renamingProject: p.id }) }]),

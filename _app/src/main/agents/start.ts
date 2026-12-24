@@ -22,6 +22,7 @@ import { formatResult, shortName, withArticle, took, RESULT_TOOL } from "../../s
 import { PC } from "../words";
 import { companyOfId, matchingModel } from "../../shared/models";
 import { PLAN_NAME } from "../chat/limit-switch";
+import { remoteFor } from "../servers";
 
 /** What an agent is told about where it runs (after its engine's own instructions). */
 export const AGENT_NOTE = [
@@ -119,13 +120,13 @@ export interface AgentsConfig {
   models: () => Promise<ModelChoice[]>;
   settings: () => { enabled: boolean; claude: boolean; openai: boolean; google: boolean };
   engines: Partial<Record<Company, Engine>>;
-  /** Null when that company's engine can start here; otherwise why not (not installed, not signed in). */
-  ready: (company: Company) => Promise<string | null>;
+  /** Null when that company's engine can start for a chat in this folder; otherwise why not (not installed, not signed in). */
+  ready: (company: Company, cwd: string) => Promise<string | null>;
   urlFor: ((key: string) => string) | null;
   /** Whether an agent of this chat moves to another company's model at a usage limit. */
   switchOnLimit: (conversationId: string | null) => boolean;
-  /** Whether this company's program is signed in here (asked before moving an agent to it). */
-  signedIn: (company: Company) => Promise<boolean>;
+  /** Whether this company's program is signed in where the chat works (asked before moving an agent to it). */
+  signedIn: (company: Company, cwd: string) => Promise<boolean>;
   /** An agent moved: said to the user. */
   moved: (text: string) => void;
 }
@@ -426,7 +427,7 @@ export async function startAgent(key: string, args: StartArgs, signal: AbortSign
   if (!companyOn(model.company, s)) return refuse(`${companyWord(model.company)} models are turned off for agents in Pigeon (Settings > Chats > Models agents may start). Tell the user, or pick a model from another company.`);
   const full = () => [...link.root.runs.values()].filter((r) => r.status === "running").length >= MAX_RUNNING;
   if (full()) return refuse(`This chat already has ${MAX_RUNNING} agents running, the most it can. Wait for one to finish (${RESULT_TOOL}) or ask the user to stop one.`);
-  const notReady = await config.ready(model.company);
+  const notReady = await config.ready(model.company, host.cwd);
   if (notReady) return refuse(`Couldn't start ${model.label}: ${notReady}. Nothing was started. Tell the user, or pick another model.`);
   const wait = args.wait !== false;
   const context = args.context === "chat" ? "chat" : "prompt";
@@ -443,7 +444,7 @@ export async function startAgent(key: string, args: StartArgs, signal: AbortSign
       {
         toolName: "StartAgent",
         title: `Allow ${host.callerName} to start ${withArticle(model.label)} agent?`,
-        context: [`${model.label} (${model.company})`, `Uses ${plan(model.company)}`, `in ${baseName(host.cwd)}`].join("  ·  "),
+        context: [`${model.label} (${model.company})`, `Uses ${plan(model.company)}`, `in ${remoteFor(host.cwd)?.folder.name ?? baseName(host.cwd)}`].join("  ·  "),
         body: prompt.length > 4000 ? `${prompt.slice(0, 3999)}…` : prompt,
         consequence: `${wait ? `${host.callerName} waits for the result.` : "It runs in the background."} ${sees}, and its own commands still ask you first.${config.switchOnLimit(host.conversationId) ? " If this plan reaches its usage limit, the task moves to another company's model." : ""}`,
         destructive: false,
@@ -537,7 +538,7 @@ function relative(file: string, cwd: string): string {
  * started on, from a company not tried for it yet, that Settings lets agents start, and that is
  * installed and signed in here. Otherwise why there is none.
  */
-async function nextModel(asked: AgentModel, tried: Set<Company>, chatKey: string, conversationId: string | null): Promise<AgentModel | string> {
+async function nextModel(asked: AgentModel, tried: Set<Company>, chatKey: string, conversationId: string | null, cwd: string): Promise<AgentModel | string> {
   const s = config.settings();
   if (!s.enabled || !config.switchOnLimit(conversationId)) return SWITCH_OFF;
   const models = await config.models();
@@ -546,7 +547,7 @@ async function nextModel(asked: AgentModel, tried: Set<Company>, chatKey: string
     const to = matchingModel(asked.value, models, [...skip]);
     if (!to) return "no other plan has room, is signed in and is allowed here";
     const company: Company = to.company ?? companyOfId(to.value);
-    if (companyOn(company, s) && !refused.get(chatKey)?.has(to.value) && config.engines[company] && !(await config.ready(company)) && (await config.signedIn(company))) return { value: to.value, label: to.label, company };
+    if (companyOn(company, s) && !refused.get(chatKey)?.has(to.value) && config.engines[company] && !(await config.ready(company, cwd)) && (await config.signedIn(company, cwd))) return { value: to.value, label: to.label, company };
     skip.add(company);
   }
 }
@@ -688,7 +689,7 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
       touch();
     },
     file: (f) => {
-      const rel = relative(f, host.cwd);
+      const rel = relative(f, remoteFor(host.cwd)?.path ?? host.cwd);
       if (!run.files.includes(rel)) run.files.push(rel);
     },
   });
@@ -748,7 +749,7 @@ function launch(link: Link, host: AgentHost, engine: Engine, model: AgentModel, 
       announce = null;
       run.line = "Moving to another model";
       touch();
-      const to = await Promise.race([nextModel(model, tried, chatKeyOf(host, root), host.conversationId).catch((e: Error) => e.message), run.halted]);
+      const to = await Promise.race([nextModel(model, tried, chatKeyOf(host, root), host.conversationId, host.cwd).catch((e: Error) => e.message), run.halted]);
       // Stopped, or the chat went, while it looked.
       if (to === null || run.stoppedByUser || !chatHost()) {
         run.model = at.model;

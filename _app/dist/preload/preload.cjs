@@ -109,6 +109,24 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       remove: (id) => invoke("project:remove", id),
       show: (id) => invoke("project:show", id)
     },
+    server: {
+      list: () => invoke("server:list"),
+      connect: (s) => invoke("server:connect", s),
+      confirm: (id) => invoke("server:confirm", id),
+      cancel: (id) => invoke("server:cancel", id),
+      retry: (id) => invoke("server:retry", id),
+      password: (id, password, remember) => invoke("server:password", id, password, remember),
+      setup: (id) => invoke("server:setup", id),
+      signIn: (id, tool) => invoke("server:signIn", id, tool),
+      signInCode: (id, tool, code) => invoke("server:signInCode", id, tool, code),
+      signInCancel: (id, tool) => invoke("server:signInCancel", id, tool),
+      folders: (id, path) => invoke("server:folders", id, path),
+      openFolder: (id, path) => invoke("server:openFolder", id, path),
+      remove: (id) => invoke("server:remove", id),
+      answer: (askId, text) => invoke("server:answer", askId, text),
+      asked: () => invoke("server:asked"),
+      pickKey: () => invoke("server:pickKey")
+    },
     workspace: {
       list: () => invoke("workspace:list"),
       switch: (id, force) => invoke("workspace:switch", id, force === true),

@@ -8,7 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { parseTranscript } from "./parse";
 import { tx } from "./db";
 import { readLeftOut } from "../left-out";
-import { PARTS_FILE, REPO_TRANSCRIPT_NAMES, folderKeyOf, isNameKey, isPackedTranscript, lastPartFile, listRemoteSessions, normaliseRemote, projectIdForCwd, projectLabel, readEdits, readRepoTranscript, type RemoteSession } from "../sync/repo-read";
+import { PARTS_FILE, REPO_TRANSCRIPT_NAMES, encodeCwd, folderKeyOf, isNameKey, isPackedTranscript, lastPartFile, listRemoteSessions, normaliseRemote, projectIdForCwd, projectLabel, readEdits, readRepoTranscript, type RemoteSession } from "../sync/repo-read";
 
 export interface IndexerOptions {
   projectsDir: string;
@@ -17,6 +17,8 @@ export interface IndexerOptions {
   thisMachine: string;
   /** Chats on this PC you chose not to bring in (left-out.ts). */
   leftOutFile?: string;
+  /** Your own servers and the folders on them (servers/index.ts writes it). */
+  serversFile?: string;
 }
 
 interface Source {
@@ -216,6 +218,23 @@ export class Indexer {
     }
   }
 
+  private standInsRead: { at: number; map: Map<string, string> } = { at: -1, map: new Map() };
+  /** The stand-in folders of folders on your servers, by the name Claude Code gives their chats' folder. */
+  private standIns(): Map<string, string> {
+    const file = this.opts.serversFile;
+    const at = (file && fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs) || 0;
+    if (at !== this.standInsRead.at) {
+      const map = new Map<string, string>();
+      try {
+        if (at) for (const f of (JSON.parse(fs.readFileSync(file!, "utf8")) as { folders?: { dir: string }[] }).folders ?? []) map.set(encodeCwd(f.dir).toLowerCase(), f.dir);
+      } catch {
+        return map;
+      }
+      this.standInsRead = { at, map };
+    }
+    return this.standInsRead.map;
+  }
+
   private reindex(id: string, list: Source[], sig: string): boolean {
     const local = list.filter((s) => s.kind === "local").sort((a, b) => b.size - a.size)[0];
     const repo = list.find((s) => s.kind === "repo");
@@ -230,6 +249,11 @@ export class Indexer {
     }
     const buf = primary.kind === "repo" ? readRepoTranscript(primary.path) : fs.readFileSync(primary.path);
     const parsed = parseTranscript(buf, { machineForCwd: this.machineForCwd, sourcePath: primary.path });
+    // A chat on one of your servers belongs to the folder it was started in, by where its copy here
+    // is: what its lines say (Claude went into a subfolder, or a server says what it likes) never
+    // makes it a chat of some folder of this PC.
+    const standIn = local ? this.standIns().get(path.basename(path.dirname(local.path)).toLowerCase()) : undefined;
+    if (standIn) parsed.info.cwd = standIn;
     // Chats started or carried on in the app are shown although they ran through
     // the SDK; the app marks them on this PC and, through _state, on every PC.
     const appOwned = !!this.db.prepare("SELECT 1 FROM app_sessions WHERE conversation_id = ? UNION ALL SELECT 1 FROM edits WHERE conversation_id = ? AND app = 1").get(id, id);
@@ -241,7 +265,7 @@ export class Indexer {
       return false;
     }
 
-    const meta = repo?.meta;
+    const meta = standIn ? undefined : repo?.meta;
     let projectId: string;
     let folderKey: string | null = meta?.key ?? null;
     if (meta) projectId = meta.projectId;
@@ -264,9 +288,9 @@ export class Indexer {
     if (!meta && isNameKey(folderKey ?? "") && folderKeyOf(base) === folderKey) label = base;
     if (projectId.startsWith("folder:") && folderKey && this.keyRemote.has(folderKey)) projectId = this.keyRemote.get(folderKey)!;
 
-    const lastPc = parsed.info.lastPc ?? meta?.lastPushedFrom ?? null;
+    const lastPc = parsed.info.lastPc ?? repo?.meta?.lastPushedFrom ?? null;
     const pcs = new Set(parsed.info.pcs);
-    for (const pc of Object.keys(meta?.machines ?? {})) pcs.add(pc);
+    for (const pc of Object.keys(repo?.meta?.machines ?? {})) pcs.add(pc);
     const now = new Date().toISOString();
 
     tx(this.db, () => {
