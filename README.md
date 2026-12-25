@@ -16,6 +16,8 @@ in between.
 - **A built-in browser that Claude and Codex both use** beside the chat. Your passwords
   are saved and filled in for them, and they never see them. Saved sign-ins sync between
   your devices, encrypted, through your own repository.
+- **Shared with a small team:** see who started each chat and who sent what, keep a chat private
+  to your PC, and never reply over each other. Everyone uses their own accounts.
 - **Your own server:** connect a cloud machine or any Linux computer over SSH. Agents work
   with the files there, and carry on when your PC is asleep or off.
 - **Bypass permissions:** after a warning, one chat can run everything without asking, until you
