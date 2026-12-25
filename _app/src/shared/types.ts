@@ -82,6 +82,12 @@ export interface ConversationRow {
   followed?: boolean;
 }
 
+/** The message a copied one was copied from. */
+export interface CopiedFrom {
+  chat: string;
+  uuid: string;
+}
+
 /** Someone in a team's workspace. */
 export interface PersonRef {
   id: string;
@@ -243,13 +249,13 @@ export interface DiffBlock {
 
 export type TranscriptItem =
   | { kind: "day"; seq: number; date: string }
-  | { kind: "user"; seq: number; uuid: string; ts: string | null; text: string; images: ImageRef[]; pc: string | null; queued?: boolean; by?: PersonRef }
+  | { kind: "user"; seq: number; uuid: string; ts: string | null; text: string; images: ImageRef[]; pc: string | null; queued?: boolean; by?: PersonRef; from?: CopiedFrom }
   /** `images`: image files the reply names (a path, a markdown image) that no step before it showed. */
   | { kind: "text"; seq: number; uuid: string; ts: string | null; markdown: string; images?: InlineImage[] }
   /** A slash command or skill you ran (/context, /mcp reconnect x, /simplify), and what Claude Code printed for it. */
-  | { kind: "command"; seq: number; uuid: string; ts: string | null; name: string; args: string; output: string | null; pc: string | null; by?: PersonRef }
+  | { kind: "command"; seq: number; uuid: string; ts: string | null; name: string; args: string; output: string | null; pc: string | null; by?: PersonRef; from?: CopiedFrom }
   /** A "!" command you ran (in the app or a terminal) and what it printed. */
-  | { kind: "shell"; seq: number; uuid: string; ts: string | null; command: string; stdout: string | null; stderr: string | null; pc: string | null; by?: PersonRef }
+  | { kind: "shell"; seq: number; uuid: string; ts: string | null; command: string; stdout: string | null; stderr: string | null; pc: string | null; by?: PersonRef; from?: CopiedFrom }
   | { kind: "tools"; seq: number; uuid: string; ts: string | null; summary: string; icons: ToolKind[]; calls: ToolCall[]; diffs: DiffBlock[] }
   | { kind: "thinking"; seq: number; uuid: string; ts: string | null; durationMs: number | null }
   | { kind: "meta"; seq: number; ts: string | null; model: string | null; pc: string | null; durationMs: number | null }

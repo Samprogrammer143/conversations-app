@@ -11,6 +11,7 @@ import { SEP, groupLabel, plural, rowTime } from "../lib/format";
 import { keyLabel } from "../lib/keys";
 import { computerWord, pcWord } from "../lib/platform";
 import { TagChips } from "./Tags";
+import { Avatar, nameOf } from "./People";
 
 type Entry = { type: "header"; label: string; key: string } | { type: "row"; row: ConversationRow; key: string; last: boolean };
 
@@ -20,6 +21,7 @@ function scopeTitle(scope: ReturnType<typeof useStore.getState>["scope"], sideba
   if (scope.kind === "archived") return "Archived";
   if (scope.kind === "device") return scope.name;
   if (scope.kind === "tag") return sidebar?.tags.find((t) => t.id === scope.id)?.name ?? "Tag";
+  if (scope.kind === "person") return sidebar?.people?.find((p) => p.id === scope.id)?.name ?? "Person";
   if (scope.id === "folder:*") return "Other folders";
   return sidebar?.projects.find((p) => p.id === scope.id)?.label ?? scope.id.split("/").pop() ?? "Project";
 }
@@ -50,7 +52,7 @@ const Row = memo(function Row({ row, selected, last, renaming }: { row: Conversa
         openMenu(row.id, e.clientX, e.clientY);
       }}
     >
-      <span className="row-gutter">{row.updated && <span className="unread" aria-label="Updated on another PC" />}</span>
+      <span className="row-gutter">{row.updated && <span className="unread" aria-label={row.starter === undefined ? "Updated on another PC" : "Updated"} />}</span>
       <span className="row-main">
         <span className="row-line1">
           {renaming ? (
@@ -75,10 +77,11 @@ const Row = memo(function Row({ row, selected, last, renaming }: { row: Conversa
         <span className="row-preview ellipsis">{row.preview}</span>
         <span className="row-meta">
           <span className="row-where">
-            <Icon name={row.server ? "hard-drive" : /laptop/i.test(pc) ? "laptop" : "monitor"} size={14} />
-            <span>{pc}</span>
+            {row.starter ? <Avatar person={row.starter} /> : <Icon name={row.server ? "hard-drive" : /laptop/i.test(pc) ? "laptop" : "monitor"} size={14} />}
+            <span>{row.starter ? nameOf(row.starter) : pc}</span>
             <span className="dot">·</span>
             <span className="ellipsis">{row.ownCopy ? `${row.projectLabel} · own copy` : row.projectLabel}</span>
+            {row.private ? <Icon name="lock" size={12} label={`Private: only on this ${pcWord()}`} /> : row.followed && !row.starter?.me ? <Icon name="bell" size={12} label="Following" /> : null}
           </span>
           <TagChips row={row} />
           {row.live || row.runningHere ? <span className="live">Live</span> : row.pinned ? <Icon name="pin" size={12} className="pin" label="Pinned" /> : null}
@@ -92,23 +95,26 @@ type Scope = ReturnType<typeof useStore.getState>["scope"];
 type Filter = ReturnType<typeof useStore.getState>["filter"];
 
 /** Each empty list says what would appear there and how, in one line. */
-function emptyTitle(filter: Filter, scope: Scope, title: string): string {
-  if (filter === "updated") return "Nothing new from other PCs";
+function emptyTitle(filter: Filter, scope: Scope, title: string, team: boolean): string {
+  if (filter === "updated") return team ? "Nothing new" : "Nothing new from other PCs";
   if (filter === "live") return "No conversation is running";
   if (scope.kind === "pinned") return "No pinned conversations";
   if (scope.kind === "archived") return "No archived conversations";
   if (scope.kind === "device") return `No conversations from ${scope.name} yet`;
   if (scope.kind === "tag") return `No conversations tagged ${title} yet`;
+  if (scope.kind === "person") return `No conversations started by ${title} yet`;
   return `No conversations${scope.kind === "project" ? ` in ${title}` : ""} yet`;
 }
 
-function emptyLine(filter: Filter, scope: Scope): string {
+function emptyLine(filter: Filter, scope: Scope, team: boolean): string {
+  if (filter === "updated" && team) return "Your chats, and ones you follow, show up here when they change until you open them.";
   if (filter === "updated") return "Conversations that change on another PC show up here until you open them.";
   if (filter === "live") return "Conversations open in Claude Code on any PC show up here.";
   if (scope.kind === "pinned") return `Press ${keyLabel("Ctrl+D")} on a conversation to pin it.`;
   if (scope.kind === "archived") return `Archived conversations stay synced and come back with ${keyLabel("Ctrl+E")}.`;
   if (scope.kind === "device") return "They appear here after that PC uploads one.";
   if (scope.kind === "tag") return "Right-click a conversation and choose Tags… to add it.";
+  if (scope.kind === "person") return "Chats they start show up here.";
   if (scope.kind === "project") return "Start one here, or run claude in that folder on any PC.";
   return `Run claude in any project folder, or start a chat here with ${keyLabel("Ctrl+N")}.`;
 }
@@ -192,7 +198,7 @@ export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarTog
             <span className="t1 ellipsis">{title}</span>
             <span className="t2 ellipsis">
               {!counts.all && scope.kind === "project" ? "No chats yet" : plural(counts.all, "conversation")}
-              {pcCount > 1 ? `${SEP}${pcCount} ${computerWord()}s` : ""}
+              {pcCount > 1 && !sidebar?.people ? `${SEP}${pcCount} ${computerWord()}s` : ""}
             </span>
           </div>
           <GlassCircle
@@ -295,8 +301,8 @@ export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarTog
             <span className="empty-tile" aria-hidden>
               <Icon name={filter === "live" ? "terminal" : filter === "updated" ? "cloud-download" : scope.kind === "pinned" ? "pin" : "message-square"} size={16} />
             </span>
-            <div className="title">{emptyTitle(filter, scope, title)}</div>
-            <div className="line">{server && filter === "all" ? "Open a folder on it to start a chat there." : emptyLine(filter, scope)}</div>
+            <div className="title">{emptyTitle(filter, scope, title, !!sidebar?.people)}</div>
+            <div className="line">{server && filter === "all" ? "Open a folder on it to start a chat there." : emptyLine(filter, scope, !!sidebar?.people)}</div>
             {server && filter === "all" && (
               <button type="button" className="btn btn-primary" onClick={() => openServerFolder(server)}>
                 <Icon name="folder-open" />

@@ -11,7 +11,7 @@
 import { readResult, RESULT_TOOL_NAME, START_TOOL_NAME } from "../../shared/agent-call";
 import { findImagePaths, findWrittenImagePaths, imageKey, IMAGE_EXT, MAX_IMAGES_PER_ITEM, mediaTypeOf, resolveImagePath } from "../../shared/inline-images";
 import { NOTE_HEAD } from "../../shared/links";
-import type { DiffBlock, DiffLine, ImageRef, InlineImage, ToolCall, ToolKind, TranscriptItem } from "../../shared/types";
+import type { DiffBlock, DiffLine, ImageRef, InlineImage, ToolCall, ToolKind, TranscriptItem, CopiedFrom } from "../../shared/types";
 import { GENERATE_IMAGE, summariseCalls } from "../../shared/summary";
 
 export { summariseCalls };
@@ -60,6 +60,12 @@ export interface ParseResult {
   fts: FtsRow[];
 }
 
+/** A message copied from another chat (a copy, a branch) says which: whoever sent it there sent it. */
+function copied(e: Entry): { from?: CopiedFrom } {
+  const { sessionId: chat, messageUuid: uuid } = e.forkedFrom ?? {};
+  return typeof chat === "string" && typeof uuid === "string" ? { from: { chat, uuid } } : {};
+}
+
 interface Entry {
   line: number;
   offset: number;
@@ -77,6 +83,7 @@ interface Entry {
   entrypoint?: string;
   subtype?: string;
   promptSource?: string;
+  forkedFrom?: { sessionId?: unknown; messageUuid?: unknown };
   message?: { role?: string; model?: string; content?: unknown; usage?: { input_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number } };
   toolUseResult?: unknown;
   durationMs?: number;
@@ -713,7 +720,7 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
       if (lastDay !== null) items.push({ kind: "day", seq: seq++, date: day });
       lastDay = day;
     }
-    openCommand = { kind: "command", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, name: clip(slash.name, 200), args: clip(slash.args, 2000), output: null, pc: ctx.machineForCwd(e.cwd) };
+    openCommand = { kind: "command", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, name: clip(slash.name, 200), args: clip(slash.args, 2000), output: null, pc: ctx.machineForCwd(e.cwd), ...copied(e) };
     items.push(openCommand);
     const typed = `/${slash.name}${slash.args ? ` ${slash.args}` : ""}`;
     fts.push({ seq: openCommand.seq, role: "prompt", body: typed });
@@ -771,7 +778,7 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
             if (lastDay !== null) items.push({ kind: "day", seq: seq++, date: day });
             lastDay = day;
           }
-          openShell = { kind: "shell", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, command: clip(bash.command, 4000), stdout: null, stderr: null, pc: ctx.machineForCwd(e.cwd) };
+          openShell = { kind: "shell", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, command: clip(bash.command, 4000), stdout: null, stderr: null, pc: ctx.machineForCwd(e.cwd), ...copied(e) };
           items.push(openShell);
           openCommand = null;
           fts.push({ seq: openShell.seq, role: "prompt", body: `! ${bash.command}` });
@@ -811,7 +818,7 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
           lastDay = day;
         }
         const pc = ctx.machineForCwd(e.cwd);
-        items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc });
+        items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc, ...copied(e) });
         if (text) fts.push({ seq: seq - 1, role: "prompt", body: text });
         info.prompts++;
         const one = text.replace(/\s+/g, " ").slice(0, 200);
@@ -895,7 +902,7 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
           if (lastDay !== null) items.push({ kind: "day", seq: seq++, date: day });
           lastDay = day;
         }
-        items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc: ctx.machineForCwd(e.cwd) });
+        items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc: ctx.machineForCwd(e.cwd), ...copied(e) });
         if (text) fts.push({ seq: seq - 1, role: "prompt", body: text });
         info.prompts++;
         const one = text.replace(/\s+/g, " ").slice(0, 200);

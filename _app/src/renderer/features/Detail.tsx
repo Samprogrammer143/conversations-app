@@ -24,6 +24,7 @@ import { slots } from "../lib/slots";
 import { ConfirmSheet, type Confirm } from "../components/ConfirmSheet";
 import { ENGINE_OF, LiveAgentCard, ModelMark, companyFor } from "./AgentCall";
 import { ServerBanner } from "./Servers";
+import { ChatNotice, FollowButton } from "./People";
 import { clock } from "../../shared/agent-call";
 import { LOGO, allMenu, companyOfId, cycleList, DEFAULT_MODEL, isChosen, nextInCycle, parseModel, shortMenu, type Company } from "../lib/models";
 
@@ -646,6 +647,8 @@ function Composer({
   lastModel,
   savedContextPercent = null,
   onNewChatHere,
+  replying = false,
+  theirs = null,
 }: {
   id: string | null;
   projectId?: string | null;
@@ -660,6 +663,10 @@ function Composer({
   savedContextPercent?: number | null;
   /** /clear: a fresh chat in this conversation's folder (the previous one stays in the list). */
   onNewChatHere?: (text: string) => void;
+  /** Someone else is replying: you can write, and send when they're done. */
+  replying?: boolean;
+  /** Whose chat it is, before your first reply in someone else's. */
+  theirs?: string | null;
 }) {
   // Everything below is kept per chat: the conversation, or the new chat's folder.
   const key = composerKey(id, projectId ?? null, folder);
@@ -832,7 +839,7 @@ function Composer({
   const send = async () => {
     let value = text.trim();
     const images = pending;
-    if ((!value && !images.length) || sending) return;
+    if ((!value && !images.length) || sending || replying) return;
     if (!claudeHere && (chosenCompany ?? "Anthropic") === "Anthropic") {
       toast({ text: models.length ? `Claude Code isn't installed on this ${pcWord()}. Choose another model, or install it in Settings.` : `Install Claude Code, Codex or Antigravity on this ${pcWord()} to chat. Settings has them.`, icon: "alert" });
       return;
@@ -1012,11 +1019,11 @@ function Composer({
   // Named after whoever answers: Claude, or the OpenAI model chosen ("Reply to GPT-6 Luna…").
   const chosenModel = chosen ? models.find((m) => m.value === chosen) : null;
   const who = chosenModel && parseModel(chosenModel)?.company !== "Anthropic" ? chosenModel.label : "Claude";
-  const placeholder = first ? "What would you like to do?" : !id ? `Ask ${who}… (/ for commands and skills, ! for the shell)` : running ? `Message ${who} while it works…` : `Reply to ${who}…`;
+  const placeholder = replying ? "Write your next message…" : theirs ? `Reply in ${theirs}’s chat…` : first ? "What would you like to do?" : !id ? `Ask ${who}… (/ for commands and skills, ! for the shell)` : running ? `Message ${who} while it works…` : `Reply to ${who}…`;
   const contextPercent = status?.contextPercent ?? savedContextPercent;
   // "!" at the start: the message is a shell command for this chat's folder.
   const shellMode = text.trimStart().startsWith("!");
-  const canSend = (text.trim() || pending.length) && (!offline || shellMode) && !sending;
+  const canSend = (text.trim() || pending.length) && (!offline || shellMode) && !sending && !replying;
   return (
     <div
       className={`composer${dragging ? " dragging" : ""}${shellMode ? " shell-mode" : ""}`}
@@ -1164,7 +1171,7 @@ function Composer({
             <Icon name="x-stop-fill" size={16} />
           </button>
         ) : (
-          <button type="button" className={`send${canSend ? " ready" : ""}`} aria-label="Send (Enter)" title={offline && !shellMode ? "Send is off until you reconnect" : "Send (Enter)"} disabled={!canSend} onClick={() => void send()}>
+          <button type="button" className={`send${canSend ? " ready" : ""}`} aria-label="Send (Enter)" title={replying ? "You can send when the reply is finished" : offline && !shellMode ? "Send is off until you reconnect" : "Send (Enter)"} disabled={!canSend} onClick={() => void send()}>
             <Icon name="arrow-up" size={16} strokeWidth={2} />
           </button>
         )}
@@ -1488,6 +1495,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
           </span>
         </div>
         {browserState?.open && !browserShown && <BrowserChip state={browserState} />}
+        <FollowButton detail={detail} narrow={narrow} />
         {narrow ? (
           <GlassCircle icon="terminal" label={`Open in CLI (${keyLabel("Ctrl+Shift+O")})`} onClick={openCli} />
         ) : (
@@ -1537,7 +1545,9 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
           </button>
         )}
         {row.server ? <ServerBanner name={row.server} model={status?.model ?? row.model} /> : <SignInBanner />}
-        {detail.alsoOpenOn && !running && (
+        {!running && <ChatNotice detail={detail} />}
+        {/* (In a team, whose turn it is is known: the notice above says it.) */}
+        {detail.alsoOpenOn && !running && row.starter === undefined && (
           <div className="banner accent">
             <Icon name="git-fork" />
             <div className="text">
@@ -1600,6 +1610,8 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
 
           lastModel={row.model}
           savedContextPercent={detail.contextPercent}
+          replying={!running && detail.turn?.state === "theirs"}
+          theirs={detail.theirs ? (row.starter?.name ?? null) : null}
           onNewChatHere={(carry) => {
             const folder = detail.folder ?? null;
             const pid = folder ? null : row.projectId;

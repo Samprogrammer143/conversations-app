@@ -2,7 +2,7 @@
 // that adds one (or sets up on this PC one another PC already has).
 
 import { useEffect, useRef, useState } from "react";
-import type { WorkspaceInfo } from "../../shared/types";
+import type { PersonSummary, WorkspaceInfo } from "../../shared/types";
 import { AppMark } from "../components/AppMark";
 import { Icon } from "../components/Icon";
 import { Button, IconButton, Spinner, Toggle } from "../components/controls";
@@ -10,6 +10,7 @@ import { api } from "../lib/api";
 import { ctrlLabel, keyLabel } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { useStore } from "../lib/store";
+import { ForWhom, WhoAreYou } from "./People";
 
 /** Switches, after a word when chats are running here (the switch restarts the app, which stops them). */
 export async function switchWorkspace(w: WorkspaceInfo, force = false) {
@@ -392,7 +393,7 @@ export function WorkspaceSwitcher() {
 }
 
 /** Adds a workspace: its name and repository, then its Claude account, then a switch to it. */
-type SetupStep = "form" | "working" | "signin" | "codex" | "chats" | "importing" | "ready";
+type SetupStep = "form" | "working" | "for" | "who" | "signin" | "codex" | "chats" | "importing" | "ready";
 type ChatSource = { chats: number; projects: { folder: string; chats: number }[]; since: string | null };
 const sinceText = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : "numeric" }) : "");
 const folderName = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() ?? f;
@@ -437,6 +438,8 @@ export function AddWorkspaceSheet() {
   const [left, setLeft] = useState<Set<string>>(new Set());
   const [brought, setBrought] = useState<string | null>(null);
   const [codexStarting, setCodexStarting] = useState(false);
+  // Whom it's for (Figma T1, only asked for a new one) and who you are in it (T2).
+  const [team, setTeam] = useState<{ people: PersonSummary[]; asked: boolean }>({ people: [], asked: false });
   // Each opening of the sheet: an answer that comes after it closed (or opened again) is dropped.
   const opening = useRef(0);
   // Each press of the ChatGPT sign-in (Skip calls the one under way off).
@@ -525,7 +528,9 @@ export function AddWorkspaceSheet() {
     void useStore.getState().loadWorkspaces();
     const w = (await api.workspace.list()).workspaces.find((x) => x.id === r.id);
     setSignedIn(!!w?.signedIn);
-    setStep("signin");
+    const t = await api.workspace.team(r.id).catch(() => null);
+    setTeam({ people: t?.people ?? [], asked: !!t && !t.on });
+    setStep(!t?.supported || t.me ? "signin" : t.on ? "who" : t.fresh ? "for" : "signin");
   };
   const signIn = () => {
     if (!id) return;
@@ -617,8 +622,8 @@ export function AddWorkspaceSheet() {
     <div className="scrim">
       <div className="sheet ws-sheet" role="dialog" aria-modal="true" aria-labelledby="ws-title">
         {!busy && <IconButton icon="x" label="Close" className="close" onClick={close} />}
-        <div className="welcome-icon on-blue" aria-hidden>
-          <Icon name="layers" size={30} />
+        <div className="welcome-icon" aria-hidden>
+          <AppMark size={72} />
         </div>
         {step === "form" || step === "working" ? (
           <>
@@ -648,6 +653,10 @@ export function AddWorkspaceSheet() {
               </Button>
             </div>
           </>
+        ) : step === "for" ? (
+          <ForWhom workspace={name} onDone={(isTeam) => setStep(isTeam ? "who" : "signin")} />
+        ) : step === "who" && id ? (
+          <WhoAreYou id={id} workspace={name} people={team.people} onDone={() => setStep("signin")} onBack={team.asked ? () => setStep("for") : undefined} />
         ) : step === "signin" ? (
           <>
             <h1 id="ws-title" ref={title} tabIndex={-1}>{`Sign in to ${name}'s Claude account`}</h1>

@@ -171,6 +171,36 @@ const jsonOf = (r) => {
   const p3 = sentOf(S2);
   check("team: in a copy of a chat, the earlier messages keep their senders", p3?.startedBy === maya && p3.sent[alex]?.join() === "00000021" && p3.sent[maya]?.join() === "00000023" && !JSON.stringify(p3).includes("00000022"), JSON.stringify(p3));
 
+  // A reply that has just come in from GitHub doesn't count as someone using the chat here.
+  fs.appendFileSync(localOf(B, S2)[0], msg(24, "one more from maya", S2));
+  run(B, ["push", "--session", S2, "--cwd", PB]);
+  run(A, ["pull", S2, "--cwd", PA]);
+  fs.appendFileSync(localOf(B, S2)[0], msg(25, "and right after it", S2));
+  run(B, ["push", "--session", S2, "--cwd", PB]);
+  const again = jsonOf(run(A, ["pull", S2, "--cwd", PA, "--json"], { CLAUDE_SYNC_LIVE_WINDOW_MS: "120000" }));
+  check("team: two replies in a row both come in", again?.status === "updated" && has(localOf(A, S2)[0], "and right after it"), JSON.stringify(again));
+  fs.appendFileSync(localOf(A, S2)[0], msg(26, word("alextypeshere"), S2));
+  const typing = jsonOf(run(A, ["pull", S2, "--cwd", PA, "--json"], { CLAUDE_SYNC_LIVE_WINDOW_MS: "120000" }));
+  check("team: one written here just now is still left alone", typing?.code === "live", JSON.stringify(typing));
+  run(A, ["push", "--session", S2]);
+  check("a chat uploaded without its folder is filed from its own", !!remoteFile("website", S2) && inHistory(word("alextypeshere")));
+  const S7 = "7ea00000-0000-4000-8000-000000000077";
+  fs.writeFileSync(tpath(A, PA, S7), msg(71, "a new one", S7));
+  run(A, ["push", "--session", S7]);
+  check("…a new one too, not under wherever the app was started", !!remoteFile("website", S7));
+
+  // Both PCs save their key, and make the relay's room, at the same moment.
+  const save = (m, room, slug) =>
+    new Promise((resolve) => {
+      let out = "";
+      const p = spawn(process.execPath, [TOOL, "devices-write", "--json", "--changes", b64([{ path: "relay.json", value: { room }, onlyIfAbsent: true }, { path: `keys/${slug}.json`, value: { key: room } }])], { env: envFor(m) });
+      p.stdout.on("data", (d) => (out += d));
+      p.on("close", () => resolve(jsonOf({ stdout: out })));
+    });
+  const [k1, k2] = await Promise.all([save(A, "of-a", "pc-a"), save(B, "of-b", "pc-b")]);
+  const dev = (f) => JSON.parse(remoteFile("_devices", "", f)?.toString() ?? "null");
+  check("devices: saved at the same moment, one room stands and both keys are there", k1?.ok && k2?.ok && /^of-[ab]$/.test(dev("relay.json")?.room) && dev("keys/pc-a.json")?.key === "of-a" && dev("keys/pc-b.json")?.key === "of-b", JSON.stringify([k1, k2]));
+
   // Each person's own pins and follows.
   check("team: a personal pin is saved", edit(A, [{ session: S1, field: "myPin", value: true }, { session: S1, field: "follow", value: true }])?.ok === true);
   run(B, ["pull-all", "--json", "--no-local"]);

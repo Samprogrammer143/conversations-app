@@ -144,6 +144,8 @@ interface Options {
     message(pc: LinkedPc, body: unknown): void;
     /** Who is there changed, or the link opened or closed. */
     changed(): void;
+    /** Another PC may have joined: look at GitHub soon. */
+    look(): void;
   };
 }
 
@@ -194,7 +196,7 @@ export function readPhones(): PhoneRecord[] {
   return out;
 }
 
-async function writeDevices(changes: { path: string; value: unknown }[], message: string): Promise<{ ok: boolean; err?: string }> {
+async function writeDevices(changes: { path: string; value: unknown; onlyIfAbsent?: boolean }[], message: string): Promise<{ ok: boolean; err?: string }> {
   const b64 = Buffer.from(JSON.stringify(changes), "utf8").toString("base64");
   const r = await runEngineSerial<{ ok: boolean; err?: string }>(["devices-write", "--json", "--changes", b64, "--message", message]);
   return r.json ?? { ok: false, err: r.stderr.split("\n")[0] || "the sync engine didn't answer" };
@@ -347,8 +349,28 @@ export class PhoneLink {
     if (!same) this.o.pcs?.changed();
   }
 
+  /** Someone not known here writes: in a team, a PC that has just joined, whose key a look at GitHub brings (at most every 30 s). */
+  private strangerAt = 0;
+  private stranger() {
+    if (!this.o.pcs?.on() || Date.now() - this.strangerAt < 30_000) return;
+    this.strangerAt = Date.now();
+    this.o.pcs.look();
+  }
+
+  /** This PC's key isn't in the repository (saving it failed, or was undone): saved again, or no other PC would know it. */
+  private keySavedAt = 0;
+  private async keepKey() {
+    const pc = thisPc();
+    if (!this.me || !this.link || !pc.slug || Date.now() - this.keySavedAt < 60_000) return;
+    if (!fs.existsSync(devicesDir()) || fs.existsSync(path.join(devicesDir(), "keys", `${pc.slug}.json`))) return;
+    this.keySavedAt = Date.now();
+    const w = await writeDevices([{ path: `keys/${pc.slug}.json`, value: { name: pc.name, key: this.me.publicKey, device: this.me.id } }], `Devices: phone link for ${pc.name}`);
+    log(w.ok ? "saved this PC's key again" : `couldn't save this PC's key (${w.err})`);
+  }
+
   /** Re-reads the allowed phones (after a sync brought changes). */
   refresh() {
+    void this.keepKey();
     void this.readPcs();
     const next = this.readTrusted();
     for (const id of this.phones.keys()) if (!next.has(id)) {
@@ -383,12 +405,12 @@ export class PhoneLink {
       this.me = await identity();
       const pc = thisPc();
       let cfg = readRelayConfig();
-      const writes: { path: string; value: unknown }[] = [];
+      const writes: { path: string; value: unknown; onlyIfAbsent?: boolean }[] = [];
       if (!cfg) {
         const url = this.o.relayUrl();
         if (!url) return this.emit("off", "no relay address");
         cfg = { url, room: b64u(globalThis.crypto.getRandomValues(new Uint8Array(18))) };
-        writes.push({ path: "relay.json", value: cfg });
+        writes.push({ path: "relay.json", value: cfg, onlyIfAbsent: true });
       }
       if (pc.slug) {
         const mine = readJson<{ key?: string }>(path.join(devicesDir(), "keys", `${pc.slug}.json`));
@@ -396,7 +418,7 @@ export class PhoneLink {
       }
       if (writes.length) {
         const w = await writeDevices(writes, `Devices: phone link for ${pc.name}`);
-        if (!w.ok) log(`couldn't save ${writes.map((x) => x.path).join(", ")} (${w.err}); trying again at the next start`);
+        if (!w.ok) log(`couldn't save ${writes.map((x) => x.path).join(", ")} (${w.err}); trying again after a sync`);
         // Another PC may have made the room first: use the one GitHub has.
         cfg = readRelayConfig() ?? cfg;
       }
@@ -410,6 +432,7 @@ export class PhoneLink {
         kind: "pc",
         name: pc.name,
         acceptIntroductions: true,
+        onStranger: () => this.stranger(),
         keyFor: (d) => this.phones.get(d)?.key ?? this.pcs.get(d)?.key ?? null,
         onMessage: (from, body, introduced) => void this.message(from, body, introduced),
         onPeers: (peers) => {

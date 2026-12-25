@@ -9,6 +9,7 @@ import { pcWord } from "../lib/platform";
 import { ProjectRenameInput } from "./Projects";
 import { WorkspaceSwitcher } from "./Workspaces";
 import { TagDot, TagRenameInput } from "./Tags";
+import { Avatar } from "./People";
 import { ago, resetDay, time24 } from "../lib/format";
 
 type Scope = ListQuery["scope"];
@@ -341,6 +342,16 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
         <Item scope={{ kind: "pinned" }} label="Pinned" lead={<Icon name="pin" className="lead-glyph" />} trail={sidebar?.pinned || ""} />
         <AutomationsItem />
         {!!sidebar?.archived && <Item scope={{ kind: "archived" }} label="Archived" lead={<Icon name="archive" className="lead-glyph" />} trail={sidebar.archived} />}
+
+        {!!sidebar?.people?.length && (
+          <div className="sb-header with-action">
+            <span>People</span>
+            <IconButton icon="plus" label="Add someone" size={14} className="sb-header-action" onClick={() => void api.app.showSettings("share")} />
+          </div>
+        )}
+        {sidebar?.people?.map((p) => (
+          <Item key={p.id} scope={{ kind: "person", id: p.id }} label={p.me ? `${p.name} (you)` : p.name} title={p.pcs.join(", ") || undefined} lead={<Avatar person={p} />} trail={p.count || null} />
+        ))}
 
         <div className="sb-header with-action">
           <span>Projects</span>

@@ -851,6 +851,9 @@ body.solid .sidebar,
   max-width: 380px;
   text-align: left;
 }
+.radio-list + .ws-form {
+  max-width: none;
+}
 .ws-form label {
   display: flex;
   flex-direction: column;

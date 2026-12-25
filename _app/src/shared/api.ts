@@ -380,6 +380,8 @@ export interface ConversationsApi {
   on(event: "workspaces-changed", cb: () => void): () => void;
   /** The workspace's people changed (someone joined, a new name, Team on or off). */
   on(event: "team-changed", cb: () => void): () => void;
+  /** Settings is open already: the page asked for. */
+  on(event: "settings-section", cb: (section: string) => void): () => void;
   /** Codex's ChatGPT sign-in changed (signed in, out, or a sign-in ended). */
   on(event: "codex-account", cb: (r: { ok: boolean; err?: string | null }) => void): () => void;
   /** A workspace's ChatGPT sign-in for Codex ended (Add a workspace, Figma W1). */
@@ -472,6 +474,8 @@ export const CHANNELS = [
   "chat:goal",
   "chat:resumes",
   "chat:stopShell",
+  "chat:setPrivate",
+  "chat:copy",
   "chat:mcp",
   "chat:mcpAction",
   "chat:respond",
@@ -517,6 +521,8 @@ export const CHANNELS = [
   "workspace:add",
   "workspace:signIn",
   "workspace:rename",
+  "workspace:team",
+  "workspace:setTeam",
   "workspace:signInCode",
   "workspace:signInCancel",
   "workspace:signOut",
@@ -596,7 +602,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["mode-switched", "index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut", "setup", "servers", "server-ask", "server-asked", "server-signed-in"] as const;
+export const EVENTS = ["mode-switched", "index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "team-changed", "settings-section", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut", "setup", "servers", "server-ask", "server-asked", "server-signed-in"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;

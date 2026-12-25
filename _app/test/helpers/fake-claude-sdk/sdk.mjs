@@ -56,7 +56,9 @@ export function query({ prompt, options = {} }) {
   const sessionId = options.resume && !options.forkSession ? options.resume : randomUUID();
   const model = options.model ?? "opus";
   const file = path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude"), "projects", path.resolve(cwd).replace(/[^A-Za-z0-9]/g, "-"), `${sessionId}.jsonl`);
+  // (Carrying on: after the last entry there, as Claude Code does.)
   let last = null;
+  if (options.resume && fs.existsSync(file)) for (const l of fs.readFileSync(file, "utf8").split("\n")) last = /"uuid":"([^"]+)"/.exec(l)?.[1] ?? last;
   let started = false;
   let turn = null; // { abort: AbortController, release: () => void }
   const write = (type, message) => {

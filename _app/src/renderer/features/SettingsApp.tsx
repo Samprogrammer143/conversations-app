@@ -3,7 +3,7 @@ import type { AgyAccount, AppInfo, CodexAccount, Settings, SidebarData, SyncStat
 import type { BrowserPreferenceChange, BrowserPreferences, ChatSource, PasswordImportPreview, PasswordSyncStatus, SavedLoginInfo } from "../../shared/api";
 import { Icon } from "../components/Icon";
 import { ConfirmSheet, type Confirm } from "../components/ConfirmSheet";
-import { Button, Segmented, Toggle } from "../components/controls";
+import { Button, IconButton, Segmented, Toggle } from "../components/controls";
 import { api } from "../lib/api";
 import { SEP, bytes, plural } from "../lib/format";
 import { ctrlLabel, isMac, keyLabel } from "../lib/keys";
@@ -12,8 +12,9 @@ import { ISSUES_URL, reportProblemUrl } from "../../shared/links";
 import { SignInSheet, signInWorkspace } from "./Workspaces";
 import { Picker } from "../components/Picker";
 import { ImportChatsSheet } from "./ImportChats";
+import { PeoplePage, SharePage } from "./People";
 
-type Section = "general" | "shortcuts" | "about" | "accounts" | "chats" | "sync" | "browser" | "passwords" | "keys" | "security";
+type Section = "general" | "shortcuts" | "about" | "accounts" | "people" | "chats" | "sync" | "browser" | "passwords" | "keys" | "security";
 // Two groups (Figma "Settings tidy-up" S0): this app on this PC, then the workspace chosen at the
 // top of its group, which every page below it is for.
 const APP_SECTIONS: { id: Section; label: string; icon: string }[] = [
@@ -23,6 +24,7 @@ const APP_SECTIONS: { id: Section; label: string; icon: string }[] = [
 ];
 const WORKSPACE_SECTIONS: { id: Section; label: string; icon: string }[] = [
   { id: "accounts", label: "Accounts", icon: "circle-user-round" },
+  { id: "people", label: "People", icon: "users" },
   { id: "chats", label: "Chats", icon: "message-square" },
   { id: "sync", label: "Sync & folders", icon: "refresh-cw" },
   { id: "browser", label: "Browser", icon: "globe" },
@@ -32,7 +34,7 @@ const WORKSPACE_SECTIONS: { id: Section; label: string; icon: string }[] = [
 ];
 const SECTIONS = [...APP_SECTIONS, ...WORKSPACE_SECTIONS];
 // Links from before the Claude Code page became Chats.
-const OLD_SECTIONS: Record<string, Section> = { claude: "chats", appearance: "general", folders: "sync" };
+const OLD_SECTIONS: Record<string, Section> = { claude: "chats", appearance: "general", folders: "sync", share: "people" };
 
 function Group({ title, children }: { title?: string; children: ReactNode }) {
   return (
@@ -1733,6 +1735,21 @@ export function SettingsApp() {
   const asked = location.hash.split("/")[2] ?? "";
   const initial = (OLD_SECTIONS[asked] ?? asked) as Section;
   const [section, setSection] = useState<Section>(SECTIONS.some((s) => s.id === initial) ? initial : "general");
+  // Settings > People > Share this workspace (the sidebar's + beside People opens it at once).
+  const [sharing, setSharing] = useState(asked === "share");
+  useEffect(
+    () =>
+      api.on("settings-section", (to) => {
+        const at = (OLD_SECTIONS[to] ?? to) as Section;
+        if (!SECTIONS.some((s) => s.id === at)) return;
+        setSection(at);
+        setSharing(to === "share");
+        // (It was asked for in the app's window: about the workspace that one is in.)
+        setWsId(null);
+      }),
+    [],
+  );
+  const go = (s: Section) => (setSection(s), setSharing(false));
   const [settings, setSettings] = useState<Settings | null>(null);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [sync, setSync] = useState<SyncStatus | null>(null);
@@ -1785,7 +1802,7 @@ export function SettingsApp() {
         <div className="s-nav-head" id="s-nav-app">This app</div>
         <div role="group" aria-labelledby="s-nav-app" className="s-nav-group">
           {APP_SECTIONS.map((s) => (
-            <button key={s.id} type="button" className="sb-item" aria-current={section === s.id} onClick={() => setSection(s.id)}>
+            <button key={s.id} type="button" className="sb-item" aria-current={section === s.id} onClick={() => go(s.id)}>
               <Icon name={s.icon} className="lead-glyph" />
               <span className="sb-label">{s.label}</span>
             </button>
@@ -1806,7 +1823,7 @@ export function SettingsApp() {
         {wsFailed && !ws && <div className="s-detail" role="alert">Workspaces couldn't be loaded.</div>}
         <div role="group" aria-labelledby="s-nav-ws" className="s-nav-group">
           {WORKSPACE_SECTIONS.map((s) => (
-            <button key={s.id} type="button" className="sb-item" aria-current={section === s.id} onClick={() => setSection(s.id)}>
+            <button key={s.id} type="button" className="sb-item" aria-current={section === s.id} onClick={() => go(s.id)}>
               <Icon name={s.icon} className="lead-glyph" />
               <span className="sb-label">{s.label}</span>
             </button>
@@ -1814,7 +1831,16 @@ export function SettingsApp() {
         </div>
       </nav>
       <main className="s-main scroll">
-        <header className="s-head drag">{SECTIONS.find((s) => s.id === section)?.label}</header>
+        <header className="s-head drag">
+          {section === "people" && sharing ? (
+            <>
+              <IconButton icon="chevron-left" label="Back to People" className="s-back" onClick={() => setSharing(false)} />
+              Share this workspace
+            </>
+          ) : (
+            SECTIONS.find((s) => s.id === section)?.label
+          )}
+        </header>
         <div className="s-body">
           {section === "general" && (
             <>
@@ -1951,6 +1977,7 @@ export function SettingsApp() {
           )}
           {WORKSPACE_SECTIONS.some((x) => x.id === section) && !ws && <div className="s-detail" role={wsFailed ? "alert" : "status"}>{wsFailed ? "Workspaces couldn't be loaded." : "Loading"}</div>}
           {section === "accounts" && ws && <Accounts key={ws.id} info={info} settings={settings} set={set} only={ws.id} part="accounts" />}
+          {section === "people" && ws && (sharing ? <SharePage key={ws.id} workspace={ws} /> : <PeoplePage key={ws.id} workspace={ws} here={!elsewhere} onShare={() => setSharing(true)} />)}
           {section === "browser" && ws && <WorkspaceBrowserSettings key={ws.id} workspace={ws} />}
           {section === "passwords" && ws && <PasswordsPage key={ws.id} workspace={ws} part="passwords" goSecurity={() => setSection("security")} />}
           {section === "keys" && ws && <KeySettings key={ws.id} workspace={ws} goSecurity={() => setSection("security")} />}

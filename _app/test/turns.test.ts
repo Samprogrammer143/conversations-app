@@ -24,7 +24,7 @@ class Net {
         return true;
       },
       save: async (c) => (pc.saves.push(c), pc.canSave),
-      changed: (ids) => pc.changed.push(...ids),
+      changed: (ids) => pc.changed.push(...(ids ?? ["any"])),
       moved: (c, saved) => pc.moved.push([c, saved]),
     });
     this.pcs.set(name, pc);
@@ -160,6 +160,11 @@ describe("taking turns in a chat", () => {
     expect(a.turns.state(CHAT, true)).toEqual({ state: "unknown" });
     expect(a.turns.state(CHAT, false)).toBeNull();
     expect(await a.turns.claim(CHAT)).toEqual({ ok: true });
+    // The window hears of it when it happens, once, and again when the link is back.
+    await settle(LINK_GRACE_MS);
+    expect(a.changed).toEqual(["any"]);
+    net.setOpen("a", true);
+    expect(a.changed).toEqual(["any", "any"]);
   });
 
   it("doesn't wait for a PC whose app is too old to answer", async () => {

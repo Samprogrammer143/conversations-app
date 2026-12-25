@@ -28,6 +28,8 @@ export interface PullOutcome {
   live?: boolean;
   /** The transcript on this PC after the pull. */
   dest?: string | null;
+  /** The download changed this PC's copy. */
+  wrote?: boolean;
   err?: string | null;
 }
 

@@ -78,6 +78,8 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
     chat: {
       send: (id, text, opts) => invoke("chat:send", id, text, opts),
       stop: (id) => invoke("chat:stop", id),
+      setPrivate: (id, on2, evenIfUploaded) => invoke("chat:setPrivate", id, on2, evenIfUploaded === true),
+      copy: (id) => invoke("chat:copy", id),
       cancelResume: (id) => invoke("chat:cancelResume", id),
       goal: (id, action) => invoke("chat:goal", id, action),
       resumes: () => invoke("chat:resumes"),
@@ -144,7 +146,9 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       signInCancel: (id) => invoke("workspace:signInCancel", id),
       signOut: (id, confirmed) => invoke("workspace:signOut", id, confirmed === true),
       disconnect: (id, force) => invoke("workspace:disconnect", id, force === true),
-      reconnect: (id) => invoke("workspace:reconnect", id)
+      reconnect: (id) => invoke("workspace:reconnect", id),
+      team: (id) => invoke("workspace:team", id ?? null),
+      setTeam: (id, change) => invoke("workspace:setTeam", id, change)
     },
     keys: {
       list: (workspaceId) => invoke("keys:list", workspaceId),

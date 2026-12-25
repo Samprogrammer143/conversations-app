@@ -555,8 +555,20 @@ const writtenRecently = (p) => {
 /** Is this conversation being used on this PC: open in Claude Code, or one of its copies written to just now? */
 export function isLive(id, copies, open = openSessions(), { allowOpen = 0 } = {}) {
   if ((open.get(String(id).toLowerCase()) || 0) > allowOpen) return true;
-  return copies.some(writtenRecently);
+  const recent = copies.filter(writtenRecently);
+  if (!recent.length) return false;
+  // As the last download left it: someone else's reply just came in, nobody here is writing.
+  const pulled = loadState().sessions[id]?.pulledAs;
+  return recent.some((p) => stampOf(p) !== pulled);
 }
+const stampOf = (p) => {
+  try {
+    const st = fs.statSync(p);
+    return `${Math.floor(st.mtimeMs)}:${st.size}`;
+  } catch {
+    return "";
+  }
+};
 
 /** Git's messages quote the remote, and a login in its address comes with it: never kept. */
 const stripLogin = (text) => String(text).replace(/(https?:\/\/)[^\s/@'"]+@/gi, "$1");
@@ -2512,17 +2524,21 @@ function there(p) {
   }
 }
 
-/** Writes (value) or removes (null) files under _devices, then commits and pushes them. */
+/**
+ * Writes (value) or removes (null) files under _devices, then commits and pushes them. One marked
+ * onlyIfAbsent is left alone when GitHub has it already (the relay's room: whoever made it first).
+ */
 export function writeDevicesFiles(changes, message) {
   if (!Array.isArray(changes) || !changes.length) return { ok: false, err: "nothing to write" };
   for (const c of changes) if (!c || typeof c.path !== "string" || !DEVICES_FILE.test(c.path)) return { ok: false, err: `can't write _devices/${c?.path}` };
   ensureRepo();
-  return withLock(() => {
+  const write = () => {
     const rf = refreshRepo();
     if (!rf.ok) return { ok: false, offline: !rf.code, code: rf.code, err: rf.err };
     const rels = [];
     for (const c of changes) {
       const p = path.join(REPO_DIR, "_devices", ...c.path.split("/"));
+      if (c.onlyIfAbsent && there(p)) continue;
       if (c.value === null || c.value === undefined) {
         // Removing what isn't there changes nothing (and git refuses to add a path it never had).
         if (!there(p)) continue;
@@ -2534,7 +2550,13 @@ export function writeDevicesFiles(changes, message) {
       rels.push(path.relative(REPO_DIR, p));
     }
     if (!rels.length) return { ok: true };
-    return commitAndPush(typeof message === "string" && message ? message.slice(0, 200) : "Devices: phone link", rels);
+    return commitAndPush(typeof message === "string" && message ? message.slice(0, 200) : "Devices: phone link", rels, { redo: true });
+  };
+  // Another PC wrote the same file at the same moment: again, on top of what it wrote.
+  return withLock(() => {
+    let r = write();
+    for (let i = 0; i < 3 && !r.ok && r.recovered; i++) r = write();
+    return r;
   });
 }
 
@@ -3102,11 +3124,13 @@ function retireDeletedCopies(state, open = openSessions(), known = knownOwnedNam
 export function pushSession(args, { hold = false } = {}) {
   // hold: part of a batch (uploadMany). The caller holds the lock, has just brought the copy
   // up to date, and pushes the batch's commits together, so this only commits.
-  const cwd = path.resolve(argText(args.cwd) ?? process.cwd());
   const auto = !!args.auto;
   const dryRun = !!args["dry-run"];
   const config = ensureRepo();
-  const { id, transcript, guessed } = resolveSession({ session: args.session, transcript: args.transcript, cwd });
+  const at = path.resolve(argText(args.cwd) ?? process.cwd());
+  const { id, transcript, guessed } = resolveSession({ session: args.session, transcript: args.transcript, cwd: at });
+  // A chat named without its folder is filed from its own, never from wherever this was started.
+  const cwd = argText(args.cwd) || guessed ? at : path.resolve(uploadCwdFor(transcript));
   // A private chat is never uploaded, by itself or by hand. (Asked again after any wait below, and
   // once the lock is held: it can be made private meanwhile.)
   const keptPrivate = () => {
@@ -3695,6 +3719,7 @@ export function pullOne(s, targetDir, allow, { open = openSessions(), known = kn
   // (Moving, only a process that has it open counts: the download just before it wrote the file.)
   const live = allowOpen || intoTarget ? (open.get(s.sessionId.toLowerCase()) || 0) > allowOpen : isLive(s.sessionId, copies, open);
   if (live) return { status: "live" };
+  const inUse = isLive(s.sessionId, copies, new Map());
   if (!copies.length && !ownsProjectDir(targetDir, known)) return { status: "no-folder" };
   // intoTarget: you chose this folder for the chat on this PC, so its copy moves there
   // (Claude Code only finds a conversation under the folder it starts in). Copies elsewhere
@@ -3741,8 +3766,10 @@ export function pullOne(s, targetDir, allow, { open = openSessions(), known = kn
   if (fs.existsSync(files)) pullFiles(files, dest.replace(/\.jsonl$/, ""), allow);
   const st = fs.statSync(dest);
   const nowIso = new Date().toISOString();
+  // pulledAs: the file as this download wrote it (not when a program here was writing it too).
+  const pulledAs = status !== "same" && !allowOpen && !inUse ? { pulledAs: stampOf(dest) } : {};
   // grewAt: when a download last changed this PC's copy, so a window opened just before it can be told it is behind.
-  patchSession(s.sessionId, { key: s.key, remoteSha: s.sha256, pulledAt: nowIso, localSize: st.size, ...(status !== "same" ? { grewAt: nowIso } : {}) });
+  patchSession(s.sessionId, { key: s.key, remoteSha: s.sha256, pulledAt: nowIso, localSize: st.size, ...pulledAs, ...(status !== "same" ? { grewAt: nowIso } : {}) });
   return { status, added, dest };
 }
 

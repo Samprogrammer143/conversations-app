@@ -34,6 +34,8 @@ export interface RelayLinkOptions {
   onState?(state: LinkState): void;
   /** Whether to open a message from a device that only introduces its key (a PC: yes, for pairing). */
   acceptIntroductions?: boolean;
+  /** A message from someone whose key isn't known here (a PC that has just joined, perhaps). */
+  onStranger?: () => void;
   log?(msg: string): void;
 }
 
@@ -261,7 +263,10 @@ export class RelayLink {
     try {
       if (data.startsWith("s.")) {
         const pub = await this.o.keyFor(from);
-        if (!pub) return this.o.log?.(`relay: a message from ${from}, who isn't known here`);
+        if (!pub) {
+          this.o.onStranger?.();
+          return this.o.log?.(`relay: a message from ${from}, who isn't known here`);
+        }
         const body = this.fromSender(from, await open(await this.key(from, pub), data.slice(2), this.guardFor(from)));
         this.o.onMessage(from, body, null);
       } else if (data.startsWith("p.")) {

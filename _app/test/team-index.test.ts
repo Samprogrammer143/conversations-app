@@ -96,6 +96,34 @@ describe("a team's workspace", () => {
     expect(senders(MINE)).toEqual(["Alex"]);
   });
 
+  it("keeps the names on a copied chat's messages before it is uploaded", () => {
+    const COPY = chat(6);
+    const dir = path.join(projectsDir, "-web", `${COPY}.jsonl`);
+    const from = (chatId: string, uuid: string) => ({ forkedFrom: { sessionId: chatId, messageUuid: `${uuid}-0000-4000-8000-000000000000` } });
+    const lines = transcript(COPY, [["00000061", "Booking form", at(4), "alex"], ["00000062", "And in German", at(5), "alex"], ["00000063", "Mine alone", at(5), "alex"], ["00000064", "New here", at(6), "alex"]]).trim().split("\n").map((l) => JSON.parse(l));
+    Object.assign(lines[0], from(SHARED, "00000004"));
+    Object.assign(lines[2], from(SHARED, "00000005"));
+    Object.assign(lines[4], from(MINE, "00000001"));
+    write(dir, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    ix.scan();
+    expect(senders(COPY)).toEqual(["Alex", "Maya", "Alex", "Alex"]);
+    fs.rmSync(dir);
+    ix.scan();
+  });
+
+  it("says a reply came from its sender's PC, also with the same user folder", () => {
+    const pcs = itemsPage(db, SHARED, null, 100, ctx()).items.flatMap((i) => (i.kind === "user" || i.kind === "meta" ? [i.pc] : []));
+    expect(new Set(pcs.slice(2, 4))).toEqual(new Set(["Studio PC"]));
+    expect(rows().get(MAYAS)?.lastPc).toBe("Studio PC");
+  });
+
+  it("marks a chat live when something here writes it, not when the sync did", () => {
+    const c = ctx({ now: Date.now() });
+    expect(rows(c).get(MINE)?.live).toBe(true);
+    const mtime = Math.floor(fs.statSync(path.join(projectsDir, "-web", `${MINE}.jsonl`)).mtimeMs);
+    expect(rows(ctx({ pulledAs: () => mtime })).get(MINE)?.live).toBe(false);
+  });
+
   it("marks news only in your own chats and those you follow", () => {
     const r = rows();
     expect(r.get(MAYAS)?.updated).toBe(false);

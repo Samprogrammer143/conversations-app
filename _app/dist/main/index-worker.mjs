@@ -14,6 +14,7 @@ function openDb(file, { readOnly = false } = {}) {
     db2.exec("PRAGMA synchronous = NORMAL");
     migrate(db2);
     addTags(db2);
+    addTeam(db2);
   }
   db2.exec("PRAGMA foreign_keys = OFF");
   return db2;
@@ -22,6 +23,13 @@ function addTags(db2) {
   const cols = db2.prepare("PRAGMA table_info(edits)").all();
   if (cols.length && !cols.some((c) => c.name === "tags")) db2.exec("ALTER TABLE edits ADD COLUMN tags TEXT");
   db2.exec("CREATE TABLE IF NOT EXISTS tag_defs (id TEXT PRIMARY KEY, name TEXT, color TEXT, deleted INTEGER)");
+}
+function addTeam(db2) {
+  const cols = new Set(db2.prepare("PRAGMA table_info(edits)").all().map((c) => c.name));
+  if (!cols.has("pinned_by")) db2.exec("ALTER TABLE edits ADD COLUMN pinned_by TEXT");
+  if (!cols.has("private")) db2.exec("ALTER TABLE edits ADD COLUMN private INTEGER");
+  db2.exec("CREATE TABLE IF NOT EXISTS personal (person TEXT NOT NULL, conversation_id TEXT NOT NULL, my_pin INTEGER, follow INTEGER, PRIMARY KEY (person, conversation_id)) WITHOUT ROWID");
+  db2.exec("CREATE TABLE IF NOT EXISTS senders (conversation_id TEXT PRIMARY KEY, sig TEXT NOT NULL, started_by TEXT, sent TEXT NOT NULL, machines TEXT NOT NULL, uploaded_to TEXT, last_by TEXT, last_ts TEXT)");
 }
 function migrate(db2) {
   db2.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)");
@@ -174,8 +182,8 @@ function tx(db2, fn) {
 }
 
 // src/main/index/indexer.ts
-import fs3 from "node:fs";
-import path2 from "node:path";
+import fs4 from "node:fs";
+import path3 from "node:path";
 
 // src/shared/agent-call.ts
 var AGENTS_SERVER = "conversations_agents";
@@ -490,6 +498,10 @@ function summariseDone(calls) {
 var SIGNIFICANCE = ["edit", "write", "command", "question", "mcp", "web", "agent", "plan", "skill", "read", "search", "other"];
 
 // src/main/index/parse.ts
+function copied(e) {
+  const { sessionId: chat, messageUuid: uuid } = e.forkedFrom ?? {};
+  return typeof chat === "string" && typeof uuid === "string" ? { from: { chat, uuid } } : {};
+}
 var MESSAGE_TYPES = /* @__PURE__ */ new Set(["user", "assistant", "system", "attachment"]);
 function splitLines(buf, startOffset = 0) {
   const out = [];
@@ -810,29 +822,29 @@ function activePath(entries, machineForCwd) {
     if (!kids.length) break;
     tip = kids[kids.length - 1];
   }
-  const path3 = [];
+  const path4 = [];
   const seen = /* @__PURE__ */ new Set();
   for (let e = tip; e && !seen.has(e.uuid); e = byUuid.get(parentOf(e) ?? "")) {
     seen.add(e.uuid);
-    path3.push(e);
+    path4.push(e);
   }
-  path3.reverse();
-  const onPath = new Set(path3.map((e) => e.uuid));
+  path4.reverse();
+  const onPath = new Set(path4.map((e) => e.uuid));
   const pcOf = (list) => machineForCwd(list.find((x) => x.type === "user" || x.type === "assistant")?.cwd);
-  for (let i = path3.length - 1; i >= 0; i--) {
-    const kids = children.get(path3[i].uuid) ?? [];
+  for (let i = path4.length - 1; i >= 0; i--) {
+    const kids = children.get(path4[i].uuid) ?? [];
     if (kids.length < 2) continue;
-    const mainPc = pcOf(path3.slice(i + 1));
+    const mainPc = pcOf(path4.slice(i + 1));
     for (const k of kids) {
       if (onPath.has(k.uuid)) continue;
       const branch = collectBranch(k, children);
       if (!branch.some(isTypedPrompt)) continue;
       const altPc = pcOf(branch);
       if (!altPc || !mainPc || altPc === mainPc) continue;
-      return { path: path3, alt: branch, forkIndex: i };
+      return { path: path4, alt: branch, forkIndex: i };
     }
   }
-  return { path: path3, alt: null, forkIndex: -1 };
+  return { path: path4, alt: null, forkIndex: -1 };
 }
 function collectBranch(start, children) {
   const out = [];
@@ -905,7 +917,7 @@ function parseTranscript(buf, ctx) {
   }
   info.pcs = [...pcs];
   info.headless = sawSdk && !sawInteractive;
-  const { path: path3, alt, forkIndex } = activePath(entries, ctx.machineForCwd);
+  const { path: path4, alt, forkIndex } = activePath(entries, ctx.machineForCwd);
   const items = [];
   const fts = [];
   let seq = 0;
@@ -1002,7 +1014,7 @@ function parseTranscript(buf, ctx) {
       if (lastDay !== null) items.push({ kind: "day", seq: seq++, date: day });
       lastDay = day;
     }
-    openCommand = { kind: "command", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, name: clip(slash.name, 200), args: clip(slash.args, 2e3), output: null, pc: ctx.machineForCwd(e.cwd) };
+    openCommand = { kind: "command", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, name: clip(slash.name, 200), args: clip(slash.args, 2e3), output: null, pc: ctx.machineForCwd(e.cwd), ...copied(e) };
     items.push(openCommand);
     const typed = `/${slash.name}${slash.args ? ` ${slash.args}` : ""}`;
     fts.push({ seq: openCommand.seq, role: "prompt", body: typed });
@@ -1056,7 +1068,7 @@ function parseTranscript(buf, ctx) {
             if (lastDay !== null) items.push({ kind: "day", seq: seq++, date: day2 });
             lastDay = day2;
           }
-          openShell = { kind: "shell", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, command: clip(bash.command, 4e3), stdout: null, stderr: null, pc: ctx.machineForCwd(e.cwd) };
+          openShell = { kind: "shell", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, command: clip(bash.command, 4e3), stdout: null, stderr: null, pc: ctx.machineForCwd(e.cwd), ...copied(e) };
           items.push(openShell);
           openCommand = null;
           fts.push({ seq: openShell.seq, role: "prompt", body: `! ${bash.command}` });
@@ -1091,7 +1103,7 @@ function parseTranscript(buf, ctx) {
           lastDay = day;
         }
         const pc = ctx.machineForCwd(e.cwd);
-        items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc });
+        items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc, ...copied(e) });
         if (text) fts.push({ seq: seq - 1, role: "prompt", body: text });
         info.prompts++;
         const one = text.replace(/\s+/g, " ").slice(0, 200);
@@ -1166,7 +1178,7 @@ function parseTranscript(buf, ctx) {
           if (lastDay !== null) items.push({ kind: "day", seq: seq++, date: day });
           lastDay = day;
         }
-        items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc: ctx.machineForCwd(e.cwd) });
+        items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc: ctx.machineForCwd(e.cwd), ...copied(e) });
         if (text) fts.push({ seq: seq - 1, role: "prompt", body: text });
         info.prompts++;
         const one = text.replace(/\s+/g, " ").slice(0, 200);
@@ -1201,9 +1213,9 @@ function parseTranscript(buf, ctx) {
     }
   };
   if (alt && forkIndex >= 0) {
-    emitEntries(path3.slice(0, forkIndex + 1));
+    emitEntries(path4.slice(0, forkIndex + 1));
     closeTurn();
-    const mainRest = path3.slice(forkIndex + 1);
+    const mainRest = path4.slice(forkIndex + 1);
     const pcOf = (list) => ctx.machineForCwd(list.find((x) => x.type === "user" || x.type === "assistant")?.cwd) ?? "another PC";
     const firstTs = (list) => list.find((x) => x.timestamp)?.timestamp ?? null;
     const parts = [alt, mainRest].sort((a, b) => String(firstTs(a)).localeCompare(String(firstTs(b))));
@@ -1215,7 +1227,7 @@ function parseTranscript(buf, ctx) {
       closeTurn();
     });
   } else {
-    emitEntries(path3);
+    emitEntries(path4);
   }
   closeTurn();
   for (const it of items) {
@@ -1226,9 +1238,9 @@ function parseTranscript(buf, ctx) {
   info.customTitle = info.customTitle ?? null;
   info.title = info.customTitle || info.aiTitle || summary || info.firstPrompt || firstCommand || "Untitled conversation";
   info.preview = lastReply ? previewOf(lastReply) : info.lastPrompt ?? "";
-  for (let i = path3.length - 1; i >= 0; i--) {
-    const m = path3[i].message?.model;
-    if (path3[i].type === "assistant" && m && m !== "<synthetic>") {
+  for (let i = path4.length - 1; i >= 0; i--) {
+    const m = path4[i].message?.model;
+    if (path4[i].type === "assistant" && m && m !== "<synthetic>") {
       info.model = m;
       break;
     }
@@ -1363,6 +1375,7 @@ function listRemoteSessions(repoDir) {
   return out;
 }
 var FIELDS = /* @__PURE__ */ new Set(["pinned", "title", "archived", "deleted", "app", "tags", "tagName", "tagColor", "tagDeleted"]);
+var PERSONAL = /* @__PURE__ */ new Set(["myPin", "follow"]);
 var COLORS = /* @__PURE__ */ new Set(["red", "orange", "yellow", "green", "teal", "blue", "purple", "grey"]);
 var validValue = (field, v) => {
   if (v === null) return true;
@@ -1372,8 +1385,9 @@ var validValue = (field, v) => {
   if (field === "tagColor") return typeof v === "string" && COLORS.has(v);
   return typeof v === "boolean";
 };
-function readEdits(repoDir) {
+function readAllEdits(repoDir) {
   const best = /* @__PURE__ */ new Map();
+  const own = /* @__PURE__ */ new Map();
   const dir = path.join(repoDir, "_state");
   let files = [];
   try {
@@ -1395,19 +1409,26 @@ function readEdits(repoDir) {
       } catch {
         continue;
       }
-      if (!isUuid(op?.session) || !op.field || !FIELDS.has(op.field) || typeof op.hlc !== "string" || !validValue(op.field, op.value ?? null)) continue;
-      const cur = best.get(op.session) ?? {};
-      if (!cur[op.field] || op.hlc > cur[op.field].hlc) cur[op.field] = { value: op.value, hlc: op.hlc };
-      best.set(op.session, cur);
+      const personal2 = PERSONAL.has(op?.field ?? "");
+      if (!isUuid(op?.session) || !op.field || !(personal2 || FIELDS.has(op.field)) || typeof op.hlc !== "string" || !validValue(op.field, op.value ?? null)) continue;
+      if (personal2 && !isUuid(op.person)) continue;
+      const into = personal2 ? own : best;
+      const at = personal2 ? `${op.person} ${op.session}` : op.session;
+      const cur = into.get(at) ?? {};
+      if (!cur[op.field] || op.hlc > cur[op.field].hlc) cur[op.field] = { value: op.value, hlc: op.hlc, ...typeof op.pc === "string" ? { pc: op.pc } : {} };
+      into.set(at, cur);
     }
   }
   const out = /* @__PURE__ */ new Map();
   for (const [id, fields] of best) {
     const e = {};
     for (const [k, v] of Object.entries(fields)) e[k] = v.value;
+    if (fields.pinned?.pc) e.pinnedBy = fields.pinned.pc;
     out.set(id, e);
   }
-  return out;
+  const personal = /* @__PURE__ */ new Map();
+  for (const [at, fields] of own) personal.set(at, { ...fields.myPin ? { myPin: fields.myPin.value === true } : {}, ...fields.follow ? { follow: fields.follow.value === true } : {} });
+  return { edits: out, personal };
 }
 function gitDirOf(dir) {
   const dotgit = path.join(dir, ".git");
@@ -1490,6 +1511,41 @@ function readRepoTranscript(file) {
 }
 var isPackedTranscript = (file) => file.endsWith(".gz") || path.basename(file) === PARTS_FILE;
 
+// src/main/sync/team-read.ts
+import fs3 from "node:fs";
+import path2 from "node:path";
+function readJson2(p) {
+  try {
+    return JSON.parse(fs3.readFileSync(p, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function readPrivate(syncDir) {
+  const file = path2.join(syncDir, "private.json");
+  let any = false;
+  for (const p of [file, `${file}.bak`]) {
+    if (!fs3.existsSync(p)) continue;
+    any = true;
+    const chats = readJson2(p)?.chats;
+    if (chats && typeof chats === "object" && !Array.isArray(chats)) return chats;
+  }
+  return any ? null : {};
+}
+function cleanSent(v) {
+  const p = v;
+  const sent = {};
+  for (const [who, ids] of Object.entries(p?.sent ?? {})) if (isUuid(who) && Array.isArray(ids)) sent[who] = ids.filter((x) => typeof x === "string" && /^[0-9a-f]{8}$/.test(x));
+  return { startedBy: isUuid(p?.startedBy) ? p.startedBy : null, sent };
+}
+var readSent = (dir) => cleanSent(readJson2(path2.join(dir, "people.json")));
+function sentBy(sent, uuid) {
+  if (!uuid) return null;
+  const at = uuid.slice(0, 8).toLowerCase();
+  for (const [who, ids] of Object.entries(sent)) if (ids.includes(at)) return who;
+  return null;
+}
+
 // src/main/index/indexer.ts
 var PROFILE_RE = /^([a-z]:\\users\\[^\\]+)/i;
 var POSIX_PROFILE_RE = /^(\/(?:Users|home)\/[^/]+)/;
@@ -1522,7 +1578,7 @@ var Indexer = class {
     if (!this.longPrefix.has(p)) {
       let long2 = null;
       try {
-        long2 = fs3.realpathSync.native(p).toLowerCase();
+        long2 = fs4.realpathSync.native(p).toLowerCase();
       } catch {
       }
       this.longPrefix.set(p, long2);
@@ -1570,23 +1626,23 @@ var Indexer = class {
     if (left?.size) for (const s of remote) left.delete(s.sessionId.toLowerCase());
     let dirs = [];
     try {
-      dirs = fs3.readdirSync(this.opts.projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+      dirs = fs4.readdirSync(this.opts.projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
     } catch {
       return out;
     }
     for (const d of dirs) {
-      const dir = path2.join(this.opts.projectsDir, d);
+      const dir = path3.join(this.opts.projectsDir, d);
       let files = [];
       try {
-        files = fs3.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+        files = fs4.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
       } catch {
         continue;
       }
       for (const f of files) {
         if (left?.has(f.slice(0, -6).toLowerCase())) continue;
-        const p = path2.join(dir, f);
+        const p = path3.join(dir, f);
         try {
-          const st = fs3.statSync(p);
+          const st = fs4.statSync(p);
           out.push({ path: p, id: f.slice(0, -6), kind: "local", size: st.size, mtimeMs: Math.floor(st.mtimeMs) });
         } catch {
         }
@@ -1598,9 +1654,9 @@ var Indexer = class {
     const out = [];
     for (const s of remote) {
       for (const name of REPO_TRANSCRIPT_NAMES) {
-        const p = path2.join(s.dir, name);
+        const p = path3.join(s.dir, name);
         try {
-          const st = fs3.statSync(p);
+          const st = fs4.statSync(p);
           out.push({ path: p, id: s.sessionId, kind: "repo", size: st.size, mtimeMs: Math.floor(st.mtimeMs), meta: s });
           break;
         } catch {
@@ -1612,7 +1668,8 @@ var Indexer = class {
   /** Scans everything; re-reads only what changed. */
   scan({ only } = {}) {
     const t0 = Date.now();
-    const remote = listRemoteSessions(this.opts.repoDir);
+    const { secret, moved } = this.readPrivateChats();
+    const remote = listRemoteSessions(this.opts.repoDir).filter((s) => !secret.has(s.sessionId.toLowerCase()));
     this.learnMachines(remote);
     const sources = [...this.localSources(remote), ...this.repoSources(remote)];
     const byId = /* @__PURE__ */ new Map();
@@ -1621,7 +1678,7 @@ var Indexer = class {
       list.push(s);
       byId.set(s.id, list);
     }
-    this.syncEdits();
+    this.syncEdits(secret);
     if (!this.db.prepare("SELECT 1 FROM meta WHERE key = 'named-folders'").get()) {
       this.db.prepare("UPDATE conversations SET sig = '' WHERE project_id = 'folder:_root'").run();
       this.db.prepare("INSERT INTO meta (key, value) VALUES ('named-folders', '1')").run();
@@ -1646,17 +1703,61 @@ var Indexer = class {
         removed.push(id);
       }
     }
+    const said = /* @__PURE__ */ new Set([...changed, ...removed]);
+    for (const id of [...moved, ...this.syncSenders(remote, secret)]) if (!said.has(id)) changed.push(id);
     return { changed, removed, total: byId.size, ms: Date.now() - t0 };
+  }
+  /** The chats kept private here, and those that became so or stopped since the last look. */
+  readPrivateChats() {
+    const before = this.db.prepare("SELECT conversation_id AS id FROM edits WHERE private = 1").all();
+    const list = this.opts.syncDir ? readPrivate(this.opts.syncDir) : {};
+    if (!list) return { secret: this.secretBefore.size ? this.secretBefore : new Map(before.map((r) => [r.id.toLowerCase(), {}])), moved: [] };
+    const secret = new Map(Object.entries(list).map(([id, c]) => [id.toLowerCase(), c ?? {}]));
+    this.secretBefore = secret;
+    const was = new Set(before.map((r) => r.id.toLowerCase()));
+    return { secret, moved: [...before.filter((r) => !secret.has(r.id.toLowerCase())).map((r) => r.id), ...[...secret.keys()].filter((id) => !was.has(id))] };
+  }
+  secretBefore = /* @__PURE__ */ new Map();
+  /** Who sent what in each chat; only in a workspace that is (or was) a team's. The ids it changed for. */
+  syncSenders(remote, secret) {
+    const known = new Map(this.db.prepare("SELECT conversation_id AS id, sig FROM senders").all().map((r) => [r.id, r.sig]));
+    if (!known.size && !fs4.existsSync(path3.join(this.opts.repoDir, "_shared", "team.json"))) return [];
+    const sigs = new Map(this.db.prepare("SELECT id, sig FROM conversations WHERE item_count >= 0").all().map((r) => [r.id, r.sig]));
+    const changed = [];
+    const last = this.db.prepare(`SELECT json FROM items WHERE conversation_id = ? AND (json LIKE '{"kind":"user"%' OR json LIKE '{"kind":"command"%' OR json LIKE '{"kind":"shell"%') ORDER BY seq DESC LIMIT 1`);
+    const put = this.db.prepare("INSERT OR REPLACE INTO senders (conversation_id, sig, started_by, sent, machines, uploaded_to, last_by, last_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+    const rows = [];
+    for (const s of remote) {
+      const conv = sigs.get(s.sessionId);
+      if (conv === void 0) continue;
+      const st = fs4.statSync(path3.join(s.dir, "people.json"), { throwIfNoEntry: false });
+      rows.push({ id: s.sessionId, sig: `${conv}|${st ? `${st.size}:${st.mtimeMs}` : "-"}|${s.updatedAt ?? ""}`, read: () => readSent(s.dir), machines: Object.keys(s.machines ?? {}), to: s.lastMessageAt ?? null });
+    }
+    for (const [id, c] of secret) if (sigs.has(id) && c.people) rows.push({ id, sig: `private|${sigs.get(id)}`, read: () => cleanSent(c.people), machines: [], to: null });
+    const now = new Set(rows.map((r) => r.id));
+    tx(this.db, () => {
+      for (const r of rows) {
+        if (known.get(r.id) === r.sig) continue;
+        const { startedBy, sent } = r.read();
+        const json = last.get(r.id)?.json;
+        const item = json ? JSON.parse(json) : null;
+        put.run(r.id, r.sig, startedBy, JSON.stringify(sent), JSON.stringify(r.machines), r.to, sentBy(sent, item?.uuid), item?.ts ?? null);
+        changed.push(r.id);
+      }
+      const drop = this.db.prepare("DELETE FROM senders WHERE conversation_id = ?");
+      for (const id of known.keys()) if (!now.has(id)) drop.run(id);
+    });
+    return changed;
   }
   lastTimestamp(file, gz) {
     try {
       if (gz) return "";
-      const fd = fs3.openSync(file, "r");
-      const size = fs3.fstatSync(fd).size;
+      const fd = fs4.openSync(file, "r");
+      const size = fs4.fstatSync(fd).size;
       const len = Math.min(size, 256 * 1024);
       const buf = Buffer.alloc(len);
-      fs3.readSync(fd, buf, 0, len, size - len);
-      fs3.closeSync(fd);
+      fs4.readSync(fd, buf, 0, len, size - len);
+      fs4.closeSync(fd);
       const all = [...buf.toString("utf8").matchAll(/"timestamp":"([^"]+)"/g)];
       return all.length ? all[all.length - 1][1] : "";
     } catch {
@@ -1667,11 +1768,11 @@ var Indexer = class {
   /** The stand-in folders of folders on your servers, by the name Claude Code gives their chats' folder. */
   standIns() {
     const file = this.opts.serversFile;
-    const at = file && fs3.statSync(file, { throwIfNoEntry: false })?.mtimeMs || 0;
+    const at = file && fs4.statSync(file, { throwIfNoEntry: false })?.mtimeMs || 0;
     if (at !== this.standInsRead.at) {
       const map = /* @__PURE__ */ new Map();
       try {
-        if (at) for (const f of JSON.parse(fs3.readFileSync(file, "utf8")).folders ?? []) map.set(encodeCwd(f.dir).toLowerCase(), f.dir);
+        if (at) for (const f of JSON.parse(fs4.readFileSync(file, "utf8")).folders ?? []) map.set(encodeCwd(f.dir).toLowerCase(), f.dir);
       } catch {
         return map;
       }
@@ -1685,13 +1786,13 @@ var Indexer = class {
     let primary = local ?? repo;
     if (local && repo) {
       const lt = this.lastTimestamp(local.path, false);
-      const newest = path2.basename(repo.path) === PARTS_FILE ? lastPartFile(repo.path) : null;
+      const newest = path3.basename(repo.path) === PARTS_FILE ? lastPartFile(repo.path) : null;
       const rt = newest ? this.lastTimestamp(newest, false) : this.lastTimestamp(repo.path, isPackedTranscript(repo.path));
       if (rt > lt) primary = repo;
     }
-    const buf = primary.kind === "repo" ? readRepoTranscript(primary.path) : fs3.readFileSync(primary.path);
+    const buf = primary.kind === "repo" ? readRepoTranscript(primary.path) : fs4.readFileSync(primary.path);
     const parsed = parseTranscript(buf, { machineForCwd: this.machineForCwd, sourcePath: primary.path });
-    const standIn = local ? this.standIns().get(path2.basename(path2.dirname(local.path)).toLowerCase()) : void 0;
+    const standIn = local ? this.standIns().get(path3.basename(path3.dirname(local.path)).toLowerCase()) : void 0;
     if (standIn) parsed.info.cwd = standIn;
     const appOwned = !!this.db.prepare("SELECT 1 FROM app_sessions WHERE conversation_id = ? UNION ALL SELECT 1 FROM edits WHERE conversation_id = ? AND app = 1").get(id, id);
     if (parsed.info.prompts === 0 && !appOwned || parsed.info.headless && !appOwned) {
@@ -1705,19 +1806,19 @@ var Indexer = class {
     if (meta) projectId = meta.projectId;
     else {
       const cwd = parsed.info.cwd;
-      if (cwd && fs3.existsSync(cwd)) {
+      if (cwd && fs4.existsSync(cwd)) {
         const p = projectIdForCwd(cwd, this.opts.home);
         projectId = p.projectId;
         folderKey = p.folderKey;
       } else {
-        const key = cwd ? folderKeyOf(path2.basename(cwd)) : "unknown";
+        const key = cwd ? folderKeyOf(path3.basename(cwd)) : "unknown";
         folderKey = key;
         projectId = this.keyRemote.get(key) ?? `folder:${key}`;
       }
     }
     if (folderKey === "_root" && projectId.startsWith("folder:x-")) folderKey = projectId.slice("folder:".length);
     let label = meta && projectId === meta.projectId ? meta.projectLabel : projectLabel(projectId);
-    const base = path2.basename(parsed.info.cwd ?? "");
+    const base = path3.basename(parsed.info.cwd ?? "");
     if (!meta && isNameKey(folderKey ?? "") && folderKeyOf(base) === folderKey) label = base;
     if (projectId.startsWith("folder:") && folderKey && this.keyRemote.has(folderKey)) projectId = this.keyRemote.get(folderKey);
     const lastPc = parsed.info.lastPc ?? repo?.meta?.lastPushedFrom ?? null;
@@ -1793,17 +1894,30 @@ var Indexer = class {
     });
   }
   /** Pins, renames, archive and delete from every PC's log. */
-  syncEdits() {
-    const edits = readEdits(this.opts.repoDir);
+  syncEdits(secret = this.readPrivateChats().secret) {
+    const { edits, personal } = readAllEdits(this.opts.repoDir);
+    for (const [id, c] of secret) {
+      const e = c.edits ?? {};
+      edits.set(id, { ...e, deleted: e.deleted === true, pinnedBy: this.opts.thisMachine });
+    }
     tx(this.db, () => {
       this.db.exec("DELETE FROM edits");
       this.db.exec("DELETE FROM tag_defs");
-      const ins = this.db.prepare("INSERT INTO edits (conversation_id, pinned, title, archived, deleted, app, tags) VALUES (?, ?, ?, ?, ?, ?, ?)");
+      this.db.exec("DELETE FROM personal");
+      const insOwn = this.db.prepare("INSERT OR REPLACE INTO personal (person, conversation_id, my_pin, follow) VALUES (?, ?, ?, ?)");
+      const flag = (v) => v === void 0 || v === null ? null : v === true ? 1 : 0;
+      for (const [at, e] of personal) {
+        const [person, id] = at.split(" ");
+        if (!secret.has(id.toLowerCase())) insOwn.run(person, id, flag(e.myPin), flag(e.follow));
+      }
+      for (const [id, c] of secret) if (c.edits && ("myPin" in c.edits || "follow" in c.edits)) insOwn.run("me", id, flag(c.edits.myPin), flag(c.edits.follow));
+      const ins = this.db.prepare("INSERT INTO edits (conversation_id, pinned, title, archived, deleted, app, tags, pinned_by, private) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
       const insTag = this.db.prepare("INSERT INTO tag_defs (id, name, color, deleted) VALUES (?, ?, ?, ?)");
       for (const [id, e] of edits) {
         if (e.tagName !== void 0 || e.tagColor !== void 0 || e.tagDeleted !== void 0) insTag.run(id, e.tagName ?? null, e.tagColor ?? null, e.tagDeleted ? 1 : 0);
-        if (e.pinned === void 0 && e.title === void 0 && e.archived === void 0 && e.deleted === void 0 && e.app === void 0 && e.tags === void 0) continue;
-        ins.run(id, e.pinned === void 0 ? null : e.pinned ? 1 : 0, e.title ?? null, e.archived === void 0 ? null : e.archived ? 1 : 0, e.deleted ? 1 : 0, e.app ? 1 : 0, e.tags?.length ? JSON.stringify(e.tags) : null);
+        const hidden = secret.has(id.toLowerCase());
+        if (!hidden && e.pinned === void 0 && e.title === void 0 && e.archived === void 0 && e.deleted === void 0 && e.app === void 0 && e.tags === void 0) continue;
+        ins.run(id, e.pinned === void 0 ? null : e.pinned ? 1 : 0, e.title ?? null, e.archived === void 0 ? null : e.archived ? 1 : 0, e.deleted ? 1 : 0, e.app ? 1 : 0, e.tags?.length ? JSON.stringify(e.tags) : null, e.pinnedBy ?? null, hidden ? 1 : null);
       }
       this.db.exec("DELETE FROM conversations WHERE item_count = -1 AND id IN (SELECT conversation_id FROM edits WHERE app = 1)");
     });

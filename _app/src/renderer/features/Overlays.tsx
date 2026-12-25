@@ -7,6 +7,7 @@ import { Icon } from "../components/Icon";
 import { Button, IconButton, Kbd, Spinner, Tile } from "../components/controls";
 import { api } from "../lib/api";
 import { openProjectFolder } from "./Projects";
+import { askShare, makePrivate } from "./People";
 import { useStore } from "../lib/store";
 import { FirstRun, useFittedWindow, useSetup } from "./FirstRun";
 import { SignInSheet, signInWorkspace } from "./Workspaces";
@@ -158,7 +159,7 @@ export function SearchResults() {
                     ) : (
                       `${r.hit.projectLabel}${SEP}`
                     )}
-                    {[r.hit.lastPc, rowTime(r.hit.lastAt)].filter(Boolean).join(SEP)}
+                    {[r.hit.starter ? (r.hit.starter.me ? "You" : r.hit.starter.name) : r.hit.lastPc, rowTime(r.hit.lastAt)].filter(Boolean).join(SEP)}
                   </span>
                 </span>
                 {selected && <Kbd>↵</Kbd>}
@@ -444,8 +445,10 @@ export function ContextMenu() {
           },
         ]
       : []),
+    ...(atPc && row.canHide ? [{ label: `Keep private on this ${pcWord()}`, icon: "lock", run: () => void makePrivate(row.id) }] : []),
+    ...(atPc && row.private ? [{ label: "Share it…", icon: "users", run: () => askShare(row.id) }] : []),
     { label: row.archived ? "Unarchive" : "Archive", icon: row.archived ? "archive-restore" : "archive", key: "Ctrl+E", run: () => void s.archive(row.id, !row.archived) },
-    { label: "Delete from all PCs", icon: "x", destructive: true, run: () => s.remove(row.id) },
+    { label: row.private ? `Delete from this ${pcWord()}` : row.starter !== undefined ? "Delete for everyone" : "Delete from all PCs", icon: "x", destructive: true, run: () => s.remove(row.id) },
   ];
   const actionable = items.filter((x): x is Exclude<(typeof items)[number], { sep: true }> => !("sep" in x));
   const x = Math.min(menu.x, window.innerWidth - 316);

@@ -64,6 +64,8 @@ export interface QueryContext {
   projects?: ProjectView;
   /** The people of the workspace, when it is a team's. */
   team?: TeamView;
+  /** A chat's file as the last download wrote it (its time, ms): that isn't someone using it here. */
+  pulledAs?: (id: string) => number | null;
   /** For a phone: private chats aren't there. */
   noPrivate?: boolean;
 }
@@ -109,6 +111,13 @@ const machinesOf = (json: string | null): string[] => {
 };
 const ownerOf = (team: TeamView, pc: string | null | undefined) => (pc ? (team.owners.get(pc.toLowerCase()) ?? null) : null);
 
+/** The PC something came from, by the folder it ran in, unless that names a PC of someone other than its sender: then theirs. */
+function pcOf(team: TeamView, by: string | null | undefined, pc: string | null, machines: string | null): string | null {
+  const owner = ownerOf(team, pc);
+  if (!by || !owner || owner === by) return pc;
+  return machinesOf(machines).filter((m) => ownerOf(team, m) === by).at(-1) ?? null;
+}
+
 /** Who started a chat: what its first upload says, else whose PC uploaded it first. One that never went up is yours. */
 function starterOf(r: Row, team: TeamView): string | null {
   if (r.s_started_by && team.people.has(r.s_started_by)) return r.s_started_by;
@@ -140,13 +149,15 @@ function toRow(r: Row, ctx: QueryContext): ConversationRow {
       if (Array.isArray(v)) tags = v.filter((x): x is string => typeof x === "string");
     } catch {}
   }
-  const live = !!r.local_mtime_ms && ctx.now - r.local_mtime_ms < LIVE_MS;
+  const live = !!r.local_mtime_ms && ctx.now - r.local_mtime_ms < LIVE_MS && ctx.pulledAs?.(r.id) !== r.local_mtime_ms;
   const starter = team?.on && team.me ? starterOf(r, team) : null;
+  // (Two people whose PCs have the same user folder: the last message says whose PC it was.)
+  const lastPc = team?.active ? pcOf(team, r.s_last_by, r.last_pc, r.s_machines) : r.last_pc;
   const followed = p.follow ?? r.o_follow === 1;
-  let elsewhere = !!r.last_pc && r.last_pc !== ctx.thisMachine;
+  let elsewhere = !!lastPc && lastPc !== ctx.thisMachine;
   if (team?.active) {
     // In a team: only your own chats and those you follow, for what someone else (or another PC of yours) did.
-    const by = r.s_last_ts ? senderOf(r.s_last_by, r.s_last_ts, r.last_pc, r, team) : null;
+    const by = r.s_last_ts ? senderOf(r.s_last_by, r.s_last_ts, lastPc, r, team) : null;
     elsewhere = (starter === team.me || followed) && (elsewhere || (!!by && by !== team.me));
   }
   const updated = elsewhere && !!r.last_at && (!r.seen_last_at || r.last_at > r.seen_last_at);
@@ -165,7 +176,7 @@ function toRow(r: Row, ctx: QueryContext): ConversationRow {
     folderLabel: r.folder_key && r.folder_key !== r.project_label && !r.folder_key.startsWith("_") ? r.folder_key : null,
     lastAt: r.last_at,
     startedAt: r.started_at,
-    lastPc: server ?? r.last_pc,
+    lastPc: server ?? lastPc,
     ...(server ? { server } : {}),
     ...(r.e_private ? { private: true } : {}),
     ...(team?.on && !r.e_private && starter && starter === team.me ? { canHide: true } : {}),
@@ -402,6 +413,15 @@ function repliedIn(db: DatabaseSync, r: Row, team: TeamView): boolean {
   return newest.map((x) => JSON.parse(x.json) as TranscriptItem).some((it) => isWritten(it) && senderOf(sentBy(sent, it.uuid), it.ts, it.pc, r, team) === team.me);
 }
 
+/** Who sent a message that came here with a copy of another chat; nobody, when that isn't known. */
+function copiedBy(db: DatabaseSync, from: { chat: string; uuid: string }, team: TeamView): string | null {
+  const who = sentBy(sentIn(db, from.chat), from.uuid);
+  if (who) return who;
+  // (Copied from a chat that never went up: yours.)
+  const orig = db.prepare("SELECT repo_dir FROM conversations WHERE id = ?").get(from.chat) as { repo_dir: string | null } | undefined;
+  return orig && !orig.repo_dir ? team.me : null;
+}
+
 /** Puts who sent it on each message, in a team of more than one. */
 function signed(db: DatabaseSync, id: string, items: TranscriptItem[], ctx: QueryContext | undefined): TranscriptItem[] {
   const team = ctx?.team;
@@ -409,9 +429,13 @@ function signed(db: DatabaseSync, id: string, items: TranscriptItem[], ctx: Quer
   const r = db.prepare(`${base(ctx)} AND c.id = ?`).get(id) as unknown as Row | undefined;
   if (!r) return items;
   const sent = sentIn(db, id);
+  let turn: string | null = null; // whose message the replies after it answer
   return items.map((it) => {
-    const by = isWritten(it) ? personRef(team, senderOf(sentBy(sent, it.uuid), it.ts, it.pc, r, team)) : null;
-    return by ? ({ ...it, by } as TranscriptItem) : it;
+    if (!isWritten(it)) return "pc" in it && turn ? ({ ...it, pc: pcOf(team, turn, it.pc ?? null, r.s_machines) } as TranscriptItem) : it;
+    const known = sentBy(sent, it.uuid);
+    turn = !known && it.from ? copiedBy(db, it.from, team) : senderOf(known, it.ts, it.pc, r, team);
+    const by = personRef(team, turn);
+    return by ? ({ ...it, by, pc: pcOf(team, turn, it.pc, r.s_machines) } as TranscriptItem) : it;
   });
 }
 

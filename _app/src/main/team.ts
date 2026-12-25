@@ -117,5 +117,9 @@ export function copyTranscript(source: string, id: string, projects: string, fol
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${next}.jsonl`);
   fs.writeFileSync(file, out.join("\n") + "\n", { flag: "wx" });
+  // (As old as the chat it came from: a file written just now looks like someone using it.)
+  const { atime, mtime } = fs.statSync(source);
+  if (Date.now() - mtime.getTime() < 10 * 60_000) mtime.setTime(Date.now() - 10 * 60_000);
+  fs.utimesSync(file, atime, mtime);
   return { id: next, file };
 }

@@ -8,6 +8,7 @@ import { ContextMenu, SearchResults, ShortcutOverlay, SyncPopover, Toasts, Welco
 import { AddWorkspaceSheet, DisconnectWorkspaceSheet, RenameWorkspaceSheet, SignInSheet, SwitchingOverlay, switchWorkspace } from "./features/Workspaces";
 import { useStore } from "./lib/store";
 import { TagMenu, TagPicker } from "./features/Tags";
+import { PrivacySheet, WhoPrompt } from "./features/People";
 import { NewProjectSheet, ProjectMenu } from "./features/Projects";
 import { ServerMenu, ServerSheets } from "./features/Servers";
 import { ImportEarlierChats } from "./features/ImportChats";
@@ -245,6 +246,8 @@ export function App() {
       <RenameWorkspaceSheet />
       <DisconnectWorkspaceSheet />
       <SignInSheet />
+      <PrivacySheet />
+      <WhoPrompt />
       <SwitchingOverlay />
       <ShortcutOverlay />
       <Welcome />

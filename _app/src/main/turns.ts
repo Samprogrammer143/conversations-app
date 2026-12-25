@@ -45,8 +45,8 @@ interface Deps {
   send(device: string, m: TurnsMessage): Promise<boolean>;
   /** Uploads a chat now; false when it couldn't. */
   save(chat: string): Promise<boolean>;
-  /** Someone's turn in these chats began or ended. */
-  changed(chats: string[]): void;
+  /** Someone's turn in these chats began or ended (null: any chat, the link went or came back). */
+  changed(chats: string[] | null): void;
   /** Another PC began replying in a chat, or its reply is on GitHub (`saved`). */
   moved(chat: string, saved: boolean): void;
   now?(): number;
@@ -77,6 +77,8 @@ export class Turns {
   private asks = new Map<string, { waiting: Set<string>; done: () => void }>();
   private n = 0;
   private closedAt: number;
+  /** The window was told that nobody can tell who is replying. */
+  private saidClosed = false;
   private here = new Set<string>();
   /** Chats another PC has replied in since this one last did: their copy here is the older one. */
   private behind = new Set<string>();
@@ -104,8 +106,11 @@ export class Turns {
   /** The other PCs on the relay changed, or the link opened or closed. */
   link() {
     const open = this.d.open();
-    if (open) this.closedAt = 0;
-    else if (!this.closedAt) this.closedAt = this.now();
+    if (open) {
+      this.closedAt = 0;
+      if (this.saidClosed) this.d.changed(null);
+      this.saidClosed = false;
+    } else if (!this.closedAt) this.closedAt = this.now();
     const online = new Set(open ? this.d.online() : []);
     const moved: string[] = [];
     for (const device of this.here) {
@@ -131,8 +136,12 @@ export class Turns {
     this.timer = null;
   }
 
-  /** Turns of PCs that never came back are forgotten. */
+  /** Turns of PCs that never came back are forgotten, and a link that stays down is said. */
   tidy() {
+    if (this.closedAt && !this.saidClosed && this.now() - this.closedAt > LINK_GRACE_MS) {
+      this.saidClosed = true;
+      this.d.changed(null);
+    }
     const gone: string[] = [];
     for (const [device, o] of this.others) {
       if (o.lostAt === null || this.now() - o.lostAt < LOST_MS) continue;

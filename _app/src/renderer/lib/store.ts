@@ -59,6 +59,8 @@ interface State {
   renamingWorkspace: boolean;
   /** The workspace the Sign in sheet signs in (id null: the one this window is in). */
   signingIn: { id: string | null; name: string } | null;
+  /** Making a chat private that others may have, or sharing a private one: asked first. */
+  privacy: { id: string; ask: "hide" | "share"; others: string[] } | null;
   /** The workspace the Disconnect sheet asks about. */
   disconnectingWorkspace: WorkspaceInfo | null;
   /** Unsent messages and per-chat model, effort and mode (kept by the app across restarts). */
@@ -185,6 +187,7 @@ export const useStore = create<State>((set, get) => ({
   renamingWorkspace: false,
   disconnectingWorkspace: null,
   signingIn: null,
+  privacy: null,
   async loadWorkspaces() {
     try {
       set({ workspaces: await api.workspace.list() });
@@ -435,6 +438,11 @@ export const useStore = create<State>((set, get) => ({
   async refresh(ids) {
     const { scope, filter, selectedId } = get();
     const [sidebar, list] = await Promise.all([api.list.sidebar(), api.list.conversations({ scope, filter })]);
+    // (Looking at one person's chats, and people don't show any more: back to all.)
+    if (scope.kind === "person" && get().scope === scope && sidebar && !sidebar.people?.some((p) => p.id === scope.id)) {
+      set({ sidebar });
+      return get().setScope({ kind: "all" });
+    }
     set({ sidebar, list });
     if (selectedId && (!ids || ids.includes(selectedId))) {
       const detail = await api.list.detail(selectedId);

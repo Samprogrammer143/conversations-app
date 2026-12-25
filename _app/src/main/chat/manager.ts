@@ -125,6 +125,8 @@ export interface ManagerDeps {
   machine: () => string;
   /** The conversation's transcript on this PC, if there is one. */
   localTranscript: (id: string) => string | null;
+  /** The transcript's time (ms) as the last download from GitHub left it. */
+  pulledAs?: (id: string) => number | null;
   /** The model you leave writes a handoff brief for the one you switch to (agents/start.ts). */
   writeHandoff?: (a: { model: string; conversationId: string; cwd: string; machine: string; transcript: string | null; signal?: AbortSignal }) => Promise<{ brief: string | null; err?: string; label: string }>;
   /** A model's name as the menu says it. */
@@ -516,7 +518,9 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
     if (!p) return false;
     try {
       const mtime = fs.statSync(p).mtimeMs;
-      const ours = Math.max(this.sessions.get(id)?.lastWriteAt ?? 0, this.ownWrites.get(id) ?? 0);
+      // Someone else's reply, just brought in by the sync: nobody has it open here.
+      if (Math.floor(mtime) === this.deps.pulledAs?.(id)) return false;
+      const ours = Math.max(this.sessions.get(id)?.lastWriteAt ?? 0, this.ownWrites.get(id) ?? 0, this.lastWrites.get(id) ?? 0);
       return Date.now() - mtime < LIVE_MS && mtime > ours + 3000;
     } catch {
       return false;
@@ -525,6 +529,11 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
 
   /** When each conversation was last written by a session of this app that has since closed (a switch of engine). */
   private ownWrites = new Map<string, number>();
+
+  /** The app itself has just written this chat's file (a download from GitHub): not a terminal's doing. */
+  noteWrite(id: string) {
+    this.ownWrites.set(id, Date.now());
+  }
 
   async send(args: StartArgs): Promise<SendResult> {
     const claudePath = this.claudeFor(args.id, args.model, args.cwd);

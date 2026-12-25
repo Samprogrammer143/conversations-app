@@ -12,6 +12,7 @@ import { sentLabel, useStore } from "../lib/store";
 import { SEP, dayLabel, howLong, modelLabel, time24 } from "../lib/format";
 import { pcWord } from "../lib/platform";
 import { AgentPill } from "./AgentCall";
+import { SentBy } from "./People";
 import { ImageStrip, ImageViewer, useTurnImages, type ShownImage } from "./InlineImages";
 
 const PAGE = 150;
@@ -296,6 +297,7 @@ const Shell = memo(function Shell({ item }: { item: Extract<TranscriptItem, { ki
   return (
     <div className="shell-run">
       <div className="you">
+        <SentBy person={item.by} ts={item.ts} />
         <div className="bubble shell-command selectable">
           <span className="bang" aria-hidden>
             !
@@ -340,6 +342,7 @@ const Command = memo(function Command({ item }: { item: Extract<TranscriptItem, 
   return (
     <div className="command-run">
       <div className="you">
+        <SentBy person={item.by} ts={item.ts} />
         <div className="bubble shell-command command-typed selectable">
           <span className="bang" aria-hidden>
             /
@@ -432,6 +435,8 @@ export function Transcript({
   away?: Away | null;
 }) {
   const [items, setItems] = useState<TranscriptItem[]>([]);
+  // (Only with more than one person in the workspace.)
+  const me = useStore((s) => s.sidebar?.people?.find((p) => p.me));
   const [firstSeq, setFirstSeq] = useState(0);
   const [newCount, setNewCount] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
@@ -599,6 +604,7 @@ export function Transcript({
                 {markAt.get(i)}
                 {switches.has(i) && <AgentSwitch model={switches.get(i)!.model} ts={switches.get(i)!.ts} />}
                 <div className="you">
+                  <SentBy person={b.item.by} ts={b.item.ts} />
                   <UserImages images={b.item.images} conversationId={id} />
                   {b.item.text && <div className="bubble selectable">{b.item.text}</div>}
                 </div>
@@ -616,6 +622,7 @@ export function Transcript({
         {marksLeft}
         {sent.map((t, i) => (
           <div className="you sent" key={`sent-${i}`}>
+            <SentBy person={me} />
             {t.startsWith("! ") ? (
               <div className="bubble shell-command selectable">
                 <span className="bang" aria-hidden>

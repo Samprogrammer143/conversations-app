@@ -207,6 +207,22 @@ function localTranscript(id: string): string | null {
   return moved && fs.existsSync(moved) ? moved : p;
 }
 
+/** Every folder a chat on this PC ran in. */
+const chatFolders = () => (index.ready ? (index.db.prepare("SELECT DISTINCT cwd FROM conversations WHERE cwd IS NOT NULL AND local_path IS NOT NULL").all() as { cwd: string }[]).map((r) => r.cwd) : []);
+
+/** What a chat's file was like when the last download from GitHub wrote it (its time, ms), as the engine remembers it. */
+let pulls: { at: number; sessions: Record<string, { pulledAs?: string }> } = { at: -1, sessions: {} };
+function pulledAs(id: string): number | null {
+  const file = path.join(syncDir(), "state.json");
+  const at = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  if (at !== pulls.at) {
+    try {
+      pulls = { at, sessions: at ? (JSON.parse(fs.readFileSync(file, "utf8")).sessions ?? {}) : {} };
+    } catch {} // (being written: the last one read stands)
+  }
+  return Number(pulls.sessions[id]?.pulledAs?.split(":")[0]) || null;
+}
+
 /** The folder the conversation itself ran in, when that folder is on this PC. */
 function recordedCwdOnThisPc(id: string): string | null {
   if (!index.ready) return null;
@@ -251,7 +267,11 @@ async function prepareHere(id: string, projectFolder: string): Promise<ResumePre
   const mine = turns.isBehind(id) ? localTranscript(id) : null;
   const home = mine ? folderForTranscript(mine, [recorded, projectFolder]) : null;
   const pulled = await pullConversation(id, home ?? recorded ?? projectFolder, !!home);
-  if (pulled?.ok) turns.caughtUp(id);
+  if (pulled?.ok) {
+    turns.caughtUp(id);
+    // (Whether a terminal has it open was asked before this.)
+    if (pulled.wrote) chat.noteWrite(id);
+  }
   if (pulled?.live) {
     // Left alone by the download because it is in use here. Something still has it open: no.
     const procs = await sessionProcesses(id, { anyKind: true });
@@ -260,7 +280,8 @@ async function prepareHere(id: string, projectFolder: string): Promise<ResumePre
   }
   const transcript = (pulled?.ok ? pulled.dest : null) ?? localTranscript(id);
   if (!transcript) return { refuse: NOT_HERE };
-  let folder = folderForTranscript(transcript, [recorded, projectFolder]);
+  // (Someone else's chat names only their folders: the ones this PC's other chats ran in are asked too.)
+  let folder = folderForTranscript(transcript, [recorded, projectFolder]) ?? folderForTranscript(transcript, chatFolders());
   if (!folder) {
     // Kept under a folder this PC doesn't use. It moves, but only to a folder you chose for it:
     // the one just picked for this message, otherwise you are asked now.
@@ -287,6 +308,7 @@ const chat = new ChatManager({
   claudePath: () => claudeInstall().path,
   machine: () => thisMachine(),
   localTranscript,
+  pulledAs,
   syncBeforeResume: prepareResume,
   modeFor: (id, asked) => modeFor(composer.mode(id), asked, bypassBlockedNow() || !!remoteOf(id)?.server.info?.bypassBlocked),
   bypassing: (id) => keepMode(id, "bypassPermissions"),
@@ -407,7 +429,7 @@ async function takeTurn(id: string | null): Promise<string | null> {
 const ctx = (forPhone = false): QueryContext => {
   // Overlaid edits the index has caught up with stop masking it (and a later change from another PC).
   if (index.ready && overlay.pending.size) overlay.settleMatching((id) => storedEdits(index.db, id, team()) as Overlay);
-  return { thisMachine: thisMachine(), now: Date.now(), running: chat.runningIds(), pending, projects: projects(), team: team(), noPrivate: forPhone };
+  return { thisMachine: thisMachine(), now: Date.now(), running: chat.runningIds(), pending, projects: projects(), team: team(), pulledAs, noPrivate: forPhone };
 };
 /** The projects as this PC knows them, kept a few seconds (it looks at every project's folder). */
 let projectsSeen: { at: number; settings: Settings; view: ProjectView } | null = null;
@@ -1452,6 +1474,7 @@ function openSettings(section?: string) {
   if (settingsWin && !settingsWin.isDestroyed()) {
     settingsWin.show();
     settingsWin.focus();
+    if (section) settingsWin.webContents.send("event:settings-section", section);
     return;
   }
   settingsWin = createSettingsWindow(files, mainWin, section);
@@ -3381,7 +3404,7 @@ void app.whenReady().then(async () => {
       }),
     power: (action) => powerAction(action),
     privateChats: secretIds,
-    pcs: { on: () => team().active, message: (pc, body) => turns.received(pc.device, body), changed: () => turns.link() },
+    pcs: { on: () => team().active, message: (pc, body) => turns.received(pc.device, body), changed: () => turns.link(), look: () => void scheduler?.retrySoon() },
   });
   powerMonitor.on("on-ac", applyKeepAwake);
   powerMonitor.on("on-battery", applyKeepAwake);

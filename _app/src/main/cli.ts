@@ -123,9 +123,9 @@ const isDir = (p: string | null | undefined): p is string => {
  */
 export async function pullConversation(id: string, cwd: string, into = false): Promise<PullOutcome | null> {
   if ((await detectEngineVersion()) < 3) return null;
-  const r = await runEngineSerial<{ ok?: boolean; code?: string; dest?: string; err?: string }>(["pull", id, "--cwd", cwd, "--json", ...(into ? ["--into-cwd"] : [])], { timeoutMs: 5 * 60_000 });
+  const r = await runEngineSerial<{ ok?: boolean; code?: string; dest?: string; err?: string; status?: string }>(["pull", id, "--cwd", cwd, "--json", ...(into ? ["--into-cwd"] : [])], { timeoutMs: 5 * 60_000 });
   if (r.json?.code === "live") return { ok: false, live: true };
-  if (r.json?.ok && r.json.dest) return { ok: true, dest: r.json.dest };
+  if (r.json?.ok && r.json.dest) return { ok: true, dest: r.json.dest, wrote: r.json.status !== "same" };
   const err = r.json?.err ?? r.stderr.split(/\r?\n/).find((l) => l.trim()) ?? null;
   log("cli", `pull of ${id.slice(0, 8)} failed: ${err ?? `exit ${r.code}`}`);
   return { ok: false, err };
