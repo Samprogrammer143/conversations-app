@@ -134,22 +134,34 @@ try {
   check("a setup that fails shows why, and leaves no workspace behind", !!failErr && afterFail.workspaces.length === 1, `${failErr} | ${JSON.stringify(afterFail.workspaces.map((w) => w.id))}`);
 
   await win.fill('.ws-form input[placeholder^="https://"]', bare);
-  // The sheet's symbol sits in the middle of its blue tile (0.5.29 left it in the top-left corner).
+  // The app's own mark, in the middle, with no tile behind it.
   const off = await win.evaluate(() => {
     const box = document.querySelector(".ws-sheet .welcome-icon")?.getBoundingClientRect();
     const sym = document.querySelector(".ws-sheet .welcome-icon svg")?.getBoundingClientRect();
     if (!box || !sym) return null;
     return { x: sym.left + sym.width / 2 - (box.left + box.width / 2), y: sym.top + sym.height / 2 - (box.top + box.height / 2), tile: getComputedStyle(document.querySelector(".ws-sheet .welcome-icon")).backgroundImage };
   });
-  check("the sheet's symbol is centred on its blue tile", !!off && Math.abs(off.x) <= 1 && Math.abs(off.y) <= 1 && off.tile.includes("gradient"), JSON.stringify(off));
+  check("the sheet's mark is centred, with no tile behind it", !!off && Math.abs(off.x) <= 1 && Math.abs(off.y) <= 1 && off.tile === "none", JSON.stringify(off));
   await win.screenshot({ path: path.join(out, "ws-add-sheet.png") });
   await win.click('.ws-sheet button:has-text("Set up")');
+  // Who it is for (Figma T1): a team, so a name next (T2).
+  const forStep = await waitFor(win, () => (document.querySelector("#ws-title")?.textContent === "Who is Test WS for?" ? "yes" : null), null, 90_000);
+  check("setting it up asks who it's for, Just me chosen", !!forStep && (await win.locator('.ws-sheet label:has-text("Just me") input').isChecked()));
+  await win.screenshot({ path: path.join(out, "ws-T1-who-for.png") });
+  await win.click('.ws-sheet label:has-text("A team")');
+  await win.click('.ws-sheet button:has-text("Continue")');
+  check("…a team's asks for your name", !!(await waitFor(win, () => (document.querySelector("#ws-title")?.textContent === "Who are you in Test WS?" ? "yes" : null), null, 10_000)));
+  await win.fill('.ws-sheet input[type="text"]', "Alex");
+  await win.screenshot({ path: path.join(out, "ws-T2-name.png") });
+  await win.click('.ws-sheet button:has-text("Continue")');
   const signInStep = await waitFor(win, () => document.querySelector("#ws-title")?.textContent?.startsWith("Sign in to") ? document.querySelector("#ws-title").textContent : null, null, 90_000);
   check("setting it up reaches the sign-in step", !!signInStep, signInStep ?? (await win.evaluate(() => document.querySelector(".ws-error")?.textContent ?? "")));
   await win.screenshot({ path: path.join(out, "ws-sign-in-step.png") });
 
   const list = await win.evaluate(() => window.conversations.workspace.list());
   const ws = list.workspaces.find((w) => w.name === "Test WS");
+  const people = spawnSync("git", ["--git-dir", bare, "grep", "-h", "-e", "", "main", "--", "_shared/people", "_shared/team.json"], { encoding: "utf8" }).stdout;
+  check("the name is in that workspace, not the first one", people.includes("Alex") && /"team": *true/.test(people) && !fs.existsSync(path.join(syncHome, "repo", "_shared", "team.json")), people);
   check("the workspace is listed, set up here, not signed in yet", !!ws && ws.setUp && !ws.signedIn, JSON.stringify(ws));
   wsDir = { claude: `${claudeDir}-${ws?.id}`, sync: `${syncHome}-${ws?.id}` };
   const log = spawnSync("git", ["--git-dir", bare, "log", "--oneline", "main"], { encoding: "utf8" }).stdout.trim();

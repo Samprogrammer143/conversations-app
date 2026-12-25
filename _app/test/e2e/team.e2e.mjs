@@ -206,6 +206,15 @@ try {
   check("someone else's chat says so, before you reply (T8)", !!(await until(() => maya.has(".people-notice .title", "You’re in Alex’s chat"), 10_000)), await maya.text(".composer-wrap"));
   check("…and so does the message box", (await maya.win.getAttribute('textarea[aria-label="Message"]', "placeholder")) === "Reply in Alex’s chat…");
   await maya.shot("T8-someone-elses-chat");
+  if (shots) {
+    await maya.win.emulateMedia({ colorScheme: "dark" });
+    await maya.shot("dark-T8");
+    await maya.win.emulateMedia({ colorScheme: "light" });
+    const size = (w, h) => maya.app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [w, h]);
+    await size(860, 640);
+    await maya.shot("narrow-T8");
+    await size(1440, 900);
+  }
   check("your own chat has no Follow", !(await (await alex.pick(checkout), alex.has(".detail-toolbar", "Follow"))));
 
   // One person's chats (T4).
