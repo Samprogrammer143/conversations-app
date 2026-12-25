@@ -324,6 +324,40 @@ const jsonOf = (r) => {
   run(A, ["push", "--session", F1, "--cwd", PA]);
   check("private: a branch you share yourself is shared", !!remoteFile("website", F1));
 
+  // A copy of a chat everyone has isn't secret because another copy of it is.
+  const [C1, C2, C3] = [1, 2, 3].map((n) => `7ea00000-0000-4000-8000-0000000000c${n}`);
+  const copied = (id) => msg(21, "alex asks", id, { forkedFrom: { sessionId: S2, messageUuid: uid(21) } });
+  fs.writeFileSync(tpath(A, PA, C1), copied(C1) + msg(211, word("mineonly"), C1));
+  priv(A, C1, "--on");
+  fs.writeFileSync(tpath(A, PA, C2), copied(C2) + msg(212, "for everyone", C2));
+  run(A, ["push", "--auto", "--session", C2, "--transcript", tpath(A, PA, C2), "--cwd", PA]);
+  fs.writeFileSync(tpath(A, PA, C3), msg(21, "alex asks", C3) + msg(211, word("mineonly"), C3));
+  const dry = run(A, ["push", "--dry-run", "--session", C3, "--cwd", PA]);
+  const dryKept = !fs.readFileSync(path.join(A.sync, "private.json"), "utf8").includes(C3);
+  run(A, ["push", "--auto", "--session", C3, "--transcript", tpath(A, PA, C3), "--cwd", PA]);
+  check("private: another copy of a chat everyone has goes up; one with the private copy's own messages doesn't", !!remoteFile("website", C2) && !remoteFile("website", C3) && !inHistory(word("mineonly")), dry.stdout);
+  check("private: a dry run changes nothing", dryKept);
+
+  // Made private with a refresh cut off between its fetch and the rest: nothing of the others' is undone.
+  const [M1, S14] = ["7ea00000-0000-4000-8000-0000000000d1", "7ea00000-0000-4000-8000-000000000014"];
+  fs.writeFileSync(tpath(B, PB, M1), msg(301, "maya's own chat", M1));
+  run(B, ["push", "--session", M1, "--cwd", PB]);
+  gitq(["fetch", "-q", "origin"], repoA);
+  fs.renameSync(REMOTE, `${REMOTE}.away`);
+  fs.writeFileSync(tpath(A, PA, S14), msg(141, "x", S14));
+  edit(A, [{ session: S14, field: "title", value: word("cutoffname") }]);
+  edit(A, [{ session: S0, field: "title", value: "waits through a cut off refresh" }]);
+  // (And with the PC's own git refusing commits: nothing that waits is lost.)
+  const commitHook = path.join(repoA, ".git", "hooks", "pre-commit");
+  fs.mkdirSync(path.dirname(commitHook), { recursive: true });
+  fs.writeFileSync(commitHook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const h14 = priv(A, S14, "--on");
+  fs.rmSync(commitHook);
+  fs.renameSync(`${REMOTE}.away`, REMOTE);
+  run(A, ["push-pending", "--json"]);
+  check("private: with a refresh cut off half way, the others' chats stay on GitHub and other edits still go", h14?.ok === true && !!remoteFile("website", M1) && !inHistory(word("cutoffname")) && remoteFile("_state", "", "pc-a.jsonl").includes("waits through a cut off refresh"), JSON.stringify(h14));
+  check("private: and the sync folder is clean after it", gitq(["status", "--porcelain"], repoA).stdout.trim() === "", gitq(["status", "--porcelain"], repoA).stdout);
+
   // One being made now is marked before it has a file, GitHub or not.
   const S12 = "7ea00000-0000-4000-8000-000000000012";
   const h12 = priv(A, S12, "--on", "--new");

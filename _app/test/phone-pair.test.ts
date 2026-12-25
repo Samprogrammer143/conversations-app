@@ -21,12 +21,12 @@ beforeEach(() => {
 });
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-async function pair(askAllow: () => boolean) {
+async function pair(askAllow: () => boolean, { shared = false, times = 1 } = {}) {
   const asked = vi.fn(async (_req: { allowedOn: string | null }) => askAllow());
-  const link = new PhoneLink({ handlers: new Map(), askAllow: asked, relayUrl: () => null, someoneElses: (pc) => (pc === "Alex PC" ? "Alex" : null) });
+  const link = new PhoneLink({ handlers: new Map(), askAllow: asked, relayUrl: () => null, shared: () => shared, someoneElses: (pc) => (pc === "Alex PC" ? "Alex" : null) });
   const sent: Record<string, unknown>[] = [];
   Object.assign(link, { config: { url: "wss://x", room: "room" }, link: { send: async (_to: string, m: Record<string, unknown>) => sent.push(m) } });
-  await (link as unknown as { pair(f: string, k: string, n: string): Promise<void> }).pair("phone1", "KEY", "Alex's phone");
+  for (let i = 0; i < times; i++) await (link as unknown as { pair(f: string, k: string, n: string): Promise<void> }).pair("phone1", "KEY", "Alex's phone");
   return { asked, answer: sent.at(-1) };
 }
 
@@ -42,6 +42,13 @@ describe("a phone asks to be allowed", () => {
     const { asked, answer } = await pair(() => (allowOn("Alex PC"), true));
     expect(asked).toHaveBeenCalledOnce();
     expect(answer).toMatchObject({ ok: false });
+  });
+
+  it("can still be allowed on its owner's PC after a teammate's no, which is asked for once", async () => {
+    const { asked, answer } = await pair(() => false, { shared: true, times: 3 });
+    expect(asked).toHaveBeenCalledOnce();
+    expect(answer).toMatchObject({ ok: false, pending: true });
+    expect((await pair(() => false)).answer).toMatchObject({ ok: false, err: "Not allowed on the PC" });
   });
 
   it("is asked about once on each of your own PCs", async () => {

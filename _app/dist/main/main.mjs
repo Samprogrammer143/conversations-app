@@ -26547,6 +26547,8 @@ var PhoneLink = class {
   status = { state: "off", reason: "starting", phones: [] };
   config = null;
   pcs = /* @__PURE__ */ new Map();
+  /** Phones said no to here since Pigeon started, in a team's workspace. */
+  refused = /* @__PURE__ */ new Set();
   current() {
     return this.status;
   }
@@ -26817,6 +26819,8 @@ var PhoneLink = class {
     const link = this.link;
     if (!cfg || !link) return;
     if (this.trust.removed.includes(from)) return void link.send(from, { k: "pair-result", ok: false, err: "Removed on this PC" }, { theirKey: key });
+    const notHere = { k: "pair-result", ok: false, pending: true, err: "not-here" };
+    if (this.refused.has(from)) return void link.send(from, notHere, { theirKey: key });
     let pending2 = this.asking.get(from);
     if (!pending2) {
       if (this.dialogOpen) {
@@ -26864,6 +26868,10 @@ var PhoneLink = class {
       this.asking.set(from, pending2);
     }
     const ok = await pending2;
+    if (ok === false && this.o.shared?.()) {
+      this.refused.add(from);
+      return void link.send(from, notHere, { theirKey: key });
+    }
     await link.send(
       from,
       ok === true ? { k: "pair-result", ok: true } : ok === "no-request" ? { k: "pair-result", ok: false, pending: true, err: "no-request" } : ok === "theirs" ? { k: "pair-result", ok: false, err: "This is someone else's PC. Your phone works with your own PCs." } : { k: "pair-result", ok: false, err: "Not allowed on the PC" },
@@ -28393,6 +28401,7 @@ function applyKeepAwake() {
 async function askAllowPhone(req) {
   const view = team();
   const shared = view.on && view.people.size > 1;
+  const yours = !shared || !!view.me && view.owners.get((req.allowedOn ?? "").toLowerCase()) === view.me;
   const win = mainWin && !mainWin.isDestroyed() ? mainWin : null;
   if (win) {
     if (win.isMinimized()) win.restore();
@@ -28403,7 +28412,7 @@ async function askAllowPhone(req) {
     type: "question",
     title: "Allow this phone?",
     message: `Allow this phone?`,
-    detail: `${req.allowedOn ? `${shared && !view.owners.get(req.allowedOn.toLowerCase()) ? "It was" : "You"} allowed${shared && !view.owners.get(req.allowedOn.toLowerCase()) ? "" : ` "${req.name}"`} on ${req.allowedOn}. Each ${PC} asks once. ` : ""}"${req.name}" wants to read the chats in this workspace and run them on this ${PC}, with your sign-ins, including answering Claude's questions and approvals.
+    detail: `${req.allowedOn ? `${yours ? `You allowed "${req.name}"` : "It was allowed"} on ${req.allowedOn}. Each ${PC} asks once. ` : ""}"${req.name}" wants to read the chats in this workspace and run them on this ${PC}, with your sign-ins, including answering Claude's questions and approvals.
 
 Code on the phone: ${req.code.split("").join(" ")}
 
@@ -29681,6 +29690,7 @@ void app5.whenReady().then(async () => {
   phoneLink = new PhoneLink({
     handlers,
     askAllow: askAllowPhone,
+    shared: () => team().on && team().people.size > 1,
     someoneElses: (pc) => {
       const view = team();
       const who = view.on && view.me ? view.owners.get(pc.toLowerCase()) : null;

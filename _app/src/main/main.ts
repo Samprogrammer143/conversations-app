@@ -1915,6 +1915,8 @@ function applyKeepAwake() {
 async function askAllowPhone(req: { name: string; code: string; allowedOn: string | null }): Promise<boolean> {
   const view = team();
   const shared = view.on && view.people.size > 1;
+  // (Only a PC known to be yours: anything else was somebody's yes, perhaps not yours.)
+  const yours = !shared || (!!view.me && view.owners.get((req.allowedOn ?? "").toLowerCase()) === view.me);
   const win = mainWin && !mainWin.isDestroyed() ? mainWin : null;
   if (win) {
     if (win.isMinimized()) win.restore();
@@ -1925,7 +1927,7 @@ async function askAllowPhone(req: { name: string; code: string; allowedOn: strin
     type: "question",
     title: "Allow this phone?",
     message: `Allow this phone?`,
-    detail: `${req.allowedOn ? `${shared && !view.owners.get(req.allowedOn.toLowerCase()) ? "It was" : "You"} allowed${shared && !view.owners.get(req.allowedOn.toLowerCase()) ? "" : ` "${req.name}"`} on ${req.allowedOn}. Each ${PC} asks once. ` : ""}"${req.name}" wants to read the chats in this workspace and run them on this ${PC}, with your sign-ins, including answering Claude's questions and approvals.\n\nCode on the phone: ${req.code.split("").join(" ")}\n\n${shared ? "Other people use this workspace, so this can be someone else's phone. Only allow it if it's yours, it's in your hand, and it shows the same code." : "Only allow your own phone, and only if it shows the same code."}`,
+    detail: `${req.allowedOn ? `${yours ? `You allowed "${req.name}"` : "It was allowed"} on ${req.allowedOn}. Each ${PC} asks once. ` : ""}"${req.name}" wants to read the chats in this workspace and run them on this ${PC}, with your sign-ins, including answering Claude's questions and approvals.\n\nCode on the phone: ${req.code.split("").join(" ")}\n\n${shared ? "Other people use this workspace, so this can be someone else's phone. Only allow it if it's yours, it's in your hand, and it shows the same code." : "Only allow your own phone, and only if it shows the same code."}`,
     buttons: ["Allow", "Don't allow"],
     defaultId: 1,
     cancelId: 1,
@@ -3417,6 +3419,7 @@ void app.whenReady().then(async () => {
   phoneLink = new PhoneLink({
     handlers,
     askAllow: askAllowPhone,
+    shared: () => team().on && team().people.size > 1,
     someoneElses: (pc) => {
       const view = team();
       const who = view.on && view.me ? view.owners.get(pc.toLowerCase()) : null;

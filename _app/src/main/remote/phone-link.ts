@@ -127,6 +127,8 @@ interface Options {
   askAllow(req: { name: string; code: string; /** Allowed already on this PC of yours (asked here once too). */ allowedOn: string | null }): Promise<boolean>;
   /** In a team: whose PC this is (by its name), when it's someone else's than this one. Their phones aren't asked about here. */
   someoneElses?(pc: string): string | null;
+  /** Other people's PCs are in this room too: a no here is only this PC's. */
+  shared?(): boolean;
   /** The relay's address when this workspace has none yet (a first PC): settings, else the built-in one. */
   relayUrl(): string | null;
   onStatus?(s: PhoneLinkStatus): void;
@@ -271,6 +273,8 @@ export class PhoneLink {
   private pcs = new Map<string, LinkedPc>();
 
   constructor(private o: Options) {}
+  /** Phones said no to here since Pigeon started, in a team's workspace. */
+  private refused = new Set<string>();
 
   current(): PhoneLinkStatus {
     return this.status;
@@ -565,6 +569,9 @@ export class PhoneLink {
     const link = this.link;
     if (!cfg || !link) return;
     if (this.trust.removed.includes(from)) return void link.send(from, { k: "pair-result", ok: false, err: "Removed on this PC" }, { theirKey: key });
+    // (A final no would stop the phone asking its owner's own PC; it isn't asked about here again.)
+    const notHere = { k: "pair-result", ok: false, pending: true, err: "not-here" };
+    if (this.refused.has(from)) return void link.send(from, notHere, { theirKey: key });
     let pending = this.asking.get(from);
     if (!pending) {
       if (this.dialogOpen) {
@@ -617,6 +624,10 @@ export class PhoneLink {
       this.asking.set(from, pending);
     }
     const ok = (await pending) as boolean | "no-request" | "theirs";
+    if (ok === false && this.o.shared?.()) {
+      this.refused.add(from);
+      return void link.send(from, notHere, { theirKey: key });
+    }
     await link.send(
       from,
       ok === true ? { k: "pair-result", ok: true } : ok === "no-request" ? { k: "pair-result", ok: false, pending: true, err: "no-request" } : ok === "theirs" ? { k: "pair-result", ok: false, err: "This is someone else's PC. Your phone works with your own PCs." } : { k: "pair-result", ok: false, err: "Not allowed on the PC" },

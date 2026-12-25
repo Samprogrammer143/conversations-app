@@ -127,10 +127,10 @@ export const isPrivate = (id, chats = privateChats()) => !chats || Object.hasOwn
 const PRIVATE_UNREADABLE = `the list of private chats (${PRIVATE_PATH}) can't be read, so no chat is uploaded`;
 /**
  * A chat carried over from a private one here is private too: a branch made in Claude Code (each
- * line says where it came from), or one that begins with the same messages. Marked as such when
- * it is, unless it was shared by hand or is on GitHub already.
+ * line says where it came from), or one with messages of its in it. Marked as such when it is
+ * (mark), unless it was shared by hand or is on GitHub already.
  */
-export function goesWithPrivate(id, transcript, chats = privateChats()) {
+export function goesWithPrivate(id, transcript, chats = privateChats(), { mark = true } = {}) {
   const secret = Object.keys(chats ?? {});
   if (!secret.length || !isUuid(id) || !transcript || Object.hasOwn(chats, id.toLowerCase())) return false;
   const s = loadState().sessions[id];
@@ -138,6 +138,7 @@ export function goesWithPrivate(id, transcript, chats = privateChats()) {
   const known = knownOwnedNames();
   const from = cameFrom(id, transcript, 0);
   if (!from) return false;
+  if (!mark) return true;
   changePrivate((c) => { c[id.toLowerCase()] ??= { at: new Date().toISOString(), from }; });
   log(`${id} is private: it was made from ${from}, which is`);
   return true;
@@ -154,19 +155,29 @@ export function goesWithPrivate(id, transcript, chats = privateChats()) {
       const up = copies.length ? cameFrom(x, biggest(copies), depth + 1) : null;
       if (up) return up;
     }
-    const at = raw.indexOf(UUID_MARK);
-    if (at < 0) return null;
-    const first = raw.subarray(at, at + UUID_MARK.length + 37);
     for (const x of secret) {
       const copies = ownedLocalTranscripts(x, known);
       if (!copies.length) continue;
       let theirs;
       try { theirs = readBig(biggest(copies)); } catch { continue; }
-      // (Not the other way round: the chat a private copy was made from stays as it was.)
-      if (theirs.includes(first) && !forkSources(theirs).includes(chat.toLowerCase())) return x;
+      // (Its own first message: what a private copy has from the chat it was made from isn't secret.)
+      const own = firstOwn(theirs);
+      if (own && raw.includes(own)) return x;
     }
     return null;
   }
+}
+/** The first message a transcript didn't have from another chat, as its line names it. */
+function firstOwn(raw) {
+  for (let at = 0; at < raw.length; ) {
+    let end = raw.indexOf(10, at);
+    if (end < 0) end = raw.length;
+    const line = raw.subarray(at, end);
+    at = end + 1;
+    const u = line.includes(FORK_MARK) ? -1 : line.indexOf(UUID_MARK);
+    if (u >= 0) return line.subarray(u, u + UUID_MARK.length + 37);
+  }
+  return null;
 }
 const UUID_MARK = Buffer.from('"uuid":"');
 const FORK_MARK = Buffer.from('"forkedFrom":{');
@@ -3045,15 +3056,15 @@ export function setPrivate(id, on, { evenIfUploaded = false, isNew = false } = {
     });
   }
 
-  /** This PC's edit logs without the chat's lines GitHub hasn't got: [file, text], those that change. */
-  function logsWithout(branch) {
+  /** This PC's edit logs without the chat's lines a commit hasn't got: [file, text], those that change. */
+  function logsWithout(base) {
     const out = [];
     let files = [];
     try { files = fs.readdirSync(stateDir()).filter((f) => f.endsWith(".jsonl")); } catch {}
     for (const f of files) {
       const lines = fs.readFileSync(path.join(stateDir(), f), "utf8").split("\n");
       if (!lines.some((l) => l.includes(id))) continue;
-      const theirs = git(["show", `${branch}:_state/${f}`], { quiet: true });
+      const theirs = base ? git(["show", `${base}:_state/${f}`], { quiet: true }) : { ok: false };
       const there = new Set(theirs.ok ? theirs.out.split("\n").map((l) => l.trim()) : []);
       const kept = lines.filter((l) => !l.includes(`"session":"${id}"`) || there.has(l.trim()));
       if (kept.length !== lines.length) out.push([f, kept.join("\n")]);
@@ -3065,24 +3076,55 @@ export function setPrivate(id, on, { evenIfUploaded = false, isNew = false } = {
   function takeOutOfWaiting(branch) {
     const slashed = (p) => p.split(path.sep).join("/");
     const rels = [...new Set([...foldersAt("HEAD"), ...repoFoldersOf(id).map(slashed)])];
-    const logs = logsWithout(branch);
-    const ahead = rels.length ? git(["log", "--format=%h", `${branch}..HEAD`, "--", ...rels], { quiet: true }) : { ok: true, out: "" };
+    // Where this PC's commits left GitHub's. Not GitHub's newest: a refresh that stopped half way has
+    // fetched what this copy doesn't hold yet, and on top of that these files would undo it.
+    const base = git(["merge-base", "HEAD", branch], { quiet: true }).out || null;
+    const logs = logsWithout(base);
+    if (!rels.length && !logs.length) return true;
+    if (!base || !git(["symbolic-ref", "-q", "HEAD"], { quiet: true }).ok) return false;
+    const ahead = rels.length ? git(["log", "--format=%h", `${base}..HEAD`, "--", ...rels], { quiet: true }) : { ok: true, out: "" };
     if (!ahead.ok) return false;
     if (!ahead.out.trim() && !logs.length) return true;
-    if (!git(["reset", "--quiet", "--soft", branch]).ok) return false;
     // GitHub's own version of it, or none: taking that off is the delete's work.
-    const onGitHub = new Set(foldersAt(branch));
-    for (const rel of rels) {
-      git(["rm", "-r", "--quiet", "--cached", "--ignore-unmatch", "--", rel], { quiet: true });
-      fs.rmSync(path.join(REPO_DIR, rel), { recursive: true, force: true });
-      if (onGitHub.has(rel) && !git(["checkout", "--quiet", branch, "--", rel]).ok) return false;
+    const onGitHub = foldersAt(base).filter((rel) => rels.includes(rel));
+    const old = git(["rev-parse", "HEAD"], { quiet: true }).out;
+    const next = waitingWithout(base, rels, onGitHub, logs);
+    // One step: whatever fails or stops before it leaves everything as it was.
+    if (!next || !git(["update-ref", "-m", "private chat", "HEAD", next, old]).ok) return false;
+    // The files follow. (Should one be held by another program, the next sync's own reset does it.)
+    try {
+      git(["reset", "--quiet", "--", ...rels, ...logs.map(([f]) => `_state/${f}`)], { quiet: true });
+      for (const rel of rels) fs.rmSync(path.join(REPO_DIR, rel), { recursive: true, force: true });
+      if (onGitHub.length) git(["checkout", "--quiet", "--", ...onGitHub]);
+      for (const [f, text] of logs) fs.writeFileSync(path.join(stateDir(), f), text);
+    } catch (e) {
+      log(`${id} is out of the waiting uploads; a file of it is still in the sync folder: ${e.message}`);
     }
-    for (const [f, text] of logs) {
-      fs.writeFileSync(path.join(stateDir(), f), text);
-      if (!git(["add", "-A", "--", `_state/${f}`]).ok) return false;
+    return true;
+  }
+
+  /** A commit on `base` with all that waits in HEAD but the chat's; made beside the working copy, which it doesn't touch. */
+  function waitingWithout(base, rels, onGitHub, logs) {
+    const index = path.join(SYNC_DIR, `private-${process.pid}.index`);
+    const run = (args, input) => {
+      const r = spawnSync("git", args, { cwd: REPO_DIR, env: { ...GIT_ENV, GIT_INDEX_FILE: index }, input, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: BIG_GIT_MS, windowsHide: true });
+      if (r.status !== 0) throw new Error(`git ${args[0]}: ${(r.stderr || r.error?.message || "").trim()}`);
+      return r.stdout;
+    };
+    try {
+      run(["read-tree", "HEAD"]);
+      if (rels.length) run(["rm", "-r", "--quiet", "--cached", "--ignore-unmatch", "--", ...rels]);
+      if (onGitHub.length) run(["update-index", "-z", "--index-info"], run(["ls-tree", "-r", "-z", base, "--", ...onGitHub]));
+      for (const [f, text] of logs) run(["update-index", "--add", "--cacheinfo", `100644,${run(["hash-object", "-w", "--no-filters", "--stdin"], text).trim()},_state/${f}`]);
+      const tree = run(["write-tree"]).trim();
+      if (tree === run(["rev-parse", `${base}^{tree}`]).trim()) return base;
+      return run(["commit-tree", tree, "-p", base, "-m", `Waiting changes (${machineName(loadConfig() || {})})`]).trim();
+    } catch (e) {
+      log(`couldn't take ${id} out of the waiting uploads: ${e.message}`);
+      return null;
+    } finally {
+      for (const p of [index, `${index}.lock`]) try { fs.rmSync(p, { force: true }); } catch {}
     }
-    if (git(["diff", "--cached", "--quiet"], { quiet: true }).code === 0) return true;
-    return git(["commit", "--quiet", "-m", `Waiting changes (${machineName(loadConfig() || {})})`], { timeout: BIG_GIT_MS }).ok;
   }
 
   function share() {
@@ -3276,7 +3318,7 @@ export function pushSession(args, { hold = false } = {}) {
       if (!dryRun) markPending(id, { transcript, cwd, reason: "failed" });
       throw new Error(PRIVATE_UNREADABLE);
     }
-    if (!isPrivate(id, secret) && !goesWithPrivate(id, transcript, secret)) return false;
+    if (!isPrivate(id, secret) && !goesWithPrivate(id, transcript, secret, { mark: !dryRun })) return false;
     if (!dryRun && loadState().sessions[id]?.pending) clearPending(id);
     return true;
   };
