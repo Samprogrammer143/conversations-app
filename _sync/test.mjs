@@ -302,7 +302,7 @@ check("v3: the main folder gets the worktree's chat at startup", has(path.join(A
 // ---- 20. device registry rides along with uploads
 const devA = remoteFile("_devices", "pc-a.json", "");
 const devAJ = devA ? JSON.parse(devA.toString("utf8")) : null;
-check("v3: each PC's device file is on GitHub with its engine version", devAJ?.name === "PC-A" && devAJ?.engine === 4 && !!devAJ?.lastPushAt, devA?.toString());
+check("v3: each PC's device file is on GitHub with its engine version", devAJ?.name === "PC-A" && devAJ?.engine === 5 && !!devAJ?.lastPushAt, devA?.toString());
 const beforeNoop = commitsFor(ID);
 r = run(A, ["push", "--session", ID, "--cwd", PA]);
 check("v3: the device file never makes a commit on its own", commitsFor(ID) === beforeNoop && /Already up to date/.test(r.stdout), r.stdout + r.stderr);
@@ -378,7 +378,7 @@ check("v3: an app chat uploads when the app marks it", !!waitFor(() => remoteFil
 
 // ---- 27. status and folders for the app
 const st27 = jsonOf(run(A, ["status", "--json"]));
-check("v3: status reports engine, devices and nothing waiting to upload", st27?.engine === 4 && st27.devices.some((d) => d.name === "PC-B") && st27.unpushedCommits === 0 && !!st27.lastFetchAt, JSON.stringify(st27).slice(0, 400));
+check("v3: status reports engine, devices and nothing waiting to upload", st27?.engine === 5 && st27.devices.some((d) => d.name === "PC-B") && st27.unpushedCommits === 0 && !!st27.lastFetchAt, JSON.stringify(st27).slice(0, 400));
 const fo27 = jsonOf(run(B, ["folders", "--json", "--refresh"]));
 const pbFolder = fo27?.folders?.["github.com/acme/website"];
 check("v3: folders finds where each project lives on this PC", !!pbFolder && (samePathT(pbFolder, PB) || samePathT(pbFolder, PB2)), JSON.stringify(fo27));

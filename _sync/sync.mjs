@@ -16,6 +16,8 @@
 //   node sync.mjs pull-all --json [--no-local] [--skip <id,id>]  bring every conversation on this PC up to date
 //   node sync.mjs check --json                has GitHub changed? (one ls-remote)
 //   node sync.mjs edit --json --ops '<json>'  pin, rename, archive, delete or mark as an app chat: [{session, field, value}]
+//   node sync.mjs private --json --session <id> --on [--even-if-uploaded] | --off   keep a chat on this PC only, or share it again
+//   node sync.mjs team --json [--data <base64 json>]   who uses the workspace: {team, me, name, rename}
 //   node sync.mjs folders --json [--refresh]  which folder each project lives in on this PC
 //   node sync.mjs push-pending --json         upload commits made while offline
 //   node sync.mjs upload-existing [--json]     upload this PC's chats that were never uploaded (set-up)
@@ -106,6 +108,10 @@ import {
   isProjectFolder,
   isDeleted,
   isLeftOut,
+  isPrivate,
+  setPrivate,
+  teamStatus,
+  setTeam,
   onHold,
   drainPendingUploads,
   uploadExisting,
@@ -162,7 +168,7 @@ function rehomeHooks() {
 }
 
 // Flags that never take a value, so "pull --json <id>" still pulls <id>.
-const BOOLEAN_FLAGS = new Set(["json", "no-local", "dry-run", "auto", "refresh", "list", "no-push"]);
+const BOOLEAN_FLAGS = new Set(["json", "no-local", "dry-run", "auto", "refresh", "list", "no-push", "on", "off", "even-if-uploaded"]);
 
 function parseArgs(argv) {
   const out = { _: [] };
@@ -229,7 +235,7 @@ function doPull(args) {
     const rf = refreshRepo();
     if (!rf.ok) console.error(`Warning: could not reach GitHub, using the last downloaded copy (${rf.err}).`);
     const state = mergedState();
-    let sessions = remoteSessions(project).filter((s) => s.sessionId !== current && state[s.sessionId]?.deleted !== true);
+    let sessions = remoteSessions(project).filter((s) => s.sessionId !== current && state[s.sessionId]?.deleted !== true && !isPrivate(s.sessionId));
     // A session id given in full can come from any project (the app's Open in CLI).
     if (pick && !/^\d+$/.test(pick) && !sessions.some((s) => s.sessionId.startsWith(pick))) {
       sessions = sessions.concat(listRemoteSessions().filter((s) => s.sessionId === pick && state[s.sessionId]?.deleted !== true));
@@ -265,6 +271,10 @@ function doPull(args) {
     if (r.status === "live") {
       if (args.json) return printJson({ ok: false, code: "live", id: s.sessionId, err: "open in Claude Code on this PC" });
       fail(`"${s.title}" is open in Claude Code on this PC (or was written to in the last two minutes), so it is left as it is. Close it there, then pull again.`, 2);
+    }
+    if (r.status === "private") {
+      if (args.json) return printJson({ ok: true, id: s.sessionId, status: "private" });
+      fail(`"${s.title}" is private on this PC, so it is left as it is.`, 2);
     }
     if (r.status === "no-folder") fail(`This folder (${cwd}) is not on this PC's own list of project folders, so nothing is written into it.`, 2);
     if (args.json) {
@@ -469,7 +479,7 @@ function doHook(event) {
     } catch (e) {
       log(`session-start sync error: ${e.message}`);
     }
-    if (!known?.skip && !isLeftOut(id)) {
+    if (!known?.skip && !isLeftOut(id) && !isPrivate(id)) {
       const key = known?.key || projectInfo(cwd).key;
       lines.push(`Conversation sync is on. This conversation (${id}) syncs to ${sessionUrl(config, key, id)}: it uploads a couple of minutes after each reply and when the session ends. /push uploads now; /pull fetches a conversation from GitHub by hand.`);
     }
@@ -575,6 +585,20 @@ try {
   else if (cmd === "check") printJson(checkRemote());
   else if (cmd === "signin") printJson(signInToGitHub());
   else if (cmd === "edit") doEdit(args);
+  else if (cmd === "private") {
+    if (!args.on === !args.off) throw new SyncError("private takes --on or --off.", "usage");
+    printJson(setPrivate(argText(args.session), !!args.on, { evenIfUploaded: !!args["even-if-uploaded"] }));
+  } else if (cmd === "team") {
+    let data = null;
+    if (args.data) {
+      try {
+        data = JSON.parse(Buffer.from(argText(args.data) ?? "", "base64").toString("utf8"));
+      } catch {
+        throw new SyncError("--data isn't base64 JSON", "usage");
+      }
+    }
+    printJson(data ? setTeam({ team: typeof data.team === "boolean" ? data.team : null, me: data.me ?? null, name: data.name ?? null, rename: data.rename === true }) : teamStatus());
+  }
   else if (cmd === "folders") printJson({ ok: true, folders: localProjectFolders({ refresh: !!args.refresh }) });
   else if (cmd === "push-pending") printJson(pushPending());
   else if (cmd === "upload-existing") doUploadExisting(args);
