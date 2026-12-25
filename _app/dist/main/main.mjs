@@ -26852,7 +26852,7 @@ var PhoneLink = class {
             const w = await writeDevices([{ path: `phones/${from}.json`, value: rec }, { path: `requests/${from}.json`, value: null }], `Devices: ${pc.name} allowed ${name}`);
             if (!w.ok) {
               log2(`couldn't save the allowed phone (${w.err})`);
-              return false;
+              return "unsaved";
             }
           }
           this.trust = { trusted: [.../* @__PURE__ */ new Set([...this.trust.trusted, from])], removed: this.trust.removed };
@@ -26874,7 +26874,7 @@ var PhoneLink = class {
     }
     await link.send(
       from,
-      ok === true ? { k: "pair-result", ok: true } : ok === "no-request" ? { k: "pair-result", ok: false, pending: true, err: "no-request" } : ok === "theirs" ? { k: "pair-result", ok: false, err: "This is someone else's PC. Your phone works with your own PCs." } : { k: "pair-result", ok: false, err: "Not allowed on the PC" },
+      ok === true ? { k: "pair-result", ok: true } : ok === "no-request" ? { k: "pair-result", ok: false, pending: true, err: "no-request" } : ok === "unsaved" ? { k: "pair-result", ok: false, pending: true, err: "not-saved" } : ok === "theirs" ? { k: "pair-result", ok: false, err: "This is someone else's PC. Your phone works with your own PCs." } : { k: "pair-result", ok: false, err: "Not allowed on the PC" },
       { theirKey: key }
     );
   }

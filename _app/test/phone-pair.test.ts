@@ -7,7 +7,8 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "phone-pair-"));
 vi.mock("../src/main/paths", () => ({ appDataDir: () => path.join(root, "data"), syncDir: () => path.join(root, "sync"), repoDir: () => path.join(root, "sync", "repo") }));
 vi.mock("../src/main/log", () => ({ log: () => {} }));
-vi.mock("../src/main/sync/engine-bridge", () => ({ runEngineSerial: async () => ({ ok: true, json: { ok: true, value: { key: "KEY", name: "Alex's phone" } }, stderr: "" }) }));
+vi.mock("../src/main/sync/engine-bridge", () => ({ runEngineSerial: async (a: string[]) => ({ ok: true, json: { ok: a[0] !== "devices-write" || canSave, value: { key: "KEY", name: "Alex's phone" } }, stderr: "" }) }));
+let canSave = true;
 const { PhoneLink } = await import("../src/main/remote/phone-link");
 
 const phones = path.join(root, "sync", "repo", "_devices", "phones");
@@ -16,6 +17,7 @@ const allowOn = (pc: string) => {
   fs.writeFileSync(path.join(phones, "phone1.json"), JSON.stringify({ id: "phone1", key: "KEY", name: "Alex's phone", allowedBy: pc, allowedAt: "2026-12-01T00:00:00Z" }));
 };
 beforeEach(() => {
+  canSave = true;
   fs.rmSync(phones, { recursive: true, force: true });
   fs.mkdirSync(path.join(root, "data"), { recursive: true });
 });
@@ -49,6 +51,13 @@ describe("a phone asks to be allowed", () => {
     expect(asked).toHaveBeenCalledOnce();
     expect(answer).toMatchObject({ ok: false, pending: true });
     expect((await pair(() => false)).answer).toMatchObject({ ok: false, err: "Not allowed on the PC" });
+  });
+
+  it("isn't taken for a no when the yes couldn't be saved", async () => {
+    canSave = false;
+    const { asked, answer } = await pair(() => true, { shared: true });
+    expect(asked).toHaveBeenCalledOnce();
+    expect(answer).toMatchObject({ ok: false, pending: true, err: "not-saved" });
   });
 
   it("is asked about once on each of your own PCs", async () => {

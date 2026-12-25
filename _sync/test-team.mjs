@@ -337,6 +337,16 @@ const jsonOf = (r) => {
   run(A, ["push", "--auto", "--session", C3, "--transcript", tpath(A, PA, C3), "--cwd", PA]);
   check("private: another copy of a chat everyone has goes up; one with the private copy's own messages doesn't", !!remoteFile("website", C2) && !remoteFile("website", C3) && !inHistory(word("mineonly")), dry.stdout);
   check("private: a dry run changes nothing", dryKept);
+  // P is made private after Q, a copy of it, went up: a copy of Q is still for everyone.
+  const [P1, Q1, Q2] = [4, 5, 6].map((n) => `7ea00000-0000-4000-8000-0000000000c${n}`);
+  fs.writeFileSync(tpath(A, PA, P1), msg(221, "for all, then", P1));
+  run(A, ["push", "--session", P1, "--cwd", PA]);
+  fs.writeFileSync(tpath(A, PA, Q1), msg(221, "for all, then", Q1, { forkedFrom: { sessionId: P1, messageUuid: uid(221) } }));
+  run(A, ["push", "--session", Q1, "--cwd", PA]);
+  priv(A, P1, "--on", "--even-if-uploaded");
+  fs.writeFileSync(tpath(A, PA, Q2), msg(221, "for all, then", Q2, { forkedFrom: { sessionId: Q1, messageUuid: uid(221) } }));
+  run(A, ["push", "--session", Q2, "--cwd", PA]);
+  check("private: a copy of a copy everyone has goes up, though the first one is private now", !remoteFile("website", P1) && !!remoteFile("website", Q2));
 
   // Made private with a refresh cut off between its fetch and the rest: nothing of the others' is undone.
   const [M1, S14] = ["7ea00000-0000-4000-8000-0000000000d1", "7ea00000-0000-4000-8000-000000000014"];

@@ -149,6 +149,8 @@ export function goesWithPrivate(id, transcript, chats = privateChats(), { mark =
     const sources = forkSources(raw);
     const direct = sources.find((x) => Object.hasOwn(chats, x));
     if (direct) return direct;
+    // (All of it from chats everyone has: nothing in it is a secret, whatever was made private since.)
+    if (sources.length && sources.every((x) => repoFoldersOf(x).length || loadState().sessions[x]?.sharedAt)) return null;
     // (A branch of a branch: the one between may never have been looked at.)
     for (const x of depth < 5 ? sources : []) {
       const copies = x === chat.toLowerCase() ? [] : ownedLocalTranscripts(x, known);

@@ -608,7 +608,7 @@ export class PhoneLink {
             const w = await writeDevices([{ path: `phones/${from}.json`, value: rec }, { path: `requests/${from}.json`, value: null }], `Devices: ${pc.name} allowed ${name}`);
             if (!w.ok) {
               log(`couldn't save the allowed phone (${w.err})`);
-              return false;
+              return "unsaved" as const;
             }
           }
           this.trust = { trusted: [...new Set([...this.trust.trusted, from])], removed: this.trust.removed };
@@ -623,14 +623,14 @@ export class PhoneLink {
       })().finally(() => setTimeout(() => this.asking.delete(from), 2000)) as Promise<boolean>;
       this.asking.set(from, pending);
     }
-    const ok = (await pending) as boolean | "no-request" | "theirs";
+    const ok = (await pending) as boolean | "no-request" | "theirs" | "unsaved";
     if (ok === false && this.o.shared?.()) {
       this.refused.add(from);
       return void link.send(from, notHere, { theirKey: key });
     }
     await link.send(
       from,
-      ok === true ? { k: "pair-result", ok: true } : ok === "no-request" ? { k: "pair-result", ok: false, pending: true, err: "no-request" } : ok === "theirs" ? { k: "pair-result", ok: false, err: "This is someone else's PC. Your phone works with your own PCs." } : { k: "pair-result", ok: false, err: "Not allowed on the PC" },
+      ok === true ? { k: "pair-result", ok: true } : ok === "no-request" ? { k: "pair-result", ok: false, pending: true, err: "no-request" } : ok === "unsaved" ? { k: "pair-result", ok: false, pending: true, err: "not-saved" } : ok === "theirs" ? { k: "pair-result", ok: false, err: "This is someone else's PC. Your phone works with your own PCs." } : { k: "pair-result", ok: false, err: "Not allowed on the PC" },
       { theirKey: key },
     );
   }
