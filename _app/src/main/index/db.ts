@@ -14,6 +14,7 @@ export function openDb(file: string, { readOnly = false } = {}): DatabaseSync {
     db.exec("PRAGMA synchronous = NORMAL");
     migrate(db);
     addTags(db);
+    addTeam(db);
   }
   db.exec("PRAGMA foreign_keys = OFF");
   return db;
@@ -24,6 +25,16 @@ function addTags(db: DatabaseSync) {
   const cols = db.prepare("PRAGMA table_info(edits)").all() as { name: string }[];
   if (cols.length && !cols.some((c) => c.name === "tags")) db.exec("ALTER TABLE edits ADD COLUMN tags TEXT");
   db.exec("CREATE TABLE IF NOT EXISTS tag_defs (id TEXT PRIMARY KEY, name TEXT, color TEXT, deleted INTEGER)");
+}
+
+/** People and private chats came later too, and are added the same way. */
+function addTeam(db: DatabaseSync) {
+  const cols = new Set((db.prepare("PRAGMA table_info(edits)").all() as { name: string }[]).map((c) => c.name));
+  if (!cols.has("pinned_by")) db.exec("ALTER TABLE edits ADD COLUMN pinned_by TEXT");
+  if (!cols.has("private")) db.exec("ALTER TABLE edits ADD COLUMN private INTEGER");
+  db.exec("CREATE TABLE IF NOT EXISTS personal (person TEXT NOT NULL, conversation_id TEXT NOT NULL, my_pin INTEGER, follow INTEGER, PRIMARY KEY (person, conversation_id)) WITHOUT ROWID");
+  // Who sent what in the chats GitHub has: from people.json, and the PCs meta.json names.
+  db.exec("CREATE TABLE IF NOT EXISTS senders (conversation_id TEXT PRIMARY KEY, sig TEXT NOT NULL, started_by TEXT, sent TEXT NOT NULL, machines TEXT NOT NULL, uploaded_to TEXT, last_by TEXT, last_ts TEXT)");
 }
 
 function migrate(db: DatabaseSync) {

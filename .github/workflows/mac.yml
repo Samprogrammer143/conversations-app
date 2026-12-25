@@ -69,7 +69,11 @@ jobs:
         id: sync
         continue-on-error: true
         working-directory: _sync
-        run: node test.mjs 2>&1 | tee ../out/sync.txt; exit ${PIPESTATUS[0]}
+        run: |
+          set +e
+          node test.mjs 2>&1 | tee ../out/sync.txt; a=${PIPESTATUS[0]}
+          node test-team.mjs 2>&1 | tee -a ../out/sync.txt; b=${PIPESTATUS[0]}
+          exit $((a + b))
 
       - name: Build
         run: npm run build
@@ -186,7 +190,11 @@ jobs:
         id: sync
         continue-on-error: true
         working-directory: _sync
-        run: node test.mjs 2>&1 | tee ../out/sync.txt; exit ${PIPESTATUS[0]}
+        run: |
+          set +e
+          node test.mjs 2>&1 | tee ../out/sync.txt; a=${PIPESTATUS[0]}
+          node test-team.mjs 2>&1 | tee -a ../out/sync.txt; b=${PIPESTATUS[0]}
+          exit $((a + b))
 
       - name: Build
         run: npm run build

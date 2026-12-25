@@ -8,13 +8,16 @@ import type { DatabaseSync } from "node:sqlite";
 import { parseTranscript } from "./parse";
 import { tx } from "./db";
 import { readLeftOut } from "../left-out";
-import { PARTS_FILE, REPO_TRANSCRIPT_NAMES, encodeCwd, folderKeyOf, isNameKey, isPackedTranscript, lastPartFile, listRemoteSessions, normaliseRemote, projectIdForCwd, projectLabel, readEdits, readRepoTranscript, type RemoteSession } from "../sync/repo-read";
+import { PARTS_FILE, REPO_TRANSCRIPT_NAMES, encodeCwd, folderKeyOf, isNameKey, isPackedTranscript, lastPartFile, listRemoteSessions, normaliseRemote, projectIdForCwd, projectLabel, readAllEdits, readRepoTranscript, type Edits, type PersonalEdits, type RemoteSession } from "../sync/repo-read";
+import { cleanSent, readPrivate, readSent, sentBy, type PrivateChat } from "../sync/team-read";
 
 export interface IndexerOptions {
   projectsDir: string;
   repoDir: string;
   home: string;
   thisMachine: string;
+  /** The sync engine's folder on this PC: its private chats are listed there. */
+  syncDir?: string;
   /** Chats on this PC you chose not to bring in (left-out.ts). */
   leftOutFile?: string;
   /** Your own servers and the folders on them (servers/index.ts writes it). */
@@ -163,7 +166,9 @@ export class Indexer {
   /** Scans everything; re-reads only what changed. */
   scan({ only }: { only?: Set<string> } = {}): ScanResult {
     const t0 = Date.now();
-    const remote = listRemoteSessions(this.opts.repoDir);
+    const { secret, moved } = this.readPrivateChats();
+    // (A private chat is this PC's own: what GitHub may still have of it doesn't count.)
+    const remote = listRemoteSessions(this.opts.repoDir).filter((s) => !secret.has(s.sessionId.toLowerCase()));
     this.learnMachines(remote);
     const sources = [...this.localSources(remote), ...this.repoSources(remote)];
     const byId = new Map<string, Source[]>();
@@ -173,7 +178,7 @@ export class Indexer {
       byId.set(s.id, list);
     }
     // First: it says which chats are the app's own, and those are kept where a script's would be left out.
-    this.syncEdits();
+    this.syncEdits(secret);
     // Once: folders with names like "日本語" shared one project, and each has its own now.
     if (!this.db.prepare("SELECT 1 FROM meta WHERE key = 'named-folders'").get()) {
       this.db.prepare("UPDATE conversations SET sig = '' WHERE project_id = 'folder:_root'").run();
@@ -199,7 +204,54 @@ export class Indexer {
         removed.push(id);
       }
     }
+    const said = new Set([...changed, ...removed]);
+    for (const id of [...moved, ...this.syncSenders(remote, secret)]) if (!said.has(id)) changed.push(id);
     return { changed, removed, total: byId.size, ms: Date.now() - t0 };
+  }
+
+  /** The chats kept private here, and those that became so or stopped since the last look. */
+  private readPrivateChats(): { secret: Map<string, PrivateChat>; moved: string[] } {
+    const before = this.db.prepare("SELECT conversation_id AS id FROM edits WHERE private = 1").all() as { id: string }[];
+    const list = this.opts.syncDir ? readPrivate(this.opts.syncDir) : {};
+    // It can't be read just now: the ones known stay private.
+    if (!list) return { secret: this.secretBefore.size ? this.secretBefore : new Map(before.map((r) => [r.id.toLowerCase(), {}])), moved: [] };
+    const secret = new Map(Object.entries(list).map(([id, c]) => [id.toLowerCase(), c ?? {}]));
+    this.secretBefore = secret;
+    const was = new Set(before.map((r) => r.id.toLowerCase()));
+    return { secret, moved: [...before.filter((r) => !secret.has(r.id.toLowerCase())).map((r) => r.id), ...[...secret.keys()].filter((id) => !was.has(id))] };
+  }
+  private secretBefore = new Map<string, PrivateChat>();
+
+  /** Who sent what in each chat; only in a workspace that is (or was) a team's. The ids it changed for. */
+  private syncSenders(remote: RemoteSession[], secret: Map<string, PrivateChat>): string[] {
+    const known = new Map((this.db.prepare("SELECT conversation_id AS id, sig FROM senders").all() as { id: string; sig: string }[]).map((r) => [r.id, r.sig]));
+    if (!known.size && !fs.existsSync(path.join(this.opts.repoDir, "_shared", "team.json"))) return [];
+    const sigs = new Map((this.db.prepare("SELECT id, sig FROM conversations WHERE item_count >= 0").all() as { id: string; sig: string }[]).map((r) => [r.id, r.sig]));
+    const changed: string[] = [];
+    const last = this.db.prepare("SELECT json FROM items WHERE conversation_id = ? AND (json LIKE '{\"kind\":\"user\"%' OR json LIKE '{\"kind\":\"command\"%' OR json LIKE '{\"kind\":\"shell\"%') ORDER BY seq DESC LIMIT 1");
+    const put = this.db.prepare("INSERT OR REPLACE INTO senders (conversation_id, sig, started_by, sent, machines, uploaded_to, last_by, last_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+    const rows: { id: string; sig: string; read: () => { startedBy: string | null; sent: Record<string, string[]> }; machines: string[]; to: string | null }[] = [];
+    for (const s of remote) {
+      const conv = sigs.get(s.sessionId);
+      if (conv === undefined) continue;
+      const st = fs.statSync(path.join(s.dir, "people.json"), { throwIfNoEntry: false });
+      rows.push({ id: s.sessionId, sig: `${conv}|${st ? `${st.size}:${st.mtimeMs}` : "-"}|${s.updatedAt ?? ""}`, read: () => readSent(s.dir), machines: Object.keys(s.machines ?? {}), to: s.lastMessageAt ?? null });
+    }
+    for (const [id, c] of secret) if (sigs.has(id) && c.people) rows.push({ id, sig: `private|${sigs.get(id)}`, read: () => cleanSent(c.people), machines: [], to: null });
+    const now = new Set(rows.map((r) => r.id));
+    tx(this.db, () => {
+      for (const r of rows) {
+        if (known.get(r.id) === r.sig) continue;
+        const { startedBy, sent } = r.read();
+        const json = (last.get(r.id) as { json: string } | undefined)?.json;
+        const item = json ? (JSON.parse(json) as { uuid?: string; ts?: string | null }) : null;
+        put.run(r.id, r.sig, startedBy, JSON.stringify(sent), JSON.stringify(r.machines), r.to, sentBy(sent, item?.uuid), item?.ts ?? null);
+        changed.push(r.id);
+      }
+      const drop = this.db.prepare("DELETE FROM senders WHERE conversation_id = ?");
+      for (const id of known.keys()) if (!now.has(id)) drop.run(id);
+    });
+    return changed;
   }
 
   private lastTimestamp(file: string, gz: boolean): string {
@@ -367,19 +419,33 @@ export class Indexer {
   }
 
   /** Pins, renames, archive and delete from every PC's log. */
-  syncEdits() {
-    const edits = readEdits(this.opts.repoDir);
+  syncEdits(secret: Map<string, PrivateChat> = this.readPrivateChats().secret) {
+    const { edits, personal } = readAllEdits(this.opts.repoDir);
+    for (const [id, c] of secret) {
+      const e = (c.edits ?? {}) as Edits & PersonalEdits;
+      edits.set(id, { ...e, deleted: e.deleted === true, pinnedBy: this.opts.thisMachine });
+    }
     tx(this.db, () => {
       this.db.exec("DELETE FROM edits");
       this.db.exec("DELETE FROM tag_defs");
-      const ins = this.db.prepare("INSERT INTO edits (conversation_id, pinned, title, archived, deleted, app, tags) VALUES (?, ?, ?, ?, ?, ?, ?)");
+      this.db.exec("DELETE FROM personal");
+      const insOwn = this.db.prepare("INSERT OR REPLACE INTO personal (person, conversation_id, my_pin, follow) VALUES (?, ?, ?, ?)");
+      const flag = (v: unknown) => (v === undefined || v === null ? null : v === true ? 1 : 0);
+      for (const [at, e] of personal) {
+        const [person, id] = at.split(" ");
+        if (!secret.has(id.toLowerCase())) insOwn.run(person, id, flag(e.myPin), flag(e.follow));
+      }
+      // (A private chat's own pin and follow: whoever this PC belongs to, by the name "me".)
+      for (const [id, c] of secret) if (c.edits && ("myPin" in c.edits || "follow" in c.edits)) insOwn.run("me", id, flag(c.edits.myPin), flag(c.edits.follow));
+      const ins = this.db.prepare("INSERT INTO edits (conversation_id, pinned, title, archived, deleted, app, tags, pinned_by, private) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
       const insTag = this.db.prepare("INSERT INTO tag_defs (id, name, color, deleted) VALUES (?, ?, ?, ?)");
       for (const [id, e] of edits) {
         // A tag's own record (its name, colour, deletion), not a conversation's.
         if (e.tagName !== undefined || e.tagColor !== undefined || e.tagDeleted !== undefined) insTag.run(id, e.tagName ?? null, e.tagColor ?? null, e.tagDeleted ? 1 : 0);
         // (Both, should an id ever carry both: a conversation's own edits are never hidden.)
-        if (e.pinned === undefined && e.title === undefined && e.archived === undefined && e.deleted === undefined && e.app === undefined && e.tags === undefined) continue;
-        ins.run(id, e.pinned === undefined ? null : e.pinned ? 1 : 0, e.title ?? null, e.archived === undefined ? null : e.archived ? 1 : 0, e.deleted ? 1 : 0, e.app ? 1 : 0, e.tags?.length ? JSON.stringify(e.tags) : null);
+        const hidden = secret.has(id.toLowerCase());
+        if (!hidden && e.pinned === undefined && e.title === undefined && e.archived === undefined && e.deleted === undefined && e.app === undefined && e.tags === undefined) continue;
+        ins.run(id, e.pinned === undefined ? null : e.pinned ? 1 : 0, e.title ?? null, e.archived === undefined ? null : e.archived ? 1 : 0, e.deleted ? 1 : 0, e.app ? 1 : 0, e.tags?.length ? JSON.stringify(e.tags) : null, e.pinnedBy ?? null, hidden ? 1 : null);
       }
       // A chat another PC's app marked as its own after this PC left it out:
       // forget the "left out" record so this scan reads it again.

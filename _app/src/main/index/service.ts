@@ -75,7 +75,7 @@ export class IndexService extends EventEmitter {
   private spawnWorker(): Promise<void> {
     const worker = new Worker(this.workerFile, {
       env: isStore() ? { ...process.env, PIGEON_STORE_WORKER: "1" } : undefined, // (its folders are elsewhere: shared/dirs.ts)
-      workerData: { dbPath: this.dbPath, opts: { serversFile: path.join(appDataDir(), "servers.json"), projectsDir: projectsDir(), repoDir: repoDir(), home: os.homedir(), thisMachine: thisMachine(), leftOutFile: path.join(syncDir(), LEFT_OUT) } },
+      workerData: { dbPath: this.dbPath, opts: { serversFile: path.join(appDataDir(), "servers.json"), projectsDir: projectsDir(), repoDir: repoDir(), syncDir: syncDir(), home: os.homedir(), thisMachine: thisMachine(), leftOutFile: path.join(syncDir(), LEFT_OUT) } },
     });
     this.worker = worker;
     return new Promise((resolve, reject) => {
@@ -164,7 +164,8 @@ export class IndexService extends EventEmitter {
             this.flushSoon(400);
           } else if (rel.startsWith("_state") || rel.startsWith("_devices")) {
             this.scan("edits");
-          }
+            if (rel.startsWith("_devices")) this.emit("team");
+          } else if (rel.startsWith("_shared")) this.emit("team");
         });
         w.on("error", (e) => log("index", `watch error on ${dir}: ${e.message}`));
         this.watchers.push(w);
@@ -178,10 +179,10 @@ export class IndexService extends EventEmitter {
       if (parts.length === 2 && parts[1].endsWith(".jsonl")) return parts[1].slice(0, -6);
       return null;
     });
-    // repo/<key>/<id>/transcript.jsonl(.gz) or meta.json
+    // repo/<key>/<id>/transcript.jsonl(.gz), meta.json or people.json (who sent what)
     add(repoDir(), (rel) => {
       const parts = rel.split(path.sep);
-      if (parts.length === 3 && /^(transcript\.jsonl(\.gz)?|transcript\.parts\.json|meta\.json)$/.test(parts[2])) return parts[1];
+      if (parts.length === 3 && /^(transcript\.jsonl(\.gz)?|transcript\.parts\.json|meta\.json|people\.json)$/.test(parts[2])) return parts[1];
       return null;
     });
   }

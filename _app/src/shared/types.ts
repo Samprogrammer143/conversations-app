@@ -72,7 +72,52 @@ export interface ConversationRow {
   model: string | null;
   /** Its folder is on this server of yours. */
   server?: string;
+  /** Kept on this PC only: never uploaded. */
+  private?: boolean;
+  /** You may keep it private (you started it, in a team's workspace). */
+  canHide?: boolean;
+  /** Who started it, in a team of more than one; null: nobody knows. */
+  starter?: PersonRef | null;
+  /** You follow it: someone else's chat whose news you hear. */
+  followed?: boolean;
 }
+
+/** Someone in a team's workspace. */
+export interface PersonRef {
+  id: string;
+  name: string;
+  color: TagColor;
+  /** It's you. */
+  me: boolean;
+}
+
+/** A person as the sidebar and Settings list them. */
+export interface PersonSummary extends PersonRef {
+  /** Their PCs' names. */
+  pcs: string[];
+  /** Chats they started (not archived). */
+  count: number;
+}
+
+/** Who uses the workspace (Settings > People, the first question of a new one). */
+export interface TeamInfo {
+  on: boolean;
+  /** Names and people show: more than one person, and this PC knows whose it is. */
+  active: boolean;
+  /** Whose PC this is; null until you've said. */
+  me: PersonRef | null;
+  people: PersonSummary[];
+  /** The repository's page on GitHub, to add someone. */
+  repoUrl: string | null;
+  /** The sync engine here knows people. */
+  supported: boolean;
+}
+
+/** Someone replying in a chat right now, or that nobody can tell (Figma T9, T10). */
+export type ChatTurn =
+  /** `mine`: it's you, on another PC of yours. `saving`: the reply is done and on its way here. */
+  | { state: "theirs"; name: string; pc: string; mine: boolean; saving: boolean }
+  | { state: "unknown" };
 
 export type ListFilter = "all" | "updated" | "live";
 
@@ -95,6 +140,7 @@ export interface ListQuery {
     | { kind: "project"; id: string }
     | { kind: "device"; name: string }
     | { kind: "tag"; id: string }
+    | { kind: "person"; id: string }
     | { kind: "archived" };
   filter: ListFilter;
 }
@@ -114,6 +160,8 @@ export interface SidebarData {
   /** Every tag, by name. */
   tags: TagInfo[];
   pcCount: number;
+  /** The team's people, you first; missing with only one. */
+  people?: PersonSummary[];
 }
 
 // ------------------------------------------------------------------ transcript
@@ -195,13 +243,13 @@ export interface DiffBlock {
 
 export type TranscriptItem =
   | { kind: "day"; seq: number; date: string }
-  | { kind: "user"; seq: number; uuid: string; ts: string | null; text: string; images: ImageRef[]; pc: string | null; queued?: boolean }
+  | { kind: "user"; seq: number; uuid: string; ts: string | null; text: string; images: ImageRef[]; pc: string | null; queued?: boolean; by?: PersonRef }
   /** `images`: image files the reply names (a path, a markdown image) that no step before it showed. */
   | { kind: "text"; seq: number; uuid: string; ts: string | null; markdown: string; images?: InlineImage[] }
   /** A slash command or skill you ran (/context, /mcp reconnect x, /simplify), and what Claude Code printed for it. */
-  | { kind: "command"; seq: number; uuid: string; ts: string | null; name: string; args: string; output: string | null; pc: string | null }
+  | { kind: "command"; seq: number; uuid: string; ts: string | null; name: string; args: string; output: string | null; pc: string | null; by?: PersonRef }
   /** A "!" command you ran (in the app or a terminal) and what it printed. */
-  | { kind: "shell"; seq: number; uuid: string; ts: string | null; command: string; stdout: string | null; stderr: string | null; pc: string | null }
+  | { kind: "shell"; seq: number; uuid: string; ts: string | null; command: string; stdout: string | null; stderr: string | null; pc: string | null; by?: PersonRef }
   | { kind: "tools"; seq: number; uuid: string; ts: string | null; summary: string; icons: ToolKind[]; calls: ToolCall[]; diffs: DiffBlock[] }
   | { kind: "thinking"; seq: number; uuid: string; ts: string | null; durationMs: number | null }
   | { kind: "meta"; seq: number; ts: string | null; model: string | null; pc: string | null; durationMs: number | null }
@@ -282,6 +330,10 @@ export interface ConversationDetail {
   canContinue: boolean;
   /** Another PC changed it in the last 2 minutes. */
   alsoOpenOn: { pc: string; at: string } | null;
+  /** Someone else's chat, and nothing in it is from you yet (Figma T8). */
+  theirs?: boolean;
+  /** Someone is replying in it now, or nobody can tell. */
+  turn?: ChatTurn | null;
   /** How full the context was at the last reply, when the model's window is known. */
   contextPercent: number | null;
 }
@@ -300,6 +352,8 @@ export interface SearchHit {
   title: string;
   projectLabel: string;
   lastPc: string | null;
+  /** Who started it, in a team of more than one. */
+  starter?: PersonRef | null;
   lastAt: string | null;
   /** Matched text with the match wrapped in \u0001 … \u0002. */
   snippet: string | null;

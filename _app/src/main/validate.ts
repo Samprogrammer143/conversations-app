@@ -53,7 +53,7 @@ export const isDecision = (v: unknown): v is Decision => typeof v === "string" &
  * title takes a short text, or null (or an empty text) for the automatic title.
  */
 export function checkEdit(field: unknown, value: unknown): { field: EditField; value: EditValue } | null {
-  if (field === "pinned" || field === "archived" || field === "deleted" || field === "tagDeleted") return typeof value === "boolean" ? { field, value } : null;
+  if (field === "pinned" || field === "archived" || field === "deleted" || field === "tagDeleted" || field === "follow") return typeof value === "boolean" ? { field, value } : null;
   // A conversation's tags: tag ids, each once, at most 30.
   if (field === "tags") {
     if (!Array.isArray(value) || value.length > 30 || !value.every(isUuid)) return null;

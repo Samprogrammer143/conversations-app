@@ -39,10 +39,11 @@ import type {
   ChatToolId, SetupToolId,
   SidebarData,
   SyncStatus,
+  TeamInfo,
 } from "./types";
 
 /** A conversation's fields, and (tagName, tagColor, tagDeleted) a tag's, under the tag's id. */
-export type EditField = "pinned" | "title" | "archived" | "deleted" | "tags" | "tagName" | "tagColor" | "tagDeleted";
+export type EditField = "pinned" | "title" | "archived" | "deleted" | "tags" | "tagName" | "tagColor" | "tagDeleted" | "follow";
 export type EditValue = boolean | string | string[] | null;
 
 export interface ConversationsApi {
@@ -147,6 +148,10 @@ export interface ConversationsApi {
     /** signin opens the provider's sign-in page in the browser; callback takes the address it ended on (`opts.url`). */
     mcpAction(id: string, name: string, action: "reconnect" | "enable" | "disable" | "signin" | "callback" | "signout", opts?: { model?: string | null; effort?: Effort | null; permissionMode?: string; url?: string }): Promise<McpActionResult>;
     stop(id: string): Promise<void>;
+    /** Keeps a chat on this PC only, or shares it again. code "uploaded": others may have it (`others`: who); ask, then send again with evenIfUploaded. */
+    setPrivate(id: string, on: boolean, evenIfUploaded?: boolean): Promise<{ ok: boolean; err?: string; code?: string; others?: string[] }>;
+    /** A new chat of your own with everything in this one. */
+    copy(id: string): Promise<{ ok: boolean; err?: string; conversationId?: string }>;
     /** Calls off carrying on by itself at a usage limit's reset. */
     cancelResume(id: string): Promise<void>;
     /** Pause, resume or clear the chat's goal (Persistent mode). */
@@ -237,6 +242,10 @@ export interface ConversationsApi {
     signOut(id: string, confirmed?: boolean): Promise<{ ok: boolean; err?: string; running?: number }>;
     disconnect(id: string, force?: boolean): Promise<{ ok: boolean; err?: string; running?: number; switchedTo?: string }>;
     reconnect(id: string): Promise<{ ok: boolean; err?: string; synced?: boolean }>;
+    /** Who uses a workspace (no id: this window's). `fresh`: nobody else's PC is in it. */
+    team(id?: string | null): Promise<(TeamInfo & { fresh: boolean }) | null>;
+    /** team: whether it's a team's. me: you're this person. name: a new person, or with rename this PC's person's new name. */
+    setTeam(id: string | null, change: { team?: boolean; me?: string; name?: string; rename?: boolean }): Promise<{ ok: boolean; err?: string; code?: string }>;
     rename(id: string, name: string): Promise<void>;
     /** Whether a workspace's own Codex is signed in to ChatGPT (Figma W1). */
     codexStatus(id: string): Promise<{ installed: boolean; signedIn: boolean; email: string | null }>;
@@ -369,6 +378,8 @@ export interface ConversationsApi {
   on(event: "sync-status", cb: (s: SyncStatus) => void): () => void;
   on(event: "usage", cb: (u: PlanUsage | null) => void): () => void;
   on(event: "workspaces-changed", cb: () => void): () => void;
+  /** The workspace's people changed (someone joined, a new name, Team on or off). */
+  on(event: "team-changed", cb: () => void): () => void;
   /** Codex's ChatGPT sign-in changed (signed in, out, or a sign-in ended). */
   on(event: "codex-account", cb: (r: { ok: boolean; err?: string | null }) => void): () => void;
   /** A workspace's ChatGPT sign-in for Codex ended (Add a workspace, Figma W1). */

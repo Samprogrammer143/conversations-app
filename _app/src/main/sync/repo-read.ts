@@ -162,6 +162,8 @@ export interface DeviceRecord {
   slug: string;
   pcId?: string | null;
   engine?: number;
+  /** Whose PC it is, in a team's workspace. */
+  person?: string;
   app?: string | null;
   claudeCode?: string | null;
   lastPushAt?: string | null;
@@ -184,6 +186,8 @@ export function readDevices(repoDir: string): DeviceRecord[] {
 
 export interface Edits {
   pinned?: boolean;
+  /** The PC that last pinned or unpinned it. */
+  pinnedBy?: string;
   title?: string | null;
   archived?: boolean;
   deleted?: boolean;
@@ -199,6 +203,12 @@ export interface Edits {
 
 // The same rules as the sync engine's (engine.mjs STATE_FIELDS).
 const FIELDS = new Set(["pinned", "title", "archived", "deleted", "app", "tags", "tagName", "tagColor", "tagDeleted"]);
+/** Each person's own (the entry names them): only their PCs go by it. */
+export const PERSONAL = new Set(["myPin", "follow"]);
+export interface PersonalEdits {
+  myPin?: boolean;
+  follow?: boolean;
+}
 const COLORS = new Set(["red", "orange", "yellow", "green", "teal", "blue", "purple", "grey"]);
 const validValue = (field: string, v: unknown) => {
   if (v === null) return true;
@@ -210,8 +220,13 @@ const validValue = (field: string, v: unknown) => {
 };
 
 /** Merges every PC's _state log: per conversation and field, the highest hybrid clock wins. */
-export function readEdits(repoDir: string): Map<string, Edits> {
-  const best = new Map<string, Record<string, { value: unknown; hlc: string }>>();
+export const readEdits = (repoDir: string): Map<string, Edits> => readAllEdits(repoDir).edits;
+
+/** The same, and each person's own pins and follows, by "<person> <conversation>". */
+export function readAllEdits(repoDir: string): { edits: Map<string, Edits>; personal: Map<string, PersonalEdits> } {
+  type Best = Map<string, Record<string, { value: unknown; hlc: string; pc?: string }>>;
+  const best: Best = new Map();
+  const own: Best = new Map();
   const dir = path.join(repoDir, "_state");
   let files: string[] = [];
   try {
@@ -226,25 +241,32 @@ export function readEdits(repoDir: string): Map<string, Edits> {
     }
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
-      let op: { session?: string; field?: string; value?: unknown; hlc?: string };
+      let op: { session?: string; field?: string; value?: unknown; hlc?: string; pc?: unknown; person?: unknown };
       try {
         op = JSON.parse(line);
       } catch {
         continue;
       }
-      if (!isUuid(op?.session) || !op.field || !FIELDS.has(op.field) || typeof op.hlc !== "string" || !validValue(op.field, op.value ?? null)) continue;
-      const cur = best.get(op.session) ?? {};
-      if (!cur[op.field] || op.hlc > cur[op.field].hlc) cur[op.field] = { value: op.value, hlc: op.hlc };
-      best.set(op.session, cur);
+      const personal = PERSONAL.has(op?.field ?? "");
+      if (!isUuid(op?.session) || !op.field || !(personal || FIELDS.has(op.field)) || typeof op.hlc !== "string" || !validValue(op.field, op.value ?? null)) continue;
+      if (personal && !isUuid(op.person)) continue;
+      const into = personal ? own : best;
+      const at = personal ? `${op.person} ${op.session}` : op.session;
+      const cur = into.get(at) ?? {};
+      if (!cur[op.field] || op.hlc > cur[op.field].hlc) cur[op.field] = { value: op.value, hlc: op.hlc, ...(typeof op.pc === "string" ? { pc: op.pc } : {}) };
+      into.set(at, cur);
     }
   }
   const out = new Map<string, Edits>();
   for (const [id, fields] of best) {
     const e: Edits = {};
     for (const [k, v] of Object.entries(fields)) (e as Record<string, unknown>)[k] = v.value;
+    if (fields.pinned?.pc) e.pinnedBy = fields.pinned.pc;
     out.set(id, e);
   }
-  return out;
+  const personal = new Map<string, PersonalEdits>();
+  for (const [at, fields] of own) personal.set(at, { ...(fields.myPin ? { myPin: fields.myPin.value === true } : {}), ...(fields.follow ? { follow: fields.follow.value === true } : {}) });
+  return { edits: out, personal };
 }
 
 // ------------------------------------------------------------ local git, no spawning

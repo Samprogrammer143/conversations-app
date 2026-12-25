@@ -2,8 +2,9 @@
 // under the 100 ms budget because it touches nothing but SQLite.
 
 import type { DatabaseSync } from "node:sqlite";
-import { TAG_COLORS, type ConversationDetail, type ConversationRow, type DeviceSummary, type ItemsPage, type ListQuery, type ListResult, type ProjectSummary, type SearchHit, type SearchResult, type SidebarData, type TagColor, type TagInfo, type TranscriptItem } from "../../shared/types";
+import { TAG_COLORS, type ConversationDetail, type ConversationRow, type DeviceSummary, type ItemsPage, type ListQuery, type ListResult, type PersonRef, type PersonSummary, type ProjectSummary, type SearchHit, type SearchResult, type SidebarData, type TagColor, type TagInfo, type TranscriptItem } from "../../shared/types";
 import { projectLabel, type DeviceRecord } from "../sync/repo-read";
+import { sentBy, type TeamView } from "../sync/team-read";
 import { PC } from "../words";
 import { isFolderId, shownPath, type ProjectView } from "../projects";
 import path from "node:path";
@@ -39,11 +40,20 @@ interface Row {
   e_archived: number | null;
   e_deleted: number | null;
   e_tags: string | null;
+  e_pinned_by: string | null;
+  e_private: number | null;
+  o_my_pin: number | null;
+  o_follow: number | null;
+  s_started_by: string | null;
+  s_machines: string | null;
+  s_uploaded_to: string | null;
+  s_last_by: string | null;
+  s_last_ts: string | null;
   seen_last_at: string | null;
 }
 
 /** Edits made in this window that GitHub has not confirmed yet. They win until it does. */
-export type PendingEdits = Map<string, { pinned?: boolean; title?: string | null; archived?: boolean; deleted?: boolean; tags?: string[] | null; tagName?: string | null; tagColor?: string | null; tagDeleted?: boolean }>;
+export type PendingEdits = Map<string, { pinned?: boolean; title?: string | null; archived?: boolean; deleted?: boolean; tags?: string[] | null; tagName?: string | null; tagColor?: string | null; tagDeleted?: boolean; follow?: boolean }>;
 
 export interface QueryContext {
   thisMachine: string;
@@ -52,21 +62,74 @@ export interface QueryContext {
   pending: PendingEdits;
   /** Projects as this PC knows them: added ones, names, and which folders have a row of their own. */
   projects?: ProjectView;
+  /** The people of the workspace, when it is a team's. */
+  team?: TeamView;
+  /** For a phone: private chats aren't there. */
+  noPrivate?: boolean;
 }
 
 /** A folder with no row of its own in the sidebar: under "Other folders". */
 const underOther = (id: string, ctx: QueryContext) => isFolderId(id) && !ctx.projects?.own.has(id);
 
-const BASE = `
-  SELECT c.*, e.pinned AS e_pinned, e.title AS e_title, e.archived AS e_archived, e.deleted AS e_deleted, e.tags AS e_tags, s.seen_last_at
+// (Whose pins: this PC's person, then what a private chat here has of its own.)
+const base = (ctx: QueryContext) => `
+  SELECT c.*, e.pinned AS e_pinned, e.title AS e_title, e.archived AS e_archived, e.deleted AS e_deleted, e.tags AS e_tags, e.pinned_by AS e_pinned_by, e.private AS e_private,
+    COALESCE(mine.my_pin, o.my_pin) AS o_my_pin, COALESCE(mine.follow, o.follow) AS o_follow,
+    sn.started_by AS s_started_by, sn.machines AS s_machines, sn.uploaded_to AS s_uploaded_to, sn.last_by AS s_last_by, sn.last_ts AS s_last_ts, s.seen_last_at
   FROM conversations c
   LEFT JOIN edits e ON e.conversation_id = c.id
+  LEFT JOIN personal o ON o.person = '${personOf(ctx)}' AND o.conversation_id = c.id
+  LEFT JOIN personal mine ON mine.person = 'me' AND mine.conversation_id = c.id
+  LEFT JOIN senders sn ON sn.conversation_id = c.id
   LEFT JOIN local_state s ON s.conversation_id = c.id
-  WHERE c.item_count >= 0`;
+  WHERE c.item_count >= 0${ctx.noPrivate ? " AND e.private IS NULL" : ""}`;
+/** (Goes into the query as it is: an id, or nothing.) */
+const personOf = (ctx: QueryContext) => (/^[0-9a-f-]{36}$/i.test(ctx.team?.me ?? "") ? ctx.team!.me! : "");
+
+/** Your own pin; one from before pins were each person's counts as yours when your PC (or nobody's yet) made it. */
+function pinnedFor(r: { e_pinned: number | null; e_pinned_by: string | null; o_my_pin: number | null }, team: TeamView | undefined): boolean {
+  if (!team?.me) return r.e_pinned === 1;
+  if (r.o_my_pin !== null) return r.o_my_pin === 1;
+  if (r.e_pinned !== 1) return false;
+  const owner = r.e_pinned_by ? team.owners.get(r.e_pinned_by.toLowerCase()) : undefined;
+  return owner === undefined || owner === team.me;
+}
+
+export const personRef = (team: TeamView, id: string | null | undefined): PersonRef | null => {
+  const p = id ? team.people.get(id) : undefined;
+  return p ? { ...p, me: p.id === team.me } : null;
+};
+const machinesOf = (json: string | null): string[] => {
+  try {
+    const v = JSON.parse(json ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+};
+const ownerOf = (team: TeamView, pc: string | null | undefined) => (pc ? (team.owners.get(pc.toLowerCase()) ?? null) : null);
+
+/** Who started a chat: what its first upload says, else whose PC uploaded it first. One that never went up is yours. */
+function starterOf(r: Row, team: TeamView): string | null {
+  if (r.s_started_by && team.people.has(r.s_started_by)) return r.s_started_by;
+  if (r.e_private || !r.repo_dir) return team.me;
+  return ownerOf(team, machinesOf(r.s_machines)[0]);
+}
+
+/** Who sent a message people.json doesn't say (`known`: what it says). */
+function senderOf(known: string | null, ts: string | null | undefined, pc: string | null, r: Pick<Row, "repo_dir" | "e_private" | "s_machines" | "s_uploaded_to">, team: TeamView): string | null {
+  if (known) return known;
+  // Not on GitHub yet: only you can have sent it from here.
+  if (r.e_private || !r.repo_dir || (r.s_uploaded_to && ts && ts > r.s_uploaded_to)) return team.me;
+  const owners = new Set(machinesOf(r.s_machines).map((m) => ownerOf(team, m)));
+  if (owners.size === 1) return [...owners][0];
+  return ownerOf(team, pc);
+}
 
 function toRow(r: Row, ctx: QueryContext): ConversationRow {
   const p = ctx.pending.get(r.id) ?? {};
-  const pinned = p.pinned ?? r.e_pinned === 1;
+  const team = ctx.team;
+  const pinned = p.pinned ?? pinnedFor(r, team);
   const archived = p.archived ?? r.e_archived === 1;
   const title = (p.title !== undefined ? p.title : r.e_title) || r.title;
   let tags: string[] = [];
@@ -78,7 +141,15 @@ function toRow(r: Row, ctx: QueryContext): ConversationRow {
     } catch {}
   }
   const live = !!r.local_mtime_ms && ctx.now - r.local_mtime_ms < LIVE_MS;
-  const updated = !!r.last_pc && r.last_pc !== ctx.thisMachine && !!r.last_at && (!r.seen_last_at || r.last_at > r.seen_last_at);
+  const starter = team?.on && team.me ? starterOf(r, team) : null;
+  const followed = p.follow ?? r.o_follow === 1;
+  let elsewhere = !!r.last_pc && r.last_pc !== ctx.thisMachine;
+  if (team?.active) {
+    // In a team: only your own chats and those you follow, for what someone else (or another PC of yours) did.
+    const by = r.s_last_ts ? senderOf(r.s_last_by, r.s_last_ts, r.last_pc, r, team) : null;
+    elsewhere = (starter === team.me || followed) && (elsewhere || (!!by && by !== team.me));
+  }
+  const updated = elsewhere && !!r.last_at && (!r.seen_last_at || r.last_at > r.seen_last_at);
   let pcs: string[] = [];
   try {
     pcs = JSON.parse(r.pcs);
@@ -96,6 +167,9 @@ function toRow(r: Row, ctx: QueryContext): ConversationRow {
     startedAt: r.started_at,
     lastPc: server ?? r.last_pc,
     ...(server ? { server } : {}),
+    ...(r.e_private ? { private: true } : {}),
+    ...(team?.on && !r.e_private && starter && starter === team.me ? { canHide: true } : {}),
+    ...(team?.active ? { starter: personRef(team, starter), followed } : {}),
     pcs,
     prompts: r.prompts,
     bytes: r.bytes,
@@ -112,7 +186,7 @@ function toRow(r: Row, ctx: QueryContext): ConversationRow {
 }
 
 function allRows(db: DatabaseSync, ctx: QueryContext): ConversationRow[] {
-  const rows = db.prepare(`${BASE} ORDER BY c.last_at DESC`).all() as unknown as Row[];
+  const rows = db.prepare(`${base(ctx)} ORDER BY c.last_at DESC`).all() as unknown as Row[];
   return rows.filter((r) => !(ctx.pending.get(r.id)?.deleted ?? r.e_deleted === 1)).map((r) => toRow(r, ctx));
 }
 
@@ -128,6 +202,7 @@ export function listConversations(db: DatabaseSync, q: ListQuery, ctx: QueryCont
       else rows = rows.filter((r) => r.projectId === scope.id);
     } else if (scope.kind === "device") rows = rows.filter((r) => r.lastPc === scope.name || (!r.lastPc && scope.name === ctx.thisMachine));
     else if (scope.kind === "tag") rows = rows.filter((r) => r.tags.includes(scope.id));
+    else if (scope.kind === "person") rows = rows.filter((r) => r.starter?.id === scope.id);
   }
   const counts = { all: rows.length, updated: rows.filter((r) => r.updated).length, live: rows.filter((r) => r.live || r.runningHere).length };
   if (q.filter === "updated") rows = rows.filter((r) => r.updated);
@@ -182,8 +257,25 @@ export function sidebarData(db: DatabaseSync, ctx: QueryContext, devices: Device
     devices: deviceSummaries(db, ctx, devices, rows),
     tags: tagList(db, ctx, visible),
     pcCount: 0,
+    ...(ctx.team?.active ? { people: peopleSummaries(ctx.team, visible, devices) } : {}),
   };
 }
+
+/** Everyone in the workspace, you first, with their PCs and how many chats they started. */
+export function peopleSummaries(team: TeamView, rows: ConversationRow[], devices: DeviceRecord[]): PersonSummary[] {
+  return [...team.people.values()]
+    .map((p) => ({
+      ...p,
+      me: p.id === team.me,
+      pcs: devices.filter((d) => team.owners.get(d.name.toLowerCase()) === p.id).map((d) => d.name),
+      count: rows.filter((r) => r.starter?.id === p.id).length,
+    }))
+    .sort((a, b) => Number(b.me) - Number(a.me) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+}
+
+/** Everything Settings > People counts with (also while names don't show yet). */
+export const teamPeople = (db: DatabaseSync, ctx: QueryContext, devices: DeviceRecord[]): PersonSummary[] =>
+  !ctx.team ? [] : peopleSummaries(ctx.team, ctx.team.active ? allRows(db, ctx).filter((r) => !r.archived) : [], devices);
 
 /** A tag with no colour of its own gets one from its id, so every PC shows the same. */
 export function fallbackColor(id: string): TagColor {
@@ -255,11 +347,12 @@ export function deviceSummaries(db: DatabaseSync, ctx: QueryContext, devices: De
 }
 
 export function conversationDetail(db: DatabaseSync, id: string, ctx: QueryContext, folders: Record<string, string>): ConversationDetail | null {
-  const r = db.prepare(`${BASE} AND c.id = ?`).get(id) as unknown as Row | undefined;
+  const r = db.prepare(`${base(ctx)} AND c.id = ?`).get(id) as unknown as Row | undefined;
   if (!r) return null;
   const row = toRow(r, ctx);
   const where = row.server ? row.projectLabel : (row.folderLabel ?? row.projectLabel);
-  const who = row.server ? row.server : row.runningHere || (row.live && row.lastPc === ctx.thisMachine) ? `Live on this ${PC}` : `Last on ${row.lastPc === ctx.thisMachine ? `this ${PC}` : row.lastPc ?? "another PC"}`;
+  const notMine = !!row.starter && !row.starter.me;
+  const who = row.private ? `Private  ·  only on this ${PC}` : notMine ? `Started by ${row.starter!.name}` : row.server ? row.server : row.runningHere || (row.live && row.lastPc === ctx.thisMachine) ? `Live on this ${PC}` : `Last on ${row.lastPc === ctx.thisMachine ? `this ${PC}` : row.lastPc ?? "another PC"}`;
   const subtitle = [who, where, `${row.prompts} prompt${row.prompts === 1 ? "" : "s"}`].join("  ·  ");
   const folder = folders[row.projectId] ?? (r.cwd && r.local_path ? r.cwd : null);
   const recentElsewhere = !row.server && row.lastPc && row.lastPc !== ctx.thisMachine && row.lastAt && ctx.now - Date.parse(row.lastAt) < LIVE_MS ? { pc: row.lastPc, at: row.lastAt } : null;
@@ -273,6 +366,7 @@ export function conversationDetail(db: DatabaseSync, id: string, ctx: QueryConte
     canContinue: !!folder,
     alsoOpenOn: recentElsewhere,
     contextPercent: contextPercent(db, r),
+    ...(notMine && !repliedIn(db, r, ctx.team!) ? { theirs: true } : {}),
   };
 }
 
@@ -290,14 +384,58 @@ function contextPercent(db: DatabaseSync, r: Row): number | null {
   return Math.max(1, Math.min(100, Math.round((r.context_tokens / window) * 100)));
 }
 
-export function itemsPage(db: DatabaseSync, id: string, beforeSeq: number | null, limit: number): ItemsPage {
+type WrittenItem = Extract<TranscriptItem, { kind: "user" | "command" | "shell" }>;
+const isWritten = (it: TranscriptItem): it is WrittenItem => it.kind === "user" || it.kind === "command" || it.kind === "shell";
+const sentIn = (db: DatabaseSync, id: string): Record<string, string[]> => {
+  try {
+    return JSON.parse((db.prepare("SELECT sent FROM senders WHERE conversation_id = ?").get(id) as { sent?: string } | undefined)?.sent ?? "{}");
+  } catch {
+    return {};
+  }
+};
+
+/** Whether something in someone else's chat is from you. */
+function repliedIn(db: DatabaseSync, r: Row, team: TeamView): boolean {
+  const sent = sentIn(db, r.id);
+  if (team.me && sent[team.me]?.length) return true;
+  const newest = db.prepare("SELECT json FROM items WHERE conversation_id = ? ORDER BY seq DESC LIMIT 400").all(r.id) as { json: string }[];
+  return newest.map((x) => JSON.parse(x.json) as TranscriptItem).some((it) => isWritten(it) && senderOf(sentBy(sent, it.uuid), it.ts, it.pc, r, team) === team.me);
+}
+
+/** Puts who sent it on each message, in a team of more than one. */
+function signed(db: DatabaseSync, id: string, items: TranscriptItem[], ctx: QueryContext | undefined): TranscriptItem[] {
+  const team = ctx?.team;
+  if (!ctx || !team?.active || !items.some(isWritten)) return items;
+  const r = db.prepare(`${base(ctx)} AND c.id = ?`).get(id) as unknown as Row | undefined;
+  if (!r) return items;
+  const sent = sentIn(db, id);
+  return items.map((it) => {
+    const by = isWritten(it) ? personRef(team, senderOf(sentBy(sent, it.uuid), it.ts, it.pc, r, team)) : null;
+    return by ? ({ ...it, by } as TranscriptItem) : it;
+  });
+}
+
+export function itemsPage(db: DatabaseSync, id: string, beforeSeq: number | null, limit: number, ctx?: QueryContext): ItemsPage {
+  if (ctx?.noPrivate && isPrivateChat(db, id)) return { items: [], firstSeq: 0, total: 0 };
   const total = (db.prepare("SELECT COUNT(*) AS n FROM items WHERE conversation_id = ?").get(id) as { n: number }).n;
   const rows = (beforeSeq == null
     ? db.prepare("SELECT json FROM items WHERE conversation_id = ? ORDER BY seq DESC LIMIT ?").all(id, limit)
     : db.prepare("SELECT json FROM items WHERE conversation_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?").all(id, beforeSeq, limit)) as { json: string }[];
-  const items = rows.map((r) => JSON.parse(r.json) as TranscriptItem).reverse();
+  const items = signed(db, id, rows.map((r) => JSON.parse(r.json) as TranscriptItem).reverse(), ctx);
   return { items, firstSeq: items.length ? items[0].seq : 0, total };
 }
+
+/** Whether anyone but you has written in it, or started it. */
+export function sharedWithOthers(db: DatabaseSync, id: string, team: TeamView): boolean {
+  const r = db.prepare("SELECT started_by, sent, machines FROM senders WHERE conversation_id = ?").get(id) as { started_by: string | null; sent: string; machines: string } | undefined;
+  if (!r) return false;
+  if (r.started_by && r.started_by !== team.me) return true;
+  if (Object.keys(sentIn(db, id)).some((who) => who !== team.me)) return true;
+  return machinesOf(r.machines).some((m) => ownerOf(team, m) !== team.me);
+}
+
+/** Kept on this PC only. */
+export const isPrivateChat = (db: DatabaseSync, id: string) => !!db.prepare("SELECT 1 FROM edits WHERE conversation_id = ? AND private = 1").get(id);
 
 export function markSeen(db: DatabaseSync, id: string) {
   const r = db.prepare("SELECT last_at FROM conversations WHERE id = ?").get(id) as { last_at?: string } | undefined;
@@ -344,7 +482,7 @@ export function search(db: DatabaseSync, text: string, ctx: QueryContext, { incl
         const r = byId.get(h.id);
         if (!r || seen.has(h.id)) continue;
         seen.add(h.id);
-        hits.push({ id: r.id, title: r.title, projectLabel: r.projectLabel, lastPc: r.lastPc, lastAt: r.lastAt, snippet: null, field: "title" });
+        hits.push({ id: r.id, title: r.title, projectLabel: r.projectLabel, lastPc: r.lastPc, starter: r.starter, lastAt: r.lastAt, snippet: null, field: "title" });
       }
     } catch {}
     try {
@@ -361,7 +499,7 @@ export function search(db: DatabaseSync, text: string, ctx: QueryContext, { incl
           continue;
         }
         seen.add(h.id);
-        hits.push({ id: r.id, title: r.title, projectLabel: r.projectLabel, lastPc: r.lastPc, lastAt: r.lastAt, snippet: h.snip.replace(/\s+/g, " "), field: h.role === "prompt" ? "prompt" : h.role === "tool" ? "tool" : "reply" });
+        hits.push({ id: r.id, title: r.title, projectLabel: r.projectLabel, lastPc: r.lastPc, starter: r.starter, lastAt: r.lastAt, snippet: h.snip.replace(/\s+/g, " "), field: h.role === "prompt" ? "prompt" : h.role === "tool" ? "tool" : "reply" });
       }
     } catch {}
   }
@@ -397,7 +535,7 @@ export function search(db: DatabaseSync, text: string, ctx: QueryContext, { incl
  * was deleted. At most `limit` items, so a huge chat can't hold up a send.
  */
 export function chatForRef(db: DatabaseSync, id: string, ctx: QueryContext, limit = 4000): { title: string; items: TranscriptItem[]; cut: boolean } | null {
-  const r = db.prepare(`${BASE} AND c.id = ?`).get(id) as unknown as Row | undefined;
+  const r = db.prepare(`${base(ctx)} AND c.id = ?`).get(id) as unknown as Row | undefined;
   if (!r || (ctx.pending.get(id)?.deleted ?? r.e_deleted === 1)) return null;
   const rows = db.prepare("SELECT json FROM items WHERE conversation_id = ? ORDER BY seq DESC LIMIT ?").all(id, limit + 1) as { json: string }[];
   const cut = rows.length > limit;
@@ -406,22 +544,24 @@ export function chatForRef(db: DatabaseSync, id: string, ctx: QueryContext, limi
 }
 
 /** What the index holds for an id's edits (a conversation's, or a tag's), as the overlay keeps them. */
-const stmts = new WeakMap<DatabaseSync, { edit: ReturnType<DatabaseSync["prepare"]>; tag: ReturnType<DatabaseSync["prepare"]> }>();
+const stmts = new WeakMap<DatabaseSync, { edit: ReturnType<DatabaseSync["prepare"]>; tag: ReturnType<DatabaseSync["prepare"]>; own: ReturnType<DatabaseSync["prepare"]> }>();
 
-export function storedEdits(db: DatabaseSync, id: string): Record<string, string | boolean | string[] | null | undefined> {
+export function storedEdits(db: DatabaseSync, id: string, team?: TeamView): Record<string, string | boolean | string[] | null | undefined> {
   let q = stmts.get(db);
   if (!q) {
-    q = { edit: db.prepare("SELECT pinned, title, archived, deleted, tags FROM edits WHERE conversation_id = ?"), tag: db.prepare("SELECT name, color, deleted FROM tag_defs WHERE id = ?") };
+    q = { edit: db.prepare("SELECT pinned, pinned_by, title, archived, deleted, tags FROM edits WHERE conversation_id = ?"), own: db.prepare("SELECT my_pin, follow FROM personal WHERE person IN (?, 'me') AND conversation_id = ? ORDER BY person = 'me' DESC LIMIT 1"), tag: db.prepare("SELECT name, color, deleted FROM tag_defs WHERE id = ?") };
     stmts.set(db, q);
   }
-  const e = q.edit.get(id) as { pinned: number | null; title: string | null; archived: number | null; deleted: number | null; tags: string | null } | undefined;
+  const e = q.edit.get(id) as { pinned: number | null; pinned_by: string | null; title: string | null; archived: number | null; deleted: number | null; tags: string | null } | undefined;
   const t = q.tag.get(id) as { name: string | null; color: string | null; deleted: number } | undefined;
+  const own = q.own.get(team?.me ?? "", id) as { my_pin: number | null; follow: number | null } | undefined;
   let tags: string[] | null = null;
   try {
     tags = e?.tags ? JSON.parse(e.tags) : null;
   } catch {}
   return {
-    pinned: e?.pinned === 1,
+    pinned: pinnedFor({ e_pinned: e?.pinned ?? null, e_pinned_by: e?.pinned_by ?? null, o_my_pin: own?.my_pin ?? null }, team),
+    follow: own?.follow === 1,
     title: e?.title ?? null,
     archived: e?.archived === 1,
     deleted: e?.deleted === 1,

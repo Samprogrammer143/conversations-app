@@ -122,7 +122,7 @@ describe("repo-read matches the engine on a repository that covers every rule", 
   it("merges edits the same way, including the app field, and ignores invalid lines", () => {
     const e = readEdits(repo);
     // Per field, the later clock wins: the laptop's unpin and rename are both later.
-    expect(e.get(id(1))).toEqual({ pinned: false, title: "Renamed on the laptop" });
+    expect(e.get(id(1))).toEqual({ pinned: false, pinnedBy: "x", title: "Renamed on the laptop" });
     expect(e.get(id(2))).toEqual({ app: true });
     expect(e.has(id(3))).toBe(false);
     expect([...e.keys()].every((k) => /^[0-9a-f-]{36}$/.test(k))).toBe(true);

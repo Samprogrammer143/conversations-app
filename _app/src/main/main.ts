@@ -19,12 +19,14 @@ import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
 import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, screen, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import type { EditField, EditValue } from "../shared/api";
-import type { AppInfo, Attachment, Automation, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings, SetupToolId } from "../shared/types";
+import type { AppInfo, Attachment, Automation, ChatTurn, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings, SetupToolId } from "../shared/types";
 import { IndexService } from "./index/service";
-import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sidebarData, type PendingEdits, type QueryContext } from "./index/queries";
+import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sharedWithOthers, sidebarData, teamPeople, type PendingEdits, type QueryContext } from "./index/queries";
 import { readDevices } from "./sync/repo-read";
 import { createProject, projectFor, projectView, shownPath, type ProjectView } from "./projects";
 import { SyncScheduler } from "./sync/scheduler";
+import { changeTeam, checkTeamChange, copyTranscript, forgetPrivate, forgetTeam, privateIds, team, teamAt } from "./team";
+import { Turns, type OtherTurn } from "./turns";
 import { detectEngineVersion, runEngine, runEngineSerial } from "./sync/engine-bridge";
 import { keepTaskbarShortcut } from "./taskbar-shortcut";
 import { isStore } from "../shared/dirs";
@@ -244,7 +246,12 @@ const remoteOf = (id: string) => servers.forTranscript(localTranscript(id)) ?? r
 
 async function prepareHere(id: string, projectFolder: string): Promise<ResumePrep> {
   const recorded = recordedCwdOnThisPc(id);
-  const pulled = await pullConversation(id, recorded ?? projectFolder);
+  // Someone else replied since this PC did: GitHub's copy is the newer one, however recently this
+  // one was written. (Into the folder it's in, where only a program that has it open stops it.)
+  const mine = turns.isBehind(id) ? localTranscript(id) : null;
+  const home = mine ? folderForTranscript(mine, [recorded, projectFolder]) : null;
+  const pulled = await pullConversation(id, home ?? recorded ?? projectFolder, !!home);
+  if (pulled?.ok) turns.caughtUp(id);
   if (pulled?.live) {
     // Left alone by the download because it is in use here. Something still has it open: no.
     const procs = await sessionProcesses(id, { anyKind: true });
@@ -341,10 +348,66 @@ function quickWrite(what: string, fn: () => void, retries = 2) {
 }
 let scheduler: SyncScheduler;
 
-const ctx = (): QueryContext => {
+/** Chats kept private on this PC. */
+const secretIds = () => privateIds(() => (index.ready ? (index.db.prepare("SELECT conversation_id AS id FROM edits WHERE private = 1").all() as { id: string }[]).map((r) => r.id) : []));
+const isSecret = (id: string) => secretIds().has(id.toLowerCase());
+
+// One person at a time in a chat (turns.ts), through the same link the phone uses.
+const turns = new Turns({
+  me: () => phoneLink?.device() ?? null,
+  online: () => (team().active ? (phoneLink?.pcsHere() ?? []).map((p) => p.device) : []),
+  open: () => !!phoneLink?.isOpen(),
+  send: (device, m) => phoneLink?.sendPc(device, m) ?? Promise.resolve(false),
+  save: async (id) => isSecret(id) || !!(await runEngineSerial(["push", "--session", id, "--json"], { timeoutMs: 5 * 60_000 })).ok,
+  changed: (ids) => broadcast("index-changed", ids),
+  moved: (id, saved) => {
+    // This PC's own Claude Code for it, idle since before their reply, would carry on without it.
+    if (chat.isOpenInApp(id) && !chat.isRunning(id) && !chat.agentsRunning(id)) void chat.release(id, { onlyIdle: true });
+    if (saved) scheduler?.retrySoon();
+  },
+  log: (m) => log("turns", m),
+});
+/** Chats with a reply going on here: this app's, and those a terminal has written to in the last two minutes. */
+function repliesHere(): string[] {
+  const secret = secretIds();
+  const open = chat.openIds();
+  const ids = new Set(chat.workingIds());
+  const domain = thisPidDomain();
+  for (const e of readRegistry() ?? []) {
+    if ((e.pidDomain && e.pidDomain !== domain) || open.has(e.sessionId) || ids.has(e.sessionId) || !index.ready) continue;
+    const at = index.db.prepare("SELECT local_path AS file FROM conversations WHERE id = ? AND item_count >= 0").get(e.sessionId) as { file?: string | null } | undefined;
+    const st = at?.file ? fs.statSync(at.file, { throwIfNoEntry: false }) : undefined;
+    if (st && Date.now() - st.mtimeMs < 2 * 60_000) ids.add(e.sessionId);
+  }
+  return [...ids].filter((id) => !secret.has(id.toLowerCase()));
+}
+const noteReplies = () => {
+  if (team().active) turns.running(repliesHere());
+};
+const pcOfTurn = (by: OtherTurn) => {
+  const pc = phoneLink?.pc(by.device);
+  const who = pc ? team().owners.get((readDevices(repoDir()).find((d) => d.slug === pc.slug)?.name ?? pc.name).toLowerCase()) : null;
+  return { pc: pc?.name ?? "another PC", mine: !!who && who === team().me, name: (who && team().people.get(who)?.name) || "Someone" };
+};
+function turnOf(id: string): ChatTurn | null {
+  const view = team();
+  if (!view.active || !index.ready || isSecret(id)) return null;
+  const s = turns.state(id, sharedWithOthers(index.db, id, view));
+  return s?.state === "theirs" ? { state: "theirs", saving: s.saving, ...pcOfTurn(s) } : s;
+}
+/** Takes a chat's turn before something is sent in it; why not, when someone else is replying. */
+async function takeTurn(id: string | null): Promise<string | null> {
+  if (!id || !team().active || isSecret(id)) return null;
+  const r = await turns.claim(id);
+  if (r.ok) return null;
+  const by = pcOfTurn(r.by);
+  return `${by.mine ? "You're" : `${by.name} is`} replying on ${by.pc}. You can send when the reply is finished.`;
+}
+
+const ctx = (forPhone = false): QueryContext => {
   // Overlaid edits the index has caught up with stop masking it (and a later change from another PC).
-  if (index.ready && overlay.pending.size) overlay.settleMatching((id) => storedEdits(index.db, id) as Overlay);
-  return { thisMachine: thisMachine(), now: Date.now(), running: chat.runningIds(), pending, projects: projects() };
+  if (index.ready && overlay.pending.size) overlay.settleMatching((id) => storedEdits(index.db, id, team()) as Overlay);
+  return { thisMachine: thisMachine(), now: Date.now(), running: chat.runningIds(), pending, projects: projects(), team: team(), noPrivate: forPhone };
 };
 /** The projects as this PC knows them, kept a few seconds (it looks at every project's folder). */
 let projectsSeen: { at: number; settings: Settings; view: ProjectView } | null = null;
@@ -436,6 +499,8 @@ const limits = new LimitSwitcher({
   saveModel: (id, model) => composer.save({ prefs: { [id]: { ...(composer.get().prefs[id] ?? {}), model } } }),
   send: async (a) => {
     if (copyBusy.has(a.id)) return { ok: false, err: COPY_BUSY };
+    const busy = await takeTurn(a.id);
+    if (busy) return { ok: false, err: busy };
     // Held like a message of yours: a merge waits for it.
     copySending.add(a.id);
     try {
@@ -1672,6 +1737,7 @@ const EDIT_TEXT: Record<EditField, (v: unknown) => string> = {
   tagName: () => "Named a tag",
   tagColor: () => "Recoloured a tag",
   tagDeleted: (v) => (v ? "Deleted a tag" : "Restored a tag"),
+  follow: (v) => (v ? "Followed" : "Unfollowed"),
 };
 
 async function applyEdit(id: string, field: EditField, value: EditValue, more: { field: EditField; value: EditValue }[] = []) {
@@ -1709,10 +1775,17 @@ async function saveEdits(id: string, edits: { field: EditField; value: EditValue
     broadcast("index-changed", [id]);
     return { ok: false, err: `Tags need the sync engine's update on this ${PC}. It updates by itself within ten minutes; try again then.` };
   }
+  if (engine < 5 && field === "follow") {
+    rollback();
+    broadcast("index-changed", [id]);
+    return { ok: false, err: `Following needs the sync engine's update on this ${PC}. It updates by itself within ten minutes; try again then.` };
+  }
+  // Pins are each person's own, once this PC knows whose it is.
+  const saveAs = (f: EditField) => (f === "pinned" && engine >= 5 && team().me ? "myPin" : f);
   if (engine < 3) return { ok: true, queued: true, err: `Saved on this ${PC}; the sync engine on this ${PC} needs its update to share it` };
   const deleting = field === "deleted" && value === true;
   // Writes up to now were the app's own (it has just closed its session): they don't stop the delete.
-  const args = ["edit", "--json", "--ops", JSON.stringify(edits.map((e) => ({ session: id, field: e.field, value: e.value }))), ...(deleting ? ["--written-by", String(releasedAt)] : [])];
+  const args = ["edit", "--json", "--ops", JSON.stringify(edits.map((e) => ({ session: id, field: saveAs(e.field), value: e.value }))), ...(deleting ? ["--written-by", String(releasedAt)] : [])];
   let r = await runEngineSerial<{ ok: boolean; queued?: boolean; pushed?: boolean; err?: string; code?: string }>(args);
   // The app's own session for it was just closed: its Claude Code can take a moment to exit.
   for (let i = 0; deleting && !r.ok && r.json?.code === "live" && i < 8; i++) {
@@ -1728,6 +1801,31 @@ async function saveEdits(id: string, edits: { field: EditField; value: EditValue
   scheduler.noteEdit(`${EDIT_TEXT[field](value)} a conversation${queued ? ` on this ${PC}` : ""}`, queued);
   index.scan("edit");
   return { ok: true, queued, err: r.json?.err };
+}
+
+/** A chat nobody has seen yet, kept private from its start (a private one goes on under a new id). */
+async function hideNew(id: string): Promise<void> {
+  for (let i = 0; i < 4; i++) {
+    const r = await runEngineSerial<{ ok: boolean; err?: string }>(["private", "--json", "--session", id, "--on"], { timeoutMs: 2 * 60_000 });
+    forgetPrivate();
+    if (r.ok) return void index.scan("private");
+    log("sync", `keeping ${id.slice(0, 8)} private failed: ${r.json?.err ?? r.stderr.split("\n")[0]}`);
+    await new Promise((res) => setTimeout(res, 1000 * (i + 1)));
+  }
+  broadcast("toast", { text: "This chat couldn't be kept private. Check it before you go on." });
+}
+
+let teamSeen = "";
+/** The workspace's people may have changed: the window, and who this PC takes turns with, follow. */
+function teamChanged() {
+  forgetTeam();
+  const v = team();
+  const sig = JSON.stringify([v.on, v.me, [...v.people.values()], [...v.owners].sort()]);
+  if (sig === teamSeen) return;
+  teamSeen = sig;
+  phoneLink?.refresh();
+  broadcast("team-changed", null);
+  broadcast("index-changed", null);
 }
 
 /** Every window request's handler, by channel: the phone link answers phones with the same ones. */
@@ -1942,6 +2040,26 @@ function registerIpc() {
     const i = (input ?? {}) as { id?: unknown; name?: unknown; remote?: unknown };
     if (typeof i.name !== "string" || !isRemote(i.remote)) return { ok: false, err: "Give it a name and the repository's address" };
     return setUpWorkspace({ id: isWorkspaceId(i.id) ? i.id : undefined, name: i.name, remote: i.remote });
+  });
+  // Its people (Figma T1, T2, T11): this window's workspace, or one just added.
+  const workspaceAt = (id: unknown) => {
+    const w = id == null ? currentWorkspace() : listWorkspaces().workspaces.find((x) => x.id === id);
+    return w ? { here: w.id === currentWorkspace().id, at: { syncHome: w.id === currentWorkspace().id ? syncDir() : w.syncHome, claudeDir: w.claudeDir, remote: w.remote ?? null } } : null;
+  };
+  handle("workspace:team", async (id: unknown) => {
+    const w = workspaceAt(id);
+    if (!w) return null;
+    const info = teamAt(w.here ? { ...w.at, remote: readSyncConfig()?.remote ?? w.at.remote } : w.at);
+    return { ...info, people: w.here && index.ready ? teamPeople(index.db, ctx(), readDevices(repoDir())) : info.people, supported: (await detectEngineVersion()) >= 5 };
+  });
+  handle("workspace:setTeam", async (id: unknown, change: unknown) => {
+    const w = workspaceAt(id);
+    const c = checkTeamChange(change);
+    if (!w || !c) return { ok: false, err: "That change isn't valid" };
+    if ((await detectEngineVersion(true)) < 5) return { ok: false, err: `This needs the sync engine's update on this ${PC}. It updates by itself within ten minutes; try again then.` };
+    const r = await changeTeam(w.here ? null : w.at, c);
+    if (w.here) teamChanged();
+    return r;
   });
   // Signs a workspace's Claude Code in (or into another account), with no terminal:
   // `claude auth login` for its Claude folder, run by the app. It opens Claude's sign-in in
@@ -2309,37 +2427,44 @@ function registerIpc() {
     return true;
   });
 
-  handle("list:sidebar", () => (index.ready ? { ...sidebarData(index.db, ctx(), readDevices(repoDir()), folders()), pcCount: devices().length } : null));
-  handle("list:conversations", (q: ListQuery) => {
+  // (Each has a version for the phone, which never hears of a chat kept private here.)
+  const forBoth = (channel: string, fn: (phone: boolean, ...args: any[]) => unknown) => {
+    handle(channel, (...args: unknown[]) => fn(false, ...args));
+    handle(`${channel}#phone`, (...args: unknown[]) => fn(true, ...args));
+  };
+  forBoth("list:sidebar", (phone) => (index.ready ? { ...sidebarData(index.db, ctx(phone), readDevices(repoDir()), folders()), pcCount: devices().length } : null));
+  forBoth("list:conversations", (phone, q: ListQuery) => {
     if (!index.ready || !q || typeof q !== "object") return { rows: [], counts: { all: 0, updated: 0, live: 0 } };
-    const r = listConversations(index.db, q, ctx());
+    const r = listConversations(index.db, q, ctx(phone));
     // Chats working in their own copy say so in the list ("saltandlateen · own copy").
     const copies = readCopies();
     return { ...r, rows: r.rows.map((row) => (copies[row.id]?.state === "open" ? { ...row, ownCopy: true } : row)) };
   });
-  handle("list:detail", (id: unknown) => {
+  forBoth("list:detail", (phone, id: unknown) => {
     if (!index.ready || !isUuid(id)) return null;
     shownId = id;
     // On a server: what another PC (or a terminal there) added to it since.
     const there = remoteOf(id);
     if (there?.conn.state === "on" && !chat.isOpenInApp(id)) void there.mirror(id).sync().catch((e: Error) => log("servers", `${id}: ${e.message}`));
-    return withOwnCopy(conversationDetail(index.db, id, ctx(), folders()));
+    const d = withOwnCopy(conversationDetail(index.db, id, ctx(phone), folders()));
+    const turn = d ? turnOf(id) : null;
+    return d && turn ? { ...d, turn } : d;
   });
-  handle("list:items", (id: unknown, before: unknown, limit: unknown) => {
+  forBoth("list:items", (phone, id: unknown, before: unknown, limit: unknown) => {
     if (!index.ready || !isUuid(id)) return { items: [], firstSeq: 0, total: 0 };
     const b = typeof before === "number" && Number.isInteger(before) && before >= 0 ? before : null;
     const n = typeof limit === "number" && Number.isInteger(limit) && limit > 0 ? Math.min(500, limit) : 120;
-    return itemsPage(index.db, id, b, n);
+    return itemsPage(index.db, id, b, n, ctx(phone));
   });
   handle("list:markSeen", (id: unknown) => {
     if (!isUuid(id)) return;
     quickWrite("mark seen", () => markSeen(index.db, id));
     broadcast("index-changed", [id]);
   });
-  handle("list:search", (text: unknown, opts?: { includeTools?: boolean }) => {
+  forBoth("list:search", (phone, text: unknown, opts?: { includeTools?: boolean }) => {
     const q = String(text ?? "").slice(0, 500);
     if (!index.ready) return { query: q, hits: [], suggestion: null, searchedConversations: 0, pcCount: 0, tookMs: 0 };
-    return search(index.db, q, ctx(), { includeTools: !!opts?.includeTools });
+    return search(index.db, q, ctx(phone), { includeTools: !!opts?.includeTools });
   });
   handle("list:image", (key: unknown) => (typeof key === "string" && key.length <= 4000 ? index.image(key) : null));
   // An image under a step or a reply: one kept in the transcript, or a file in this chat's own
@@ -2450,6 +2575,8 @@ function registerIpc() {
     if (attachments === null) return { ok: false, err: "Only PNG, JPEG, GIF or WebP images can be attached, at most 10 at a time" };
     if (!value && !attachments.length) return { ok: false, err: "Nothing to send" };
     if (value.length > 200_000) return { ok: false, err: "That message is too long to send" };
+    // What a linked chat says goes into this one, and this one may go up to GitHub.
+    if (!(id && isSecret(id)) && refsIn(value, id).some(isSecret)) return { ok: false, err: "That links to a private chat, and what's in it would go into this one. Share that chat first, or take the link out." };
     let cwd: string | null = null;
     if (id) {
       const d = conversationDetail(index.db, id, ctx(), folders());
@@ -2509,6 +2636,8 @@ function registerIpc() {
     if (opts?.shell === true) {
       if (!value) return { ok: false, err: "Type a command after the !" };
       if (attachments.length) return { ok: false, err: "Images can't go with a ! command" };
+      const busy = await takeTurn(id);
+      if (busy) return { ok: false, err: busy };
       return chat.shell({ id, text: "", command: value, cwd, model, permissionMode: mode, effort, draftKey: isComposerKey(opts.draftKey) ? opts.draftKey : undefined });
     }
     // A new chat in its own copy: a worktree on a new branch, made now.
@@ -2537,6 +2666,10 @@ function registerIpc() {
     }
     // A merge or discard may have started while this one was getting ready: it waits for that.
     if (id && copyBusy.has(id)) return { ok: false, err: COPY_BUSY };
+    // In a team, one person at a time: someone else's reply in this chat finishes first.
+    const busy = await takeTurn(id);
+    if (busy) return { ok: false, err: busy };
+    if (id && copyBusy.has(id)) return turns.drop(id), { ok: false, err: COPY_BUSY };
     // You sent something: the app may move this chat at a limit again.
     if (id) limits.sent(id);
     if (id) copySending.add(id);
@@ -2551,6 +2684,10 @@ function registerIpc() {
       sent = await chat.send({ id, text: value || "(image)", cwd, model, permissionMode: mode, effort, attachments, context, handoff, persistent });
       // Whether this message set a goal (the message box's chip turns off only then).
       if (sent.ok && persistent && !attachments.length) sent = { ...sent, goal: true };
+      if (id && !sent.ok && !chat.isRunning(id)) turns.drop(id);
+    } catch (e) {
+      if (id && !chat.isRunning(id)) turns.drop(id);
+      throw e;
     } finally {
       if (id) copySending.delete(id);
     }
@@ -2572,6 +2709,71 @@ function registerIpc() {
   registerOwnCopy();
   registerAutomations();
   registerBrowser();
+  // Kept on this PC only, or shared again (Figma T5 to T7).
+  handle("chat:setPrivate", async (rawId: unknown, on: unknown, evenIfUploaded: unknown) => {
+    if (!isUuid(rawId) || typeof on !== "boolean") return { ok: false, err: BAD_ID };
+    const id = rawId;
+    if ((await detectEngineVersion()) < 5 && (await detectEngineVersion(true)) < 5) return { ok: false, err: `Private chats need the sync engine's update on this ${PC}. It updates by itself within ten minutes; try again then.` };
+    const row = conversationDetail(index.db, id, ctx(), folders())?.row;
+    if (!row) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
+    const done = () => {
+      forgetPrivate();
+      index.scan("private");
+      broadcast("index-changed", [id]);
+    };
+    if (!on) {
+      if (!isSecret(id)) return { ok: true };
+      const r = await runEngineSerial<{ ok: boolean; err?: string }>(["private", "--json", "--session", id, "--off"], { timeoutMs: 5 * 60_000 });
+      done();
+      if (!r.ok) return { ok: false, err: r.json?.err ?? "This chat couldn't be shared" };
+      // Up now; without GitHub, with the next sync.
+      void runEngineSerial(["push", "--session", id, "--json"], { timeoutMs: 10 * 60_000 }).then(done);
+      return { ok: true };
+    }
+    if (!row.canHide) return { ok: false, err: "Only the person who started a chat can keep it private." };
+    if (evenIfUploaded === true && !localTranscript(id)) {
+      // Only GitHub has it so far: here first, or it would be nowhere.
+      const cwd = recordedCwdOnThisPc(id) ?? folders()[row.projectId] ?? app.getPath("home");
+      const p = await pullConversation(id, cwd);
+      if (!p?.ok) return { ok: false, err: `This chat couldn't be downloaded to this ${PC} first, so nothing was changed. Try again in a moment.` };
+    }
+    const r = await runEngineSerial<{ ok: boolean; err?: string; code?: string }>(["private", "--json", "--session", id, "--on", ...(evenIfUploaded === true ? ["--even-if-uploaded"] : [])], { timeoutMs: 5 * 60_000 });
+    done();
+    const code = r.json?.code;
+    if (!r.ok) {
+      const others = [...team().people.values()].filter((p) => p.id !== team().me).map((p) => p.name);
+      return { ok: false, code: code === "not-here" ? "uploaded" : code, others, err: r.json?.err ?? "This chat couldn't be made private" };
+    }
+    turns.drop(id);
+    return { ok: true };
+  });
+  // "Work on a copy" (Figma T9): a chat of your own with everything in this one so far.
+  handle("chat:copy", async (id: unknown) => {
+    if (!isUuid(id) || !index.ready) return { ok: false, err: BAD_ID };
+    const d = conversationDetail(index.db, id, ctx(), folders());
+    if (!d) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
+    if (remoteOf(id)) return { ok: false, err: "A chat on a server can't be copied yet." };
+    let folder = d.folder && fs.existsSync(d.folder) ? d.folder : null;
+    if (!folder) {
+      folder = await chooseFolder(mainWin, d.row.projectLabel);
+      if (!folder) return { ok: false, err: `Chat needs a folder to work in on this ${PC}` };
+      if (!isGenericFolder(folder)) settings.set({ folders: { ...settings.get().folders, [d.row.projectId]: folder } });
+    }
+    const source = (index.db.prepare("SELECT primary_path AS p FROM conversations WHERE id = ?").get(id) as { p?: string | null } | undefined)?.p;
+    try {
+      if (!source) throw new Error("There's nothing in this chat to copy yet");
+      const made = copyTranscript(source, id, projectsDir(), folder);
+      // (Its original is private: so is the copy.)
+      if (isSecret(id)) await hideNew(made.id);
+      index.own(made.id, folder);
+      void markAppOwned(made.id);
+      void applyEdit(made.id, "title", `${d.row.title} (copy)`.slice(0, 200));
+      for (let i = 0; i < 40 && !index.db.prepare("SELECT 1 FROM conversations WHERE id = ? AND item_count > 0").get(made.id); i++) await new Promise((r) => setTimeout(r, 150));
+      return { ok: true, conversationId: made.id };
+    } catch (e) {
+      return { ok: false, err: (e as Error).message };
+    }
+  });
   handle("chat:stop", (id: unknown) => (isUuid(id) ? chat.stop(id) : undefined));
   handle("chat:cancelResume", (id: unknown) => (isUuid(id) ? limits.cancelResume(id) : undefined));
   handle("chat:goal", (id: unknown, action: unknown) => (isUuid(id) && (action === "pause" || action === "resume" || action === "clear") ? chat.goalAction(id, action) : undefined));
@@ -3139,6 +3341,8 @@ void app.whenReady().then(async () => {
     overlay.settle(ids);
     broadcast("index-changed", ids);
   });
+  index.on("team", teamChanged);
+  setInterval(noteReplies, 5_000).unref();
 
   scheduler = new SyncScheduler({
     isWindowVisible: () => !!mainWin && mainWin.isVisible() && !mainWin.isMinimized(),
@@ -3171,11 +3375,13 @@ void app.whenReady().then(async () => {
     onKeepAwake: () => applyKeepAwake(),
     onBattery: () => powerMonitor.onBatteryPower,
     runningChats: () =>
-      [...chat.runningIds()].map((id) => {
+      [...chat.runningIds()].filter((id) => !isSecret(id)).map((id) => {
         const row = index.ready ? (index.db.prepare("SELECT title FROM conversations WHERE id = ?").get(id) as { title?: string } | undefined) : undefined;
         return row?.title ?? "A chat";
       }),
     power: (action) => powerAction(action),
+    privateChats: secretIds,
+    pcs: { on: () => team().active, message: (pc, body) => turns.received(pc.device, body), changed: () => turns.link() },
   });
   powerMonitor.on("on-ac", applyKeepAwake);
   powerMonitor.on("on-battery", applyKeepAwake);
@@ -3235,6 +3441,7 @@ void app.whenReady().then(async () => {
     const flipped = [...busy].filter((x) => !lastBusy.has(x)).concat([...lastBusy].filter((x) => !busy.has(x)));
     lastBusy = busy;
     if (flipped.length) broadcast("index-changed", flipped);
+    noteReplies();
     updateTrayBadge(true);
   });
   // Claude Code moved a chat to a new conversation (/clear): the window follows it.
@@ -3242,6 +3449,8 @@ void app.whenReady().then(async () => {
     // The same chat goes on under another id: in the mode you picked.
     const mode = composer.mode(before);
     if (mode) keepMode(after, mode);
+    // Private stays private: before anything of the new file can go up.
+    if (isSecret(before)) void hideNew(after);
     broadcast("index-changed", [before, after]);
     if (shownId !== before) return;
     // Opened once the index has it (Claude Code writes the new file a moment later), for up to 15 s.

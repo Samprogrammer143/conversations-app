@@ -2862,7 +2862,10 @@ export function setPrivate(id, on, { evenIfUploaded = false } = {}) {
 
   function hide() {
     if (Object.hasOwn(chats, at)) return { ok: true, nothing: true };
-    if (!ownedLocalTranscripts(id).length) return { ok: false, code: "not-here", err: "This chat isn't on this PC yet, so it can't be kept private here." };
+    // (One nobody has seen yet can be marked before its first line is written: a private chat that
+    // goes on under a new id after /clear.)
+    const seen = loadState().sessions[id];
+    if (!ownedLocalTranscripts(id).length && (findSessionKey(id) || seen?.pushedAt || seen?.pulledAt)) return { ok: false, code: "not-here", err: "This chat isn't on this PC yet, so it can't be kept private here." };
     changePrivate((c) => { c[at] = { at: new Date().toISOString() }; });
     let r;
     try {

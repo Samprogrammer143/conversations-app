@@ -17,7 +17,8 @@ import { log as appLog } from "../log";
 const log = (m: string) => appLog("phone", m);
 import { runEngineSerial } from "../sync/engine-bridge";
 import { RelayLink, type LinkState, type Peer } from "../../shared/relay-link";
-import { b64u, loadIdentity, newIdentity, pairingCode, type Identity, type StoredIdentity } from "../../shared/relay-crypto";
+import { namesPrivate, withoutPrivate } from "./private-guard";
+import { b64u, idOf, loadIdentity, newIdentity, pairingCode, type Identity, type StoredIdentity } from "../../shared/relay-crypto";
 
 /** The relay a workspace's first PC sets up its room on (relay/, on Cloudflare). Empty: the phone link stays off. */
 export const DEFAULT_RELAY_URL = "wss://conversations-relay.conversations-relay.workers.dev";
@@ -135,6 +136,23 @@ interface Options {
   runningChats?(): string[];
   /** Sleep or shut down this PC (Figma M12a/b); resolves once it has been asked of the system. */
   power?(action: "sleep" | "shutdown"): Promise<{ ok: boolean; err?: string }>;
+  /** The chats kept private on this PC (ids in lower case): a phone never hears of them. */
+  privateChats?(): ReadonlySet<string>;
+  /** In a team's workspace, its PCs talk to each other too (turns.ts); null: they don't. */
+  pcs?: {
+    on(): boolean;
+    message(pc: LinkedPc, body: unknown): void;
+    /** Who is there changed, or the link opened or closed. */
+    changed(): void;
+  };
+}
+
+/** Another PC of the workspace, known by the key it put in the repository. */
+export interface LinkedPc {
+  device: string;
+  slug: string;
+  name: string;
+  key: string;
 }
 
 /** This PC's own phone-link settings (not the repository's: each PC decides for itself). */
@@ -246,6 +264,7 @@ export class PhoneLink {
   private peers: Peer[] = [];
   private status: PhoneLinkStatus = { state: "off", reason: "starting", phones: [] };
   private config: RelayConfig | null = null;
+  private pcs = new Map<string, LinkedPc>();
 
   constructor(private o: Options) {}
 
@@ -284,8 +303,53 @@ export class PhoneLink {
     return req;
   }
 
+  /** This PC's id on the relay, once it has one. */
+  device(): string | null {
+    return this.me?.id ?? null;
+  }
+  isOpen(): boolean {
+    return this.link?.state === "open";
+  }
+  /** The workspace's other PCs on the relay now. */
+  pcsHere(): LinkedPc[] {
+    const here = new Set(this.peers.map((p) => p.device));
+    return [...this.pcs.values()].filter((p) => here.has(p.device));
+  }
+  pc(device: string): LinkedPc | null {
+    return this.pcs.get(device) ?? null;
+  }
+  sendPc(device: string, body: unknown): Promise<boolean> {
+    return this.pcs.has(device) && this.link ? this.link.send(device, body) : Promise.resolve(false);
+  }
+
+  /** The other PCs' keys from the repository, only in a team's workspace; each must match the id it goes by. */
+  private async readPcs() {
+    const next = new Map<string, LinkedPc>();
+    if (this.o.pcs?.on()) {
+      const dir = path.join(devicesDir(), "keys");
+      const mine = thisPc().slug;
+      let names: string[] = [];
+      try {
+        names = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
+      } catch {}
+      for (const f of names) {
+        const slug = f.slice(0, -5);
+        const r = readJson<{ name?: unknown; key?: unknown; device?: unknown }>(path.join(dir, f));
+        if (slug === mine || typeof r?.key !== "string" || typeof r.device !== "string") continue;
+        const known = this.pcs.get(r.device);
+        const ok = known?.key === r.key || (await idOf(r.key).catch(() => null)) === r.device;
+        if (ok && !this.phones.has(r.device)) next.set(r.device, { device: r.device, slug, name: cleanName(r.name), key: r.key });
+      }
+    }
+    for (const [device, p] of this.pcs) if (next.get(device)?.key !== p.key) this.link?.forget(device);
+    const same = next.size === this.pcs.size && [...next.keys()].every((d) => this.pcs.has(d));
+    this.pcs = next;
+    if (!same) this.o.pcs?.changed();
+  }
+
   /** Re-reads the allowed phones (after a sync brought changes). */
   refresh() {
+    void this.readPcs();
     const next = this.readTrusted();
     for (const id of this.phones.keys()) if (!next.has(id)) {
       this.listening.delete(id);
@@ -338,6 +402,7 @@ export class PhoneLink {
       }
       this.config = cfg;
       this.phones = this.readTrusted();
+      await this.readPcs();
       this.link = new RelayLink({
         url: cfg.url,
         room: cfg.room,
@@ -345,14 +410,18 @@ export class PhoneLink {
         kind: "pc",
         name: pc.name,
         acceptIntroductions: true,
-        keyFor: (d) => this.phones.get(d)?.key ?? null,
+        keyFor: (d) => this.phones.get(d)?.key ?? this.pcs.get(d)?.key ?? null,
         onMessage: (from, body, introduced) => void this.message(from, body, introduced),
         onPeers: (peers) => {
           this.peers = peers;
           for (const id of this.listening) if (!peers.some((p) => p.device === id)) this.listening.delete(id);
           this.emit();
+          this.o.pcs?.changed();
         },
-        onState: (s) => this.emit(s),
+        onState: (s) => {
+          this.emit(s);
+          this.o.pcs?.changed();
+        },
         log: (m) => log(`${m}`),
       });
       this.link.start();
@@ -372,8 +441,10 @@ export class PhoneLink {
 
   /** Something the window hears: phones that are listening hear it too. */
   broadcast(event: string, payload: unknown) {
-    if (!this.link || !REMOTE_EVENTS.has(event)) return;
-    for (const id of this.listening) void this.link.send(id, { k: "event", ev: event, payload });
+    if (!this.link || !this.listening.size || !REMOTE_EVENTS.has(event)) return;
+    const seen = withoutPrivate(payload, this.o.privateChats?.() ?? new Set());
+    if (seen === undefined && payload !== undefined) return;
+    for (const id of this.listening) void this.link.send(id, { k: "event", ev: event, payload: seen });
   }
 
   /** Takes a phone off the allowed list, on every PC. */
@@ -395,6 +466,12 @@ export class PhoneLink {
     if (introduced) {
       // A phone that isn't allowed can only ask to be.
       if (m.k === "pair") await this.pair(from, introduced, cleanName(m.name));
+      return;
+    }
+    // Another PC of the workspace: it takes turns with this one, and can't ask what a phone can.
+    if (!this.phones.has(from)) {
+      const pc = this.pcs.get(from);
+      if (pc && this.o.pcs?.on()) this.o.pcs.message(pc, body);
       return;
     }
     if (m.k === "pair") {
@@ -447,8 +524,10 @@ export class PhoneLink {
       const args = Array.isArray(m.args) ? m.args : [];
       const refused = remoteRefusal(m.ch, args);
       if (refused) return void reply({ ok: false, err: refused });
+      const secret = this.o.privateChats?.() ?? new Set<string>();
+      if (namesPrivate(args, secret)) return void reply({ ok: false, err: "This chat is private: it's only on its PC" });
       try {
-        const value = await fn(...args);
+        const value = withoutPrivate(await fn(...args), secret);
         await reply({ ok: true, value: value === undefined ? null : value });
       } catch (e) {
         await reply({ ok: false, err: (e as Error).message || String(e) });
