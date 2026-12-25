@@ -66,24 +66,12 @@ const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !
 const envFor = (m, extra = {}) => ({ ...baseEnv, CLAUDE_CONFIG_DIR: m.claude, CLAUDE_SYNC_HOME: m.sync, CLAUDE_SYNC_DEBOUNCE_MS: "4000", CLAUDE_SYNC_LIVE_WINDOW_MS: "1", ...extra });
 const run = (m, args, extra = {}, input) => spawnSync(process.execPath, [TOOL, ...args], { encoding: "utf8", input, env: envFor(m, extra) });
 const hook = (m, event, payload) => run(m, ["hook", event], {}, JSON.stringify(payload));
+// A file as the stand-in for GitHub has it now, read straight from it (null: not there).
 const remoteFile = (key, id, name = "transcript.jsonl") => {
-  const c = path.join(T, "inspect");
-  // (A few tries: on Windows, something scanning a file git has just written, antivirus or the
-  // indexer, can make a local clone fail with "failed to copy file" for a moment.)
-  for (let tries = 1; ; tries++) {
-    fs.rmSync(c, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    const r = sh("git", ["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, c], { cwd: T, allowFail: true });
-    if (r.status === 0) break;
-    if (tries >= 3 || !/failed to copy file|Permission denied|being used by another process/i.test(r.stderr)) throw new Error(`git clone failed: ${r.stderr}`);
-    sleep(500);
-  }
-  const p = path.join(c, key, id, name);
-  return fs.existsSync(p) ? fs.readFileSync(p) : null;
-};
-const commitsFor = (id) => {
-  const c = path.join(T, "inspect");
-  remoteFile("x", "x");
-  return Number(sh("git", ["rev-list", "--count", "HEAD", "--", `website/${id}`], { cwd: c }).stdout.trim());
+  const at = ["main:", [key, id, name].filter(Boolean).join("/").split(path.sep).join("/")].join("");
+  const r = spawnSync("git", ["cat-file", "blob", at], { cwd: REMOTE, maxBuffer: 512 * 1024 * 1024, windowsHide: true });
+  if (r.error) throw r.error;
+  return r.status === 0 ? r.stdout : null;
 };
 const waitFor = (fn, secs = 60) => {
   for (let i = 0; i < secs; i++) {
@@ -261,6 +249,98 @@ const jsonOf = (r) => {
   run(A, ["push-pending", "--json"]);
   check("private: an upload that hadn't left yet never does, and the edit beside it still goes", h5?.ok === true && h5.wasUploaded === false && !inHistory(word("waitingsecret")) && remoteFile("_state", "", "pc-a.jsonl").includes("an edit that waits too"), JSON.stringify(h5));
 
+  // Renamed, then made private: the name doesn't go up either, and one that has is said.
+  const S8 = "7ea00000-0000-4000-8000-000000000008";
+  fs.writeFileSync(tpath(A, PA, S8), msg(81, word("namedsecret"), S8));
+  const block = () => fs.writeFileSync(path.join(hooks, "pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const unblock = () => fs.rmSync(path.join(hooks, "pre-receive"));
+  block();
+  edit(A, [{ session: S8, field: "title", value: word("waitingname") }]);
+  edit(A, [{ session: S0, field: "title", value: "another edit that waits" }]);
+  const h8 = priv(A, S8, "--on");
+  unblock();
+  run(A, ["push-pending", "--json"]);
+  const l8 = jsonOf(run(A, ["list", "--json"])).state[S8];
+  check("private: a name given just before never leaves, and is kept here", h8?.ok === true && h8.wasUploaded === false && !inHistory(word("waitingname")) && l8?.title === word("waitingname") && remoteFile("_state", "", "pc-a.jsonl").includes("another edit that waits"), JSON.stringify([h8, l8]));
+  const S9 = "7ea00000-0000-4000-8000-000000000009";
+  fs.writeFileSync(tpath(A, PA, S9), msg(91, word("bodyneverseen"), S9));
+  edit(A, [{ session: S9, field: "title", value: "a name that went up" }]);
+  const h9 = priv(A, S9, "--on");
+  check("private: one whose name is on GitHub already isn't hidden without saying so", h9?.ok === false && h9.code === "uploaded", JSON.stringify(h9));
+  const h9b = priv(A, S9, "--on", "--even-if-uploaded");
+  check("private: and then it is, without its messages ever going", h9b?.ok === true && h9b.wasUploaded === true && !inHistory(word("bodyneverseen")), JSON.stringify(h9b));
+  // A name taken away while private stays away.
+  edit(A, [{ session: S9, field: "title", value: null }]);
+  priv(A, S9, "--off");
+  run(B, ["pull-all", "--json", "--no-local"]);
+  check("private: a name taken away meanwhile doesn't come back when it's shared", !jsonOf(run(B, ["list", "--json"])).state[S9]?.title);
+
+  // A big upload cut off part way: some of it is on GitHub, with no meta.json yet.
+  const S10 = "7ea00000-0000-4000-8000-000000000010";
+  fs.writeFileSync(tpath(A, PA, S10), msg(101, word("bigchatpart"), S10));
+  const half = path.join(T, "half");
+  gitq(["-c", "core.longpaths=true", "clone", "-q", REMOTE, half], T);
+  const partOf = (root) => {
+    fs.mkdirSync(path.join(root, "website", S10), { recursive: true });
+    fs.writeFileSync(path.join(root, "website", S10, "transcript.jsonl.001.gz"), word("bigchatpart"));
+  };
+  partOf(half);
+  gitq(["add", "."], half);
+  gitq(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "Add website: x (PC-A) [step 1]"], half);
+  gitq(["push", "-q", "origin", "main"], half);
+  const h10 = priv(A, S10, "--on");
+  check("private: part of a big upload on GitHub counts as uploaded", h10?.ok === false && h10.code === "uploaded", JSON.stringify(h10));
+  const h10b = priv(A, S10, "--on", "--even-if-uploaded");
+  check("private: and that part is taken off", h10b?.ok === true && !remoteFile("website", S10, "transcript.jsonl.001.gz"), JSON.stringify(h10b));
+  // The same, with the step still waiting on this PC.
+  const S11 = "7ea00000-0000-4000-8000-000000000011";
+  fs.writeFileSync(tpath(A, PA, S11), msg(111, "big too", S11));
+  const repoA = path.join(A.sync, "repo");
+  fs.mkdirSync(path.join(repoA, "website", S11), { recursive: true });
+  fs.writeFileSync(path.join(repoA, "website", S11, "transcript.jsonl.001.gz"), word("stepthatwaits"));
+  gitq(["add", "."], repoA);
+  gitq(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "Add website: y (PC-A) [step 1]"], repoA);
+  const h11 = priv(A, S11, "--on");
+  run(A, ["push-pending", "--json"]);
+  check("private: a step of a big upload that hadn't left never does", h11?.ok === true && h11.wasUploaded === false && !inHistory(word("stepthatwaits")), JSON.stringify(h11));
+
+  // What is made from a private chat is private too.
+  const branched = (n, text, id, from, was) => msg(n, text, id, { forkedFrom: { sessionId: from, messageUuid: uid(was) } });
+  const [F1, F2, F3, F4] = [1, 2, 3, 4].map((n) => `7ea00000-0000-4000-8000-0000000000f${n}`);
+  fs.writeFileSync(tpath(A, PA, F1), branched(201, word("branchedsecret"), F1, S8, 81) + msg(202, "and on", F1));
+  fs.writeFileSync(tpath(A, PA, F2), branched(203, word("branchedsecret"), F2, F1, 201));
+  // (With the same messages and nothing that says so.)
+  fs.writeFileSync(tpath(A, PA, F3), msg(81, word("namedsecret"), F3) + msg(204, "goes on", F3));
+  edit(A, [{ session: F2, field: "title", value: word("branchname") }]);
+  hook(A, "stop", { session_id: F1, transcript_path: tpath(A, PA, F1), cwd: PA });
+  for (const f of [F1, F2, F3]) run(A, ["push", "--auto", "--session", f, "--transcript", tpath(A, PA, f), "--cwd", PA]);
+  run(A, ["upload-existing", "--json"]);
+  const pf = Object.keys(JSON.parse(fs.readFileSync(path.join(A.sync, "private.json"), "utf8")).chats);
+  check("private: a branch of a private chat, and a branch of that, stay here too", [F1, F2, F3].every((f) => pf.includes(f) && !remoteFile("website", f)) && !inHistory(word("branchedsecret")) && !inHistory(word("namedsecret")) && !inHistory(word("branchname")), JSON.stringify(pf));
+  fs.writeFileSync(tpath(A, PA, F4), msg(205, "it said: \"forkedFrom\":{\"sessionId\":\"" + S8 + "\"}", F4));
+  run(A, ["push", "--auto", "--session", F4, "--transcript", tpath(A, PA, F4), "--cwd", PA]);
+  check("private: a chat that only quotes one isn't", !!remoteFile("website", F4));
+  priv(A, F1, "--off");
+  run(A, ["push", "--session", F1, "--cwd", PA]);
+  check("private: a branch you share yourself is shared", !!remoteFile("website", F1));
+
+  // One being made now is marked before it has a file, GitHub or not.
+  const S12 = "7ea00000-0000-4000-8000-000000000012";
+  const h12 = priv(A, S12, "--on", "--new");
+  fs.writeFileSync(tpath(A, PA, S12), msg(121, word("bornprivate"), S12));
+  const p12 = jsonOf(run(A, ["push", "--session", S12, "--cwd", PA, "--json"]));
+  check("private: a chat marked before its first line never goes up", h12?.ok === true && p12?.code === "private" && !inHistory(word("bornprivate")), JSON.stringify([h12, p12]));
+
+  // At the end of a reply: only a chat GitHub has goes up at once.
+  const S13 = "7ea00000-0000-4000-8000-000000000013";
+  fs.writeFileSync(tpath(A, PA, S13), msg(131, "a first reply", S13));
+  const later = jsonOf(run(A, ["push", "--session", S13, "--cwd", PA, "--if-uploaded", "--json"]));
+  const notYet = !remoteFile("website", S13);
+  run(A, ["push", "--session", S13, "--cwd", PA]);
+  fs.appendFileSync(tpath(A, PA, S13), msg(132, word("asecondreply"), S13));
+  const now = jsonOf(run(A, ["push", "--session", S13, "--cwd", PA, "--if-uploaded", "--json"]));
+  check("a new chat waits for its usual upload; one the others have goes up at once", later?.ok === true && later.later === true && notYet && now?.ok === true && inHistory(word("asecondreply")), JSON.stringify([later, now]));
+
   // The list damaged: nobody can say which chats are private, so nothing goes up.
   for (const f of ["private.json", "private.json.bak"]) fs.writeFileSync(path.join(A.sync, f), "{ damaged");
   const S6 = "7ea00000-0000-4000-8000-000000000006";
@@ -272,6 +352,14 @@ const jsonOf = (r) => {
   priv(A, S6, "--on");
   const del = edit(A, [{ session: S6, field: "deleted", value: true }]);
   check("private: deleting one moves it to the backup, and tells nobody", del?.ok === true && !localOf(A, S6).length && !remoteFile("_state", "", "pc-a.jsonl").includes(S6), JSON.stringify(del));
+
+  // Not a team's any more: everyone's own pins are in the one list again.
+  edit(B, [{ session: S2, field: "myPin", value: true }]);
+  run(A, ["pull-all", "--json", "--no-local"]);
+  const off = team(A, { team: false });
+  const pins = () => jsonOf(run(B, ["pull-all", "--json", "--no-local"])) && jsonOf(run(B, ["list", "--json"])).state;
+  const s = pins();
+  check("team: turned off, both people's pins are the workspace's", off?.team === false && s[S1]?.pinned === true && s[S2]?.pinned === true, JSON.stringify([off, s?.[S1], s?.[S2]]));
 }
 
 for (const x of results) console.log(`${x.ok ? "PASS" : "FAIL"}  ${x.name}${x.ok || !x.detail ? "" : `\n      ${String(x.detail).trim().slice(0, 500).replace(/\n/g, "\n      ")}`}`);

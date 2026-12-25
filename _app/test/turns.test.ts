@@ -1,15 +1,15 @@
 // One person at a time in a chat: several PCs' Turns joined by a pretend relay.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ANSWER_MS, LINK_GRACE_MS, LOST_MS, Turns, type TurnsMessage } from "../src/main/turns";
+import { ANSWER_MS, LINK_GRACE_MS, LOST_MS, SAVE_MS, Turns, type Saved, type TurnsMessage } from "../src/main/turns";
 
 const CHAT = "aaaaaaaa-0000-4000-8000-000000000001";
 const OTHER = "aaaaaaaa-0000-4000-8000-000000000002";
 
 class Net {
-  pcs = new Map<string, { turns: Turns; open: boolean; old: boolean; saves: string[]; canSave: boolean; moved: [string, boolean][]; changed: string[] }>();
+  pcs = new Map<string, { turns: Turns; open: boolean; old: boolean; saves: string[]; canSave: boolean; saved: Saved | null; saveTakes: number; moved: [string, boolean][]; changed: string[] }>();
   delay = 20;
   add(name: string, { old = false } = {}) {
-    const pc = { open: true, old, saves: [] as string[], canSave: true, moved: [] as [string, boolean][], changed: [] as string[], turns: null as unknown as Turns };
+    const pc = { open: true, old, saves: [] as string[], canSave: true, saved: null as Saved | null, saveTakes: 0, moved: [] as [string, boolean][], changed: [] as string[], turns: null as unknown as Turns };
     pc.turns = new Turns({
       me: () => name,
       online: () => (pc.open ? [...this.pcs].filter(([n, p]) => n !== name && p.open).map(([n]) => n) : []),
@@ -23,7 +23,11 @@ class Net {
         }, this.delay);
         return true;
       },
-      save: async (c) => (pc.saves.push(c), pc.canSave),
+      save: async (c) => {
+        pc.saves.push(c);
+        if (pc.saveTakes) await new Promise((r) => setTimeout(r, pc.saveTakes));
+        return pc.saved ?? (pc.canSave ? "saved" : "failed");
+      },
       changed: (ids) => pc.changed.push(...(ids ?? ["any"])),
       moved: (c, saved) => pc.moved.push([c, saved]),
     });
@@ -120,7 +124,7 @@ describe("taking turns in a chat", () => {
     a.turns.running([CHAT]);
     a.turns.running([]);
     await settle(60_000);
-    expect(a.saves.length).toBe(4);
+    expect(a.saves.length).toBe(3);
     expect(b.turns.state(CHAT, true)).toBeNull();
     expect(b.moved.some(([, saved]) => saved)).toBe(false);
   });
@@ -190,6 +194,57 @@ describe("taking turns in a chat", () => {
     expect(b.turns.state(CHAT, true)).toMatchObject({ state: "theirs" });
     b.turns.received("a", { k: "turns", v: 1, n: 6, turns: [{ chat: "../x", at: 1, phase: "replying" }, { chat: OTHER, at: "x", phase: "replying" }] });
     expect(b.turns.state(CHAT, true)).toBeNull();
+  });
+
+  it("gives the chat back at once when its reply can never go up", async () => {
+    const net = new Net();
+    const [a, b] = [net.add("a"), net.add("b")];
+    await settle();
+    a.saved = "never";
+    a.turns.running([CHAT]);
+    a.turns.running([]);
+    await settle();
+    expect(a.saves).toEqual([CHAT]);
+    expect(b.turns.state(CHAT, true)).toBeNull();
+  });
+
+  it("holds the others off for a long upload only so long, and tells them when it arrives", async () => {
+    const net = new Net();
+    const [a, b] = [net.add("a"), net.add("b")];
+    await settle();
+    a.saveTakes = SAVE_MS * 2;
+    a.turns.running([CHAT]);
+    a.turns.running([]);
+    await settle(SAVE_MS - 1000);
+    expect(b.turns.state(CHAT, true)).toMatchObject({ saving: true });
+    await settle(2000);
+    expect(b.turns.state(CHAT, true)).toBeNull();
+    expect(b.moved.some(([, saved]) => saved)).toBe(false);
+    await settle(SAVE_MS);
+    expect(b.moved.at(-1)).toEqual([CHAT, true]);
+  });
+
+  it("gives two quick messages in a chat the same answer", async () => {
+    const net = new Net();
+    const [a, b] = [net.add("a"), net.add("b")];
+    await settle();
+    const pb = b.turns.claim(CHAT);
+    await settle(1);
+    const both = [a.turns.claim(CHAT), a.turns.claim(CHAT)];
+    await settle(ANSWER_MS + 50);
+    expect((await pb).ok).toBe(true);
+    expect((await Promise.all(both)).map((r) => r.ok)).toEqual([false, false]);
+  });
+
+  it("hears a PC whose clock was put back and that starts again", async () => {
+    const net = new Net();
+    const b = net.add("b");
+    b.turns.received("a", { k: "turns", v: 1, n: 5_000, turns: [] });
+    net.pcs.set("a", { ...b, open: true, old: true });
+    b.turns.link();
+    b.turns.received("a", { k: "turns", v: 1, n: 100, turns: [], ask: "hello" });
+    b.turns.received("a", { k: "turns", v: 1, n: 101, turns: [{ chat: CHAT, at: 1, phase: "replying" }] });
+    expect(b.turns.state(CHAT, true)).toMatchObject({ state: "theirs" });
   });
 
   it("frees the chat when the message didn't go after all", async () => {

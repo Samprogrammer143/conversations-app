@@ -125,6 +125,60 @@ export function privateChats() {
 }
 export const isPrivate = (id, chats = privateChats()) => !chats || Object.hasOwn(chats, String(id).toLowerCase());
 const PRIVATE_UNREADABLE = `the list of private chats (${PRIVATE_PATH}) can't be read, so no chat is uploaded`;
+/**
+ * A chat carried over from a private one here is private too: a branch made in Claude Code (each
+ * line says where it came from), or one that begins with the same messages. Marked as such when
+ * it is, unless it was shared by hand or is on GitHub already.
+ */
+export function goesWithPrivate(id, transcript, chats = privateChats()) {
+  const secret = Object.keys(chats ?? {});
+  if (!secret.length || !isUuid(id) || !transcript || Object.hasOwn(chats, id.toLowerCase())) return false;
+  const s = loadState().sessions[id];
+  if (s?.pushedAt || s?.pulledAt || s?.sharedAt || repoFoldersOf(id).length) return false;
+  const known = knownOwnedNames();
+  const from = cameFrom(id, transcript, 0);
+  if (!from) return false;
+  changePrivate((c) => { c[id.toLowerCase()] ??= { at: new Date().toISOString(), from }; });
+  log(`${id} is private: it was made from ${from}, which is`);
+  return true;
+
+  function cameFrom(chat, file, depth) {
+    let raw;
+    try { raw = readBig(file); } catch { return null; }
+    const sources = forkSources(raw);
+    const direct = sources.find((x) => Object.hasOwn(chats, x));
+    if (direct) return direct;
+    // (A branch of a branch: the one between may never have been looked at.)
+    for (const x of depth < 5 ? sources : []) {
+      const copies = x === chat.toLowerCase() ? [] : ownedLocalTranscripts(x, known);
+      const up = copies.length ? cameFrom(x, biggest(copies), depth + 1) : null;
+      if (up) return up;
+    }
+    const at = raw.indexOf(UUID_MARK);
+    if (at < 0) return null;
+    const first = raw.subarray(at, at + UUID_MARK.length + 37);
+    for (const x of secret) {
+      const copies = ownedLocalTranscripts(x, known);
+      if (!copies.length) continue;
+      let theirs;
+      try { theirs = readBig(biggest(copies)); } catch { continue; }
+      // (Not the other way round: the chat a private copy was made from stays as it was.)
+      if (theirs.includes(first) && !forkSources(theirs).includes(chat.toLowerCase())) return x;
+    }
+    return null;
+  }
+}
+const UUID_MARK = Buffer.from('"uuid":"');
+const FORK_MARK = Buffer.from('"forkedFrom":{');
+/** The chats a transcript's lines say they came from. (In a message's text these quotes are escaped, so they never match.) */
+function forkSources(raw) {
+  const out = new Set();
+  for (let at = raw.indexOf(FORK_MARK); at >= 0; at = raw.indexOf(FORK_MARK, at + FORK_MARK.length)) {
+    const m = /^"forkedFrom":\{[^{}]*?"sessionId":"([0-9a-f-]{36})"/i.exec(raw.subarray(at, at + 300).toString("latin1"));
+    if (m) out.add(m[1].toLowerCase());
+  }
+  return [...out];
+}
 const PRIVATE_MESSAGE = "This chat is private: it stays on this PC and is never uploaded. Share it in Pigeon first.";
 function changePrivate(fn) {
   return withStateLock(() => {
@@ -2207,6 +2261,15 @@ export function findSessionKey(id) {
   return null;
 }
 
+/** Every folder of a conversation in the working copy, also one whose upload never finished (no meta.json yet). */
+function repoFoldersOf(id) {
+  const out = [];
+  try {
+    for (const d of fs.readdirSync(REPO_DIR, { withFileTypes: true })) if (d.isDirectory() && isProjectFolder(d.name) && fs.existsSync(path.join(REPO_DIR, d.name, id))) out.push(path.join(d.name, id));
+  } catch {}
+  return out;
+}
+
 // ------------------------------------------------- conversations in the repo
 
 // "PC|working folder" pairs a conversation was uploaded from, from its meta.json.
@@ -2432,9 +2495,35 @@ export function setTeam({ team = null, me = null, name = null, rename = false } 
       if (!r.ok && r.recovered && attempt < 3) continue;
       // Offline, the commit waits for the next upload.
       if (!r.ok && !r.committed) return { ok: false, code: r.code, err: r.err };
+      if (paths.includes(TEAM_PATH)) movePins(team);
       return { ...teamStatus(), ...(r.ok ? {} : { queued: true }) };
     }
   });
+}
+
+/**
+ * Pins are each person's own in a team's workspace, and one list otherwise. Turned off, everyone's
+ * pins join that list. Turned on again by its only person, theirs are that list as it is now.
+ */
+function movePins(team) {
+  const { sessions, personal } = readStateLogs();
+  const alone = readPeople().length < 2;
+  const me = loadConfig()?.person;
+  const ops = [];
+  const add = (session, own, pinned) => {
+    if (typeof own !== "boolean") return;
+    if (!team && own !== pinned && (own || alone)) ops.push({ session, field: "pinned", value: own });
+    if (team && alone && own !== pinned) ops.push({ session, field: "myPin", value: pinned });
+  };
+  for (const [at, f] of personal) {
+    const [who, session] = at.split(" ");
+    if (!isPrivate(session) && (!team || who === me)) add(session, f.myPin?.value, sessions.get(session)?.pinned?.value === true);
+  }
+  for (const [session, c] of Object.entries(privateChats() ?? {})) if (isUuid(session)) add(session, c?.edits?.myPin, c?.edits?.pinned === true);
+  const unique = [...new Map(ops.map((o) => [`${o.session} ${o.field}`, o])).values()];
+  if (!unique.length) return;
+  const r = appendStateOps(unique);
+  if (!r.ok) log(`the pins couldn't follow the change of who uses the workspace: ${r.err}`);
 }
 
 /**
@@ -2809,7 +2898,7 @@ export function appendStateOps(ops, { push = true, writtenBy = null, evenPrivate
     return { ok: false, code: "live", err: "That conversation is open in Claude Code on this PC, or was written to in the last two minutes. Close it first, then delete it." };
   }
   // A private chat's edits stay on this PC with it.
-  const own = clean.filter((o) => isPrivate(o.session, secret));
+  const own = clean.filter((o) => isPrivate(o.session, secret) || (!evenPrivate && goesWithPrivate(o.session, biggest(ownedLocalTranscripts(o.session)), secret)));
   if (own.length) {
     changePrivate((chats) => {
       for (const o of own) {
@@ -2838,10 +2927,9 @@ export function appendStateOps(ops, { push = true, writtenBy = null, evenPrivate
     for (const o of clean) {
       // Delete takes the conversation's files out of the repo; git history keeps a copy.
       if (o.field === "deleted" && o.value === true) {
-        const key = findSessionKey(o.session);
-        if (key) {
-          fs.rmSync(path.join(REPO_DIR, key, o.session), { recursive: true, force: true });
-          paths.push(path.join(key, o.session));
+        for (const rel of repoFoldersOf(o.session)) {
+          fs.rmSync(path.join(REPO_DIR, rel), { recursive: true, force: true });
+          paths.push(rel);
         }
       }
     }
@@ -2872,9 +2960,11 @@ export function appendStateOps(ops, { push = true, writtenBy = null, evenPrivate
  * Private: marked first, so nothing that is about to upload it still can. One GitHub already has
  * is refused with code "uploaded" unless evenIfUploaded says you know: it is then taken off
  * GitHub (the other PCs' copies go to their backup folders; git's history keeps it) and only this
- * PC has it. An upload that was committed here and never left goes from the waiting commits too.
+ * PC has it. "Has" is any of it: a name you gave it, or part of a big upload that was cut off. What
+ * was committed here and never left goes from the waiting commits too.
+ * isNew: one that is only being made now, by the caller: it is marked, and there's nothing to ask GitHub.
  */
-export function setPrivate(id, on, { evenIfUploaded = false } = {}) {
+export function setPrivate(id, on, { evenIfUploaded = false, isNew = false } = {}) {
   if (!isUuid(id)) return { ok: false, code: "usage", err: "That isn't a chat." };
   ensureRepo();
   const at = String(id).toLowerCase();
@@ -2889,6 +2979,7 @@ export function setPrivate(id, on, { evenIfUploaded = false } = {}) {
     const seen = loadState().sessions[id];
     if (!ownedLocalTranscripts(id).length && (findSessionKey(id) || seen?.pushedAt || seen?.pulledAt)) return { ok: false, code: "not-here", err: "This chat isn't on this PC yet, so it can't be kept private here." };
     changePrivate((c) => { c[at] = { at: new Date().toISOString() }; });
+    if (isNew && !seen?.pushedAt && !seen?.pulledAt && !repoFoldersOf(id).length) return { ok: true, wasUploaded: false };
     let r;
     try {
       r = withLock(() => leaveGitHub(), WORKER_LOCK_WAIT_MS);
@@ -2905,7 +2996,7 @@ export function setPrivate(id, on, { evenIfUploaded = false } = {}) {
     const branch = `origin/${currentBranch()}`;
     const key = findSessionKey(id);
     const known = loadState().sessions[id];
-    const there = !!key && git(["cat-file", "-e", `${branch}:${key}/${id}/meta.json`], { quiet: true }).ok;
+    const there = foldersAt(branch).length > 0 || namedAt(branch);
     // (Offline, what this PC last knew of GitHub counts: a chat that came from there or went there.)
     const uploaded = there || (!rf.ok && !!(known?.pulledAt || (known?.pushedAt && !key)));
     if (uploaded && !evenIfUploaded) return { ok: false, code: "uploaded", err: "This chat has been uploaded already." };
@@ -2924,7 +3015,7 @@ export function setPrivate(id, on, { evenIfUploaded = false } = {}) {
       if (p.status === "live" && missingLines(readRemoteTranscript(dir) ?? Buffer.alloc(0), redactJsonl(readBig(biggest(copies)), newRedactionCtx(new Set(loadConfig()?.allow || [])))).length)
         return { ok: false, code: "live", err: "This chat is running right now, and another PC has added to it. Wait for the reply to finish, then try again." };
     }
-    if (key && !takeOutOfWaiting(branch, key)) return { ok: false, code: "git-error", err: "Couldn't take this chat out of what's waiting to upload. Connect to the internet, then try again." };
+    if (!takeOutOfWaiting(branch)) return { ok: false, code: "git-error", err: "Couldn't take this chat out of what's waiting to upload. Connect to the internet, then try again." };
     if (uploaded) {
       const r = appendStateOps([{ session: id, field: "deleted", value: true }], { evenPrivate: true });
       if (!r.ok) return r;
@@ -2935,17 +3026,61 @@ export function setPrivate(id, on, { evenIfUploaded = false } = {}) {
     return { ok: true, wasUploaded: uploaded };
   }
 
-  /** Commits that never left this PC and have the chat in them become one that doesn't. */
-  function takeOutOfWaiting(branch, key) {
-    const rel = `${key}/${id}`;
-    const ahead = git(["log", "--format=%h", `${branch}..HEAD`, "--", rel], { quiet: true });
+  /** The chat's folders in a commit, finished uploads and cut off ones. */
+  function foldersAt(ref) {
+    const r = git(["ls-tree", "-r", "-d", "-z", "--name-only", ref], { quiet: true });
+    return r.ok ? r.out.split("\0").filter((p) => p.endsWith(`/${id}`) && p.split("/").length === 2) : [];
+  }
+
+  /** Whether a name you gave it is in the edit logs of a commit. */
+  function namedAt(ref) {
+    const r = git(["grep", "-h", "-F", id, ref, "--", "_state"], { quiet: true });
+    return r.ok && r.out.split("\n").some((l) => {
+      try {
+        const o = JSON.parse(l);
+        return o.session === id && o.field === "title" && !!o.value;
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  /** This PC's edit logs without the chat's lines GitHub hasn't got: [file, text], those that change. */
+  function logsWithout(branch) {
+    const out = [];
+    let files = [];
+    try { files = fs.readdirSync(stateDir()).filter((f) => f.endsWith(".jsonl")); } catch {}
+    for (const f of files) {
+      const lines = fs.readFileSync(path.join(stateDir(), f), "utf8").split("\n");
+      if (!lines.some((l) => l.includes(id))) continue;
+      const theirs = git(["show", `${branch}:_state/${f}`], { quiet: true });
+      const there = new Set(theirs.ok ? theirs.out.split("\n").map((l) => l.trim()) : []);
+      const kept = lines.filter((l) => !l.includes(`"session":"${id}"`) || there.has(l.trim()));
+      if (kept.length !== lines.length) out.push([f, kept.join("\n")]);
+    }
+    return out;
+  }
+
+  /** Commits that never left this PC and have the chat, or an edit of it, in them become one that doesn't. */
+  function takeOutOfWaiting(branch) {
+    const slashed = (p) => p.split(path.sep).join("/");
+    const rels = [...new Set([...foldersAt("HEAD"), ...repoFoldersOf(id).map(slashed)])];
+    const logs = logsWithout(branch);
+    const ahead = rels.length ? git(["log", "--format=%h", `${branch}..HEAD`, "--", ...rels], { quiet: true }) : { ok: true, out: "" };
     if (!ahead.ok) return false;
-    if (!ahead.out.trim()) return true;
+    if (!ahead.out.trim() && !logs.length) return true;
     if (!git(["reset", "--quiet", "--soft", branch]).ok) return false;
     // GitHub's own version of it, or none: taking that off is the delete's work.
-    git(["rm", "-r", "--quiet", "--cached", "--ignore-unmatch", "--", rel], { quiet: true });
-    fs.rmSync(path.join(REPO_DIR, key, id), { recursive: true, force: true });
-    if (git(["cat-file", "-e", `${branch}:${rel}/meta.json`], { quiet: true }).ok) git(["checkout", "--quiet", branch, "--", rel]);
+    const onGitHub = new Set(foldersAt(branch));
+    for (const rel of rels) {
+      git(["rm", "-r", "--quiet", "--cached", "--ignore-unmatch", "--", rel], { quiet: true });
+      fs.rmSync(path.join(REPO_DIR, rel), { recursive: true, force: true });
+      if (onGitHub.has(rel) && !git(["checkout", "--quiet", branch, "--", rel]).ok) return false;
+    }
+    for (const [f, text] of logs) {
+      fs.writeFileSync(path.join(stateDir(), f), text);
+      if (!git(["add", "-A", "--", `_state/${f}`]).ok) return false;
+    }
     if (git(["diff", "--cached", "--quiet"], { quiet: true }).code === 0) return true;
     return git(["commit", "--quiet", "-m", `Waiting changes (${machineName(loadConfig() || {})})`], { timeout: BIG_GIT_MS }).ok;
   }
@@ -2955,7 +3090,9 @@ export function setPrivate(id, on, { evenIfUploaded = false } = {}) {
     const { edits = {}, people = null } = chats[at] ?? {};
     // Still marked as private while its edits go up: were it not, a delete made when it was taken
     // off GitHub would send this PC's only copy to the backup folder.
-    const ops = Object.entries(edits).filter(([f, v]) => f !== "deleted" && v !== null && (STATE_FIELDS.has(f) || (PERSONAL_FIELDS.has(f) && loadConfig()?.person))).map(([field, value]) => ({ session: id, field, value }));
+    // (Nothing where there was something, a name taken away say, is an edit as well.)
+    const { sessions } = readStateLogs();
+    const ops = Object.entries(edits).filter(([f, v]) => f !== "deleted" && (v !== null || (sessions.get(id)?.[f]?.value ?? null) !== null) && (STATE_FIELDS.has(f) || (PERSONAL_FIELDS.has(f) && loadConfig()?.person))).map(([field, value]) => ({ session: id, field, value }));
     if (mergedState()[at]?.goneOnGitHub) ops.unshift({ session: id, field: "deleted", value: false });
     if (ops.length) {
       const r = appendStateOps(ops, { evenPrivate: true });
@@ -2963,7 +3100,7 @@ export function setPrivate(id, on, { evenIfUploaded = false } = {}) {
     }
     changePrivate((c) => { delete c[at]; });
     // (Who sent what before it was private goes back up with it.)
-    if (people) patchSession(id, { people });
+    patchSession(id, { sharedAt: new Date().toISOString(), ...(people ? { people } : {}) });
     // Shared by hand, so it goes up like any chat, now or (GitHub out of reach) with the next sync.
     markPending(id, { transcript: biggest(ownedLocalTranscripts(id)) ?? null, reason: "shared" });
     log(`${id} is shared again`);
@@ -3045,10 +3182,10 @@ function pruneResurrected(state) {
   const paths = [];
   for (const [id, f] of Object.entries(state)) {
     if ((f.deleted !== true && !f.goneOnGitHub) || !isUuid(id)) continue;
-    const key = findSessionKey(id);
-    if (!key) continue;
-    fs.rmSync(path.join(REPO_DIR, key, id), { recursive: true, force: true });
-    paths.push(path.join(key, id));
+    const rels = repoFoldersOf(id);
+    if (!rels.length) continue;
+    for (const rel of rels) fs.rmSync(path.join(REPO_DIR, rel), { recursive: true, force: true });
+    paths.push(...rels);
     log(`removed deleted conversation ${id} that an older PC uploaded again`);
   }
   return paths;
@@ -3139,12 +3276,18 @@ export function pushSession(args, { hold = false } = {}) {
       if (!dryRun) markPending(id, { transcript, cwd, reason: "failed" });
       throw new Error(PRIVATE_UNREADABLE);
     }
-    if (!isPrivate(id, secret)) return false;
+    if (!isPrivate(id, secret) && !goesWithPrivate(id, transcript, secret)) return false;
     if (!dryRun && loadState().sessions[id]?.pending) clearPending(id);
     return true;
   };
   const privateAnswer = { ok: false, auto, id, private: true, code: "private", msg: PRIVATE_MESSAGE };
   if (keptPrivate()) return auto ? undefined : privateAnswer;
+  // (The app, at the end of a reply others may be waiting for: only a chat they can have. Any other
+  // goes up as a hook's upload does, with its skips and its wait.)
+  if (args["if-uploaded"]) {
+    const s = loadState().sessions[id];
+    if (!s?.pushedAt && !s?.pulledAt && !findSessionKey(id)) return { ok: true, auto, id, nothing: true, later: true };
+  }
   const left = leftOut();
   if (auto && isLeftOut(id, left)) {
     if (left) return;

@@ -28,6 +28,7 @@ import { SyncScheduler } from "./sync/scheduler";
 import { changeTeam, checkTeamChange, copyTranscript, forgetPrivate, forgetTeam, privateIds, team, teamAt } from "./team";
 import { Turns, type OtherTurn } from "./turns";
 import { detectEngineVersion, runEngine, runEngineSerial } from "./sync/engine-bridge";
+import { readPrivate } from "./sync/team-read";
 import { keepTaskbarShortcut } from "./taskbar-shortcut";
 import { isStore } from "../shared/dirs";
 import { startedAgainstYourWish } from "./store";
@@ -380,7 +381,13 @@ const turns = new Turns({
   online: () => (team().active ? (phoneLink?.pcsHere() ?? []).map((p) => p.device) : []),
   open: () => !!phoneLink?.isOpen(),
   send: (device, m) => phoneLink?.sendPc(device, m) ?? Promise.resolve(false),
-  save: async (id) => isSecret(id) || !!(await runEngineSerial(["push", "--session", id, "--json"], { timeoutMs: 5 * 60_000 })).ok,
+  save: async (id) => {
+    if (isSecret(id)) return "saved";
+    // (One nobody else can have yet goes up as every new chat does, a couple of minutes later.)
+    const r = await runEngineSerial<{ ok?: boolean; tooBig?: boolean; private?: boolean; code?: string }>(["push", "--session", id, "--if-uploaded", "--json"], { timeoutMs: 5 * 60_000 });
+    if (r.ok) return "saved";
+    return r.json?.tooBig || r.json?.private || r.json?.code === "auth" || r.json?.code === "public-repo" ? "never" : "failed";
+  },
   changed: (ids) => broadcast("index-changed", ids),
   moved: (id, saved) => {
     // This PC's own Claude Code for it, idle since before their reply, would carry on without it.
@@ -423,6 +430,7 @@ async function takeTurn(id: string | null): Promise<string | null> {
   const r = await turns.claim(id);
   if (r.ok) return null;
   const by = pcOfTurn(r.by);
+  if (r.by.saving) return `${by.mine ? "Your" : `${by.name}'s`} reply on ${by.pc} is still uploading. You can send in a moment.`;
   return `${by.mine ? "You're" : `${by.name} is`} replying on ${by.pc}. You can send when the reply is finished.`;
 }
 
@@ -1804,7 +1812,7 @@ async function saveEdits(id: string, edits: { field: EditField; value: EditValue
     return { ok: false, err: `Following needs the sync engine's update on this ${PC}. It updates by itself within ten minutes; try again then.` };
   }
   // Pins are each person's own, once this PC knows whose it is.
-  const saveAs = (f: EditField) => (f === "pinned" && engine >= 5 && team().me ? "myPin" : f);
+  const saveAs = (f: EditField) => (f === "pinned" && engine >= 5 && team().on && team().me ? "myPin" : f);
   if (engine < 3) return { ok: true, queued: true, err: `Saved on this ${PC}; the sync engine on this ${PC} needs its update to share it` };
   const deleting = field === "deleted" && value === true;
   // Writes up to now were the app's own (it has just closed its session): they don't stop the delete.
@@ -1826,16 +1834,23 @@ async function saveEdits(id: string, edits: { field: EditField; value: EditValue
   return { ok: true, queued, err: r.json?.err };
 }
 
-/** A chat nobody has seen yet, kept private from its start (a private one goes on under a new id). */
-async function hideNew(id: string): Promise<void> {
-  for (let i = 0; i < 4; i++) {
-    const r = await runEngineSerial<{ ok: boolean; err?: string }>(["private", "--json", "--session", id, "--on"], { timeoutMs: 2 * 60_000 });
-    forgetPrivate();
-    if (r.ok) return void index.scan("private");
-    log("sync", `keeping ${id.slice(0, 8)} private failed: ${r.json?.err ?? r.stderr.split("\n")[0]}`);
-    await new Promise((res) => setTimeout(res, 1000 * (i + 1)));
+/**
+ * A chat nobody has seen yet, kept private from its start: only a line in this PC's own list, so
+ * neither GitHub nor another sync at work is waited for. False when that couldn't be written.
+ */
+async function hideNew(id: string): Promise<boolean> {
+  const r = await runEngine<{ ok: boolean; err?: string }>(["private", "--json", "--session", id, "--on", "--new"], { timeoutMs: 60_000 });
+  forgetPrivate();
+  if (r.ok) index.scan("private");
+  else log("sync", `keeping ${id.slice(0, 8)} private failed: ${r.json?.err ?? r.stderr.split("\n")[0]}`);
+  return r.ok;
+}
+/** The same for a chat Claude Code has moved on already: tried until it's done, and said at once when it isn't. */
+async function keepHiding(id: string) {
+  for (let i = 0; !(await hideNew(id)); i++) {
+    if (i === 1) broadcast("toast", { text: "This chat couldn't be kept private yet. Don't go on in it for now; Pigeon keeps trying." });
+    await new Promise((res) => setTimeout(res, Math.min(15_000, 1000 * (i + 1))));
   }
-  broadcast("toast", { text: "This chat couldn't be kept private. Check it before you go on." });
 }
 
 let teamSeen = "";
@@ -1898,6 +1913,8 @@ function applyKeepAwake() {
 
 /** "Allow this phone?" on this PC. */
 async function askAllowPhone(req: { name: string; code: string; allowedOn: string | null }): Promise<boolean> {
+  const view = team();
+  const shared = view.on && view.people.size > 1;
   const win = mainWin && !mainWin.isDestroyed() ? mainWin : null;
   if (win) {
     if (win.isMinimized()) win.restore();
@@ -1908,7 +1925,7 @@ async function askAllowPhone(req: { name: string; code: string; allowedOn: strin
     type: "question",
     title: "Allow this phone?",
     message: `Allow this phone?`,
-    detail: `${req.allowedOn ? `You allowed "${req.name}" on ${req.allowedOn}. Each ${PC} asks once. ` : ""}"${req.name}" wants to read your chats in this workspace and run them on this ${PC} and your other ${PC}s, including answering Claude's questions and approvals.\n\nCode on the phone: ${req.code.split("").join(" ")}\n\nOnly allow your own phone, and only if it shows the same code.`,
+    detail: `${req.allowedOn ? `${shared && !view.owners.get(req.allowedOn.toLowerCase()) ? "It was" : "You"} allowed${shared && !view.owners.get(req.allowedOn.toLowerCase()) ? "" : ` "${req.name}"`} on ${req.allowedOn}. Each ${PC} asks once. ` : ""}"${req.name}" wants to read the chats in this workspace and run them on this ${PC}, with your sign-ins, including answering Claude's questions and approvals.\n\nCode on the phone: ${req.code.split("").join(" ")}\n\n${shared ? "Other people use this workspace, so this can be someone else's phone. Only allow it if it's yours, it's in your hand, and it shows the same code." : "Only allow your own phone, and only if it shows the same code."}`,
     buttons: ["Allow", "Don't allow"],
     defaultId: 1,
     cancelId: 1,
@@ -2169,9 +2186,14 @@ function registerIpc() {
     const w = codexWorkspace(id);
     if (!w) return { claude: null, codex: null };
     // The first workspace already lists this PC's Claude Code chats, but those you left out at first.
-    return importPlan(importSources(), w.id === "main" ? (readLeftOut(leftOutFile()) ?? new Set()) : undefined);
+    return importPlan(importSources(), w.id === "main" ? (readLeftOut(leftOutFile()) ?? new Set()) : undefined, privateThere());
   });
   const leftOutFile = () => path.join(workspaceFolders("main").syncHome, LEFT_OUT);
+  /** The chats kept private in the first workspace: they never come along. null: nobody can say which. */
+  const privateThere = () => {
+    const list = readPrivate(workspaceFolders("main").syncHome);
+    return list && new Set(Object.keys(list).map((x) => x.toLowerCase()));
+  };
   /** Left-out chats of these projects (all: null) are wanted after all; how many. */
   const bringBackLeftOut = async (chosen: string[] | null) => {
     const left = readLeftOut(leftOutFile()) ?? new Set();
@@ -2188,7 +2210,7 @@ function registerIpc() {
     const chosen = Array.isArray(o.folders) && o.folders.every((f) => typeof f === "string" && f.length < 1000) ? (o.folders as string[]) : null;
     importing.add(w.id);
     try {
-      const done = await importChats({ toClaudeDir: workspaceFolders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true, folders: chosen, version: `conversations ${APP_VERSION}`, from: importSources() });
+      const done = await importChats({ toClaudeDir: workspaceFolders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true, folders: chosen, version: `conversations ${APP_VERSION}`, from: importSources(), except: w.id === "main" ? new Set() : privateThere() });
       if (o.claude === true && w.id === "main") done.claude = await bringBackLeftOut(chosen);
       if (w.id === currentWorkspace().id) index.scan("imported");
       log("app", `imported ${done.claude} Claude Code and ${done.codex} Codex chats into workspace ${w.id}`);
@@ -2785,9 +2807,10 @@ function registerIpc() {
     const source = (index.db.prepare("SELECT primary_path AS p FROM conversations WHERE id = ?").get(id) as { p?: string | null } | undefined)?.p;
     try {
       if (!source) throw new Error("There's nothing in this chat to copy yet");
-      const made = copyTranscript(source, id, projectsDir(), folder);
-      // (Its original is private: so is the copy.)
-      if (isSecret(id)) await hideNew(made.id);
+      // (Its original is private: so is the copy, before there is anything of it to upload.)
+      const next = randomUUID();
+      if (isSecret(id) && !(await hideNew(next))) throw new Error("The copy couldn't be kept private, so it wasn't made. Try again in a moment.");
+      const made = copyTranscript(source, id, projectsDir(), folder, next);
       index.own(made.id, folder);
       void markAppOwned(made.id);
       void applyEdit(made.id, "title", `${d.row.title} (copy)`.slice(0, 200));
@@ -3394,6 +3417,11 @@ void app.whenReady().then(async () => {
   phoneLink = new PhoneLink({
     handlers,
     askAllow: askAllowPhone,
+    someoneElses: (pc) => {
+      const view = team();
+      const who = view.on && view.me ? view.owners.get(pc.toLowerCase()) : null;
+      return who && who !== view.me ? (view.people.get(who)?.name ?? "someone else") : null;
+    },
     relayUrl: () => process.env.CONVERSATIONS_RELAY_URL || DEFAULT_RELAY_URL || null,
     onKeepAwake: () => applyKeepAwake(),
     onBattery: () => powerMonitor.onBatteryPower,
@@ -3473,7 +3501,7 @@ void app.whenReady().then(async () => {
     const mode = composer.mode(before);
     if (mode) keepMode(after, mode);
     // Private stays private: before anything of the new file can go up.
-    if (isSecret(before)) void hideNew(after);
+    if (isSecret(before)) void keepHiding(after);
     broadcast("index-changed", [before, after]);
     if (shownId !== before) return;
     // Opened once the index has it (Claude Code writes the new file a moment later), for up to 15 s.

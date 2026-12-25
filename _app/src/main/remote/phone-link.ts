@@ -125,6 +125,8 @@ interface Options {
   handlers: Map<string, Handler>;
   /** Shows "Allow this phone?"; true when allowed. */
   askAllow(req: { name: string; code: string; /** Allowed already on this PC of yours (asked here once too). */ allowedOn: string | null }): Promise<boolean>;
+  /** In a team: whose PC this is (by its name), when it's someone else's than this one. Their phones aren't asked about here. */
+  someoneElses?(pc: string): string | null;
   /** The relay's address when this workspace has none yet (a first PC): settings, else the built-in one. */
   relayUrl(): string | null;
   onStatus?(s: PhoneLinkStatus): void;
@@ -584,9 +586,15 @@ export class PhoneLink {
               return "no-request" as const;
             }
           }
+          // (Allowed by someone else on their own PC: it's their phone, and this PC isn't theirs.)
+          const theirs = known ? this.o.someoneElses?.(known.allowedBy) : null;
+          if (theirs) return "theirs" as const;
           const code = await pairingCode(key, cfg.room);
           log(`"${name}" asks to be allowed (code ${code})${known ? `, allowed already on ${known.allowedBy}` : ""}`);
           if (!(await this.o.askAllow({ name, code, allowedOn: known ? cleanName(known.allowedBy) : null }))) return false;
+          // Its owner said yes on their PC while this was being asked.
+          const since = readPhones().find((p) => p.id === from);
+          if (since && this.o.someoneElses?.(since.allowedBy)) return "theirs" as const;
           const pc = thisPc();
           const rec: PhoneRecord = known ?? { id: from, key, name, allowedBy: pc.name, allowedAt: new Date().toISOString() };
           if (!known) {
@@ -608,10 +616,10 @@ export class PhoneLink {
       })().finally(() => setTimeout(() => this.asking.delete(from), 2000)) as Promise<boolean>;
       this.asking.set(from, pending);
     }
-    const ok = (await pending) as boolean | "no-request";
+    const ok = (await pending) as boolean | "no-request" | "theirs";
     await link.send(
       from,
-      ok === true ? { k: "pair-result", ok: true } : ok === "no-request" ? { k: "pair-result", ok: false, pending: true, err: "no-request" } : { k: "pair-result", ok: false, err: "Not allowed on the PC" },
+      ok === true ? { k: "pair-result", ok: true } : ok === "no-request" ? { k: "pair-result", ok: false, pending: true, err: "no-request" } : ok === "theirs" ? { k: "pair-result", ok: false, err: "This is someone else's PC. Your phone works with your own PCs." } : { k: "pair-result", ok: false, err: "Not allowed on the PC" },
       { theirKey: key },
     );
   }

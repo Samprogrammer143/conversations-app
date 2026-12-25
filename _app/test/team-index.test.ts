@@ -140,6 +140,9 @@ describe("a team's workspace", () => {
     expect([MINE, MAYAS, OLD_LEO, SHARED, SECRET].filter((id) => r.get(id)?.pinned)).toEqual([OLD_LEO, SHARED, SECRET]);
     expect(storedEdits(db, SHARED, readTeam(repoDir, syncDir)).pinned).toBe(true);
     expect(storedEdits(db, MAYAS, readTeam(repoDir, syncDir)).pinned).toBe(false);
+    // Not a team's any more: the one list, whoever pinned it.
+    const solo = { ...readTeam(repoDir, syncDir), on: false };
+    expect([storedEdits(db, MAYAS, solo).pinned, storedEdits(db, SHARED, solo).pinned]).toEqual([true, false]);
   });
 
   it("filters by person, and counts them with their PCs", () => {

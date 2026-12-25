@@ -109,6 +109,7 @@ import {
   isDeleted,
   isLeftOut,
   isPrivate,
+  goesWithPrivate,
   setPrivate,
   teamStatus,
   setTeam,
@@ -168,7 +169,7 @@ function rehomeHooks() {
 }
 
 // Flags that never take a value, so "pull --json <id>" still pulls <id>.
-const BOOLEAN_FLAGS = new Set(["json", "no-local", "dry-run", "auto", "refresh", "list", "no-push", "on", "off", "even-if-uploaded"]);
+const BOOLEAN_FLAGS = new Set(["json", "no-local", "dry-run", "auto", "refresh", "list", "no-push", "on", "off", "even-if-uploaded", "if-uploaded", "new"]);
 
 function parseArgs(argv) {
   const out = { _: [] };
@@ -479,7 +480,7 @@ function doHook(event) {
     } catch (e) {
       log(`session-start sync error: ${e.message}`);
     }
-    if (!known?.skip && !isLeftOut(id) && !isPrivate(id)) {
+    if (!known?.skip && !isLeftOut(id) && !isPrivate(id) && !goesWithPrivate(id, transcript && fs.existsSync(transcript) ? transcript : null)) {
       const key = known?.key || projectInfo(cwd).key;
       lines.push(`Conversation sync is on. This conversation (${id}) syncs to ${sessionUrl(config, key, id)}: it uploads a couple of minutes after each reply and when the session ends. /push uploads now; /pull fetches a conversation from GitHub by hand.`);
     }
@@ -587,7 +588,7 @@ try {
   else if (cmd === "edit") doEdit(args);
   else if (cmd === "private") {
     if (!args.on === !args.off) throw new SyncError("private takes --on or --off.", "usage");
-    printJson(setPrivate(argText(args.session), !!args.on, { evenIfUploaded: !!args["even-if-uploaded"] }));
+    printJson(setPrivate(argText(args.session), !!args.on, { evenIfUploaded: !!args["even-if-uploaded"], isNew: !!args.new }));
   } else if (cmd === "team") {
     let data = null;
     if (args.data) {

@@ -493,9 +493,41 @@ const summary = (items: { folder: string; at: string | number }[]): ChatSource |
 };
 
 /** What this PC has to bring over (null for a source with nothing). `only`: just these Claude Code chats. */
-export async function importPlan(from: { claudeProjects?: string; codexSessions?: string } = {}, only?: Set<string>): Promise<ImportPlan> {
+export async function importPlan(from: { claudeProjects?: string; codexSessions?: string } = {}, only?: Set<string>, except: Except = new Set()): Promise<ImportPlan> {
   const [claude, codex] = await Promise.all([only && !only.size ? [] : claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
-  return { claude: summary(only ? claude.filter((c) => only.has(path.basename(c.file, ".jsonl").toLowerCase())) : claude), codex: summary(codex) };
+  const may = await allowed(claude, except);
+  return { claude: summary(only ? may.filter((c) => only.has(idOf(c))) : may), codex: summary(except ? codex.filter((c) => !except.has(c.id)) : []) };
+}
+
+/** Chats kept private where they are (ids in lower case), which never go to another workspace. null: the list can't be read, so none may. */
+type Except = ReadonlySet<string> | null;
+const idOf = (c: ClaudeChat) => path.basename(c.file, ".jsonl").toLowerCase();
+
+/** The chats that may come along: not the private ones, nor what was branched from them. */
+async function allowed(chats: ClaudeChat[], except: Except): Promise<ClaudeChat[]> {
+  if (!except) return [];
+  if (!except.size) return chats;
+  const from = new Map<string, string[]>();
+  for (const c of chats) if (!except.has(idOf(c))) from.set(idOf(c), await forkSources(c.file));
+  const secret = new Set(except);
+  // (A branch of a branch too.)
+  for (let more = true; more; ) {
+    more = false;
+    for (const [id, sources] of from) if (!secret.has(id) && sources.some((s) => secret.has(s))) more = !!secret.add(id);
+  }
+  return chats.filter((c) => !secret.has(idOf(c)));
+}
+
+/** The chats a transcript's lines say they came from; one that can't be read says nothing, and isn't copied either. */
+async function forkSources(file: string): Promise<string[]> {
+  const out = new Set<string>();
+  try {
+    for await (const line of linesOf(textOf(file))) {
+      const m = /"forkedFrom":\{[^{}]*?"sessionId":"([0-9a-f-]{36})"/i.exec(line);
+      if (m) out.add(m[1].toLowerCase());
+    }
+  } catch {}
+  return [...out];
 }
 
 const projectDir = (projects: string, folder: string) => {
@@ -595,7 +627,7 @@ async function nameIfUnnamed(file: string, sessionId: string, title: string) {
  * Brings the chosen chats into a workspace's Claude Code folder (`toClaudeDir`). Only the
  * projects in `folders` (all when null). Chats already there are left as they are.
  */
-export async function importChats(opts: { toClaudeDir: string; claude: boolean; codex: boolean; folders: string[] | null; version: string; from?: { claudeProjects?: string; codexSessions?: string } }): Promise<{ claude: number; codex: number; skipped: number }> {
+export async function importChats(opts: { toClaudeDir: string; claude: boolean; codex: boolean; folders: string[] | null; version: string; from?: { claudeProjects?: string; codexSessions?: string }; except?: Except }): Promise<{ claude: number; codex: number; skipped: number }> {
   const target = path.join(opts.toClaudeDir, "projects");
   const want = (folder: string) => !opts.folders || opts.folders.some((f) => sameFolder(f, folder));
   const done = { claude: 0, codex: 0, skipped: 0 };
@@ -605,8 +637,10 @@ export async function importChats(opts: { toClaudeDir: string; claude: boolean; 
     log("app", `import left out ${path.basename(file)}: ${(e as Error).message}`);
   };
   const source = opts.from?.claudeProjects ?? claudeProjects();
+  const except = opts.except === undefined ? new Set<string>() : opts.except;
+  if (!except) throw new Error("The list of private chats can't be read on this PC, so no chats were brought over.");
   if (opts.claude && path.resolve(source).toLowerCase() !== path.resolve(target).toLowerCase()) {
-    for (const c of await claudeChats(source)) {
+    for (const c of await allowed(await claudeChats(source), except)) {
       if (!want(c.folder)) continue;
       const dest = path.join(target, c.project, path.basename(c.file));
       try {
@@ -625,7 +659,7 @@ export async function importChats(opts: { toClaudeDir: string; claude: boolean; 
   }
   if (opts.codex) {
     for (const c of await codexChats(opts.from?.codexSessions ?? codexSessions())) {
-      if (!want(c.folder)) continue;
+      if (!want(c.folder) || except.has(c.id)) continue;
       const dest = path.join(projectDir(target, c.folder), `${c.id}.jsonl`);
       // Brought over before (with the start of its first message as its title): its Codex name is added.
       if (await fsp.access(dest).then(() => true, () => false)) {

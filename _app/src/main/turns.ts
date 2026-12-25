@@ -43,8 +43,8 @@ interface Deps {
   online(): string[];
   open(): boolean;
   send(device: string, m: TurnsMessage): Promise<boolean>;
-  /** Uploads a chat now; false when it couldn't. */
-  save(chat: string): Promise<boolean>;
+  /** Uploads a chat now. "never": it can't go up as things are, so there's no use in trying again. */
+  save(chat: string): Promise<Saved>;
   /** Someone's turn in these chats began or ended (null: any chat, the link went or came back). */
   changed(chats: string[] | null): void;
   /** Another PC began replying in a chat, or its reply is on GitHub (`saved`). */
@@ -53,14 +53,18 @@ interface Deps {
   log?(text: string): void;
 }
 
+export type Saved = "saved" | "failed" | "never";
+
 /** How long a claim waits for the other PCs' answers. */
 export const ANSWER_MS = 1500;
 /** A PC that went away in the middle of a reply: for this long nobody can tell. */
 export const LOST_MS = 2 * 60_000;
 /** The link may be down this long (it reconnects by itself) before the window says so. */
 export const LINK_GRACE_MS = 30_000;
-/** A reply that couldn't be uploaded is tried again this often, this many times. */
-const SAVE_RETRIES = [5_000, 15_000, 30_000];
+/** A reply that couldn't be uploaded is tried again after this. */
+const SAVE_RETRIES = [3_000, 10_000];
+/** And the others wait at most this long for it: then the chat is theirs to use, and the upload goes on. */
+export const SAVE_MS = 90_000;
 const MAX_TURNS = 200;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -72,8 +76,10 @@ interface Other {
 }
 
 export class Turns {
-  private mine = new Map<string, Turn & { seenRunning: boolean; since: number }>();
+  private mine = new Map<string, Turn & { seenRunning: boolean; since: number; round?: number }>();
   private others = new Map<string, Other>();
+  /** Claims being asked about: a second message meanwhile gets the same answer. */
+  private claims = new Map<string, Promise<{ ok: true } | { ok: false; by: OtherTurn }>>();
   private asks = new Map<string, { waiting: Set<string>; done: () => void }>();
   private n = 0;
   private closedAt: number;
@@ -158,7 +164,8 @@ export class Turns {
     const before = this.others.get(device);
     const said = before?.turns ?? new Map<string, Turn>();
     const changed = new Set<string>();
-    if (!before || m.n > before.n) {
+    // ("hello": it has just come on. Its count begins again, wherever its clock is now.)
+    if (!before || m.n > before.n || m.ask === "hello") {
       const turns = new Map<string, Turn>();
       for (const t of m.turns.slice(0, MAX_TURNS)) {
         if (typeof t?.chat !== "string" || !UUID.test(t.chat) || typeof t.at !== "number" || (t.phase !== "claiming" && t.phase !== "replying" && t.phase !== "saving")) continue;
@@ -205,8 +212,16 @@ export class Turns {
    * Asks for a chat's turn before sending in it. ok: it's this PC's (a message sent while its own
    * reply runs has it already). Not ok: `by` is replying.
    */
-  async claim(id: string): Promise<{ ok: true } | { ok: false; by: OtherTurn }> {
+  claim(id: string): Promise<{ ok: true } | { ok: false; by: OtherTurn }> {
     const chat = id.toLowerCase();
+    const asking = this.claims.get(chat);
+    if (asking) return asking;
+    const p = this.ask(chat).finally(() => this.claims.delete(chat));
+    this.claims.set(chat, p);
+    return p;
+  }
+
+  private async ask(chat: string): Promise<{ ok: true } | { ok: false; by: OtherTurn }> {
     const have = this.mine.get(chat);
     // (Its last reply is still going up: the next one keeps the turn.)
     if (have && have.phase !== "claiming") {
@@ -280,28 +295,39 @@ export class Turns {
     for (const t of this.mine.values()) if (t.phase === "replying" && !now.has(t.chat) && (t.seenRunning || this.now() - t.since > 10_000)) void this.finish(t);
   }
 
-  private async finish(t: Turn) {
+  private async finish(t: Turn & { round?: number }) {
     t.phase = "saving";
     this.tell();
-    let ok = await this.saved(t.chat);
-    for (const wait of SAVE_RETRIES) {
-      if (ok || t.phase !== "saving" || this.mine.get(t.chat) !== t) break;
-      await new Promise((r) => setTimeout(r, wait));
-      if (t.phase === "saving") ok = await this.saved(t.chat);
-    }
+    // (This very end of a reply: the next one's may be "saving" too by the time this one gives up.)
+    const round = (t.round = (t.round ?? 0) + 1);
+    const still = () => t.phase === "saving" && t.round === round && this.mine.get(t.chat) === t;
+    const upload = (async () => {
+      let r = await this.saved(t.chat);
+      for (const wait of SAVE_RETRIES) {
+        if (r !== "failed" || !still()) break;
+        await new Promise((res) => setTimeout(res, wait));
+        if (still()) r = await this.saved(t.chat);
+      }
+      return r === "saved";
+    })();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ok = await Promise.race([upload, new Promise<null>((res) => (timer = setTimeout(() => res(null), SAVE_MS)))]);
+    clearTimeout(timer);
     // Something was sent in it meanwhile: the turn goes on.
-    if (t.phase !== "saving" || this.mine.get(t.chat) !== t) return;
+    if (!still()) return;
     this.mine.delete(t.chat);
     this.behind.delete(t.chat);
     this.tell(ok ? { saved: [t.chat] } : {});
+    // A long upload that arrives after all: the others fetch it then.
+    if (ok === null && (await upload) && !this.mine.has(t.chat)) this.tell({ saved: [t.chat] });
   }
 
-  private async saved(chat: string) {
+  private async saved(chat: string): Promise<Saved> {
     try {
       return await this.d.save(chat);
     } catch (e) {
       this.d.log?.(`${chat.slice(0, 8)} didn't go up: ${(e as Error).message}`);
-      return false;
+      return "failed";
     }
   }
 

@@ -96,8 +96,7 @@ export function teamAt(w: WorkspaceAt): Omit<TeamInfo, "supported"> & { fresh: b
  * A chat's transcript as a new chat of your own (Figma T9, "Work on a copy"): the same lines
  * under a new id, each saying which it was, so who sent what stays known. Returns the new id.
  */
-export function copyTranscript(source: string, id: string, projects: string, folder: string): { id: string; file: string } {
-  const next = randomUUID();
+export function copyTranscript(source: string, id: string, projects: string, folder: string, next: string = randomUUID()): { id: string; file: string } {
   const out: string[] = [];
   for (const line of readRepoTranscript(source).toString("utf8").split("\n")) {
     if (!line.trim()) continue;

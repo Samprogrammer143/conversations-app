@@ -194,8 +194,8 @@ export function ChatNotice({ detail }: { detail: ConversationDetail }) {
   if (turn?.state === "theirs")
     return line(
       "git-fork",
-      `${turn.mine ? "You’re" : `${turn.name} is`} replying on ${turn.pc}`,
-      "You can send when the reply is finished. What you type here is kept.",
+      turn.saving ? `${turn.mine ? "Your" : `${turn.name}’s`} reply on ${turn.pc} is uploading` : `${turn.mine ? "You’re" : `${turn.name} is`} replying on ${turn.pc}`,
+      turn.saving ? "You can send in a moment. What you type here is kept." : "You can send when the reply is finished. What you type here is kept.",
       atPc && !row.server ? (
         <Button
           kind="plain"

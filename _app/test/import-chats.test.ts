@@ -342,6 +342,30 @@ describe("importing earlier chats", () => {
     expect((entries[5].message?.content as { is_error?: boolean }[])[0].is_error).toBe(true);
   });
 
+  it("never brings a private chat, nor what was branched from it, to another workspace", async () => {
+    const root = tmp();
+    const projects = path.join(root, "claude", "projects");
+    const sessions = path.join(root, "codex", "sessions");
+    const [secret, open, branch, second, listed] = [1, 2, 3, 4, 5].map((n) => `aaaaaaaa-0000-4000-8000-00000000000${n}`);
+    for (const id of [secret, open]) claudeChat(projects, "C--work", id, "C:\\work");
+    const branched = (id: string, from: string) => fs.writeFileSync(path.join(projects, "C--work", `${id}.jsonl`), line({ type: "user", cwd: "C:\\work", sessionId: id, forkedFrom: { sessionId: from, messageUuid: secret }, message: { role: "user", content: "hi" } }) + "\n");
+    branched(second, branch);
+    branched(branch, secret);
+    codexSession(sessions, listed);
+    codexSession(sessions, ID1);
+    const except = new Set([secret, listed]);
+    const from = { claudeProjects: projects, codexSessions: sessions };
+    const plan = await importPlan(from, undefined, except);
+    expect([plan.claude?.chats, plan.codex?.chats]).toEqual([1, 1]);
+    const to = path.join(root, "w");
+    expect(await importChats({ toClaudeDir: to, claude: true, codex: true, folders: null, version: "t", from, except })).toEqual({ claude: 1, codex: 1, skipped: 0 });
+    expect(fs.readdirSync(path.join(to, "projects", "C--work"))).toEqual([`${open}.jsonl`]);
+    // Nobody can say which are private: none.
+    expect((await importPlan(from, undefined, null)).claude?.chats ?? 0).toBe(0);
+    await expect(importChats({ toClaudeDir: path.join(root, "w2"), claude: true, codex: true, folders: null, version: "t", from, except: null })).rejects.toThrow(/private chats/);
+    expect(fs.existsSync(path.join(root, "w2"))).toBe(false);
+  });
+
   it("leaves out a chat that can't be read and brings the rest", async () => {
     const root = tmp();
     const sessions = path.join(root, "codex", "sessions");

@@ -1648,8 +1648,8 @@ var IndexService = class _IndexService extends EventEmitter {
     const block = Number(blockStr);
     const sub = subStr === void 0 ? null : Number(subStr);
     if (sub !== null && !Number.isInteger(sub)) return null;
-    const allowed3 = [projectsDir(), repoDir()].some((root) => path13.resolve(file4).toLowerCase().startsWith(path13.resolve(root).toLowerCase() + path13.sep));
-    if (!allowed3 || !Number.isFinite(offset) || !Number.isFinite(block)) return null;
+    const allowed4 = [projectsDir(), repoDir()].some((root) => path13.resolve(file4).toLowerCase().startsWith(path13.resolve(root).toLowerCase() + path13.sep));
+    if (!allowed4 || !Number.isFinite(offset) || !Number.isFinite(block)) return null;
     try {
       let line2;
       if (isPackedTranscript(file4)) {
@@ -1841,7 +1841,7 @@ var base = (ctx2) => `
   WHERE c.item_count >= 0${ctx2.noPrivate ? " AND e.private IS NULL" : ""}`;
 var personOf = (ctx2) => /^[0-9a-f-]{36}$/i.test(ctx2.team?.me ?? "") ? ctx2.team.me : "";
 function pinnedFor(r, team2) {
-  if (!team2?.me) return r.e_pinned === 1;
+  if (!team2?.me || !team2.on) return r.e_pinned === 1;
   if (r.o_my_pin !== null) return r.o_my_pin === 1;
   if (r.e_pinned !== 1) return false;
   const owner = r.e_pinned_by ? team2.owners.get(r.e_pinned_by.toLowerCase()) : void 0;
@@ -3150,8 +3150,7 @@ function teamAt(w) {
     fresh: !view.on && !devices2.some((d) => d.name.toLowerCase() !== mine)
   };
 }
-function copyTranscript(source2, id, projects2, folder) {
-  const next = randomUUID2();
+function copyTranscript(source2, id, projects2, folder, next = randomUUID2()) {
   const out = [];
   for (const line2 of readRepoTranscript(source2).toString("utf8").split("\n")) {
     if (!line2.trim()) continue;
@@ -3181,7 +3180,8 @@ function copyTranscript(source2, id, projects2, folder) {
 var ANSWER_MS = 1500;
 var LOST_MS = 2 * 6e4;
 var LINK_GRACE_MS = 3e4;
-var SAVE_RETRIES = [5e3, 15e3, 3e4];
+var SAVE_RETRIES = [3e3, 1e4];
+var SAVE_MS = 9e4;
 var MAX_TURNS = 200;
 var UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var Turns = class {
@@ -3192,6 +3192,8 @@ var Turns = class {
   d;
   mine = /* @__PURE__ */ new Map();
   others = /* @__PURE__ */ new Map();
+  /** Claims being asked about: a second message meanwhile gets the same answer. */
+  claims = /* @__PURE__ */ new Map();
   asks = /* @__PURE__ */ new Map();
   n = 0;
   closedAt;
@@ -3263,7 +3265,7 @@ var Turns = class {
     const before = this.others.get(device);
     const said = before?.turns ?? /* @__PURE__ */ new Map();
     const changed = /* @__PURE__ */ new Set();
-    if (!before || m.n > before.n) {
+    if (!before || m.n > before.n || m.ask === "hello") {
       const turns2 = /* @__PURE__ */ new Map();
       for (const t of m.turns.slice(0, MAX_TURNS)) {
         if (typeof t?.chat !== "string" || !UUID4.test(t.chat) || typeof t.at !== "number" || t.phase !== "claiming" && t.phase !== "replying" && t.phase !== "saving") continue;
@@ -3307,8 +3309,15 @@ var Turns = class {
    * Asks for a chat's turn before sending in it. ok: it's this PC's (a message sent while its own
    * reply runs has it already). Not ok: `by` is replying.
    */
-  async claim(id) {
+  claim(id) {
     const chat2 = id.toLowerCase();
+    const asking3 = this.claims.get(chat2);
+    if (asking3) return asking3;
+    const p = this.ask(chat2).finally(() => this.claims.delete(chat2));
+    this.claims.set(chat2, p);
+    return p;
+  }
+  async ask(chat2) {
     const have = this.mine.get(chat2);
     if (have && have.phase !== "claiming") {
       if (have.phase === "saving") {
@@ -3378,23 +3387,32 @@ var Turns = class {
   async finish(t) {
     t.phase = "saving";
     this.tell();
-    let ok = await this.saved(t.chat);
-    for (const wait of SAVE_RETRIES) {
-      if (ok || t.phase !== "saving" || this.mine.get(t.chat) !== t) break;
-      await new Promise((r) => setTimeout(r, wait));
-      if (t.phase === "saving") ok = await this.saved(t.chat);
-    }
-    if (t.phase !== "saving" || this.mine.get(t.chat) !== t) return;
+    const round = t.round = (t.round ?? 0) + 1;
+    const still = () => t.phase === "saving" && t.round === round && this.mine.get(t.chat) === t;
+    const upload = (async () => {
+      let r = await this.saved(t.chat);
+      for (const wait of SAVE_RETRIES) {
+        if (r !== "failed" || !still()) break;
+        await new Promise((res) => setTimeout(res, wait));
+        if (still()) r = await this.saved(t.chat);
+      }
+      return r === "saved";
+    })();
+    let timer;
+    const ok = await Promise.race([upload, new Promise((res) => timer = setTimeout(() => res(null), SAVE_MS))]);
+    clearTimeout(timer);
+    if (!still()) return;
     this.mine.delete(t.chat);
     this.behind.delete(t.chat);
     this.tell(ok ? { saved: [t.chat] } : {});
+    if (ok === null && await upload && !this.mine.has(t.chat)) this.tell({ saved: [t.chat] });
   }
   async saved(chat2) {
     try {
       return await this.d.save(chat2);
     } catch (e) {
       this.d.log?.(`${chat2.slice(0, 8)} didn't go up: ${e.message}`);
-      return false;
+      return "failed";
     }
   }
   /** Another PC replied in it since this one last did, so its newest copy is on GitHub. */
@@ -6590,9 +6608,34 @@ var summary = (items) => {
   const since = items.map((i) => new Date(i.at).getTime()).filter(Number.isFinite).sort((a, b) => a - b)[0];
   return { chats: items.length, projects: [...by].map(([folder, chats]) => ({ folder, chats })).sort((a, b) => b.chats - a.chats), since: since ? new Date(since).toISOString() : null };
 };
-async function importPlan(from = {}, only) {
+async function importPlan(from = {}, only, except = /* @__PURE__ */ new Set()) {
   const [claude, codex] = await Promise.all([only && !only.size ? [] : claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
-  return { claude: summary(only ? claude.filter((c) => only.has(path34.basename(c.file, ".jsonl").toLowerCase())) : claude), codex: summary(codex) };
+  const may = await allowed2(claude, except);
+  return { claude: summary(only ? may.filter((c) => only.has(idOf(c))) : may), codex: summary(except ? codex.filter((c) => !except.has(c.id)) : []) };
+}
+var idOf = (c) => path34.basename(c.file, ".jsonl").toLowerCase();
+async function allowed2(chats, except) {
+  if (!except) return [];
+  if (!except.size) return chats;
+  const from = /* @__PURE__ */ new Map();
+  for (const c of chats) if (!except.has(idOf(c))) from.set(idOf(c), await forkSources(c.file));
+  const secret2 = new Set(except);
+  for (let more = true; more; ) {
+    more = false;
+    for (const [id, sources] of from) if (!secret2.has(id) && sources.some((s) => secret2.has(s))) more = !!secret2.add(id);
+  }
+  return chats.filter((c) => !secret2.has(idOf(c)));
+}
+async function forkSources(file4) {
+  const out = /* @__PURE__ */ new Set();
+  try {
+    for await (const line2 of linesOf(textOf(file4))) {
+      const m = /"forkedFrom":\{[^{}]*?"sessionId":"([0-9a-f-]{36})"/i.exec(line2);
+      if (m) out.add(m[1].toLowerCase());
+    }
+  } catch {
+  }
+  return [...out];
 }
 var projectDir = (projects2, folder) => {
   const enc2 = encodeCwd(folder);
@@ -6679,8 +6722,10 @@ async function importChats(opts) {
     log("app", `import left out ${path34.basename(file4)}: ${e.message}`);
   };
   const source2 = opts.from?.claudeProjects ?? claudeProjects();
+  const except = opts.except === void 0 ? /* @__PURE__ */ new Set() : opts.except;
+  if (!except) throw new Error("The list of private chats can't be read on this PC, so no chats were brought over.");
   if (opts.claude && path34.resolve(source2).toLowerCase() !== path34.resolve(target).toLowerCase()) {
-    for (const c of await claudeChats(source2)) {
+    for (const c of await allowed2(await claudeChats(source2), except)) {
       if (!want(c.folder)) continue;
       const dest = path34.join(target, c.project, path34.basename(c.file));
       try {
@@ -6698,7 +6743,7 @@ async function importChats(opts) {
   }
   if (opts.codex) {
     for (const c of await codexChats(opts.from?.codexSessions ?? codexSessions())) {
-      if (!want(c.folder)) continue;
+      if (!want(c.folder) || except.has(c.id)) continue;
       const dest = path34.join(projectDir(target, c.folder), `${c.id}.jsonl`);
       if (await fsp.access(dest).then(() => true, () => false)) {
         if (c.title) await nameIfUnnamed(dest, c.id, c.title).catch((e) => log("app", `import: ${path34.basename(dest)} kept its title: ${e.message}`));
@@ -6720,25 +6765,25 @@ async function importChats(opts) {
 function earlierChats(a) {
   const file4 = path35.join(a.syncHome, LEFT_OUT);
   const projects2 = path35.join(a.claudeDir, "projects");
-  const idOf2 = (f) => path35.basename(f, ".jsonl").toLowerCase();
+  const idOf3 = (f) => path35.basename(f, ".jsonl").toLowerCase();
   return {
     decided: () => readLeftOut(file4) !== null,
     async find() {
       const [claude, codex] = await Promise.all([claudeChats(projects2), codexChats(a.codexSessions)]);
-      const has = new Set(claude.map((c) => idOf2(c.file)));
+      const has = new Set(claude.map((c) => idOf3(c.file)));
       const rows = [];
       const add = (folder, kind) => {
         let r = rows.find((x) => sameFolder(x.folder, folder));
         if (!r) rows.push(r = { folder, name: path35.basename(path35.resolve(folder)) || folder, shown: shownPath(folder), claude: 0, codex: 0 });
         r[kind]++;
       };
-      for (const c of claude) if (a.isChat(idOf2(c.file))) add(c.folder, "claude");
+      for (const c of claude) if (a.isChat(idOf3(c.file))) add(c.folder, "claude");
       for (const c of codex) if (!has.has(c.id)) add(c.folder, "codex");
       return rows.sort((x, y) => y.claude + y.codex - (x.claude + x.codex) || x.name.localeCompare(y.name));
     },
     async choose(folders3) {
       const wanted = (f) => folders3.some((x) => sameFolder(x, f));
-      const left = (await claudeChats(projects2)).filter((c) => !wanted(c.folder)).map((c) => idOf2(c.file));
+      const left = (await claudeChats(projects2)).filter((c) => !wanted(c.folder)).map((c) => idOf3(c.file));
       if (folders3.length) await importChats({ toClaudeDir: a.claudeDir, claude: false, codex: true, folders: folders3, version: a.version, from: { claudeProjects: projects2, codexSessions: a.codexSessions } });
       writeLeftOut(file4, left);
       a.changed();
@@ -9240,7 +9285,7 @@ var movesAtLimit = () => config.switchOnLimit(null);
 var refuse = (text3) => ({ text: text3, isError: true });
 var links = /* @__PURE__ */ new Map();
 var runsById = /* @__PURE__ */ new Map();
-var allowed2 = /* @__PURE__ */ new Map();
+var allowed3 = /* @__PURE__ */ new Map();
 var refused = /* @__PURE__ */ new Map();
 var chatKeyOf = (host, root) => host.conversationId ?? `root:${root.id}`;
 var newKey = () => randomBytes4(16).toString("hex");
@@ -9306,7 +9351,7 @@ function registerAgentHost(host) {
       for (const l of [...links.values()]) if (l.root === root) links.delete(l.key);
       root.listeners.clear();
       for (const k of root.chats) {
-        allowed2.delete(k);
+        allowed3.delete(k);
         refused.delete(k);
       }
     }
@@ -9462,8 +9507,8 @@ function failureWords(run5) {
   return f.message;
 }
 function allowedIn(chat2) {
-  let s = allowed2.get(chat2);
-  if (!s) allowed2.set(chat2, s = /* @__PURE__ */ new Set());
+  let s = allowed3.get(chat2);
+  if (!s) allowed3.set(chat2, s = /* @__PURE__ */ new Set());
   return s;
 }
 function refusedIn(chat2) {
@@ -23759,9 +23804,9 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
     this.agentWaiting(key, true);
     try {
-      const allowed3 = await owner.confirm(request, signal);
+      const allowed4 = await owner.confirm(request, signal);
       if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
-      if (!allowed3) throw new AgentRefused("The user did not allow this browser action.");
+      if (!allowed4) throw new AgentRefused("The user did not allow this browser action.");
     } finally {
       this.agentWaiting(key, false);
     }
@@ -25999,9 +26044,9 @@ async function newIdentity() {
 }
 async function loadIdentity(s) {
   const privateKey = await subtle().importKey("jwk", s.privateJwk, ALG, false, ["deriveBits"]);
-  return { id: await idOf(s.publicKey), publicKey: s.publicKey, privateKey };
+  return { id: await idOf2(s.publicKey), publicKey: s.publicKey, privateKey };
 }
-async function idOf(publicKey) {
+async function idOf2(publicKey) {
   const h = new Uint8Array(await subtle().digest("SHA-256", unb64u(publicKey)));
   return b64u(h).slice(0, 22);
 }
@@ -26014,7 +26059,7 @@ async function sharedKey(me, theirPublicKey, room) {
   const theirs = await subtle().importKey("raw", unb64u(theirPublicKey), ALG, false, []);
   const bits = await subtle().deriveBits({ name: "ECDH", public: theirs }, me.privateKey, 256);
   const base2 = await subtle().importKey("raw", bits, "HKDF", false, ["deriveKey"]);
-  const ids = [me.id, await idOf(theirPublicKey)].sort().join("|");
+  const ids = [me.id, await idOf2(theirPublicKey)].sort().join("|");
   return subtle().deriveKey(
     { name: "HKDF", hash: "SHA-256", salt: enc.encode(`conversations relay|${room}`), info: enc.encode(`v1|${ids}`) },
     base2,
@@ -26272,7 +26317,7 @@ var RelayLink = class {
       } else if (data.startsWith("p.")) {
         const dot = data.indexOf(".", 2);
         const pub = data.slice(2, dot);
-        if (await idOf(pub) !== from) return this.o.log?.(`relay: ${from} introduced a key that isn't its own`);
+        if (await idOf2(pub) !== from) return this.o.log?.(`relay: ${from} introduced a key that isn't its own`);
         const known2 = await this.o.keyFor(from);
         if (!known2 && !this.o.acceptIntroductions) return;
         if (known2 && known2 !== pub) return this.o.log?.(`relay: ${from} introduced a different key from the one known here`);
@@ -26567,7 +26612,7 @@ var PhoneLink = class {
         const r = readJson4(path70.join(dir, f));
         if (slug === mine || typeof r?.key !== "string" || typeof r.device !== "string") continue;
         const known2 = this.pcs.get(r.device);
-        const ok = known2?.key === r.key || await idOf(r.key).catch(() => null) === r.device;
+        const ok = known2?.key === r.key || await idOf2(r.key).catch(() => null) === r.device;
         if (ok && !this.phones.has(r.device)) next.set(r.device, { device: r.device, slug, name: cleanName(r.name), key: r.key });
       }
     }
@@ -26790,9 +26835,13 @@ var PhoneLink = class {
               return "no-request";
             }
           }
+          const theirs = known2 ? this.o.someoneElses?.(known2.allowedBy) : null;
+          if (theirs) return "theirs";
           const code = await pairingCode2(key, cfg.room);
           log2(`"${name}" asks to be allowed (code ${code})${known2 ? `, allowed already on ${known2.allowedBy}` : ""}`);
           if (!await this.o.askAllow({ name, code, allowedOn: known2 ? cleanName(known2.allowedBy) : null })) return false;
+          const since = readPhones().find((p) => p.id === from);
+          if (since && this.o.someoneElses?.(since.allowedBy)) return "theirs";
           const pc = thisPc();
           const rec = known2 ?? { id: from, key, name, allowedBy: pc.name, allowedAt: (/* @__PURE__ */ new Date()).toISOString() };
           if (!known2) {
@@ -26817,7 +26866,7 @@ var PhoneLink = class {
     const ok = await pending2;
     await link.send(
       from,
-      ok === true ? { k: "pair-result", ok: true } : ok === "no-request" ? { k: "pair-result", ok: false, pending: true, err: "no-request" } : { k: "pair-result", ok: false, err: "Not allowed on the PC" },
+      ok === true ? { k: "pair-result", ok: true } : ok === "no-request" ? { k: "pair-result", ok: false, pending: true, err: "no-request" } : ok === "theirs" ? { k: "pair-result", ok: false, err: "This is someone else's PC. Your phone works with your own PCs." } : { k: "pair-result", ok: false, err: "Not allowed on the PC" },
       { theirKey: key }
     );
   }
@@ -27028,7 +27077,12 @@ var turns = new Turns({
   online: () => team().active ? (phoneLink?.pcsHere() ?? []).map((p) => p.device) : [],
   open: () => !!phoneLink?.isOpen(),
   send: (device, m) => phoneLink?.sendPc(device, m) ?? Promise.resolve(false),
-  save: async (id) => isSecret(id) || !!(await runEngineSerial(["push", "--session", id, "--json"], { timeoutMs: 5 * 6e4 })).ok,
+  save: async (id) => {
+    if (isSecret(id)) return "saved";
+    const r = await runEngineSerial(["push", "--session", id, "--if-uploaded", "--json"], { timeoutMs: 5 * 6e4 });
+    if (r.ok) return "saved";
+    return r.json?.tooBig || r.json?.private || r.json?.code === "auth" || r.json?.code === "public-repo" ? "never" : "failed";
+  },
   changed: (ids) => broadcast("index-changed", ids),
   moved: (id, saved) => {
     if (chat.isOpenInApp(id) && !chat.isRunning(id) && !chat.agentsRunning(id)) void chat.release(id, { onlyIdle: true });
@@ -27068,6 +27122,7 @@ async function takeTurn(id) {
   const r = await turns.claim(id);
   if (r.ok) return null;
   const by = pcOfTurn(r.by);
+  if (r.by.saving) return `${by.mine ? "Your" : `${by.name}'s`} reply on ${by.pc} is still uploading. You can send in a moment.`;
   return `${by.mine ? "You're" : `${by.name} is`} replying on ${by.pc}. You can send when the reply is finished.`;
 }
 var ctx = (forPhone = false) => {
@@ -28260,7 +28315,7 @@ async function saveEdits(id, edits) {
     broadcast("index-changed", [id]);
     return { ok: false, err: `Following needs the sync engine's update on this ${PC}. It updates by itself within ten minutes; try again then.` };
   }
-  const saveAs = (f) => f === "pinned" && engine >= 5 && team().me ? "myPin" : f;
+  const saveAs = (f) => f === "pinned" && engine >= 5 && team().on && team().me ? "myPin" : f;
   if (engine < 3) return { ok: true, queued: true, err: `Saved on this ${PC}; the sync engine on this ${PC} needs its update to share it` };
   const deleting = field === "deleted" && value === true;
   const args = ["edit", "--json", "--ops", JSON.stringify(edits.map((e) => ({ session: id, field: saveAs(e.field), value: e.value }))), ...deleting ? ["--written-by", String(releasedAt)] : []];
@@ -28280,14 +28335,17 @@ async function saveEdits(id, edits) {
   return { ok: true, queued, err: r.json?.err };
 }
 async function hideNew(id) {
-  for (let i = 0; i < 4; i++) {
-    const r = await runEngineSerial(["private", "--json", "--session", id, "--on"], { timeoutMs: 2 * 6e4 });
-    forgetPrivate();
-    if (r.ok) return void index.scan("private");
-    log("sync", `keeping ${id.slice(0, 8)} private failed: ${r.json?.err ?? r.stderr.split("\n")[0]}`);
-    await new Promise((res) => setTimeout(res, 1e3 * (i + 1)));
+  const r = await runEngine(["private", "--json", "--session", id, "--on", "--new"], { timeoutMs: 6e4 });
+  forgetPrivate();
+  if (r.ok) index.scan("private");
+  else log("sync", `keeping ${id.slice(0, 8)} private failed: ${r.json?.err ?? r.stderr.split("\n")[0]}`);
+  return r.ok;
+}
+async function keepHiding(id) {
+  for (let i = 0; !await hideNew(id); i++) {
+    if (i === 1) broadcast("toast", { text: "This chat couldn't be kept private yet. Don't go on in it for now; Pigeon keeps trying." });
+    await new Promise((res) => setTimeout(res, Math.min(15e3, 1e3 * (i + 1))));
   }
-  broadcast("toast", { text: "This chat couldn't be kept private. Check it before you go on." });
 }
 var teamSeen = "";
 function teamChanged() {
@@ -28333,6 +28391,8 @@ function applyKeepAwake() {
   }
 }
 async function askAllowPhone(req) {
+  const view = team();
+  const shared = view.on && view.people.size > 1;
   const win = mainWin && !mainWin.isDestroyed() ? mainWin : null;
   if (win) {
     if (win.isMinimized()) win.restore();
@@ -28343,11 +28403,11 @@ async function askAllowPhone(req) {
     type: "question",
     title: "Allow this phone?",
     message: `Allow this phone?`,
-    detail: `${req.allowedOn ? `You allowed "${req.name}" on ${req.allowedOn}. Each ${PC} asks once. ` : ""}"${req.name}" wants to read your chats in this workspace and run them on this ${PC} and your other ${PC}s, including answering Claude's questions and approvals.
+    detail: `${req.allowedOn ? `${shared && !view.owners.get(req.allowedOn.toLowerCase()) ? "It was" : "You"} allowed${shared && !view.owners.get(req.allowedOn.toLowerCase()) ? "" : ` "${req.name}"`} on ${req.allowedOn}. Each ${PC} asks once. ` : ""}"${req.name}" wants to read the chats in this workspace and run them on this ${PC}, with your sign-ins, including answering Claude's questions and approvals.
 
 Code on the phone: ${req.code.split("").join(" ")}
 
-Only allow your own phone, and only if it shows the same code.`,
+${shared ? "Other people use this workspace, so this can be someone else's phone. Only allow it if it's yours, it's in your hand, and it shows the same code." : "Only allow your own phone, and only if it shows the same code."}`,
     buttons: ["Allow", "Don't allow"],
     defaultId: 1,
     cancelId: 1,
@@ -28564,9 +28624,13 @@ function registerIpc() {
   handle("workspace:importPlan", async (id) => {
     const w = codexWorkspace(id);
     if (!w) return { claude: null, codex: null };
-    return importPlan(importSources(), w.id === "main" ? readLeftOut(leftOutFile()) ?? /* @__PURE__ */ new Set() : void 0);
+    return importPlan(importSources(), w.id === "main" ? readLeftOut(leftOutFile()) ?? /* @__PURE__ */ new Set() : void 0, privateThere());
   });
   const leftOutFile = () => path71.join(folders("main").syncHome, LEFT_OUT);
+  const privateThere = () => {
+    const list = readPrivate(folders("main").syncHome);
+    return list && new Set(Object.keys(list).map((x) => x.toLowerCase()));
+  };
   const bringBackLeftOut = async (chosen) => {
     const left = readLeftOut(leftOutFile()) ?? /* @__PURE__ */ new Set();
     const ids = !left.size ? [] : (await claudeChats(importSources().claudeProjects)).filter((c) => !chosen || chosen.some((f) => sameFolder(f, c.folder))).map((c) => path71.basename(c.file, ".jsonl").toLowerCase()).filter((x) => left.has(x));
@@ -28582,7 +28646,7 @@ function registerIpc() {
     const chosen = Array.isArray(o.folders) && o.folders.every((f) => typeof f === "string" && f.length < 1e3) ? o.folders : null;
     importing.add(w.id);
     try {
-      const done = await importChats({ toClaudeDir: folders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true, folders: chosen, version: `conversations ${APP_VERSION}`, from: importSources() });
+      const done = await importChats({ toClaudeDir: folders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true, folders: chosen, version: `conversations ${APP_VERSION}`, from: importSources(), except: w.id === "main" ? /* @__PURE__ */ new Set() : privateThere() });
       if (o.claude === true && w.id === "main") done.claude = await bringBackLeftOut(chosen);
       if (w.id === currentWorkspace().id) index.scan("imported");
       log("app", `imported ${done.claude} Claude Code and ${done.codex} Codex chats into workspace ${w.id}`);
@@ -29115,8 +29179,9 @@ function registerIpc() {
     const source2 = index.db.prepare("SELECT primary_path AS p FROM conversations WHERE id = ?").get(id)?.p;
     try {
       if (!source2) throw new Error("There's nothing in this chat to copy yet");
-      const made = copyTranscript(source2, id, projectsDir(), folder);
-      if (isSecret(id)) await hideNew(made.id);
+      const next = randomUUID17();
+      if (isSecret(id) && !await hideNew(next)) throw new Error("The copy couldn't be kept private, so it wasn't made. Try again in a moment.");
+      const made = copyTranscript(source2, id, projectsDir(), folder, next);
       index.own(made.id, folder);
       void markAppOwned(made.id);
       void applyEdit(made.id, "title", `${d.row.title} (copy)`.slice(0, 200));
@@ -29616,6 +29681,11 @@ void app5.whenReady().then(async () => {
   phoneLink = new PhoneLink({
     handlers,
     askAllow: askAllowPhone,
+    someoneElses: (pc) => {
+      const view = team();
+      const who = view.on && view.me ? view.owners.get(pc.toLowerCase()) : null;
+      return who && who !== view.me ? view.people.get(who)?.name ?? "someone else" : null;
+    },
     relayUrl: () => process.env.CONVERSATIONS_RELAY_URL || DEFAULT_RELAY_URL || null,
     onKeepAwake: () => applyKeepAwake(),
     onBattery: () => powerMonitor.onBatteryPower,
@@ -29679,7 +29749,7 @@ void app5.whenReady().then(async () => {
   chat.on("rekeyed", (before, after) => {
     const mode = composer.mode(before);
     if (mode) keepMode(after, mode);
-    if (isSecret(before)) void hideNew(after);
+    if (isSecret(before)) void keepHiding(after);
     broadcast("index-changed", [before, after]);
     if (shownId !== before) return;
     let tries = 0;

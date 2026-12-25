@@ -90,7 +90,8 @@ const personOf = (ctx: QueryContext) => (/^[0-9a-f-]{36}$/i.test(ctx.team?.me ??
 
 /** Your own pin; one from before pins were each person's counts as yours when your PC (or nobody's yet) made it. */
 function pinnedFor(r: { e_pinned: number | null; e_pinned_by: string | null; o_my_pin: number | null }, team: TeamView | undefined): boolean {
-  if (!team?.me) return r.e_pinned === 1;
+  // (Not a team's: one list, as it always was.)
+  if (!team?.me || !team.on) return r.e_pinned === 1;
   if (r.o_my_pin !== null) return r.o_my_pin === 1;
   if (r.e_pinned !== 1) return false;
   const owner = r.e_pinned_by ? team.owners.get(r.e_pinned_by.toLowerCase()) : undefined;

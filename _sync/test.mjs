@@ -66,25 +66,14 @@ const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !
 const envFor = (m, extra = {}) => ({ ...baseEnv, CLAUDE_CONFIG_DIR: m.claude, CLAUDE_SYNC_HOME: m.sync, CLAUDE_SYNC_DEBOUNCE_MS: "4000", CLAUDE_SYNC_LIVE_WINDOW_MS: "1", ...extra });
 const run = (m, args, extra = {}, input) => spawnSync(process.execPath, [TOOL, ...args], { encoding: "utf8", input, env: envFor(m, extra) });
 const hook = (m, event, payload) => run(m, ["hook", event], {}, JSON.stringify(payload));
+// A file as the stand-in for GitHub has it now, read straight from it (null: not there).
 const remoteFile = (key, id, name = "transcript.jsonl") => {
-  const c = path.join(T, "inspect");
-  // (A few tries: on Windows, something scanning a file git has just written, antivirus or the
-  // indexer, can make a local clone fail with "failed to copy file" for a moment.)
-  for (let tries = 1; ; tries++) {
-    fs.rmSync(c, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    const r = sh("git", ["-c", "core.longpaths=true", "clone", "--no-local", "-q", REMOTE, c], { cwd: T, allowFail: true });
-    if (r.status === 0) break;
-    if (tries >= 3 || !/failed to copy file|Permission denied|being used by another process/i.test(r.stderr)) throw new Error(`git clone failed: ${r.stderr}`);
-    sleep(500);
-  }
-  const p = path.join(c, key, id, name);
-  return fs.existsSync(p) ? fs.readFileSync(p) : null;
+  const at = ["main:", [key, id, name].filter(Boolean).join("/").split(path.sep).join("/")].join("");
+  const r = spawnSync("git", ["cat-file", "blob", at], { cwd: REMOTE, maxBuffer: 512 * 1024 * 1024, windowsHide: true });
+  if (r.error) throw r.error;
+  return r.status === 0 ? r.stdout : null;
 };
-const commitsFor = (id) => {
-  const c = path.join(T, "inspect");
-  remoteFile("x", "x");
-  return Number(sh("git", ["rev-list", "--count", "HEAD", "--", `website/${id}`], { cwd: c }).stdout.trim());
-};
+const commitsFor = (id) => Number(sh("git", ["rev-list", "--count", "main", "--", `website/${id}`], { cwd: REMOTE }).stdout.trim());
 const waitFor = (fn, secs = 60) => {
   for (let i = 0; i < secs; i++) {
     const v = fn();
@@ -456,7 +445,7 @@ const openIn = (m, id, extra = {}) => {
 };
 const remoteGit = (args) => {
   remoteFile("x", "x");
-  return sh("git", args, { cwd: path.join(T, "inspect") }).stdout;
+  return sh("git", args, { cwd: REMOTE }).stdout;
 };
 const runAsync = (m, args, extra = {}) =>
   new Promise((resolve) => {
@@ -1509,7 +1498,7 @@ console.log(JSON.stringify({ ...r, asked }));`;
   const json = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
   const stateOf63 = (m) => readJsonT(path.join(m.sync, "state.json")) ?? { sessions: {} };
   const configOf63 = (m) => readJsonT(path.join(m.sync, "config.json")) ?? {};
-  const commitsTo = (dir) => { remoteFile("x", "x"); return sh("git", ["log", "--format=%s", "--", dir], { cwd: path.join(T, "inspect") }).stdout.split("\n").filter(Boolean); };
+  const commitsTo = (dir) => { return sh("git", ["log", "--format=%s", "--", dir], { cwd: REMOTE }).stdout.split("\n").filter(Boolean); };
   const holdLock = (m) => fs.writeFileSync(path.join(m.sync, "repo.lock"), JSON.stringify({ pid: process.pid, at: Date.now(), host: os.hostname() }));
 
   const E = pc("pcE63");
@@ -1542,7 +1531,7 @@ console.log(JSON.stringify({ ...r, asked }));`;
   check("earlier chats: a chat downloaded from GitHub isn't uploaded again from this PC", !!pulledHere && !commitsTo(`notes/${ID}`).length && !commitsTo("website").some((s) => s.includes("(PC-E)")), String(pulledHere));
   const up0 = remoteFile("notes", ids[0])?.toString() ?? "";
   check("earlier chats: redacted on the way like any upload, the local copy untouched", up0.includes("[REDACTED GitHub token") && !up0.includes(FAKE_TOKEN) && has(tpath(E, PE, ids[0]), FAKE_TOKEN));
-  const order = sh("git", ["log", "--reverse", "--format=%s", "-n", "40"], { cwd: path.join(T, "inspect") }).stdout.split("\n").filter((x) => /^Add .*\(PC-E\)$/.test(x));
+  const order = sh("git", ["log", "--reverse", "--format=%s", "-n", "40"], { cwd: REMOTE }).stdout.split("\n").filter((x) => /^Add .*\(PC-E\)$/.test(x));
   check("earlier chats: oldest first (the nearest to Claude Code's clean-up)", order.length === 5 && order[0].includes("oldest chat") && order[1].includes("folder that's gone") && order[2].includes("second chat") && order[3].includes("newest chat") && order[4].includes("kept twice"), order.join(" | "));
   const stE = stateOf63(E);
   check("earlier chats: nothing left waiting once they're up", [...ids, dup, empty, scripted].every((id) => !stE.sessions[id]?.pending) && [...ids, dup].every((id) => stE.sessions[id]?.pushedAt), JSON.stringify(stE.sessions));
