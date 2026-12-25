@@ -51,6 +51,8 @@ const server = http.createServer((req, res) => {
 });
 await new Promise((r) => server.listen(5298, "127.0.0.1", r));
 
+// (A copy of a workspace that has its room already keeps it.)
+const hadRoom = fs.existsSync(path.join(devices, "relay.json"));
 const app = await electron.launch({ args: [root], cwd: root, env: launchEnv({ CONVERSATIONS_RELAY_URL: relay, CONVERSATIONS_PHONE_LINK_DELAY_MS: "1500", CONVERSATIONS_FAKE_POWER: "1" }), colorScheme: "light", timeout: 60_000 });
 let browser;
 try {
@@ -70,7 +72,7 @@ try {
   });
 
   const relayCfg = await until(() => readJson(path.join(devices, "relay.json")), 40_000);
-  check("the PC set up the workspace's room", !!relayCfg?.room && relayCfg.url === relay, JSON.stringify(relayCfg));
+  check("the PC set up the workspace's room", !!relayCfg?.room && (relayCfg.url === relay || hadRoom), JSON.stringify(relayCfg));
   const keys = await until(() => {
     try {
       return fs.readdirSync(path.join(devices, "keys")).map((f) => ({ slug: f.replace(/\.json$/, ""), ...readJson(path.join(devices, "keys", f)) })).filter((k) => k.key);
@@ -265,12 +267,12 @@ try {
   await phone.screenshot({ path: path.join(out, "phone-model-sheet.png") });
   const sheetBox = await phone.evaluate(() => {
     const r = document.querySelector(".menu.model-menu")?.getBoundingClientRect();
-    return r ? { left: Math.round(r.left), bottom: Math.round(r.bottom), w: Math.round(r.width), vw: window.innerWidth, vh: window.innerHeight } : null;
+    return r ? { left: Math.round(r.left), top: Math.round(r.top), bottom: Math.round(r.bottom), w: Math.round(r.width), vw: window.innerWidth, vh: window.innerHeight } : null;
   });
   check("the model sheet is grouped by ability", !!sheet && sheet.includes("Most capable"), JSON.stringify(sheet));
   check("…and is a bottom sheet across the screen", !!sheetBox && sheetBox.left === 0 && Math.abs(sheetBox.w - sheetBox.vw) <= 1 && Math.abs(sheetBox.bottom - sheetBox.vh) <= 1, JSON.stringify(sheetBox));
   // Closed by tapping the chat behind it (Esc is Back on the phone).
-  await phone.mouse.click(200, 160);
+  await phone.mouse.click(200, sheetBox.top - 15);
   await phone.waitForTimeout(400);
   check("tapping outside closes it", (await phone.locator(".menu.model-menu").count()) === 0);
 
