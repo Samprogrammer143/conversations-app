@@ -130,31 +130,29 @@ const AGENTS_BESIDE_FROM = 780;
 
 /** A chat's live status, and whether it has been heard yet (none until it has: not "nothing running"). */
 function useChatStatus(id: string | null): [ChatStatus | null, boolean] {
-  const [status, setStatus] = useState<ChatStatus | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  // (With the chat it is of: the first drawing of another chat must not have this one's words.)
+  const [heard, setHeard] = useState<{ id: string; status: ChatStatus | null } | null>(null);
   useEffect(() => {
-    setStatus(null);
-    setLoaded(false);
+    setHeard(null);
     if (!id) return;
+    let gone = false;
     const read = () =>
-      void api.chat.status(id).then((s) => {
-        setStatus(s);
-        setLoaded(true);
+      void api.chat.status(id).then((status) => {
+        if (!gone) setHeard({ id, status });
       });
     read();
     // The phone after a gap in its connection (live updates may have been missed): read again.
     window.addEventListener("app:resync-chat", read);
     const off = api.on("chat-status", (s) => {
-      if (s.conversationId !== id) return;
-      setStatus(s);
-      setLoaded(true);
+      if (s.conversationId === id) setHeard({ id, status: s });
     });
     return () => {
+      gone = true;
       window.removeEventListener("app:resync-chat", read);
       off();
     };
   }, [id]);
-  return [status, loaded];
+  return heard && heard.id === id ? [heard.status, true] : [null, false];
 }
 
 /**
@@ -975,6 +973,8 @@ function Composer({
       noteSent(r.conversationId, shown);
       // Opened only if you are still on that new chat.
       if (mounted.current && keyRef.current === sentKey) onSent?.(r.conversationId);
+      // (You're elsewhere: that new chat is ready for another first message.)
+      else onSending?.(null);
     }
   };
 
@@ -1306,8 +1306,8 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
   const [waitingFor, setWaitingFor] = useState<string | null>(null);
   // Your first message, on screen while the chat is made (starting can take a few seconds).
   const here = `${draft.projectId ?? ""}|${draft.folder ?? ""}`;
-  const [first, setFirst] = useState<{ here: string; text: string } | null>(null);
-  const sending = first?.here === here ? first.text : null;
+  const [first, setFirst] = useState<Record<string, string | null>>({});
+  const sending = first[here] ?? null;
   const me = useStore((s) => s.sidebar?.people?.find((p) => p.me));
 
   // The conversation appears in the index a moment after Claude Code creates it.
@@ -1379,7 +1379,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
           </div>
         ) : null}
         {project?.server ? <ServerBanner name={project.server.name} model={null} /> : <SignInBanner />}
-        <Composer id={null} first={isNew} projectId={draft.projectId} folder={draft.folder ?? null} status={null} onSent={(cid) => setWaitingFor(cid)} onSending={(text) => setFirst(text === null ? null : { here, text })} lastModel={resolveAlias(info?.claude.defaultModel ?? null)} />
+        <Composer id={null} first={isNew} projectId={draft.projectId} folder={draft.folder ?? null} status={null} onSent={(cid) => setWaitingFor(cid)} onSending={(text) => setFirst((f) => ({ ...f, [here]: text }))} lastModel={resolveAlias(info?.claude.defaultModel ?? null)} />
       </div>
     </section>
   );

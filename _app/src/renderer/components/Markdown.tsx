@@ -88,6 +88,13 @@ export function renderMarkdown(text: string): string {
  * not as asterisks that go away a moment later.
  */
 export function closeOpen(text: string): string {
+  // In code still being written (it can have empty lines), a mark is only a character.
+  let fence = "";
+  for (const m of text.matchAll(/^ {0,3}(`{3,}|~{3,})(.*)$/gm)) {
+    if (!fence) fence = m[1];
+    else if (m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = "";
+  }
+  if (fence) return text;
   const at = text.lastIndexOf("\n\n") + 1;
   const tail = text.slice(at);
   if (/^ {0,3}(```|~~~)/m.test(tail)) return text;

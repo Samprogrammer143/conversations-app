@@ -137,17 +137,30 @@ describe.runIf(process.platform === "win32")("Tools the Store version installs o
     vi.doMock("electron", () => ({ app: {}, dialog: {}, shell: {} }));
     const { showAgyToTerminals } = await import("../src/main/antigravity/account");
     expect(await showAgyToTerminals(hidden)).toBe(true);
-    const put = (dir: string) => {
+    const { OUTSIDE } = await import("../src/main/first-run/outside");
+    const script = OUTSIDE.agyVisible;
+    // (Whatever starts and answers stands in for the real one.)
+    const put = (dir: string, works: boolean) => {
       fs.mkdirSync(path.join(dir, "agy", "bin"), { recursive: true });
-      fs.writeFileSync(path.join(dir, "agy", "bin", "agy.exe"), "x");
+      const exe = path.join(dir, "agy", "bin", "agy.exe");
+      if (works) fs.copyFileSync(process.execPath, exe);
+      else fs.writeFileSync(exe, "x");
     };
-    put(hidden);
+    put(hidden, true);
     try {
       process.env.LOCALAPPDATA = home;
+      // None where terminals look, or only a broken one, and it can't be downloaded: the one that works stays.
+      OUTSIDE.agyVisible = script.replace(/https:\S+/, "http://127.0.0.1:9/none");
+      expect(OUTSIDE.agyVisible).not.toBe(script);
+      expect(await showAgyToTerminals(hidden)).toBe(false);
+      put(home, false);
+      expect(await showAgyToTerminals(hidden)).toBe(false);
+      expect(fs.existsSync(path.join(hidden, "agy", "bin", "agy.exe"))).toBe(true);
       // (The real one is there already: nothing is downloaded.)
-      put(home);
+      put(home, true);
       expect(await showAgyToTerminals(hidden)).toBe(true);
     } finally {
+      OUTSIDE.agyVisible = script;
       process.env.LOCALAPPDATA = was;
     }
     expect(fs.existsSync(path.join(hidden, "agy", "bin", "agy.exe"))).toBe(false);

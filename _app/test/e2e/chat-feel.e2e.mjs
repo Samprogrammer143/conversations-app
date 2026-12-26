@@ -191,6 +191,38 @@ try {
   check("still at the bottom at the end", (await gap()) <= 2, await gap());
   await shot("done");
 
+  // After a tool: its answer is there once, and stays once it has finished.
+  await win.fill(box, "tool stream 5");
+  await record();
+  await win.press(box, "Enter");
+  await win.waitForTimeout(1500);
+  await idle();
+  await win.waitForTimeout(3000);
+  f = await stop();
+  const tool = await win.evaluate(() => {
+    const all = document.querySelector(".detail .transcript").textContent;
+    return { live: document.querySelectorAll(".detail .claude.live").length, say: all.split("Let me read the file first").length - 1, end: [...document.querySelectorAll(".detail .claude")].at(-1).textContent.split("Paragraph 4 of the streamed reply").length - 1 };
+  });
+  check("a reply after a tool is there once", tool.live === 0 && tool.say === 1 && tool.end === 1, JSON.stringify(tool));
+  s = streamed(f, f.at(-1).n);
+  check("...at every moment", s.twice === 0 && s.lost === 0, JSON.stringify(s));
+
+  // Away while it writes: its words don't come along to the next chat.
+  await win.fill(box, "stream 12");
+  await win.press(box, "Enter");
+  await win.waitForTimeout(1500);
+  await open(C);
+  const strays = [];
+  for (let i = 0; i < 12; i++) {
+    strays.push(await win.evaluate(() => document.querySelector(".detail .transcript")?.textContent.includes("of the streamed reply") ?? false));
+    await win.waitForTimeout(60);
+  }
+  check("another chat never shows this one's words", !strays.includes(true), strays.join(","));
+  await open(A);
+  await win.waitForTimeout(500);
+  await idle();
+  await win.waitForTimeout(1500);
+
   // The same words again: an older message with them isn't this one.
   await win.fill(box, "Alder question 159: how does part 159 work?");
   await record();

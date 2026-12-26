@@ -59,8 +59,8 @@ export function runPowerShell(script: string, env: Record<string, string> = {}, 
 export const OUTSIDE = {
   codex: "npm.cmd install -g '@openai/codex'; exit $LASTEXITCODE",
   agy: "$ErrorActionPreference = 'Stop'; try { Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression } catch { exit 1 }; exit 0",
-  /** Antigravity where terminals see it, installed if it isn't there: 0 once it is. */
-  agyVisible: "$ErrorActionPreference = 'Stop'; $exe = Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'; if (-not (Test-Path -LiteralPath $exe)) { try { Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression } catch { exit 1 } }; if (Test-Path -LiteralPath $exe) { exit 0 }; exit 1",
+  /** Antigravity where terminals see it, installed if it isn't there or doesn't start (half an install): 0 once it does. */
+  agyVisible: "$ErrorActionPreference = 'Stop'; $exe = Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'; function Works { try { if (-not (Test-Path -LiteralPath $exe)) { return $false }; $null = & $exe --version; return $LASTEXITCODE -eq 0 } catch { return $false } }; if (-not (Works)) { try { Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression } catch { exit 1 } }; if (Works) { exit 0 }; exit 1",
   agyUpdate: "& $env:PIGEON_AGY update; exit $LASTEXITCODE",
 };
 /** One of those, given up on after a while (it isn't stopped: half an install is worse than a late one). */

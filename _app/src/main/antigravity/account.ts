@@ -86,6 +86,7 @@ export function showAgyToTerminals(hidden = isStore() ? privateLocal() : null, t
   return showing;
 }
 
+let attempt = 0;
 let watching: { timer: NodeJS.Timeout; done: (signedIn: boolean) => void } | null = null;
 
 /**
@@ -94,10 +95,17 @@ let watching: { timer: NodeJS.Timeout; done: (signedIn: boolean) => void } | nul
  * it did, false after ten minutes without it or when called off.
  */
 export async function startAgySignIn(done: (signedIn: boolean) => void): Promise<{ ok: boolean; err?: string }> {
-  if (!(await showAgyToTerminals())) return { ok: false, err: "Antigravity couldn't be set up for the sign-in. Check the internet connection, then try again." };
+  // (Mending can take minutes. Called off meanwhile, or asked for again: no terminal opens for this one.)
+  const mine = ++attempt;
+  const mended = await showAgyToTerminals();
+  if (mine !== attempt) {
+    done(false);
+    return { ok: true };
+  }
+  if (!mended) return { ok: false, err: "Antigravity couldn't be set up for the sign-in. Check the internet connection, then try again." };
   const exe = agyInstall().path ?? agyInstall(true).path;
   if (!exe) return { ok: false, err: "Antigravity isn't installed yet." };
-  cancelAgySignIn();
+  watching?.done(false);
   launchInTerminal(os.homedir(), exe, ["login"]);
   const t0 = Date.now();
   let asking = false;
@@ -123,6 +131,7 @@ export async function startAgySignIn(done: (signedIn: boolean) => void): Promise
 
 /** Stops watching for a sign-in (Cancel in Settings). */
 export function cancelAgySignIn() {
+  attempt++;
   watching?.done(false);
 }
 

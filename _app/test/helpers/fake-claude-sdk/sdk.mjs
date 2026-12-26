@@ -7,6 +7,7 @@
 //   "write <path> <text>"             asks to write the file (canUseTool), then writes it
 //   "draw <path>"                     writes a PNG there with Write (canUseTool), and says where
 //   "slow"                            works until interrupted
+//   "tool stream <n>"                 says a sentence, reads a file, then as "stream <n>"
 //   "stream <n>"                      writes n paragraphs bit by bit, in bursts as Claude's arrive
 // FAKE_CLAUDE_START_MS: how long it takes to come up, before a chat has its id.
 //   anything else                     replies "echo: <text>"
@@ -151,9 +152,23 @@ export function query({ prompt, options = {} }) {
           toolResult(id, "The user denied this.", true);
           answer = `I wasn't allowed to write ${f}.`;
         }
-      } else if (text.startsWith("stream ")) {
+      } else if (/^(tool )?stream /.test(text)) {
         const event = (ev) => out.push({ type: "stream_event", event: ev, session_id: sessionId, parent_tool_use_id: null });
-        answer = Array.from({ length: Number(text.split(" ")[1]) }, (_, i) => (i % 4 === 2 ? `\`\`\`ts\nconst step${i} = ${i}; // a line of code\nrun(step${i});\n\`\`\`` : i % 4 === 3 ? `- point ${i} a\n- point ${i} b` : `Paragraph ${i} of the streamed reply, with **some bold words** and enough text to wrap over a line or two in the window, as an answer usually does.`)).join("\n\n");
+        if (text.startsWith("tool ")) {
+          const say = "Let me read the file first, then answer.";
+          event({ type: "message_start" });
+          event({ type: "content_block_start", content_block: { type: "text" } });
+          event({ type: "content_block_delta", delta: { type: "text_delta", text: say } });
+          await sleep(300);
+          const id = `toolu_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
+          assistant([{ type: "text", text: say }]);
+          assistant([{ type: "tool_use", id, name: "Read", input: { file_path: path.join(cwd, "a.txt") } }]);
+          await sleep(300);
+          toolResult(id, "some text", false);
+          // (Long enough for the app to have read all that from the chat's file.)
+          await sleep(1500);
+        }
+        answer = Array.from({ length: Number(text.split(" ").at(-1)) }, (_, i) => (i % 4 === 2 ? `\`\`\`ts\nconst step${i} = ${i}; // a line of code\nrun(step${i});\n\`\`\`` : i % 4 === 3 ? `- point ${i} a\n- point ${i} b` : `Paragraph ${i} of the streamed reply, with **some bold words** and enough text to wrap over a line or two in the window, as an answer usually does.`)).join("\n\n");
         event({ type: "message_start" });
         event({ type: "content_block_start", content_block: { type: "text" } });
         for (let i = 0; i < answer.length; i += 45) {

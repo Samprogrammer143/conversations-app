@@ -13,6 +13,9 @@ const SLOWEST = 0.04;
 /** More than this at first sight (a chat opened in the middle of a reply) is simply there. */
 const ALREADY = 200;
 
+/** Less movement, as set in Windows. */
+const still = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
 /** How far to show after `ms` more, with `shown` of `total` characters on screen. */
 export function nextShown(shown: number, total: number, ms: number, ended: boolean): number {
   const left = total - shown;
@@ -24,7 +27,7 @@ export const LiveMarkdown = memo(function LiveMarkdown({ text, ended }: { text: 
   const ref = useRef<HTMLDivElement>(null);
   const now = useRef({ text, ended });
   now.current = { text, ended };
-  const shown = useRef(text.length > ALREADY || window.matchMedia("(prefers-reduced-motion: reduce)").matches ? text.length : 0);
+  const shown = useRef(text.length > ALREADY || still() ? text.length : 0);
   const drawn = useRef<{ src: string; nodes: ChildNode[] }[]>([]);
   const wake = useRef<(() => void) | null>(null);
 
@@ -58,7 +61,7 @@ export const LiveMarkdown = memo(function LiveMarkdown({ text, ended }: { text: 
       frame = 0;
       const { text, ended } = now.current;
       if (t >= rest) {
-        shown.current = nextShown(shown.current, text.length, last ? t - last : 16, ended);
+        shown.current = still() ? text.length : nextShown(shown.current, text.length, last ? t - last : 16, ended);
         last = t;
         const t0 = performance.now();
         draw();

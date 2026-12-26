@@ -9,7 +9,7 @@ import { IconButton } from "../components/controls";
 import { LiveMarkdown } from "../components/LiveMarkdown";
 import { Markdown } from "../components/Markdown";
 import { api } from "../lib/api";
-import { HOLD_MS, noteLive, stillLive, type LivePiece } from "../lib/live-text";
+import { HOLD_MS, noteLive, newestOf, settleLive, type LivePiece } from "../lib/live-text";
 import { sentLabel, useStore } from "../lib/store";
 import { SEP, dayLabel, howLong, modelLabel, time24 } from "../lib/format";
 import { pcWord } from "../lib/platform";
@@ -426,6 +426,12 @@ export function SentBubble({ text, by }: { text: string; by?: Parameters<typeof 
   );
 }
 
+const piece = (p: LivePiece) => (
+  <div className="claude live" key={`live-${p.key}`}>
+    <LiveMarkdown text={p.text} ended={p.ended !== null} />
+  </div>
+);
+
 export function Transcript({
   id,
   bottomPad,
@@ -467,6 +473,8 @@ export function Transcript({
   const was = useRef({ top: 0, height: 0 });
   /** The chat on screen: what was asked for another one is dropped. */
   const shownId = useRef(id);
+  /** Which time a chat was opened: older messages asked for the last time aren't added to this one. */
+  const visit = useRef(0);
   const loadingOlder = useRef(false);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const lastSeq = useRef(-1);
@@ -492,7 +500,7 @@ export function Transcript({
       const now = Date.now();
       for (const t of [...firstSeen.current.keys()]) if (!pendingTexts.includes(t)) firstSeen.current.delete(t);
       for (const t of pendingTexts) if (!firstSeen.current.has(t)) firstSeen.current.set(t, { at: now, after: lastSeq.current });
-      const newest = page.items.length ? page.items[page.items.length - 1].seq : -1;
+      const newest = newestOf(page.items);
       if (reason === "update" && !atBottom.current && newest > lastSeq.current) {
         setNewCount((n) => n + page.items.filter((i) => i.seq > lastSeq.current && (i.kind === "text" || i.kind === "user" || i.kind === "command" || i.kind === "shell")).length);
       }
@@ -526,6 +534,7 @@ export function Transcript({
 
   useLayoutEffect(() => {
     shownId.current = id;
+    visit.current++;
     atBottom.current = true;
     was.current = { top: 0, height: 0 };
     anchor.current = null;
@@ -541,28 +550,32 @@ export function Transcript({
     return off;
   }, [id, load]);
 
+  // The reply being written, held until the chat has it (lib/live-text).
+  const pieces = useRef<{ id: string; list: LivePiece[] }>({ id, list: [] });
   // What you send is at the bottom, and so are you from then on.
   const sentBefore = useRef({ id, n: sent.length });
   if (sentBefore.current.id === id && sent.length > sentBefore.current.n) {
     atBottom.current = true;
+    if (pieces.current.id === id) pieces.current.list = pieces.current.list.map((p) => (p.ended === null ? p : { ...p, above: true }));
     const pending = sent[sent.length - 1];
     if (!firstSeen.current.has(pending)) firstSeen.current.set(pending, { at: Date.now(), after: lastSeq.current });
   }
   sentBefore.current = { id, n: sent.length };
 
-  // The reply being written, held until the chat has it (lib/live-text).
-  const pieces = useRef<{ id: string; list: LivePiece[] }>({ id, list: [] });
   if (pieces.current.id !== id) pieces.current = { id, list: [] };
   pieces.current.list = noteLive(pieces.current.list, liveText, lastSeq.current, Date.now());
-  const live = stillLive(pieces.current.list, items, Date.now());
-  pieces.current.list = pieces.current.list.filter((p) => p.ended === null || live.includes(p));
-  const held = live.some((p) => p.ended !== null);
+  // (Your message is in the chat, and what was written before it isn't: it never will be.)
+  if (!sent.length) pieces.current.list = pieces.current.list.filter((p) => !p.above);
+  const { left: piecesLeft, show: live } = settleLive(pieces.current.list, items, Date.now());
+  pieces.current.list = piecesLeft;
+  // The first one to be given up on: looked at again then, and so for each after it.
+  const until = Math.min(...live.map((p) => (p.ended === null ? Infinity : p.ended + HOLD_MS)));
   const [, again] = useState(0);
   useEffect(() => {
-    if (!held) return;
-    const t = window.setTimeout(() => again((n) => n + 1), HOLD_MS + 100);
+    if (until === Infinity) return;
+    const t = window.setTimeout(() => again((n) => n + 1), Math.max(0, until - Date.now()) + 100);
     return () => window.clearTimeout(t);
-  }, [held]);
+  }, [until]);
 
   // Stay pinned to the bottom when you were there; otherwise keep your place.
   useLayoutEffect(() => {
@@ -593,8 +606,9 @@ export function Transcript({
   const loadOlder = async () => {
     if (loadingOlder.current || firstSeq <= 0 || !items.length) return;
     loadingOlder.current = true;
+    const mine = visit.current;
     const page = await api.list.items(id, items[0].seq, PAGE);
-    if (shownId.current !== id) return;
+    if (visit.current !== mine) return;
     const el = ref.current;
     if (el) anchor.current = { height: el.scrollHeight, top: el.scrollTop };
     setFirstSeq(page.items.length ? page.firstSeq : 0);
@@ -686,14 +700,11 @@ export function Transcript({
           return <Other key={`o${b.item.seq}`} item={b.item} />;
         })}
         {marksLeft}
+        {live.filter((p) => p.above).map(piece)}
         {sent.map((t, i) => (
           <SentBubble key={`sent-${i}`} text={t} by={me} />
         ))}
-        {live.map((p) => (
-          <div className="claude live" key={`live-${p.key}`}>
-            <LiveMarkdown text={p.text} ended={p.ended !== null} />
-          </div>
-        ))}
+        {live.filter((p) => !p.above).map(piece)}
         {tail && (
           <div className="transcript-tail" id="transcript-tail">
             {tail}

@@ -3573,8 +3573,8 @@ function runPowerShell(script, env = {}, timeoutMs = 6e4) {
 var OUTSIDE = {
   codex: "npm.cmd install -g '@openai/codex'; exit $LASTEXITCODE",
   agy: "$ErrorActionPreference = 'Stop'; try { Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression } catch { exit 1 }; exit 0",
-  /** Antigravity where terminals see it, installed if it isn't there: 0 once it is. */
-  agyVisible: "$ErrorActionPreference = 'Stop'; $exe = Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'; if (-not (Test-Path -LiteralPath $exe)) { try { Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression } catch { exit 1 } }; if (Test-Path -LiteralPath $exe) { exit 0 }; exit 1",
+  /** Antigravity where terminals see it, installed if it isn't there or doesn't start (half an install): 0 once it does. */
+  agyVisible: "$ErrorActionPreference = 'Stop'; $exe = Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'; function Works { try { if (-not (Test-Path -LiteralPath $exe)) { return $false }; $null = & $exe --version; return $LASTEXITCODE -eq 0 } catch { return $false } }; if (-not (Works)) { try { Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression } catch { exit 1 } }; if (Works) { exit 0 }; exit 1",
   agyUpdate: "& $env:PIGEON_AGY update; exit $LASTEXITCODE"
 };
 var runToolOutside = (script, timeoutMs, env = {}) => {
@@ -4585,12 +4585,19 @@ function showAgyToTerminals(hidden = isStore() ? privateLocal() : null, timeoutM
   });
   return showing;
 }
+var attempt = 0;
 var watching = null;
 async function startAgySignIn(done) {
-  if (!await showAgyToTerminals()) return { ok: false, err: "Antigravity couldn't be set up for the sign-in. Check the internet connection, then try again." };
+  const mine = ++attempt;
+  const mended = await showAgyToTerminals();
+  if (mine !== attempt) {
+    done(false);
+    return { ok: true };
+  }
+  if (!mended) return { ok: false, err: "Antigravity couldn't be set up for the sign-in. Check the internet connection, then try again." };
   const exe = agyInstall().path ?? agyInstall(true).path;
   if (!exe) return { ok: false, err: "Antigravity isn't installed yet." };
-  cancelAgySignIn();
+  watching?.done(false);
   launchInTerminal(os13.homedir(), exe, ["login"]);
   const t0 = Date.now();
   let asking3 = false;
@@ -4613,6 +4620,7 @@ async function startAgySignIn(done) {
   return { ok: true };
 }
 function cancelAgySignIn() {
+  attempt++;
   watching?.done(false);
 }
 async function agySignOut() {
@@ -21507,13 +21515,13 @@ var Vault = class {
     try {
       if (backup && fs66.existsSync(this.file())) fs66.copyFileSync(this.file(), `${this.file()}.bak`);
       else fs66.rmSync(`${this.file()}.bak`, { force: true });
-      for (let attempt = 0; ; attempt++) {
+      for (let attempt2 = 0; ; attempt2++) {
         try {
           fs66.renameSync(tmp, this.file());
           return;
         } catch (e) {
-          if (attempt >= 4 || !["EPERM", "EBUSY", "EACCES"].includes(e.code ?? "")) throw e;
-          sleep3(100 * (attempt + 1));
+          if (attempt2 >= 4 || !["EPERM", "EBUSY", "EACCES"].includes(e.code ?? "")) throw e;
+          sleep3(100 * (attempt2 + 1));
         }
       }
     } catch (e) {
