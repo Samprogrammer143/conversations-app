@@ -83,6 +83,41 @@ export function renderMarkdown(text: string): string {
   return html;
 }
 
+/**
+ * What is still open at the end of words being written is closed for now: "**bo" shows as a bold "bo",
+ * not as asterisks that go away a moment later.
+ */
+export function closeOpen(text: string): string {
+  const at = text.lastIndexOf("\n\n") + 1;
+  const tail = text.slice(at);
+  if (/^ {0,3}(```|~~~)/m.test(tail)) return text;
+  if ((tail.match(/`/g) ?? []).length % 2) return tail.endsWith("`") ? text.slice(0, -1) : `${text}\``;
+  const plain = tail.replace(/`[^`]*`/g, "");
+  if ((plain.match(/\*\*/g) ?? []).length % 2) return /\*\*$/.test(tail) ? text.slice(0, -2) : tail.endsWith("*") ? `${text}*` : /\s$/.test(tail) ? `${text.trimEnd()}**` : `${text}**`;
+  return /(^|\s)\*$/.test(tail) ? text.slice(0, -1) : text;
+}
+
+/** The text's top-level blocks (paragraphs, lists, code…), each with its source, and drawn only when asked for. */
+export function renderBlocks(text: string, writing: boolean): { src: string; html: () => string }[] {
+  const src = writing ? closeOpen(text) : text;
+  const env = {};
+  const tokens = md.parse(src, env);
+  const lines = src.split("\n");
+  const out: { src: string; html: () => string }[] = [];
+  for (let i = 0; i < tokens.length; ) {
+    let j = i;
+    for (let depth = 0; j < tokens.length; ) {
+      depth += tokens[j++].nesting;
+      if (depth <= 0) break;
+    }
+    const part = tokens.slice(i, j);
+    const [from, to] = part[0].map ?? [0, lines.length];
+    out.push({ src: `${part[0].type}:${lines.slice(from, to).join("\n")}`, html: () => md.renderer.render(part, md.options, env) });
+    i = j;
+  }
+  return out;
+}
+
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
   return <div className="prose selectable" dangerouslySetInnerHTML={{ __html: html }} />;

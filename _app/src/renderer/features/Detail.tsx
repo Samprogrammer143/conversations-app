@@ -13,7 +13,7 @@ import { matchCommands, typedInFull } from "../lib/commands";
 import { fitImage, fromBase64, MAX_BASE64 } from "../lib/images";
 import { ctrlLabel, keyLabel, mod } from "../lib/keys";
 import { pcWord } from "../lib/platform";
-import { Transcript } from "./Transcript";
+import { SentBubble, Transcript } from "./Transcript";
 import { ResumeBanner, useResume } from "./Resume";
 import { GoalBar } from "./Goal";
 import { McpPanel } from "./McpPanel";
@@ -643,6 +643,7 @@ function Composer({
   folder = null,
   status,
   onSent,
+  onSending,
   first = false,
   lastModel,
   savedContextPercent = null,
@@ -656,6 +657,8 @@ function Composer({
   folder?: string | null;
   status: ChatStatus | null;
   onSent?: (conversationId: string) => void;
+  /** A new chat's first message, from the moment you send it (null: it couldn't be sent, and is back in the box). */
+  onSending?: (shown: string | null) => void;
   /** The first chat of a project just made or opened. */
   first?: boolean;
   lastModel?: string | null;
@@ -927,6 +930,7 @@ function Composer({
     setText("");
     setPending([]);
     if (id) noteSent(id, shown);
+    else onSending?.(shown);
     // A new chat's composer waits for Claude Code; a command shows as running instead.
     setSending(!id && !shell);
     if (shell) setShellRunning(sentKey, true);
@@ -949,6 +953,7 @@ function Composer({
     if (r.ok && r.goal) setPrefs(key, { persistent: undefined });
     if (!r.ok) {
       if (id) useStore.getState().clearSent(id, [shown]);
+      else onSending?.(null);
       if (r.ran) {
         // The command did run: it is never put back to be run again.
         toast({ text: r.err ?? "The command ran, but what it printed couldn't be added to the conversation", icon: "alert", durationMs: 12_000 });
@@ -1299,6 +1304,11 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
   const isNew = !!project && !project.count && !!(project.path || project.server) && !draft.folder && project.kind !== "home";
   const onPhone = document.body.dataset.platform === "android";
   const [waitingFor, setWaitingFor] = useState<string | null>(null);
+  // Your first message, on screen while the chat is made (starting can take a few seconds).
+  const here = `${draft.projectId ?? ""}|${draft.folder ?? ""}`;
+  const [first, setFirst] = useState<{ here: string; text: string } | null>(null);
+  const sending = first?.here === here ? first.text : null;
+  const me = useStore((s) => s.sidebar?.people?.find((p) => p.me));
 
   // The conversation appears in the index a moment after Claude Code creates it.
   useEffect(() => {
@@ -1336,7 +1346,14 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
           </ToolbarButton>
         )}
       </div>
-      <div className="empty" style={{ paddingBottom: 140 }}>
+      {sending !== null && (
+        <div className="transcript scroll">
+          <div className="column">
+            <SentBubble text={sending} by={me} />
+          </div>
+        </div>
+      )}
+      <div className="empty" style={{ paddingBottom: 140, display: sending !== null ? "none" : undefined }}>
         {isNew ? (
           <>
             <Icon name="folder-open" size={24} className="glyph" />
@@ -1355,14 +1372,14 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
         )}
       </div>
       <div className="composer-wrap">
-        {waitingFor ? (
+        {waitingFor || sending !== null ? (
           <div className="activity" role="status">
             <Icon name="x-sparkle-fill" size={14} className="pulse" />
             <span className="label">Starting</span>
           </div>
         ) : null}
         {project?.server ? <ServerBanner name={project.server.name} model={null} /> : <SignInBanner />}
-        <Composer id={null} first={isNew} projectId={draft.projectId} folder={draft.folder ?? null} status={null} onSent={(cid) => setWaitingFor(cid)} lastModel={resolveAlias(info?.claude.defaultModel ?? null)} />
+        <Composer id={null} first={isNew} projectId={draft.projectId} folder={draft.folder ?? null} status={null} onSent={(cid) => setWaitingFor(cid)} onSending={(text) => setFirst(text === null ? null : { here, text })} lastModel={resolveAlias(info?.claude.defaultModel ?? null)} />
       </div>
     </section>
   );

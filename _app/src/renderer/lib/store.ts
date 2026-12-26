@@ -238,7 +238,7 @@ export const useStore = create<State>((set, get) => ({
     const label = folder
       ? folder.split(/[\\/]/).filter(Boolean).pop() ?? folder
       : projectId
-        ? s.sidebar?.projects.find((p) => p.id === projectId)?.label ?? projectId.split("/").pop() ?? "this project"
+        ? s.sidebar?.projects.find((p) => p.id === projectId)?.label ?? projectId.replace(/^folder:/, "").split("/").pop() ?? "this project"
         : "your Home folder";
     set({ draft: { projectId, label, folder }, selectedId: null, detail: null });
     // Bypassing picked for a new chat that was never sent isn't for the next one there.

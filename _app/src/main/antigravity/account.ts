@@ -2,14 +2,16 @@
 // Only ever started by you. Signing in runs `agy` itself in a terminal window (its own Google
 // sign-in and plan choice); the app never sees or handles the credentials.
 
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { spawn } from "node:child_process";
 import { agyAccount, agyInstall, runAgy } from "./locate";
 import { forgetAgyModels } from "./models";
 import { launchInTerminal } from "../cli";
 import { log } from "../log";
 import { isStore } from "../../shared/dirs";
-import { OUTSIDE, runToolOutside } from "../first-run/outside";
+import { OUTSIDE, privateLocal, runToolOutside } from "../first-run/outside";
 
 let installing: Promise<{ ok: boolean; err?: string }> | null = null;
 
@@ -56,6 +58,34 @@ export function installAgy(timeoutMs = 10 * 60_000): Promise<{ ok: boolean; err?
 
 export const agyInstalling = () => !!installing;
 
+let showing: Promise<boolean> | null = null;
+/**
+ * The Store version of 0.5.94 installed Antigravity into the app's private storage: the app finds it
+ * there, but the terminal the sign-in opens in doesn't ("The system cannot find the file"). It is
+ * installed where both see it, and the private copy goes. True when there's nothing (left) to mend.
+ */
+export function showAgyToTerminals(hidden = isStore() ? privateLocal() : null, timeoutMs = 10 * 60_000): Promise<boolean> {
+  const exe = hidden && path.join(hidden, "agy", "bin", "agy.exe");
+  if (!exe || !fs.existsSync(exe)) return Promise.resolve(true);
+  showing ??= runToolOutside(OUTSIDE.agyVisible, timeoutMs)
+    .then((code) => {
+      log("antigravity", `a private copy of Antigravity: installing it where terminals see it ended with ${code}`);
+      if (code !== 0) return false;
+      try {
+        fs.rmSync(exe, { force: true });
+      } catch (e) {
+        // (A Gemini chat is running it: the next sign-in or update tries again. Both work meanwhile.)
+        log("antigravity", `the private copy is in use: ${(e as Error).message}`);
+      }
+      agyInstall(true);
+      return true;
+    })
+    .finally(() => {
+      showing = null;
+    });
+  return showing;
+}
+
 let watching: { timer: NodeJS.Timeout; done: (signedIn: boolean) => void } | null = null;
 
 /**
@@ -64,6 +94,7 @@ let watching: { timer: NodeJS.Timeout; done: (signedIn: boolean) => void } | nul
  * it did, false after ten minutes without it or when called off.
  */
 export async function startAgySignIn(done: (signedIn: boolean) => void): Promise<{ ok: boolean; err?: string }> {
+  if (!(await showAgyToTerminals())) return { ok: false, err: "Antigravity couldn't be set up for the sign-in. Check the internet connection, then try again." };
   const exe = agyInstall().path ?? agyInstall(true).path;
   if (!exe) return { ok: false, err: "Antigravity isn't installed yet." };
   cancelAgySignIn();
@@ -107,6 +138,7 @@ export async function updateAgy(timeoutMs = 20 * 60_000): Promise<void> {
   const exe = agyInstall().path;
   if (!exe) return;
   if (isStore()) {
+    await showAgyToTerminals();
     const code = await runToolOutside(OUTSIDE.agyUpdate, timeoutMs, { PIGEON_AGY: exe });
     if (code !== 0) log("tools", `Antigravity couldn't update itself (${code})`);
   } else {

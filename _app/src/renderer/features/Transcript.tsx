@@ -1,13 +1,15 @@
 // A conversation, rendered tail-first: the newest page arrives at once and older
 // pages stream in above as you scroll up, keeping your place.
 
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DiffBlock, ToolCall, ToolKind, TranscriptItem } from "../../shared/types";
 import { summariseCalls } from "../../shared/summary";
 import { Icon, ToolIcon } from "../components/Icon";
 import { IconButton } from "../components/controls";
+import { LiveMarkdown } from "../components/LiveMarkdown";
 import { Markdown } from "../components/Markdown";
 import { api } from "../lib/api";
+import { HOLD_MS, noteLive, stillLive, type LivePiece } from "../lib/live-text";
 import { sentLabel, useStore } from "../lib/store";
 import { SEP, dayLabel, howLong, modelLabel, time24 } from "../lib/format";
 import { pcWord } from "../lib/platform";
@@ -199,7 +201,7 @@ function toBlocks(items: TranscriptItem[], away: Away | null = null): Block[] {
  * finished reply; on earlier ones it appears on hover, in the gap below, so
  * nothing moves. A turn that is still running has no footer yet.
  */
-function ClaudeTurn({ items, last, running, conversationId }: { items: TranscriptItem[]; last: boolean; running: boolean; conversationId: string | null }) {
+const ClaudeTurn = memo(function ClaudeTurn({ items, last, running, conversationId }: { items: TranscriptItem[]; last: boolean; running: boolean; conversationId: string | null }) {
   const meta = items.find((i) => i.kind === "meta") as Extract<TranscriptItem, { kind: "meta" }> | undefined;
   const text = items.filter((i) => i.kind === "text").map((i) => (i as { markdown: string }).markdown).join("\n\n");
   // (On a server of yours: that is where it was written.)
@@ -227,7 +229,7 @@ function ClaudeTurn({ items, last, running, conversationId }: { items: Transcrip
       )}
     </div>
   );
-}
+});
 
 /** Whose model wrote a reply: OpenAI's (through Codex), Google's (through Antigravity) or Anthropic's. */
 export const companyOf = (model: string | null | undefined): "OpenAI" | "Anthropic" | "Google" | null => (!model ? null : /^(gpt|o\d|codex)/i.test(model) ? "OpenAI" : /^gemini/i.test(model) ? "Google" : "Anthropic");
@@ -405,6 +407,25 @@ function Other({ item }: { item: TranscriptItem }) {
   return null;
 }
 
+/** A message just sent, until the chat has it. */
+export function SentBubble({ text, by }: { text: string; by?: Parameters<typeof SentBy>[0]["person"] }) {
+  return (
+    <div className="you sent">
+      <SentBy person={by} />
+      {text.startsWith("! ") ? (
+        <div className="bubble shell-command selectable">
+          <span className="bang" aria-hidden>
+            !
+          </span>
+          {text.slice(2)}
+        </div>
+      ) : (
+        <div className="bubble selectable">{text}</div>
+      )}
+    </div>
+  );
+}
+
 export function Transcript({
   id,
   bottomPad,
@@ -440,16 +461,23 @@ export function Transcript({
   const [firstSeq, setFirstSeq] = useState(0);
   const [newCount, setNewCount] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
+  /** The chat stays at its newest message, until you scroll up. */
   const atBottom = useRef(true);
+  /** Where it was at the last scroll, to tell your scrolling from the page growing. */
+  const was = useRef({ top: 0, height: 0 });
+  /** The chat on screen: what was asked for another one is dropped. */
+  const shownId = useRef(id);
   const loadingOlder = useRef(false);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const lastSeq = useRef(-1);
-  const firstSeen = useRef(new Map<string, number>());
+  /** Each sent message's bubble: when it came, and the newest message there was then (an older one with the same words isn't it). */
+  const firstSeen = useRef(new Map<string, { at: number; after: number }>());
   const settledRef = useRef(settled);
 
   const load = useCallback(
     async (reason: "open" | "update") => {
       const page = await api.list.items(id, null, PAGE);
+      if (shownId.current !== id) return;
       setItems((prev) => {
         if (reason === "update" && prev.length && page.items.length) {
           // Keep older pages already loaded; replace the tail with the fresh one.
@@ -460,6 +488,10 @@ export function Transcript({
       });
       if (reason === "open") setFirstSeq(page.firstSeq);
       else setFirstSeq((f) => Math.min(f, page.firstSeq));
+      const pendingTexts = useStore.getState().sent[id] ?? [];
+      const now = Date.now();
+      for (const t of [...firstSeen.current.keys()]) if (!pendingTexts.includes(t)) firstSeen.current.delete(t);
+      for (const t of pendingTexts) if (!firstSeen.current.has(t)) firstSeen.current.set(t, { at: now, after: lastSeq.current });
       const newest = page.items.length ? page.items[page.items.length - 1].seq : -1;
       if (reason === "update" && !atBottom.current && newest > lastSeq.current) {
         setNewCount((n) => n + page.items.filter((i) => i.seq > lastSeq.current && (i.kind === "text" || i.kind === "user" || i.kind === "command" || i.kind === "shell")).length);
@@ -470,19 +502,15 @@ export function Transcript({
       // arguments are recorded trimmed).
       const flat = (s: string) => s.replace(/\s+/g, " ").trim();
       const arrived = page.items.flatMap((i) =>
-        i.kind === "user" ? [{ text: flat(sentLabel(i.text, i.images.length)), prefix: false }] : i.kind === "shell" ? [{ text: flat(`! ${i.command}`), prefix: true }] : i.kind === "command" ? [{ text: flat(`/${i.name} ${i.args}`), prefix: true }] : [],
+        i.kind === "user" ? [{ seq: i.seq, text: flat(sentLabel(i.text, i.images.length)), prefix: false }] : i.kind === "shell" ? [{ seq: i.seq, text: flat(`! ${i.command}`), prefix: true }] : i.kind === "command" ? [{ seq: i.seq, text: flat(`/${i.name} ${i.args}`), prefix: true }] : [],
       );
-      const pendingTexts = useStore.getState().sent[id] ?? [];
       // A very long command is kept shortened (ending in "…"): it still counts as arrived.
       const same = (a: { text: string; prefix: boolean }, t: string) => a.text === t || (a.prefix && a.text.endsWith("…") && t.startsWith(a.text.slice(0, -1)));
-      const landed = pendingTexts.filter((t) => arrived.some((a) => same(a, flat(t))));
+      const landed = pendingTexts.filter((t) => arrived.some((a) => a.seq > firstSeen.current.get(t)!.after && same(a, flat(t))));
       // Claude has nothing waiting and has finished: a bubble still here (Claude Code
       // recorded the words differently) stands for nothing more, so it goes. Only one
       // seen a while, so one just sent isn't taken for it.
-      const now = Date.now();
-      for (const t of [...firstSeen.current.keys()]) if (!pendingTexts.includes(t)) firstSeen.current.delete(t);
-      for (const t of pendingTexts) if (!firstSeen.current.has(t)) firstSeen.current.set(t, now);
-      const stale = settledRef.current ? pendingTexts.filter((t) => !landed.includes(t) && now - (firstSeen.current.get(t) ?? now) > STALE_SENT_MS) : [];
+      const stale = settledRef.current ? pendingTexts.filter((t) => !landed.includes(t) && now - firstSeen.current.get(t)!.at > STALE_SENT_MS) : [];
       for (const t of [...landed, ...stale]) firstSeen.current.delete(t);
       if (landed.length || stale.length) useStore.getState().clearSent(id, [...landed, ...stale]);
     },
@@ -496,8 +524,12 @@ export function Transcript({
     return () => window.clearTimeout(t);
   }, [settled, load]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    shownId.current = id;
     atBottom.current = true;
+    was.current = { top: 0, height: 0 };
+    anchor.current = null;
+    loadingOlder.current = false;
     lastSeq.current = -1;
     firstSeen.current = new Map();
     setNewCount(0);
@@ -508,6 +540,29 @@ export function Transcript({
     });
     return off;
   }, [id, load]);
+
+  // What you send is at the bottom, and so are you from then on.
+  const sentBefore = useRef({ id, n: sent.length });
+  if (sentBefore.current.id === id && sent.length > sentBefore.current.n) {
+    atBottom.current = true;
+    const pending = sent[sent.length - 1];
+    if (!firstSeen.current.has(pending)) firstSeen.current.set(pending, { at: Date.now(), after: lastSeq.current });
+  }
+  sentBefore.current = { id, n: sent.length };
+
+  // The reply being written, held until the chat has it (lib/live-text).
+  const pieces = useRef<{ id: string; list: LivePiece[] }>({ id, list: [] });
+  if (pieces.current.id !== id) pieces.current = { id, list: [] };
+  pieces.current.list = noteLive(pieces.current.list, liveText, lastSeq.current, Date.now());
+  const live = stillLive(pieces.current.list, items, Date.now());
+  pieces.current.list = pieces.current.list.filter((p) => p.ended === null || live.includes(p));
+  const held = live.some((p) => p.ended !== null);
+  const [, again] = useState(0);
+  useEffect(() => {
+    if (!held) return;
+    const t = window.setTimeout(() => again((n) => n + 1), HOLD_MS + 100);
+    return () => window.clearTimeout(t);
+  }, [held]);
 
   // Stay pinned to the bottom when you were there; otherwise keep your place.
   useLayoutEffect(() => {
@@ -520,7 +575,7 @@ export function Transcript({
       return;
     }
     if (atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [items, bottomPad, liveText, sent.length, tailKey]);
+  }, [items, bottomPad, live.length, sent.length, tailKey]);
 
   // Fonts and images can grow the page after the first layout: stay at the bottom.
   useEffect(() => {
@@ -531,6 +586,7 @@ export function Transcript({
       if (atBottom.current && !anchor.current) el.scrollTop = el.scrollHeight;
     });
     ro.observe(col);
+    ro.observe(el);
     return () => ro.disconnect();
   }, [id]);
 
@@ -538,6 +594,7 @@ export function Transcript({
     if (loadingOlder.current || firstSeq <= 0 || !items.length) return;
     loadingOlder.current = true;
     const page = await api.list.items(id, items[0].seq, PAGE);
+    if (shownId.current !== id) return;
     const el = ref.current;
     if (el) anchor.current = { height: el.scrollHeight, top: el.scrollTop };
     setFirstSeq(page.items.length ? page.firstSeq : 0);
@@ -548,8 +605,14 @@ export function Transcript({
   const onScroll = () => {
     const el = ref.current;
     if (!el) return;
-    const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-    atBottom.current = bottom;
+    const { scrollTop: top, scrollHeight: height } = el;
+    const left = height - top - el.clientHeight;
+    // Only your scrolling up lets go of the bottom. The page also grows by itself (words, pictures,
+    // code), which leaves the bottom further down with the place unchanged: that is followed.
+    const up = top < was.current.top - 1 && height >= was.current.height;
+    was.current = { top, height };
+    atBottom.current = up ? left <= 1 : atBottom.current || left < 24;
+    const bottom = atBottom.current;
     if (bottom && newCount) setNewCount(0);
     onScrollState({ scrolled: el.scrollTop > 4, atBottom: bottom });
     if (el.scrollTop < 800) void loadOlder();
@@ -559,6 +622,7 @@ export function Transcript({
     const jump = () => {
       const el = ref.current;
       if (!el) return;
+      atBottom.current = true;
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
       setNewCount(0);
     };
@@ -570,7 +634,9 @@ export function Transcript({
     window.dispatchEvent(new CustomEvent("app:new-count", { detail: newCount }));
   }, [newCount]);
 
-  const blocks = toBlocks(items, away);
+  // (Kept while nothing in them changed: words arriving many times a second draw only themselves.)
+  const awayKey = away ? `${away.since}|${away.until}|${away.who}` : "";
+  const blocks = useMemo(() => toBlocks(items, away), [items, awayKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const lastClaude = blocks.map((b) => b.kind).lastIndexOf("claude");
   const switches = companySwitches(blocks);
   // Each mark goes before the first message of yours sent after it; the rest after the last turn.
@@ -621,25 +687,13 @@ export function Transcript({
         })}
         {marksLeft}
         {sent.map((t, i) => (
-          <div className="you sent" key={`sent-${i}`}>
-            <SentBy person={me} />
-            {t.startsWith("! ") ? (
-              <div className="bubble shell-command selectable">
-                <span className="bang" aria-hidden>
-                  !
-                </span>
-                {t.slice(2)}
-              </div>
-            ) : (
-              <div className="bubble selectable">{t}</div>
-            )}
+          <SentBubble key={`sent-${i}`} text={t} by={me} />
+        ))}
+        {live.map((p) => (
+          <div className="claude live" key={`live-${p.key}`}>
+            <LiveMarkdown text={p.text} ended={p.ended !== null} />
           </div>
         ))}
-        {liveText && (
-          <div className="claude live">
-            <Markdown text={liveText} />
-          </div>
-        )}
         {tail && (
           <div className="transcript-tail" id="transcript-tail">
             {tail}

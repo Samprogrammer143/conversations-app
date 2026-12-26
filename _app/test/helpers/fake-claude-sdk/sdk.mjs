@@ -7,6 +7,8 @@
 //   "write <path> <text>"             asks to write the file (canUseTool), then writes it
 //   "draw <path>"                     writes a PNG there with Write (canUseTool), and says where
 //   "slow"                            works until interrupted
+//   "stream <n>"                      writes n paragraphs bit by bit, in bursts as Claude's arrive
+// FAKE_CLAUDE_START_MS: how long it takes to come up, before a chat has its id.
 //   anything else                     replies "echo: <text>"
 // A query with a plain string prompt is an agent (start_agent's Claude agents): no transcript.
 import fs from "node:fs";
@@ -87,6 +89,7 @@ export function query({ prompt, options = {} }) {
     turn = { abort, release };
     if (!started && !agent) {
       started = true;
+      if (!options.resume) await sleep(Number(process.env.FAKE_CLAUDE_START_MS) || 0);
       out.push({ type: "system", subtype: "init", session_id: sessionId, model, permissionMode: options.permissionMode ?? "default", capabilities: [] });
     }
     write("user", { role: "user", content: text });
@@ -147,6 +150,16 @@ export function query({ prompt, options = {} }) {
         } else {
           toolResult(id, "The user denied this.", true);
           answer = `I wasn't allowed to write ${f}.`;
+        }
+      } else if (text.startsWith("stream ")) {
+        const event = (ev) => out.push({ type: "stream_event", event: ev, session_id: sessionId, parent_tool_use_id: null });
+        answer = Array.from({ length: Number(text.split(" ")[1]) }, (_, i) => (i % 4 === 2 ? `\`\`\`ts\nconst step${i} = ${i}; // a line of code\nrun(step${i});\n\`\`\`` : i % 4 === 3 ? `- point ${i} a\n- point ${i} b` : `Paragraph ${i} of the streamed reply, with **some bold words** and enough text to wrap over a line or two in the window, as an answer usually does.`)).join("\n\n");
+        event({ type: "message_start" });
+        event({ type: "content_block_start", content_block: { type: "text" } });
+        for (let i = 0; i < answer.length; i += 45) {
+          event({ type: "content_block_delta", delta: { type: "text_delta", text: answer.slice(i, i + 45) } });
+          await sleep(110);
+          if (abort.signal.aborted) throw new Error("interrupted");
         }
       } else if (text === "slow") {
         await stopped;

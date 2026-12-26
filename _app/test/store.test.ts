@@ -125,6 +125,36 @@ describe.runIf(process.platform === "win32")("Tools the Store version installs o
     fs.rmSync(home, { recursive: true, force: true });
   }, 90_000);
 
+  it("Antigravity's hidden copy goes only once a terminal sees the real one", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "store tools-"));
+    const was = process.env.LOCALAPPDATA;
+    process.env.PIGEON_STORE_HOME = home;
+    asStore();
+    const { privateLocal } = await import("../src/main/first-run/outside");
+    const hidden = privateLocal("C:\\Program Files\\WindowsApps\\Maker.PigeonCode_0.5.97.0_x64__abcdefgh12345\\app\\resources", home)!;
+    expect(hidden).toBe(path.join(home, "Packages", "Maker.PigeonCode_abcdefgh12345", "LocalCache", "Local"));
+    expect(privateLocal("C:\\Users\\x\\AppData\\Local\\Programs\\pigeon\\resources", home)).toBeNull();
+    vi.doMock("electron", () => ({ app: {}, dialog: {}, shell: {} }));
+    const { showAgyToTerminals } = await import("../src/main/antigravity/account");
+    expect(await showAgyToTerminals(hidden)).toBe(true);
+    const put = (dir: string) => {
+      fs.mkdirSync(path.join(dir, "agy", "bin"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "agy", "bin", "agy.exe"), "x");
+    };
+    put(hidden);
+    try {
+      process.env.LOCALAPPDATA = home;
+      // (The real one is there already: nothing is downloaded.)
+      put(home);
+      expect(await showAgyToTerminals(hidden)).toBe(true);
+    } finally {
+      process.env.LOCALAPPDATA = was;
+    }
+    expect(fs.existsSync(path.join(hidden, "agy", "bin", "agy.exe"))).toBe(false);
+    expect(fs.existsSync(path.join(home, "agy", "bin", "agy.exe"))).toBe(true);
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  }, 90_000);
+
   it("are waited for only so long", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "store tools-"));
     process.env.PIGEON_STORE_HOME = home;
