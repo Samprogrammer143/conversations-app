@@ -7,8 +7,8 @@ import type { TranscriptItem } from "../../shared/types";
 export interface LivePiece {
   key: number;
   text: string;
-  /** The newest message there was when it began: it can only be one after that. */
-  after: number;
+  /** The messages there were when it began (messageKeys): it is none of those. null: the chat wasn't read yet. */
+  seen: ReadonlySet<string> | null;
   /** When its writing ended (null: still being written). */
   ended: number | null;
   /** You sent something after it ended: it stays above that. */
@@ -25,7 +25,7 @@ const bare = (s: string) => s.replace(/\s+/g, "");
 let keys = 0;
 
 /** The pieces after the live text changed to `text` ("" when nothing is being written). */
-export function noteLive(pieces: LivePiece[], text: string, newest: number, now: number): LivePiece[] {
+export function noteLive(pieces: LivePiece[], text: string, known: ReadonlySet<string> | null, now: number): LivePiece[] {
   const last = pieces.at(-1);
   const open = last && last.ended === null ? last : null;
   if (!text) return open ? [...pieces.slice(0, -1), { ...open, ended: now }] : pieces;
@@ -35,60 +35,66 @@ export function noteLive(pieces: LivePiece[], text: string, newest: number, now:
     if (text.startsWith(open.text) || open.text.startsWith(text) || (text.length >= TELLING && text.slice(0, TELLING) === open.text.slice(0, TELLING))) return [...pieces.slice(0, -1), { ...open, text }];
     pieces = [...pieces.slice(0, -1), { ...open, ended: now }];
   }
-  return [...pieces, { key: ++keys, text, after: newest, ended: null }];
-}
-
-/**
- * The newest message there is. (A turn's last line, its time and model, isn't one: while the turn
- * goes on that line keeps moving down, and the next message takes the number it had.)
- */
-export function newestOf(items: TranscriptItem[]): number {
-  for (let i = items.length - 1; i >= 0; i--) if (items[i].kind !== "meta") return items[i].seq;
-  return -1;
+  return [...pieces, { key: ++keys, text, seen: known && new Set(known), ended: null }];
 }
 
 const YOURS = new Set(["user", "command", "shell"]);
 
 /**
+ * The messages in these, each with a name of its own that stays when the chat is read again. (Not
+ * its number: a turn's last line moves down as the turn goes on, and in a chat that went on on two
+ * PCs at once a new message can come before the other PC's.)
+ */
+export function messageKeys(items: TranscriptItem[]): { key: string; item: TranscriptItem }[] {
+  const n = new Map<string, number>();
+  return items.flatMap((item) => {
+    if (item.kind !== "text" && item.kind !== "user" && item.kind !== "command" && item.kind !== "shell") return [];
+    // (One entry in the file can hold several.)
+    const id = item.uuid || `#${item.seq}`;
+    const k = (n.get(id) ?? 0) + 1;
+    n.set(id, k);
+    return [{ key: `${id}/${k}`, item }];
+  });
+}
+
+/**
  * The pieces that are left, and the ones of them to show: not those the chat has by now, nor those
  * it never got. (One still being written that the chat has already is only hidden: its next words
- * would begin another.) Pieces and messages come in the same order, and a message is one piece's only.
+ * would begin another.) A message is one piece's only.
  */
 export function settleLive(pieces: LivePiece[], items: TranscriptItem[], now: number): { left: LivePiece[]; show: LivePiece[] } {
   if (!pieces.length) return { left: pieces, show: pieces };
-  // Opened in the middle of a reply: only this turn's messages can be it, not one from long ago.
-  const midway = pieces.some((p) => p.after < 0);
-  const from = Math.min(...pieces.map((p) => p.after));
-  const texts: { seq: number; text: string }[] = [];
-  for (let i = items.length - 1; i >= 0 && items[i].seq > from; i--) {
-    const it = items[i];
-    if (it.kind === "text") texts.unshift({ seq: it.seq, text: bare(it.markdown) });
-    else if (midway && YOURS.has(it.kind)) break;
-  }
+  const messages = messageKeys(items);
+  // Opened in the middle of a reply: it is in this turn, or the one before (you sent another meanwhile), not from long ago.
+  let recent = messages.length;
+  for (let turns = 0; recent > 0 && turns < 2; ) if (YOURS.has(messages[--recent].item.kind)) turns++;
+  const oldest = Math.min(...pieces.map((p) => (p.seen ? messages.findIndex((m) => !p.seen!.has(m.key)) : recent)).map((i) => (i < 0 ? Infinity : i)));
+  const texts = messages.slice(oldest).flatMap(({ key, item }, i) => (item.kind === "text" ? [{ key, at: oldest + i, text: bare(item.markdown) }] : []));
   const left: LivePiece[] = [];
   const show: LivePiece[] = [];
-  let taken = -1;
-  for (let p of pieces) {
-    if (p.ended !== null && now - p.ended > HOLD_MS) continue;
-    // After the message an earlier piece was: that one can't be this piece too (kept for later looks).
-    if (p.after < taken) p = { ...p, after: taken };
+  const taken = new Set<string>();
+  pieces.forEach((p, i) => {
+    if (p.ended !== null && now - p.ended > HOLD_MS) return;
     const t = bare(p.text);
-    const after = p.after;
-    const mine = texts.filter((x) => x.seq > after);
+    // Cut off, and written again from its start: the longer one stands for both.
+    if (p.ended !== null && pieces.slice(i + 1).some((q) => q.text.length > p.text.length && bare(q.text).startsWith(t))) return;
+    const mine = texts.filter((x) => !taken.has(x.key) && (p.seen ? !p.seen.has(x.key) : x.at >= recent));
     if (p.ended === null) {
       left.push(p);
       // Still being written, only a telling beginning counts ("I" begins many a message).
       if (t.length < TELLING || !mine.some((x) => x.text.startsWith(t))) show.push(p);
-      continue;
+      return;
     }
     // (Its beginning is enough: the finished words can differ a little from the ones that streamed.)
     const hit = mine.find((x) => x.text.startsWith(t)) ?? (t.length >= TELLING ? mine.find((x) => x.text.includes(t) || x.text.startsWith(t.slice(0, TELLING))) : undefined);
-    if (hit) {
-      taken = hit.seq;
-      continue;
+    if (hit) taken.add(hit.key);
+    else {
+      left.push(p);
+      show.push(p);
     }
-    left.push(p);
-    show.push(p);
-  }
-  return { left, show };
+  });
+  if (!taken.size) return { left, show };
+  // A message taken can't be another piece's later either.
+  const past = (p: LivePiece): LivePiece => ({ ...p, seen: new Set([...(p.seen ?? messages.slice(0, recent).map((m) => m.key)), ...taken]) });
+  return { left: left.map(past), show };
 }

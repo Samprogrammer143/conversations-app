@@ -156,8 +156,20 @@ describe.runIf(process.platform === "win32")("Tools the Store version installs o
       put(home, false);
       expect(await showAgyToTerminals(hidden)).toBe(false);
       expect(fs.existsSync(path.join(hidden, "agy", "bin", "agy.exe"))).toBe(true);
+      // Google's installer does nothing while there is any agy.exe: the broken one makes room for it.
+      const http = (await import("node:http")).createServer((_q, a) => a.end("$e = Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'; if (-not (Test-Path $e)) { Copy-Item -LiteralPath $env:TEST_NODE $e }"));
+      await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+      process.env.TEST_NODE = process.execPath;
+      const kept = `${path.join(hidden, "agy", "bin", "agy.exe")}.kept`;
+      fs.copyFileSync(path.join(hidden, "agy", "bin", "agy.exe"), kept);
+      OUTSIDE.agyVisible = script.replace(/https:\S+/, `http://127.0.0.1:${(http.address() as { port: number }).port}/i`);
+      expect(await showAgyToTerminals(hidden)).toBe(true);
+      http.close();
+      expect(fs.readdirSync(path.join(home, "agy", "bin"))).toEqual(["agy.exe"]);
+      expect(fs.existsSync(path.join(hidden, "agy", "bin", "agy.exe"))).toBe(false);
+      fs.renameSync(kept, path.join(hidden, "agy", "bin", "agy.exe"));
+      OUTSIDE.agyVisible = script;
       // (The real one is there already: nothing is downloaded.)
-      put(home, true);
       expect(await showAgyToTerminals(hidden)).toBe(true);
     } finally {
       OUTSIDE.agyVisible = script;

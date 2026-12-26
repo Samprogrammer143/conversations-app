@@ -1,43 +1,46 @@
 import { describe, expect, it } from "vitest";
-import { HOLD_MS, newestOf, noteLive, settleLive, type LivePiece } from "../src/renderer/lib/live-text";
+import { HOLD_MS, messageKeys, noteLive, settleLive, type LivePiece } from "../src/renderer/lib/live-text";
 import { nextShown } from "../src/renderer/components/LiveMarkdown";
 import { closeOpen, renderBlocks, renderMarkdown } from "../src/renderer/components/Markdown";
 import { parseTranscript } from "../src/main/index/parse";
 import type { TranscriptItem } from "../src/shared/types";
 
-const text = (seq: number, markdown: string) => ({ kind: "text", seq, markdown }) as unknown as TranscriptItem;
+const text = (seq: number, markdown: string) => ({ kind: "text", seq, uuid: `m${seq}`, markdown }) as unknown as TranscriptItem;
 const long = "The tide comes in twice a day, and the boats wait for it.";
+const keys = (items: TranscriptItem[]) => new Set(messageKeys(items).map((m) => m.key));
+/** The messages m1 to m<n> were there. */
+const upTo = (n: number) => (n < 0 ? null : new Set(Array.from({ length: n + 1 }, (_, i) => `m${i}/1`)));
 const shown = (p: LivePiece[], items: TranscriptItem[], now = 0) => settleLive(p, items, now).show.map((x) => x.text);
 
 describe("A reply being written", () => {
   it("stays after the session lets go of it, until the chat has it", () => {
-    let p = noteLive([], "The tide", 4, 0);
-    p = noteLive(p, long, 4, 10);
+    let p = noteLive([], "The tide", upTo(4), 0);
+    p = noteLive(p, long, upTo(4), 10);
     expect(p).toHaveLength(1);
-    p = noteLive(p, "", 4, 20);
+    p = noteLive(p, "", upTo(4), 20);
     expect(shown(p, [text(4, "Before")], 30)).toEqual([long]);
     expect(shown(p, [text(4, "Before"), text(6, `${long}\n`)], 40)).toEqual([]);
   });
   it("isn't taken for an older message with the same words", () => {
-    const p = noteLive(noteLive([], long, 7, 0), "", 7, 1);
+    const p = noteLive(noteLive([], long, upTo(7), 0), "", upTo(7), 1);
     expect(shown(p, [text(7, long)], 2)).toEqual([long]);
   });
   it("is never shown twice when the chat has it first", () => {
-    const p = noteLive([], long, 4, 0);
+    const p = noteLive([], long, upTo(4), 0);
     expect(shown(p, [text(5, `${long} And more.`)])).toEqual([]);
     expect(p).toHaveLength(1);
   });
   it("makes room for the next one, both shown while neither is in the chat", () => {
-    let p = noteLive([], long, 4, 0);
-    p = noteLive(p, "Now the second one starts.", 4, 5);
+    let p = noteLive([], long, upTo(4), 0);
+    p = noteLive(p, "Now the second one starts.", upTo(4), 5);
     expect(shown(p, [], 6)).toEqual([long, "Now the second one starts."]);
     expect(p[0].key).not.toBe(p[1].key);
   });
   it("tried again from its start is the same one", () => {
-    expect(noteLive(noteLive([], long, 4, 0), "The", 4, 5).map((x) => x.text)).toEqual(["The"]);
+    expect(noteLive(noteLive([], long, upTo(4), 0), "The", upTo(4), 5).map((x) => x.text)).toEqual(["The"]);
   });
   it("the chat never got goes after a while", () => {
-    const p = noteLive(noteLive([], long, 4, 0), "", 4, 0);
+    const p = noteLive(noteLive([], long, upTo(4), 0), "", upTo(4), 0);
     expect(shown(p, [], HOLD_MS + 1)).toEqual([]);
   });
 });
@@ -56,8 +59,8 @@ describe("A reply as the chat's own file gets it", () => {
     n = 0;
     const lines = [line("user", "How do tides work?"), ...before.map((f) => f())];
     const items = read(lines);
-    let p = noteLive([], long, newestOf(items), 0);
-    p = noteLive(p, "", newestOf(items), 1);
+    let p = noteLive([], long, keys(items), 0);
+    p = noteLive(p, "", keys(items), 1);
     expect(shown(p, items, 2)).toEqual([long]);
     const after = read([...lines, line("assistant", [{ type: "text", text: long }])]);
     expect(after.some((i) => i.kind === "text" && i.markdown === long)).toBe(true);
@@ -66,8 +69,8 @@ describe("A reply as the chat's own file gets it", () => {
   it("two that begin alike: each goes only when its own is there", () => {
     const a = "Now let me update the file with the first change.";
     const b = "Now let me update the file with the second change.";
-    let p = noteLive(noteLive([], a, 1, 0), "", 1, 1);
-    p = noteLive(noteLive(p, b, 1, 2), "", 1, 3);
+    let p = noteLive(noteLive([], a, upTo(1), 0), "", upTo(1), 1);
+    p = noteLive(noteLive(p, b, upTo(1), 2), "", upTo(1), 3);
     let r = settleLive(p, [text(2, a)], 4);
     expect(r.show.map((x) => x.text)).toEqual([b]);
     // (Looked at again with nothing new: still there.)
@@ -76,10 +79,39 @@ describe("A reply as the chat's own file gets it", () => {
     expect(settleLive(r.left, [text(2, a), text(4, b)], 6).show).toEqual([]);
   });
   it("opened in the middle of it: only this turn's messages can be it", () => {
-    const p = noteLive(noteLive([], long, -1, 0), "", -1, 1);
-    const you = { kind: "user", seq: 5, text: "Again?", images: [] } as unknown as TranscriptItem;
-    expect(shown(p, [text(3, long), you], 2)).toEqual([long]);
-    expect(shown(p, [text(3, long), you, text(6, long)], 2)).toEqual([]);
+    const p = noteLive(noteLive([], long, upTo(-1), 0), "", upTo(-1), 1);
+    const you = { kind: "user", seq: 5, uuid: "m5", text: "Again?", images: [] } as unknown as TranscriptItem;
+    const before = { ...you, uuid: "m4", seq: 4 } as TranscriptItem;
+    expect(shown(p, [text(3, long), before, you], 2)).toEqual([long]);
+    expect(shown(p, [text(3, long), before, you, text(6, long)], 2)).toEqual([]);
+  });
+});
+
+describe("Held pieces", () => {
+  it("in a chat that went on on two PCs at once: a new message before the other PC's is found", () => {
+    const you = { kind: "user", seq: 1, uuid: "y", text: "Go on", images: [] } as unknown as TranscriptItem;
+    const was = [text(1, "Part one's words"), text(9, "Part two's words, the newest by number")];
+    const p = noteLive(noteLive([], long, keys(was), 0), "", keys(was), 1);
+    expect(shown(p, [was[0], you, { ...text(3, long), uuid: "new" } as TranscriptItem, was[1]], 2)).toEqual([]);
+  });
+  it("each goes when its own time is up", () => {
+    let p = noteLive(noteLive([], long, upTo(1), 0), "", upTo(1), 0);
+    p = noteLive(noteLive(p, "Another one, quite different from it.", upTo(1), 5000), "", upTo(1), 5000);
+    expect(shown(p, [], HOLD_MS + 1)).toEqual(["Another one, quite different from it."]);
+    expect(shown(p, [], HOLD_MS + 5001)).toEqual([]);
+  });
+  it("cut off and written again, only the longer is there, and it finds its message", () => {
+    let p = noteLive(noteLive([], "I'll check", upTo(1), 0), "", upTo(1), 1);
+    p = noteLive(p, "I'll check the file and then tell you.", upTo(1), 2);
+    expect(shown(p, [], 3)).toEqual(["I'll check the file and then tell you."]);
+    p = noteLive(p, "", upTo(1), 4);
+    expect(shown(p, [text(2, "I'll check the file and then tell you.")], 5)).toEqual([]);
+  });
+  it("opened in the middle, and you sent another before it was read", () => {
+    const you = (seq: number) => ({ kind: "user", seq, uuid: `m${seq}`, text: "x", images: [] }) as unknown as TranscriptItem;
+    const p = noteLive(noteLive([], long, null, 0), "", null, 1);
+    expect(shown(p, [you(1), text(2, long), you(3)], 2)).toEqual([]);
+    expect(shown(p, [text(0, long), you(1), text(2, "Else"), you(3)], 2)).toEqual([long]);
   });
 });
 

@@ -9,7 +9,7 @@ import { IconButton } from "../components/controls";
 import { LiveMarkdown } from "../components/LiveMarkdown";
 import { Markdown } from "../components/Markdown";
 import { api } from "../lib/api";
-import { HOLD_MS, noteLive, newestOf, settleLive, type LivePiece } from "../lib/live-text";
+import { HOLD_MS, messageKeys, noteLive, settleLive, type LivePiece } from "../lib/live-text";
 import { sentLabel, useStore } from "../lib/store";
 import { SEP, dayLabel, howLong, modelLabel, time24 } from "../lib/format";
 import { pcWord } from "../lib/platform";
@@ -477,9 +477,10 @@ export function Transcript({
   const visit = useRef(0);
   const loadingOlder = useRef(false);
   const anchor = useRef<{ height: number; top: number } | null>(null);
-  const lastSeq = useRef(-1);
+  /** The messages read since the chat was opened (null: none read yet). */
+  const known = useRef<Set<string> | null>(null);
   /** Each sent message's bubble: when it came, and the newest message there was then (an older one with the same words isn't it). */
-  const firstSeen = useRef(new Map<string, { at: number; after: number }>());
+  const firstSeen = useRef(new Map<string, { at: number; seen: ReadonlySet<string> | null }>());
   const settledRef = useRef(settled);
 
   const load = useCallback(
@@ -499,22 +500,22 @@ export function Transcript({
       const pendingTexts = useStore.getState().sent[id] ?? [];
       const now = Date.now();
       for (const t of [...firstSeen.current.keys()]) if (!pendingTexts.includes(t)) firstSeen.current.delete(t);
-      for (const t of pendingTexts) if (!firstSeen.current.has(t)) firstSeen.current.set(t, { at: now, after: lastSeq.current });
-      const newest = newestOf(page.items);
-      if (reason === "update" && !atBottom.current && newest > lastSeq.current) {
-        setNewCount((n) => n + page.items.filter((i) => i.seq > lastSeq.current && (i.kind === "text" || i.kind === "user" || i.kind === "command" || i.kind === "shell")).length);
-      }
-      lastSeq.current = Math.max(lastSeq.current, newest);
+      for (const t of pendingTexts) if (!firstSeen.current.has(t)) firstSeen.current.set(t, { at: now, seen: known.current && new Set(known.current) });
+      const messages = messageKeys(page.items);
+      const before = known.current;
+      const fresh = before ? messages.filter((m) => !before.has(m.key)).length : 0;
+      if (reason === "update" && !atBottom.current && fresh) setNewCount((n) => n + fresh);
+      known.current = new Set([...(before ?? []), ...messages.map((m) => m.key)]);
       // What you sent waits as a bubble until it arrives: a "!" command as "! command",
       // a slash command as "/name args". Compared with spacing evened out (a command's
       // arguments are recorded trimmed).
       const flat = (s: string) => s.replace(/\s+/g, " ").trim();
-      const arrived = page.items.flatMap((i) =>
-        i.kind === "user" ? [{ seq: i.seq, text: flat(sentLabel(i.text, i.images.length)), prefix: false }] : i.kind === "shell" ? [{ seq: i.seq, text: flat(`! ${i.command}`), prefix: true }] : i.kind === "command" ? [{ seq: i.seq, text: flat(`/${i.name} ${i.args}`), prefix: true }] : [],
+      const arrived = messages.flatMap(({ key, item: i }) =>
+        i.kind === "user" ? [{ key, text: flat(sentLabel(i.text, i.images.length)), prefix: false }] : i.kind === "shell" ? [{ key, text: flat(`! ${i.command}`), prefix: true }] : i.kind === "command" ? [{ key, text: flat(`/${i.name} ${i.args}`), prefix: true }] : [],
       );
       // A very long command is kept shortened (ending in "…"): it still counts as arrived.
       const same = (a: { text: string; prefix: boolean }, t: string) => a.text === t || (a.prefix && a.text.endsWith("…") && t.startsWith(a.text.slice(0, -1)));
-      const landed = pendingTexts.filter((t) => arrived.some((a) => a.seq > firstSeen.current.get(t)!.after && same(a, flat(t))));
+      const landed = pendingTexts.filter((t) => arrived.some((a) => !firstSeen.current.get(t)!.seen?.has(a.key) && same(a, flat(t))));
       // Claude has nothing waiting and has finished: a bubble still here (Claude Code
       // recorded the words differently) stands for nothing more, so it goes. Only one
       // seen a while, so one just sent isn't taken for it.
@@ -539,7 +540,7 @@ export function Transcript({
     was.current = { top: 0, height: 0 };
     anchor.current = null;
     loadingOlder.current = false;
-    lastSeq.current = -1;
+    known.current = null;
     firstSeen.current = new Map();
     setNewCount(0);
     setItems([]);
@@ -558,12 +559,12 @@ export function Transcript({
     atBottom.current = true;
     if (pieces.current.id === id) pieces.current.list = pieces.current.list.map((p) => (p.ended === null ? p : { ...p, above: true }));
     const pending = sent[sent.length - 1];
-    if (!firstSeen.current.has(pending)) firstSeen.current.set(pending, { at: Date.now(), after: lastSeq.current });
+    if (!firstSeen.current.has(pending)) firstSeen.current.set(pending, { at: Date.now(), seen: known.current && new Set(known.current) });
   }
   sentBefore.current = { id, n: sent.length };
 
   if (pieces.current.id !== id) pieces.current = { id, list: [] };
-  pieces.current.list = noteLive(pieces.current.list, liveText, lastSeq.current, Date.now());
+  pieces.current.list = noteLive(pieces.current.list, liveText, known.current, Date.now());
   // (Your message is in the chat, and what was written before it isn't: it never will be.)
   if (!sent.length) pieces.current.list = pieces.current.list.filter((p) => !p.above);
   const { left: piecesLeft, show: live } = settleLive(pieces.current.list, items, Date.now());
@@ -612,6 +613,12 @@ export function Transcript({
     const el = ref.current;
     if (el) anchor.current = { height: el.scrollHeight, top: el.scrollTop };
     setFirstSeq(page.items.length ? page.firstSeq : 0);
+    // (Older ones aren't new: neither a reply just written nor a message just sent.)
+    const older = messageKeys(page.items).map((m) => m.key);
+    const also = (seen: ReadonlySet<string> | null) => seen && new Set([...seen, ...older]);
+    known.current = new Set([...(known.current ?? []), ...older]);
+    pieces.current.list = pieces.current.list.map((p) => ({ ...p, seen: also(p.seen) }));
+    for (const f of firstSeen.current.values()) f.seen = also(f.seen);
     setItems((prev) => [...page.items, ...prev]);
     if (!page.items.length) loadingOlder.current = false;
   };
@@ -700,11 +707,8 @@ export function Transcript({
           return <Other key={`o${b.item.seq}`} item={b.item} />;
         })}
         {marksLeft}
-        {live.filter((p) => p.above).map(piece)}
-        {sent.map((t, i) => (
-          <SentBubble key={`sent-${i}`} text={t} by={me} />
-        ))}
-        {live.filter((p) => !p.above).map(piece)}
+        {/* (One list: a piece that moves up above what you sent stays the same one.) */}
+        {[...live.filter((p) => p.above).map(piece), ...sent.map((t, i) => <SentBubble key={`sent-${i}`} text={t} by={me} />), ...live.filter((p) => !p.above).map(piece)]}
         {tail && (
           <div className="transcript-tail" id="transcript-tail">
             {tail}

@@ -86,7 +86,8 @@ export function showAgyToTerminals(hidden = isStore() ? privateLocal() : null, t
   return showing;
 }
 
-let attempt = 0;
+/** A sign-in that waits for the mending (its terminal isn't open yet). */
+let waiting: ((signedIn: boolean) => void) | null = null;
 let watching: { timer: NodeJS.Timeout; done: (signedIn: boolean) => void } | null = null;
 
 /**
@@ -96,12 +97,10 @@ let watching: { timer: NodeJS.Timeout; done: (signedIn: boolean) => void } | nul
  */
 export async function startAgySignIn(done: (signedIn: boolean) => void): Promise<{ ok: boolean; err?: string }> {
   // (Mending can take minutes. Called off meanwhile, or asked for again: no terminal opens for this one.)
-  const mine = ++attempt;
+  waiting = done;
   const mended = await showAgyToTerminals();
-  if (mine !== attempt) {
-    done(false);
-    return { ok: true };
-  }
+  if (waiting !== done) return { ok: true };
+  waiting = null;
   if (!mended) return { ok: false, err: "Antigravity couldn't be set up for the sign-in. Check the internet connection, then try again." };
   const exe = agyInstall().path ?? agyInstall(true).path;
   if (!exe) return { ok: false, err: "Antigravity isn't installed yet." };
@@ -131,7 +130,9 @@ export async function startAgySignIn(done: (signedIn: boolean) => void): Promise
 
 /** Stops watching for a sign-in (Cancel in Settings). */
 export function cancelAgySignIn() {
-  attempt++;
+  const w = waiting;
+  waiting = null;
+  w?.(false);
   watching?.done(false);
 }
 

@@ -3333,7 +3333,7 @@ var Turns = class {
     const at = this.now();
     const turn = { chat: chat2, at, phase: "claiming", seenRunning: false, since: at };
     this.mine.set(chat2, turn);
-    const waiting = new Set(this.d.open() ? this.d.online().filter((x) => this.others.has(x)) : []);
+    const waiting2 = new Set(this.d.open() ? this.d.online().filter((x) => this.others.has(x)) : []);
     if (this.d.open()) {
       const ask = `${chat2.slice(0, 8)}-${at}-${++this.n}`;
       await new Promise((resolve) => {
@@ -3342,9 +3342,9 @@ var Turns = class {
           clearTimeout(timer);
           resolve();
         };
-        this.asks.set(ask, { waiting, done });
+        this.asks.set(ask, { waiting: waiting2, done });
         this.tell({ ask });
-        if (!waiting.size) done();
+        if (!waiting2.size) done();
       });
       this.asks.delete(ask);
     }
@@ -3573,8 +3573,8 @@ function runPowerShell(script, env = {}, timeoutMs = 6e4) {
 var OUTSIDE = {
   codex: "npm.cmd install -g '@openai/codex'; exit $LASTEXITCODE",
   agy: "$ErrorActionPreference = 'Stop'; try { Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression } catch { exit 1 }; exit 0",
-  /** Antigravity where terminals see it, installed if it isn't there or doesn't start (half an install): 0 once it does. */
-  agyVisible: "$ErrorActionPreference = 'Stop'; $exe = Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'; function Works { try { if (-not (Test-Path -LiteralPath $exe)) { return $false }; $null = & $exe --version; return $LASTEXITCODE -eq 0 } catch { return $false } }; if (-not (Works)) { try { Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression } catch { exit 1 } }; if (Works) { exit 0 }; exit 1",
+  /** Antigravity where terminals see it, installed if it isn't there or doesn't start (half an install): 0 once it does. (Google's installer does nothing while there is any agy.exe, so a broken one is moved aside first.) */
+  agyVisible: `$ErrorActionPreference = 'Stop'; $exe = Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'; function Works { try { if (-not (Test-Path -LiteralPath $exe)) { return $false }; $null = & $exe --version; return $LASTEXITCODE -eq 0 } catch { return $false } }; if (Works) { exit 0 }; $aside = "$exe.broken"; try { if (Test-Path -LiteralPath $exe) { Move-Item -LiteralPath $exe -Destination $aside -Force }; Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression } catch { }; $ok = Works; if (Test-Path -LiteralPath $aside) { if ($ok) { Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue } elseif (-not (Test-Path -LiteralPath $exe)) { Move-Item -LiteralPath $aside -Destination $exe } }; if ($ok) { exit 0 }; exit 1`,
   agyUpdate: "& $env:PIGEON_AGY update; exit $LASTEXITCODE"
 };
 var runToolOutside = (script, timeoutMs, env = {}) => {
@@ -4585,15 +4585,13 @@ function showAgyToTerminals(hidden = isStore() ? privateLocal() : null, timeoutM
   });
   return showing;
 }
-var attempt = 0;
+var waiting = null;
 var watching = null;
 async function startAgySignIn(done) {
-  const mine = ++attempt;
+  waiting = done;
   const mended = await showAgyToTerminals();
-  if (mine !== attempt) {
-    done(false);
-    return { ok: true };
-  }
+  if (waiting !== done) return { ok: true };
+  waiting = null;
   if (!mended) return { ok: false, err: "Antigravity couldn't be set up for the sign-in. Check the internet connection, then try again." };
   const exe = agyInstall().path ?? agyInstall(true).path;
   if (!exe) return { ok: false, err: "Antigravity isn't installed yet." };
@@ -4620,7 +4618,9 @@ async function startAgySignIn(done) {
   return { ok: true };
 }
 function cancelAgySignIn() {
-  attempt++;
+  const w = waiting;
+  waiting = null;
+  w?.(false);
   watching?.done(false);
 }
 async function agySignOut() {
@@ -7634,9 +7634,9 @@ var RemoteProcess = class extends EventEmitter7 {
         this.arrived(m.lastIn);
         this.say({ t: "yes", key: this.start.key, on: this.yes });
         for (const o of this.outbox) this.say({ t: "in", key: this.start.key, ...o });
-        const waiting = this.unnumbered;
+        const waiting2 = this.unnumbered;
         this.unnumbered = [];
-        for (const l of waiting) this.write(l);
+        for (const l of waiting2) this.write(l);
         if (this.ending) this.say({ t: "end", key: this.start.key, hard: this.ending === "hard" });
         this.emit("opened", m);
         return;
@@ -17749,8 +17749,8 @@ function clearApproval(requestId) {
     shown.delete(requestId);
   }
 }
-function pruneApprovals(waiting) {
-  for (const id of [...shown.keys()]) if (!waiting.has(id)) clearApproval(id);
+function pruneApprovals(waiting2) {
+  for (const id of [...shown.keys()]) if (!waiting2.has(id)) clearApproval(id);
 }
 
 // src/main/edits-overlay.ts
@@ -21515,13 +21515,13 @@ var Vault = class {
     try {
       if (backup && fs66.existsSync(this.file())) fs66.copyFileSync(this.file(), `${this.file()}.bak`);
       else fs66.rmSync(`${this.file()}.bak`, { force: true });
-      for (let attempt2 = 0; ; attempt2++) {
+      for (let attempt = 0; ; attempt++) {
         try {
           fs66.renameSync(tmp, this.file());
           return;
         } catch (e) {
-          if (attempt2 >= 4 || !["EPERM", "EBUSY", "EACCES"].includes(e.code ?? "")) throw e;
-          sleep3(100 * (attempt2 + 1));
+          if (attempt >= 4 || !["EPERM", "EBUSY", "EACCES"].includes(e.code ?? "")) throw e;
+          sleep3(100 * (attempt + 1));
         }
       }
     } catch (e) {
@@ -21650,11 +21650,11 @@ var Vault = class {
     if (!password) throw new Error("There's no password to save.");
     let f = this.vault();
     if (!f) {
-      const waiting = this.read();
+      const waiting2 = this.read();
       const made = await this.create(preferHello);
-      if (waiting) {
-        made.pcId = waiting.pcId;
-        made.asking = waiting.asking ?? null;
+      if (waiting2) {
+        made.pcId = waiting2.pcId;
+        made.asking = waiting2.asking ?? null;
       }
       f = this.vault() ?? made;
     }
@@ -21862,11 +21862,11 @@ var Vault = class {
     if (value.includes("\0")) throw new Error("That key has a character a program can't be given.");
     let f = this.vault();
     if (!f) {
-      const waiting = this.read();
+      const waiting2 = this.read();
       const made = await this.create(preferHello);
-      if (waiting) {
-        made.pcId = waiting.pcId;
-        made.asking = waiting.asking ?? null;
+      if (waiting2) {
+        made.pcId = waiting2.pcId;
+        made.asking = waiting2.asking ?? null;
       }
       f = this.vault() ?? made;
     }
@@ -24724,9 +24724,9 @@ ${url}`,
     return { data: img.toPNG().toString("base64"), note: `Zoomed into (${x0}, ${y0}) to (${x1}, ${y1}) of the ${fw}x${fh} coordinate frame: this image is ${s.width}x${s.height}. Coordinates for clicks are still in the ${fw}x${fh} frame.` };
   }
   /** A chat's question for you about this tab is waiting (its card), or answered. */
-  agentWaiting(key, waiting) {
+  agentWaiting(key, waiting2) {
     const id = this.ownTab(key);
-    if (id != null) this.agentState(id, waiting ? "waiting" : "idle");
+    if (id != null) this.agentState(id, waiting2 ? "waiting" : "idle");
   }
   /** The chat closed: its tab stays, as an ordinary tab. */
   releaseKey(key) {
@@ -29560,16 +29560,16 @@ function openConversation(id) {
 }
 var lastWaiting = "";
 function updateTrayBadge(onlyIfChanged = false) {
-  const waiting = chat.pendingPermissions();
-  const key = waiting.map((p) => p.requestId).join(",");
+  const waiting2 = chat.pendingPermissions();
+  const key = waiting2.map((p) => p.requestId).join(",");
   if (onlyIfChanged && key === lastWaiting) return;
   lastWaiting = key;
-  pruneApprovals(new Set(waiting.map((p) => p.requestId)));
+  pruneApprovals(new Set(waiting2.map((p) => p.requestId)));
   if (!tray) return;
-  tray.setImage(appIcon(trayIconFile(waiting.length > 0)));
-  if (isMac) app5.dock?.setBadge(waiting.length ? String(waiting.length) : "");
-  tray.setToolTip(waiting.length ? `${appLabel()} \xB7 ${waiting.every((p) => p.questions) ? "Claude has a question" : "Claude needs your approval"}` : appLabel());
-  broadcast("chat-pending", waiting);
+  tray.setImage(appIcon(trayIconFile(waiting2.length > 0)));
+  if (isMac) app5.dock?.setBadge(waiting2.length ? String(waiting2.length) : "");
+  tray.setToolTip(waiting2.length ? `${appLabel()} \xB7 ${waiting2.every((p) => p.questions) ? "Claude has a question" : "Claude needs your approval"}` : appLabel());
+  broadcast("chat-pending", waiting2);
 }
 var secondInstances = new StartupQueue((argv) => handleSecondInstance(argv));
 function handleSecondInstance(argv) {
