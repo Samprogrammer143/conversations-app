@@ -3884,20 +3884,28 @@ function agyInstall(fresh2 = false) {
 }
 function readVersion(p) {
   return new Promise((done) => {
-    execFile5(p, ["--version"], { windowsHide: true, timeout: 15e3 }, (err, out) => {
-      if (!err && found?.path === p) found.version = String(out).trim().split(/\s+/).pop() || null;
+    try {
+      execFile5(p, ["--version"], { windowsHide: true, timeout: 15e3 }, (err, out) => {
+        if (!err && found?.path === p) found.version = String(out).trim().split(/\s+/).pop() || null;
+        done();
+      });
+    } catch {
       done();
-    });
+    }
   });
 }
 function runAgy(args, timeoutMs = 3e4) {
   const p = agyInstall().path;
   if (!p) return Promise.resolve({ code: null, out: "", err: "Antigravity isn't installed" });
   return new Promise((resolve) => {
-    execFile5(p, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) => {
-      const code = err && typeof err.code === "number" ? err.code : err ? null : 0;
-      resolve({ code, out: String(out), err: String(stderr) });
-    });
+    try {
+      execFile5(p, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) => {
+        const code = err && typeof err.code === "number" ? err.code : err ? null : 0;
+        resolve({ code, out: String(out), err: String(stderr) });
+      });
+    } catch (e) {
+      resolve({ code: null, out: "", err: e.message });
+    }
   });
 }
 async function agyAccount() {

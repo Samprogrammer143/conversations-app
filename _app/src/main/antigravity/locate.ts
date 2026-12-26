@@ -44,10 +44,15 @@ export function agyInstall(fresh = false): AgyInstall {
 
 function readVersion(p: string) {
   return new Promise<void>((done) => {
-    execFile(p, ["--version"], { windowsHide: true, timeout: 15_000 }, (err, out) => {
-      if (!err && found?.path === p) found.version = String(out).trim().split(/\s+/).pop() || null;
+    // (A damaged file can't even be started: Windows says so at once, not in the answer.)
+    try {
+      execFile(p, ["--version"], { windowsHide: true, timeout: 15_000 }, (err, out) => {
+        if (!err && found?.path === p) found.version = String(out).trim().split(/\s+/).pop() || null;
+        done();
+      });
+    } catch {
       done();
-    });
+    }
   });
 }
 
@@ -56,10 +61,14 @@ export function runAgy(args: string[], timeoutMs = 30_000): Promise<{ code: numb
   const p = agyInstall().path;
   if (!p) return Promise.resolve({ code: null, out: "", err: "Antigravity isn't installed" });
   return new Promise((resolve) => {
-    execFile(p, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) => {
-      const code = err && typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : err ? null : 0;
-      resolve({ code, out: String(out), err: String(stderr) });
-    });
+    try {
+      execFile(p, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) => {
+        const code = err && typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : err ? null : 0;
+        resolve({ code, out: String(out), err: String(stderr) });
+      });
+    } catch (e) {
+      resolve({ code: null, out: "", err: (e as Error).message });
+    }
   });
 }
 
