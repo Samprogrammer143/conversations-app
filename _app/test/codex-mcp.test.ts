@@ -181,6 +181,9 @@ describe("plugin servers", () => {
     // Yours wins on a name; a plugin that's off shares nothing.
     expect(JSON.stringify(r.servers.local)).toContain("mine.example");
     expect(r.servers.hidden).toBeUndefined();
+    // Which ones are a plugin's, under the name Claude Code keeps their sign-in by (yours of the same name isn't one).
+    expect(r.fromPlugin).toBeUndefined();
+    expect(sharedServers(home, file, { CLAUDE_CONFIG_DIR: claudeDir }, { plugins: true, asWritten: true }).fromPlugin).toEqual({ figma: "plugin:figma:figma" });
   });
 
   it("puts the plugin's folder into its servers safely, reads both list formats, and skips another project's install", async () => {

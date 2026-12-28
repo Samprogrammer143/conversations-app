@@ -5,6 +5,8 @@
 export const AGENTS_SERVER = "conversations_agents";
 export const START_TOOL = "start_agent";
 export const RESULT_TOOL = "agent_result";
+/** Shows a card in the chat to connect an app on (main/connections/asks.ts). */
+export const CONNECT_TOOL = "connect_app";
 /** The tool's full name, as Claude Code and Codex record it in the transcript. */
 export const START_TOOL_NAME = `mcp__${AGENTS_SERVER}__${START_TOOL}`;
 export const RESULT_TOOL_NAME = `mcp__${AGENTS_SERVER}__${RESULT_TOOL}`;

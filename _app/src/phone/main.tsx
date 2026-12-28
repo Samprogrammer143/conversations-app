@@ -8,21 +8,17 @@ import "../renderer/styles/base.css";
 import "../renderer/styles/layout.css";
 import "../renderer/styles/detail.css";
 import "../renderer/styles/overlays.css";
-import "./phone.css";
-import "./phone-app.css";
-import "./phone-screens.css";
-import "./phone-fixes.css";
+import "../renderer/styles/percy.css";
+import "../renderer/styles/setup.css";
+import "./app/setup.css";
+import "./app/app.css";
+import "./app/chat.css";
 import { makeApi } from "../shared/make-api";
 import { PhoneSession, type PhoneState, type WorkspaceLink } from "./session";
 import { Setup } from "./Setup";
 import { closeNewest, control, copyText, setSession } from "./state";
 import { App as Android } from "@capacitor/app";
 import { savedToken, writeRequest } from "./github";
-import { PhoneListHeader, PhoneOverlays, SendsTo } from "./ui";
-import { slots } from "../renderer/lib/slots";
-
-slots.listHeader = PhoneListHeader;
-slots.composerTarget = SendsTo;
 
 let session: PhoneSession | null = null;
 
@@ -82,8 +78,7 @@ const LOCAL: Record<string, (...args: any[]) => unknown> = {
   "app:showSettings": () => undefined,
   "app:showMain": () => undefined,
   "app:toggleFlyout": () => undefined,
-  "cli:open": () => ({ ok: false, message: "Open in CLI works on the PC" }),
-  "cli:newChat": () => ({ ok: false, message: "Open in CLI works on the PC" }),
+  "cli:newChat": () => ({ ok: false, message: "A terminal opens on the PC" }),
   "sync:openLog": () => undefined,
   "sync:signIn": () => ({ ok: false, err: "Sign in to GitHub on the PC" }),
 };
@@ -109,19 +104,18 @@ window.conversations = makeApi({
 });
 const pendingListeners: (() => void)[] = [];
 
-// Android's back gesture: closes what's open (a sheet, search, settings, a menu), then from a chat
-// goes back to the list; only from the list does it leave the app (which stays running).
+// Android's back gesture: closes what's open (a sheet, a page, the drawer, a menu), then from a chat
+// or another tab goes home; only from home does it leave the app (which stays running).
 void Android.addListener("backButton", () => {
   if (closeNewest()) return;
-  const menu = document.querySelector(".menu, .phone-sheet-scrim, .search-results");
+  const menu = document.querySelector(".menu, .scrim, .agent-panel");
   if (menu) {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     (document.activeElement as HTMLElement | null)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     return;
   }
-  const back = document.querySelector<HTMLButtonElement>(".detail-toolbar.with-back button");
-  if (back) return back.click();
+  if (control.back()) return;
   void Android.minimizeApp();
 }).catch(() => {});
 
@@ -137,12 +131,11 @@ window.addEventListener("online", () => session?.nudge());
 document.body.dataset.window = "main";
 document.body.dataset.platform = "android";
 
-// The desktop's window, loaded only once the phone is allowed and has a PC to talk to.
-const DesktopApp = lazy(async () => {
-  const { installOverlayScrollbars } = await import("../renderer/lib/scrollbars");
-  void installOverlayScrollbars;
-  const m = await import("../renderer/App");
-  return { default: m.App };
+// The app itself, loaded only once the phone is allowed and has a PC to talk to. Its own pieces of
+// a chat go into the window's places first (Detail reads them as it loads).
+const PhoneApp = lazy(async () => {
+  await import("./app/slots");
+  return { default: (await import("./app/PhoneApp")).PhoneApp };
 });
 
 function Root() {
@@ -184,8 +177,7 @@ function Root() {
   if (!ws || !state || (!ready && !inside)) return <Setup workspace={ws} state={state} onWorkspace={setWs} />;
   return (
     <Suspense fallback={<div className="phone-loading" />}>
-      <DesktopApp />
-      <PhoneOverlays />
+      <PhoneApp />
     </Suspense>
   );
 }

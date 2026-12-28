@@ -17,13 +17,35 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
-import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, screen, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
-import type { EditField, EditValue } from "../shared/api";
+import { companyOfId } from "../shared/models";
+import { limitsOf, widgetUsage } from "../shared/plan-limits";
+import type { Pairing } from "../shared/guide";
+import { PhoneNewsBox } from "./remote/phone-news";
+import { PhoneTeller } from "./remote/phone-teller";
+import { isPetWindow } from "./pet";
+import { PetService } from "./pet/service";
+import { PercyService } from "./percy/service";
+import { allServers, type AllServers } from "./percy/all-servers";
+import { claudeApps } from "./percy/claude-apps";
+import type { CorePorts } from "./percy/ports";
+import { browserPort, PERCY_TAB } from "./percy/browser-port";
+import { Telegram } from "./percy/telegram";
+import { MOST_IMAGES, type Company } from "../percy/types";
+import { isPictureId } from "./percy/pictures";
+import { IMAGE_TYPES, MAX_PICKED_IMAGE_BYTES, validAttachments } from "./attachments";
+import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, screen, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
+import type { EditField, EditValue, PhoneAsking } from "../shared/api";
+import { readVersion, versionLabel, worthRestarting, type Version } from "../shared/versions";
 import type { AppInfo, Attachment, Automation, ChatTurn, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings, SetupToolId } from "../shared/types";
 import { IndexService } from "./index/service";
-import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sharedWithOthers, sidebarData, teamPeople, type PendingEdits, type QueryContext } from "./index/queries";
-import { readDevices } from "./sync/repo-read";
-import { createProject, projectFor, projectView, shownPath, type ProjectView } from "./projects";
+import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, openProjects, search, sharedWithOthers, sidebarData, teamPeople, type PendingEdits, type QueryContext } from "./index/queries";
+import { projectIdForCwd, readDevices } from "./sync/repo-read";
+import { NO_PROJECT, isFolderId, projectView, shownPath, type ProjectView } from "./projects";
+import { registerProjects } from "./projects-ipc";
+import { askClaude } from "./tidy-claude";
+import { askCodex, askFirst, askGemini } from "./ask-ai";
+import { AutoSort } from "./auto-sort";
+import { SharedProjects, idsToShare, projectsHere } from "./shared-projects";
 import { SyncScheduler } from "./sync/scheduler";
 import { changeTeam, checkTeamChange, copyTranscript, forgetPrivate, forgetTeam, privateIds, team, teamAt } from "./team";
 import { Turns, type OtherTurn } from "./turns";
@@ -33,20 +55,29 @@ import { keepTaskbarShortcut } from "./taskbar-shortcut";
 import { isStore } from "../shared/dirs";
 import { startedAgainstYourWish } from "./store";
 import { FirstRun } from "./first-run";
+import { guideFact, lookAtLink, setupGitHub, startGuide } from "./setup/guide-ipc";
+import { companies, standInCompanies } from "./setup/companies";
+import { MadeNote } from "./setup/guide";
+import { browserFolderLook } from "./browser/look";
+import { clockOff } from "./browser/clock";
 import { earlierChats } from "./first-run/earlier";
 import { bringBack, LEFT_OUT, readLeftOut } from "./left-out";
 import { ensureParts, partsHere } from "./first-run/parts";
 import { findTool, installTool, TOOLS, useStandIn } from "./first-run/tools";
+import { startRest } from "./setup/rest/host";
+import { startFollow } from "./follow/app";
+import type { Follow } from "./follow";
+import { personalShelf } from "./setup/shelf-instance";
 import { claudeChats, claudeProjects, codexSessions, importChats, importPlan, sameFolder } from "./import-chats";
 import { workspaceEnv } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
 import { claudeDefaultModel, claudeInstall, hasWindowsTerminal, refreshClaude } from "./claude";
-import { agyAccount, agyInstall, agyUsage } from "./antigravity/locate";
+import { agyAccount, agyInstall, agyUsage, knownAgyUsage } from "./antigravity/locate";
 import { agyEngine } from "./agents/agy-agent";
 import { agySignOut, cancelAgySignIn, installAgy, startAgySignIn, updateAgy } from "./antigravity/account";
 import { createFlyout, createMainWindow, createSettingsWindow, createWelcomeWindow, placeFlyout, setBrowserCaption, setTitleBarColors, themeColors, type WindowFiles } from "./windows";
-import { chooseFolder, isGenericFolder, launchInTerminal, newChatInCli, openInCli, pullConversation } from "./cli";
+import { chooseFolder, isGenericFolder, launchInTerminal, newChatInCli, pullConversation } from "./cli";
 import { ChatManager, type McpAction, type ResumePrep } from "./chat/manager";
 import { claudeWorks, knownModels, refresh as refreshModels } from "./chat/models";
 import { allowCopies, claudeIn, copiesRoot } from "./tool-copies";
@@ -85,7 +116,7 @@ import { forgetCodexModels, isCodexModel } from "./codex/models";
 import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
 import { cannotCopy, checkMerge, copyChanges, copyFileDiff, copyFor, createCopy, discardCopy, mergeCopy, openCopy, readCopies, removeCopy, saveCopy, tidyCopies, type OwnCopy } from "./chat/own-copy";
-import { LimitSwitcher } from "./chat/limit-switch";
+import { cutOff, LimitSwitcher, unfinishedNote } from "./chat/limit-switch";
 import { BrowserPane, isWebUrl } from "./browser/pane";
 import { startToolServer } from "./browser/tools";
 import { browserHooks, ownerOf, registerChat, setBrowserPreferences, setToolServer } from "./browser/owners";
@@ -93,13 +124,22 @@ import { readBrowserPreferences, updateBrowserPreferences } from "./browser/pref
 import { Vault, type Protector } from "./browser/vault";
 import { helloSign } from "./browser/hello";
 import { PasswordSync } from "./browser/vault-sync";
-import { confirmedLogins, previewExport, unchangedExport } from "./browser/import";
+import { confirmedLogins, previewExport, unchangedExport, originOf } from "./browser/import";
 import { GOOGLE_ADD_URL, googleAccounts, googleSignOut } from "./browser/google";
 import { keyNameAllowed, parseEnvFile, setChatKeys } from "./chat-keys";
 import { McpHub } from "./mcp-hub/hub";
 import { currentHub, hubbedFor, setHub } from "./mcp-hub";
+import type { GuideCompany } from "../shared/guide";
+import type { Hub as AppsHub } from "./percy/apps";
+import { Logos, programs } from "./connections/around";
+import { Catalogue, KNOWN } from "./connections/catalogue";
+import { chatGptApps, type CodexSide } from "./connections/chatgpt-apps";
+import { Asks } from "./connections/asks";
+import { Connections } from "./connections/service";
+import { ConnectionStore, type SharedSecrets } from "./connections/store";
 import { expectedCallback, isExpectedCallback, openCallback } from "./chat/finish-signin";
 import { AutomationRunner } from "./automations/runner";
+import { SharedAutomations } from "./automations/shared";
 import { lastReplyLine } from "./automations/last-reply";
 import { isSchedule } from "../shared/schedule";
 import { authStatus, cancelAllLogins, cancelLogin, loginEnded, logout, signingIn, startLogin, submitLoginCode } from "./auth";
@@ -108,7 +148,7 @@ import { showPointer } from "./pointer";
 import { useLoginShellPath } from "../shared/login-path";
 import { reportProblemUrl } from "../shared/links";
 import { PC } from "./words";
-import { DEFAULT_RELAY_URL, PhoneLink } from "./remote/phone-link";
+import { DEFAULT_RELAY_URL, PhoneLink, writeDevices } from "./remote/phone-link";
 
 // A Mac app started from the Finder has only the system's folders on PATH (the installed
 // app's shell has done this already; development and tests start here). In the background.
@@ -135,19 +175,23 @@ const iconFile = (name: string) => {
 };
 files.icon = iconFile("icon.ico");
 // The app code's own version (it can be newer than the installer, via the repository).
-const APP_VERSION: string = (() => {
+const RUNNING: Version = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(DIST, "app.json"), "utf8")).version || app.getVersion();
+    return readVersion(fs.readFileSync(path.join(DIST, "app.json"), "utf8")) ?? { version: app.getVersion() };
   } catch {
-    return app.getVersion();
+    return { version: app.getVersion() };
   }
 })();
+const APP_VERSION = versionLabel(RUNNING);
 
 // A sandbox (development, tests) keeps its own Electron profile too, so its
 // single-instance lock never collides with the installed app's. On a Mac the profile always
 // goes inside the app's data folder: Electron's own place for it is that same folder.
 // (The Store's version too: in the usual folder it would find a normal Pigeon already open, and leave.)
 if (process.env.CONVERSATIONS_DATA_DIR || isMac || isStore()) app.setPath("userData", path.join(appDataDir(), "electron"));
+// (A test's pretend PC has a home folder of its own; Windows would still name the real one.)
+if (!app.isPackaged && process.env.PIGEON_TEST_GITHUB)
+  for (const [name, at] of [["home", ""], ["documents", "Documents"], ["desktop", "Desktop"], ["downloads", "Downloads"]] as const) app.setPath(name, path.join(os.homedir(), at));
 if (!app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
@@ -443,10 +487,72 @@ const ctx = (forPhone = false): QueryContext => {
 let projectsSeen: { at: number; settings: Settings; view: ProjectView } | null = null;
 const projects = (): ProjectView => {
   const s = settings.get();
-  if (!projectsSeen || projectsSeen.settings !== s || Date.now() - projectsSeen.at > 5000)
-    projectsSeen = { at: Date.now(), settings: s, view: projectView({ added: s.projects, names: s.projectNames, folders: folders(), generic: isGenericFolder, servers: servers.projects() }) };
+  if (!projectsSeen || projectsSeen.settings !== s || Date.now() - projectsSeen.at > 5000) {
+    // (From this PC's own settings only its servers' folders: the rest is the workspace's. In a
+    // team's, also those it isn't told of: see idsToShare.)
+    const there = servers.projects();
+    const records = sharedProjects.records();
+    const local = (id: string) => !!there[id] || (team().on && !records.has(id));
+    const names = Object.fromEntries(Object.entries(s.projectNames).filter(([id]) => local(id)));
+    projectsSeen = { at: Date.now(), settings: s, view: projectView({ added: s.projects.filter(local), names, folders: folders(), generic: isGenericFolder, servers: there, records }) };
+    if (follow) projectsSeen.view.saved = follow.saved();
+  }
   return projectsSeen.view;
 };
+/** The projects that are the same on every PC (shared-projects.ts), with what isn't on GitHub yet. */
+const sharedProjects = new SharedProjects({
+  file: path.join(appDataDir(), "project-edits.json"),
+  overlay,
+  db: () => (index.ready ? index.db : null),
+  team,
+  open: () => (index.ready ? openProjects(index.db, ctx(true), isSecret) : null),
+  engineVersion: detectEngineVersion,
+  run: async (file) => {
+    const r = await runEngineSerial<{ ok: boolean; code?: string; err?: string; queued?: boolean }>(["edit", "--json", "--ops-file", file]);
+    if (r.json?.code === "team-now") teamChanged();
+    return { ok: r.ok, code: r.json?.code, err: r.json?.err ?? r.stderr.split("\n")[0], queued: r.json?.queued };
+  },
+  changed: () => projectsChanged(),
+  saved: (ops, queued) => {
+    const chats = ops.filter((o) => o.field === "project").length;
+    scheduler?.noteEdit(chats ? `Moved ${chats === 1 ? "a conversation" : `${chats} conversations`} to a project` : "Changed a project", queued);
+    index.scan("edit");
+  },
+  log: (m) => log("projects", m),
+});
+function projectsChanged() {
+  projectsSeen = null;
+  broadcast("index-changed", []);
+}
+const sidebarProjects = (forPhone = false) => (index.ready ? sidebarData(index.db, ctx(forPhone), [], folders()).projects : []);
+/** For the rest of the app: every project as the workspace has it, and changing one. */
+export const projectRecords = () => [...sharedProjects.records().values()];
+export const saveProject = sharedProjects.saveProject.bind(sharedProjects);
+/**
+ * Writes down in the workspace the projects this PC has that aren't there yet: once its own list
+ * and names from before, and from then on what appears here. Only what is missing, never over what's there.
+ */
+let filledAt = 0;
+/** The folders known here at that time: a new one is written down at once, not in ten minutes (a PC you set up meanwhile would be told there are no projects). */
+let filledFor = "";
+function shareProjects() {
+  if (!index.ready || needsWelcome()) return;
+  const here = Object.keys(folders()).sort().join("\n");
+  if (here === filledFor && Date.now() - filledAt < 10 * 60_000) return;
+  const { on, me } = team();
+  // (In a team's workspace a project is someone's: whose this PC is comes first.)
+  if (on && !me) return;
+  filledAt = Date.now();
+  filledFor = here;
+  const s = settings.get();
+  const own: Pick<Settings, "projects" | "projectNames"> = sharedProjects.movedOver ? { projects: [], projectNames: {} } : s;
+  const at = folders();
+  // (A project only a private chat is in is nobody else's business.)
+  const ids = idsToShare({ added: own.projects, named: Object.keys(own.projectNames) }, sidebarProjects(true), on, sidebarProjects());
+  sharedProjects.fill(projectsHere({ ids, names: own.projectNames, labels: projects().labels, folders: at, servers: servers.projects(), home: app.getPath("home"), generic: isGenericFolder }));
+  // (A team's: not all of it was. The list stays to be moved, should it be only yours again.)
+  if (!sharedProjects.movedOver && !on) sharedProjects.setMovedOver();
+}
 const devices = () => (index.ready ? deviceSummaries(index.db, ctx(), readDevices(repoDir())) : []);
 // (Downloads, the Desktop or home is never a repository's folder, however it got here. Chats
 // grouped by the folder itself, "folder:…", are in that folder.)
@@ -458,9 +564,11 @@ const folders = (): Record<string, string> =>
  * existing folder its conversations here ran in most often (the newest on a tie).
  * A folder you chose, or one set in the sync config, always wins over this.
  */
-let inferred: { at: number; map: Record<string, string> } | null = null;
+let inferred: { at: number; chats: number; map: Record<string, string> } | null = null;
 function inferredFolders(): Record<string, string> {
-  if (inferred && Date.now() - inferred.at < 60_000) return inferred.map;
+  // (A chat that has just come may be the first in its folder: a project isn't "somewhere else" for a minute.)
+  const chats = index.ready ? (index.db.prepare("SELECT COUNT(*) AS n FROM conversations WHERE item_count >= 0 AND cwd IS NOT NULL AND local_path IS NOT NULL").get() as { n: number }).n : -1;
+  if (inferred && inferred.chats === chats && Date.now() - inferred.at < 60_000) return inferred.map;
   const map: Record<string, string> = {};
   if (index.ready) {
     const rows = index.db
@@ -473,7 +581,7 @@ function inferredFolders(): Record<string, string> {
       } catch {}
     }
   }
-  inferred = { at: Date.now(), map };
+  inferred = { at: Date.now(), chats, map };
   return map;
 }
 
@@ -482,6 +590,8 @@ const composer = new ComposerStore();
 
 /** The conversation the window last opened: kept current even while another program writes it. */
 let shownId: string | null = null;
+/** The chat open in the main window now (null: a new one): `shownId` is also set by the tray's list and the phone. */
+let openInWindow: string | null = null;
 
 /** Conversations being written right now: in a Claude Code process on this PC (a terminal, this app, any SDK run), or on screen. */
 function liveConversationIds(): string[] {
@@ -493,9 +603,23 @@ function liveConversationIds(): string[] {
   return [...ids];
 }
 
+/** ChatGPT's usage, as last heard (for the phone's widget). */
+let chatgptUsage: PlanUsage | null = null;
 function broadcast(event: string, payload: unknown) {
-  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(`event:${event}`, payload);
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !isPetWindow(w)) w.webContents.send(`event:${event}`, payload);
   phoneLink?.broadcast(event, payload);
+  guide?.heard(event, payload);
+  if (event === "usage" || event === "codex-usage") {
+    if (event === "codex-usage") chatgptUsage = payload as PlanUsage | null;
+    phoneNews?.usage(widgetUsage([limitsOf("Anthropic", lastUsage()), limitsOf("OpenAI", chatgptUsage), limitsOf("Google", knownAgyUsage())]));
+  }
+  if (event === "pairing") phoneTeller?.pairing(payload as Pairing);
+  pet?.event(event, payload);
+}
+/** For this PC's own windows, and your phones (not the pigeon, which is told apart). */
+function tellWindows(event: string, payload: unknown) {
+  phoneLink?.broadcast(event, payload);
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !isPetWindow(w)) w.webContents.send(`event:${event}`, payload);
 }
 
 /** When a plan at its limit has room again: the latest reset among its full meters (or its fullest meter's). */
@@ -509,11 +633,33 @@ function nearestReset(u: PlanUsage | null): number | null {
 }
 
 /** Does this chat (or an agent of it) move to another company's model at a limit? An automation's run follows its own switch; every other chat, Settings. */
+/** Puts new chats in the project they're about (auto-sort.ts); null until the window's calls are registered. */
+let autoSort: AutoSort | null = null;
+/** The list was read once since the start: what isn't in it is new. */
+let listRead = false;
+/** One question to the AI that's here (ask-ai.ts): sorting and tidying up projects. */
+const askAi = (system: string, prompt: string) => {
+  const dir = path.join(appDataDir(), "ask");
+  const all: Parameters<typeof askFirst>[0] = [
+    ["Anthropic", (s, p) => askClaude(claudeInstall().path ?? null, s, p)],
+    ["OpenAI", (s, p) => askCodex(dir, s, p)],
+    ["Google", (s, p) => askGemini(dir, s, p)],
+  ];
+  // (While developing and in tests only those named: nothing uses a real plan by itself.)
+  const named = app.isPackaged ? null : (process.env.CONVERSATIONS_TEST_ASK ?? "").split(",");
+  return askFirst(
+    named ? all.filter(([c]) => named.includes(c)) : all,
+    system,
+    prompt,
+    () => settings.get().switchOnLimit,
+  );
+};
 const switchesOnLimit = (id: string | null) => (id ? automations.forChat(id)?.switchOnLimit : undefined) ?? settings.get().switchOnLimit;
 const companySignedIn = async (company: "Anthropic" | "OpenAI" | "Google") => (company === "OpenAI" ? (await codexAccount()).signedIn : company === "Google" ? (await agyAccount()).signedIn : true);
 const toolOf = (company: "Anthropic" | "OpenAI" | "Google") => (company === "OpenAI" ? "codex" : company === "Google" ? "agy" : "claude") as "claude" | "codex" | "agy";
 /** The same where a chat works: on its server, or here. */
 const signedInAt = async (company: "Anthropic" | "OpenAI" | "Google", there: RemoteFolder | null | undefined) => (there ? !!(await there.server.signedIn())?.[toolOf(company)]?.in : companySignedIn(company));
+const limitResetAt = async (company: "Anthropic" | "OpenAI" | "Google", id: string) => (remoteOf(id) ? null : nearestReset(company === "OpenAI" ? await codexUsage(true) : company === "Google" ? await agyUsage(true) : lastUsage()));
 /** A chat stopped at its plan's usage limit: carry on with the other company (chat/limit-switch.ts). */
 const limits = new LimitSwitcher({
   enabled: switchesOnLimit,
@@ -522,7 +668,7 @@ const limits = new LimitSwitcher({
   models: () => chat.models(),
   signedIn: (company, id) => signedInAt(company, remoteOf(id)),
   // (A server's sign-in may be another account's: when that one has room again isn't known here.)
-  resetAt: async (company, id) => remoteOf(id) ? null : nearestReset(company === "OpenAI" ? await codexUsage(true) : company === "Google" ? await agyUsage(true) : lastUsage()),
+  resetAt: (company, id) => limitResetAt(company, id),
   waiting: (id, wait) => broadcast("chat-resume", { conversationId: id, at: wait ? new Date(wait.at).toISOString() : null, label: wait?.label ?? null }),
   status: (id) => chat.status(id),
   chosenModel: (id) => composer.get().prefs[id]?.model,
@@ -719,9 +865,13 @@ let passwordSync: PasswordSync | null = null;
 
 function registerBrowser() {
   setBrowserPreferences(() => readBrowserPreferences(currentWorkspace().dataDir));
-  passwordSync = new PasswordSync(() => vaultFor(currentWorkspace().dataDir), () => readBrowserPreferences(currentWorkspace().dataDir).helloFirst, () => thisMachine(), () => currentWorkspace().dataDir);
-  // Another PC asks for this workspace's passwords: said here; approved in Settings once its code matches.
-  passwordSync.on("request", (q: { name: string }) => broadcast("toast", { text: `${q.name} wants this workspace's saved passwords. Compare its four words in Settings > PCs & security.` }));
+  passwordSync = new PasswordSync(() => vaultFor(currentWorkspace().dataDir), () => readBrowserPreferences(currentWorkspace().dataDir).helloFirst, () => thisMachine(), () => currentWorkspace().dataDir, {
+    look: browserFolderLook(() => repoDir()),
+    clock: () => clockOff({ url: testGitHub()?.api }),
+    person: () => (team().on && team().me && team().people.get(team().me!)?.name) || null,
+  });
+  // Another PC asks for this workspace's passwords: its card is in the window (features/setup/PairingCard), and a notification says so when that isn't in sight.
+  passwordSync.on("request", (q: { name: string }) => !(mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && !mainWin.isMinimized()) && notifyRun(`${q.name} wants your passwords and keys`, "Is that you, setting it up? Open Pigeon to answer.", null));
   passwordSync.start();
   const settingsWorkspace = (event: IpcMainInvokeEvent, id: unknown) => {
     if (event.sender !== settingsWin?.webContents || event.senderFrame !== settingsWin.webContents.mainFrame)
@@ -931,6 +1081,70 @@ function registerBrowser() {
     vaultFor(settingsWorkspace(event, id).dataDir).reset();
     return true;
   });
+  // Typed in by you (H8), or changed (H9: no password: the one that is there stays).
+  ipcMain.handle("browser:savePassword", async (event, id: unknown, input: unknown) => {
+    const workspace = settingsWorkspace(event, id);
+    const o = (input && typeof input === "object" ? input : {}) as { id?: unknown; website?: unknown; username?: unknown; password?: unknown };
+    const typed = typeof o.website === "string" ? o.website.trim().slice(0, 2000) : "";
+    const origin = originOf(/^https?:\/\//i.test(typed) ? typed : `https://${typed}`);
+    if (!typed || !origin) throw new Error("That isn't a website's address.");
+    const username = typeof o.username === "string" ? o.username.trim().slice(0, 500) : "";
+    const password = typeof o.password === "string" ? o.password.slice(0, 5000) : "";
+    const vault = vaultFor(workspace.dataDir);
+    if (typeof o.id === "string") vault.edit(o.id.slice(0, 64), { origin, username, password: password || null });
+    else if (!password) throw new Error("Type the password.");
+    else await vault.add(origin, username, password, readBrowserPreferences(workspace.dataDir).helloFirst);
+    if (workspace.id === currentWorkspace().id) passwordSync?.schedule();
+    return true;
+  });
+  // PCs & phones: this window's own workspace only, and only from Settings.
+  const deviceState = async () => {
+    const r = await runEngineSerial<{ ok?: boolean; slug?: string; removed?: { by: string | null; at: string | null } | null; devices?: { slug: string; name: string; pcId: string | null; lastSeenAt: string | null; person: string | null }[] }>(["devices", "--json"], { timeoutMs: 60_000 });
+    return r.json?.ok ? { slug: r.json.slug ?? "", removed: r.json.removed ?? null, devices: r.json.devices ?? [] } : null;
+  };
+  const here = (event: IpcMainInvokeEvent, id: unknown) => settingsWorkspace(event, id).id === currentWorkspace().id;
+  ipcMain.handle("devices:list", async (event, id: unknown) => {
+    if (!here(event, id)) return { elsewhere: true, removed: null, pcs: [], phones: [] };
+    const d = await deviceState();
+    const pass = passwordSync?.status();
+    const owners = team();
+    return {
+      elsewhere: false,
+      removed: d?.removed ?? null,
+      pcs: (d?.devices ?? [])
+        .map((x) => ({ slug: x.slug, name: x.name, here: x.slug === d?.slug, lastSeenAt: x.lastSeenAt, added: pass?.added?.[x.name] ?? null, passwords: x.slug === d?.slug ? !!pass?.joined : !!pass?.pcs.includes(x.name), person: x.person && x.person !== owners.me ? (owners.people.get(x.person)?.name ?? null) : null }))
+        .sort((a, b) => Number(b.here) - Number(a.here) || (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "")),
+      phones: phoneLink?.current().phones ?? [],
+    };
+  });
+  ipcMain.handle("devices:removePc", async (event, id: unknown, slug: unknown) => {
+    if (!here(event, id)) return { ok: false, err: "Open this workspace's own window to remove one of its PCs." };
+    const d = await deviceState();
+    const pc = d?.devices.find((x) => x.slug === slug);
+    if (!d || d.removed) return { ok: false, err: "The PCs couldn't be read just now." };
+    if (!pc) return { ok: true };
+    if (pc.slug === d.slug) return { ok: false, err: `This is the ${PC} you're on.` };
+    if (!pc.pcId) return { ok: false, err: `${pc.name} has an older version of Pigeon. Update it there first, then remove it.` };
+    try {
+      // Its passwords first: once it knows it's off, it only reads this and stops.
+      await passwordSync?.drop(pc.name);
+    } catch (e) {
+      return { ok: false, err: (e as Error).message };
+    }
+    const r = await writeDevices([{ path: `removed/${pc.slug}.json`, value: { pcId: pc.pcId, name: pc.name, by: d.devices.find((x) => x.slug === d.slug)?.name ?? null, at: new Date().toISOString() } }, { path: `keys/${pc.slug}.json`, value: null }, { path: `${pc.slug}.json`, value: null }], `Devices: removed ${pc.name}`);
+    if (r.ok) log("app", `${pc.name} was taken off the workspace`);
+    return r;
+  });
+  ipcMain.handle("devices:rejoin", async (event, id: unknown) => {
+    if (!here(event, id)) return { ok: false, err: "Open this workspace's own window first." };
+    const r = await runEngineSerial<{ ok?: boolean; err?: string }>(["rejoin", "--json"], { timeoutMs: 2 * 60_000 });
+    if (r.json?.ok) (void passwordSync?.sync(true), scheduler?.retrySoon());
+    return r.json?.ok ? { ok: true } : { ok: false, err: r.json?.err ?? "Can't reach this workspace's repository right now." };
+  });
+  ipcMain.handle("devices:removePhone", async (event, id: unknown, phone: unknown) => {
+    if (!here(event, id) || typeof phone !== "string") return { ok: false, err: "Open this workspace's own window first." };
+    return (await phoneLink?.removePhone(phone)) ?? { ok: false, err: "The phones couldn't be reached just now." };
+  });
   ipcMain.handle("browser:forgetPassword", (event, id: unknown, loginId: unknown) => {
     const removed = typeof loginId === "string" && loginId.length <= 64 && vaultFor(settingsWorkspace(event, id).dataDir).remove(loginId);
     if (removed) passwordSync?.schedule();
@@ -971,7 +1185,8 @@ function registerBrowser() {
     const s = syncFor(event, id);
     if (typeof code === "string" && /^\d{3} \d{3}$/.test(code)) throw new Error("That PC shows a code of digits: it has an older version. Update both PCs to the same version, then try again.");
     if (!s || !pcIdOk(pcId) || !codeOk(code)) throw new Error("Open this workspace's window to approve another PC.");
-    return s.approve(pcId, code);
+    await s.approve(pcId, code);
+    if (s === passwordSync) shareRest?.();
   });
   ipcMain.handle("browser:passwordDecline", async (event, id: unknown, pcId: unknown) => {
     const s = syncFor(event, id);
@@ -1023,6 +1238,8 @@ function registerBrowser() {
     const tab = typeof id === "number" ? browser().state().tabs.find((t) => t.id === id) : undefined;
     const chatId = tab?.agent?.conversationId;
     if (chatId) await chat.stop(chatId);
+    // (Percy's own tab: it closes, and with it whatever he was doing there.)
+    else if (tab?.agent?.name) browserPane?.closeOwn(PERCY_TAB);
   });
   browserHooks.released = (key) => browserPane?.releaseKey(key);
   // Another model as an agent (start_agent): the app's own model lists, Settings > Chats, and the
@@ -1045,6 +1262,7 @@ function registerBrowser() {
     // At a usage limit an agent moves on as a chat does, by the same switch.
     switchOnLimit: switchesOnLimit,
     signedIn: (company, cwd) => signedInAt(company, remoteFor(cwd)),
+    connect: async (id, by, app) => (id && remoteOf(id) ? { text: "This chat works on a server, and the user’s apps are only used on their own PC. Say so in a few words.", isError: true } : appAsks.ask(id, app, by)),
     moved: (text) => {
       log("agents", text);
       broadcast("toast", { text });
@@ -1127,32 +1345,37 @@ function registerBrowser() {
 async function startAutomation(a: Automation): Promise<{ ok: boolean; conversationId?: string; err?: string }> {
   let cwd = a.folder && isUsableFolder(a.folder) ? a.folder : a.projectId ? (folders()[a.projectId] ?? null) : null;
   if (!cwd || !fs.existsSync(cwd)) return { ok: false, err: `${a.projectId?.split("/").pop() ?? "Its project"} has no folder on this ${PC}` };
-  let copy: OwnCopy | null = null;
   if (a.ownCopy && remoteFor(cwd)) return { ok: false, err: "Chats on a server work in the folder itself. Turn off “Its own copy” for this automation." };
-  if (a.ownCopy) {
+  return startOwn(cwd, a.ownCopy ? a.name : null, {
+    text: a.prompt,
+    model: a.model,
+    permissionMode: isStartingMode(a.permissionMode) ? a.permissionMode : "default",
+    context: `[Pigeon app: this is a scheduled run of the automation "${a.name}". Nobody may be watching, so don't ask questions you could settle yourself; anything that needs permission waits for the user.]`,
+  });
+}
+
+/** A new chat nobody typed: in a folder, or (`copyName`) in its own copy of the project there. */
+async function startOwn(folder: string, copyName: string | null, a: { text: string; model: string; permissionMode: PermissionMode; context: string }): Promise<{ ok: boolean; conversationId?: string; chat?: string; err?: string }> {
+  let cwd = folder;
+  let copy: OwnCopy | null = null;
+  if (copyName && remoteFor(cwd)) return { ok: false, err: "Chats on a server work in the folder itself, without a copy of their own." };
+  if (copyName) {
     try {
-      copy = await createCopy(cwd, a.name);
+      copy = await createCopy(cwd, copyName);
       cwd = copy.path;
     } catch (e) {
       return { ok: false, err: (e as Error).message };
     }
   }
-  const r = await chat.send({
-    id: null,
-    text: a.prompt,
-    cwd,
-    model: a.model,
-    permissionMode: isStartingMode(a.permissionMode) ? a.permissionMode : "default",
-    effort: null,
-    context: `[Pigeon app: this is a scheduled run of the automation "${a.name}". Nobody may be watching, so don't ask questions you could settle yourself; anything that needs permission waits for the user.${copy ? ` You are working in your own copy of the project (branch ${copy.branch}); don't merge it.` : ""}]`,
-  });
+  const context = copy ? `${a.context} [You are working in your own copy of the project (branch ${copy.branch}); don't merge it.]` : a.context;
+  const r = await chat.send({ id: null, text: a.text, cwd, model: a.model, permissionMode: a.permissionMode, effort: null, context });
   if (copy) {
     if (r.ok && r.conversationId) {
       saveCopy(r.conversationId, copy);
       broadcast("copy-changed", r.conversationId);
     } else await removeCopy(copy, "delete").catch(() => {});
   }
-  return r;
+  return { ...r, ...(r.conversationId ? { chat: r.conversationId } : {}) };
 }
 
 /** An OS notification; clicking it opens the run's chat. */
@@ -1166,6 +1389,8 @@ function notifyRun(title: string, body: string, conversationId: string | null) {
   n.show();
 }
 
+/** Yours on your other PCs, to look at (automations/shared.ts). */
+let sharedAutomations: SharedAutomations | null = null;
 const automations = {
   runner: new AutomationRunner({
     file: path.join(appDataDir(), "automations.json"),
@@ -1178,7 +1403,10 @@ const automations = {
       return c ? (await copyChanges(c)).length : null;
     },
     notify: notifyRun,
-    changed: () => broadcast("automations-changed", null),
+    changed: () => {
+      sharedAutomations?.tell();
+      broadcast("automations-changed", null);
+    },
     log: (text) => log("auto", text),
     // Nothing runs until the welcome (licence and terms) is finished.
     ready: () => !needsWelcome(),
@@ -1222,7 +1450,8 @@ function cleanAutomation(v: unknown): Omit<Automation, "id" | "createdAt" | "las
 function registerAutomations() {
   handle("auto:list", () => {
     const { automations: list, runs } = automations.runner.list();
-    return { automations: list, runs, next: Object.fromEntries(list.map((a) => [a.id, automations.runner.next(a)?.toISOString() ?? null])), machine: thisMachine() };
+    const away = sharedAutomations?.others() ?? { automations: [], runs: [], next: {} };
+    return { automations: [...list, ...away.automations], runs: [...away.runs, ...runs], next: { ...Object.fromEntries(list.map((a) => [a.id, automations.runner.next(a)?.toISOString() ?? null])), ...away.next }, machine: thisMachine() };
   });
   handle("auto:create", (v: unknown) => {
     const a = cleanAutomation(v);
@@ -1259,6 +1488,7 @@ function registerAutomations() {
 codexHub.on("rateLimits", (snap) => broadcast("codex-usage", toCodexUsage(snap)));
 codexHub.on("account", (p: { success?: boolean; error?: string | null } | undefined) => {
   forgetCodexModels();
+  if (p?.success === true) autoSort?.again();
   broadcast("codex-account", { ok: p?.success !== false, err: p?.error ?? null });
 });
 
@@ -1290,6 +1520,54 @@ const releaseHold = () => {
   }
 };
 
+/** Tests of the window: a stand-in for GitHub, never in the installed app. */
+const testGitHub = () => (!app.isPackaged && process.env.PIGEON_TEST_GITHUB ? { api: process.env.PIGEON_TEST_GITHUB, manager: process.env.PIGEON_TEST_MANAGER } : undefined);
+const madeNote = new MadeNote(() => path.join(workspaceFolders("main").dataDir, "setup-made.json"));
+
+// The guided setup (setup/guide-ipc.ts), in the welcome's window: at a first start, or opened again.
+let guide: ReturnType<typeof startGuide> | null = null;
+/** Your projects' files on every PC (main/follow). */
+let follow: Follow | null = null;
+let registerFollowing: (() => void) | null = null;
+/** You let another PC of yours in: it gets the rest of your setup as well (Settings > Sync & folders turns it off). */
+let shareRest: (() => void) | null = null;
+/** The setup's window is open for someone who has accepted already: the app itself stays within reach. */
+let guideOpen = false;
+function registerGuide() {
+  guide = startGuide({
+    ours: (e) => [mainWin, welcomeWin, settingsWin].some((w) => w && !w.isDestroyed() && e.sender === w.webContents && e.senderFrame === w.webContents.mainFrame),
+    broadcast,
+    accepted: () => settings.get().welcomed,
+    accept: () => {
+      if (settings.get().welcomed) return;
+      guideOpen = true;
+      firstRun?.skipSync();
+      settings.set({ welcomed: true, termsAcceptedAt: new Date().toISOString() });
+      if (!needsWelcome()) releaseHold();
+      if (app.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin);
+    },
+    open: () => {
+      if (!needsWelcome()) guideOpen = true;
+      showWelcome();
+    },
+    close: () => welcomeWin && !welcomeWin.isDestroyed() && welcomeWin.close(),
+    openWorkspace: (id) => void (listWorkspaces().workspaces.some((w) => w.id === id && !w.disconnected) && openWorkspaceWindow(id)),
+    connected: () => {
+      void scheduler?.syncNow();
+      index.scan("download");
+      void passwordSync?.sync(true);
+      broadcast("workspaces-changed", null);
+    },
+    companies: testGitHub() && process.env.PIGEON_TEST_ACCOUNTS ? standInCompanies(process.env.PIGEON_TEST_ACCOUNTS, broadcast) : companies({ broadcast, claudeSignIn: async () => (await handlers.get("workspace:signIn")!(null)) as { ok: boolean; url?: string; err?: string } }),
+    signInCode: async (code) => (await handlers.get("workspace:signInCode")!(currentWorkspace().id, code)) as { ok: boolean; err?: string },
+    passwords: passwordSync!,
+    approved: () => shareRest?.(),
+    made: madeNote,
+    github: testGitHub(),
+  });
+  for (const [channel, fn] of Object.entries(guide.fromPhone)) handlers.set(channel, fn);
+}
+
 /** The Store version's first screens, in the welcome's window (made once the settings are read). */
 let firstRun: FirstRun | null = null;
 function startFirstRun() {
@@ -1309,7 +1587,7 @@ function startFirstRun() {
       // The newest Claude Code now, not at the next hourly look (which is all a start without the app's parts leaves).
       if (s.screen === "done" && !test) void updateTools();
       // Opened from Settings, or nothing left to accept: the window has done its work.
-      if (s.screen === "done" && settings.get().welcomed && welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.close();
+      if (s.screen === "done" && settings.get().welcomed && !guideOpen && welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.close();
     },
     restart: () => restart({ others: false }),
     quit: () => userQuit(),
@@ -1327,7 +1605,8 @@ function startFirstRun() {
       sdkTriedAt = 0;
       await Promise.all([refreshClaude(true), retrySdk()]);
     },
-    github: test ? { api: process.env.PIGEON_TEST_GITHUB, manager: process.env.PIGEON_TEST_MANAGER } : undefined,
+    github: testGitHub(),
+    made: madeNote,
   });
 }
 
@@ -1349,10 +1628,11 @@ function showWelcome() {
   });
   welcomeWin.on("closed", () => {
     welcomeWin = null;
+    guideOpen = false;
     // Closed without accepting (app:finishWelcome sets welcomed): the app doesn't start,
     // and the welcome asks again next time.
     if (needsWelcome()) return userQuit();
-    showMain();
+    if (!quitting) showMain();
   });
 }
 
@@ -1363,7 +1643,7 @@ function ensureMain(show: boolean): BrowserWindow {
 }
 
 function showMain() {
-  if (needsWelcome() || (welcomeWin && !welcomeWin.isDestroyed() && !firstRun?.state().later)) return showWelcome();
+  if (needsWelcome() || (welcomeWin && !welcomeWin.isDestroyed() && !firstRun?.state().later && !guideOpen)) return showWelcome();
   const w = ensureMain(true);
   if (w.isMinimized()) w.restore();
   w.show();
@@ -1493,12 +1773,6 @@ function openSettings(section?: string) {
 // the next start. The app says so, in the window and the tray, instead of
 // leaving it to a restart nobody knows they need.
 let updateReady: string | null = null;
-const newer = (a: string, b: string) => {
-  const pa = a.split(".").map(Number);
-  const pb = b.split(".").map(Number);
-  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
-  return false;
-};
 // This PC's copy of the app's repository is brought up to date (and set up, the first
 // time) by the engine's `app` command, every ten minutes; not while developing or testing,
 // unless the test names its own copy.
@@ -1510,6 +1784,9 @@ const autoUpdates = () => !fs.existsSync(manualUpdatesFile());
 // The setting means something only where this app updates from its own copy of the repository
 // (not while developing or testing, nor on a PC still on the old layout).
 const updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs.existsSync(path.join(appRepoDir(), ".git"));
+// Beta versions on this PC: a file beside it, which the engine reads (it follows the beta branch then).
+const betaFile = () => path.join(appRepoDir(), ".git", "conversations-beta");
+const betasOn = () => fs.existsSync(betaFile());
 const updatesState = () => ({ on: autoUpdates(), available: updatesHere() });
 /** Claude Code, Codex and Antigravity: their newest models come only with their newest versions. */
 const toolsOff = (id: ToolId) => !autoUpdates() || updatesOff(id, baseEnv() as NodeJS.ProcessEnv);
@@ -1611,15 +1888,15 @@ function checkForUpdate(): Promise<void> {
     execFile("git", ["-C", source, "show", "HEAD:_app/dist/app.json"], { windowsHide: true, timeout: 20_000 }, (err, stdout) => {
       done();
       if (err) return;
-      try {
-        const v = String(JSON.parse(stdout).version || "");
-        if (v && newer(v, APP_VERSION) && v !== updateReady) {
-          updateReady = v;
-          log("app", `version ${v} is ready; it loads at the next start`);
-          refreshTrayMenu();
-          broadcast("update-ready", v);
-        }
-      } catch {}
+      const found = readVersion(stdout);
+      if (!found) return;
+      // (None any more: betas were turned off again before a restart.)
+      const v = worthRestarting(found, RUNNING) ? versionLabel(found) : null;
+      if (v === updateReady) return;
+      updateReady = v;
+      if (v) log("app", `version ${v} is ready; it loads at the next start`);
+      refreshTrayMenu();
+      broadcast("update-ready", v);
     }),
   );
 }
@@ -1689,6 +1966,10 @@ function quit() {
   quitting = true;
   // First: what runs on your servers carries on without this app.
   leaveServers();
+  pet?.stop();
+  percy?.stop();
+  percyPhone?.stop();
+  phoneNews?.stop();
   chat.closeAll();
   cancelAllLogins();
   codexHub.stop();
@@ -1737,9 +2018,9 @@ function applySettings(s: Settings, patch: Partial<Settings>) {
   broadcast("settings-changed", s);
 }
 
-/** What Claude Code itself says; its files (which stay after a sign-out) only when it doesn't answer. */
+/** What Claude Code itself says (null: it didn't answer. Its files, which stay after a sign-out, would say "signed in"). */
 async function claudeSignedIn(c: { path: string | null; signedIn: boolean | null }, fresh = false): Promise<boolean | null> {
-  return (await authStatus(currentWorkspace(), c.path, fresh))?.loggedIn ?? c.signedIn;
+  return (await authStatus(currentWorkspace(), c.path, fresh))?.loggedIn ?? null;
 }
 
 async function appInfo(): Promise<AppInfo> {
@@ -1861,6 +2142,10 @@ function teamChanged() {
   const sig = JSON.stringify([v.on, v.me, [...v.people.values()], [...v.owners].sort()]);
   if (sig === teamSeen) return;
   teamSeen = sig;
+  // (Whose the projects are goes by it.)
+  if (index.ready) index.scan("edits");
+  projectsSeen = null;
+  sharedProjects.look();
   phoneLink?.refresh();
   broadcast("team-changed", null);
   broadcast("index-changed", null);
@@ -1876,6 +2161,41 @@ function handle(channel: string, fn: (...args: any[]) => unknown) {
 
 // The phone link (remote/phone-link.ts): off until there is a relay to use.
 let phoneLink: PhoneLink | null = null;
+// What your phone is told about (remote/phone-news.ts), and what happens here that it hears of.
+let phoneNews: PhoneNewsBox | null = null;
+let phoneTeller: PhoneTeller | null = null;
+function startPhoneNews() {
+  const box = (phoneNews = new PhoneNewsBox({
+    file: path.join(currentWorkspace().dataDir, "phone-news.json"),
+    idle: () => powerMonitor.getSystemIdleTime(),
+    // (A chat made private since it was kept: not a word of it.)
+    deliver: (phone, to, m, urgent) => void (m.k === "show" && m.news.chat && isSecret(m.news.chat) ? null : phoneLink?.tellPhone(phone, to, m, urgent)),
+    connected: () => phoneLink?.current().state === "open",
+    here: (phone) => phoneLink?.here(phone) ?? false,
+    changed: (news) => phoneLink?.broadcast("phone-news", news.filter((n) => !isSecret(n.chat))),
+    // (Percy hears how he reaches you now.)
+    reach: () => percy?.phoneChanged(),
+    log: (text) => log("phone", text),
+  }));
+  phoneTeller = new PhoneTeller({
+    box,
+    looking: (id) => id === openInWindow && mainInUse(),
+    hidden: isSecret,
+    title: (id) => (index.ready ? ((index.db.prepare("SELECT title FROM conversations WHERE id = ?").get(id) as { title?: string } | undefined)?.title ?? null) : null),
+    line: (id) => lastReplyLine(localTranscript(id)),
+    status: (id) => chat.status(id),
+    tellMe: (id) => automations.forChat(id)?.tellMe ?? null,
+    room: (id) => limitResetAt(companyOfId(chat.status(id)?.model ?? composer.get().prefs[id]?.model ?? "opus"), id),
+    percyWrote: (m) => percy?.core.wrote(m) ?? false,
+  });
+  // For phones only: the window has no use for them.
+  handlers.set("phone:news", () => box.list().filter((n) => !isSecret(n.chat)));
+  handlers.set("phone:newsSeen", (ids) => box.seen((Array.isArray(ids) ? ids : []).filter(isUuid).slice(0, 100)));
+  handlers.set("percy:telegram", (on) => box.setTelegram(on === true));
+  app.on("browser-window-focus", (_e, w) => {
+    if (w === mainWin && openInWindow) box.seen([openInWindow]);
+  });
+}
 
 /** Sleep or shut down, asked from the phone (Windows: rundll32 / shutdown; a Mac: pmset / System Events). */
 function powerAction(action: "sleep" | "shutdown"): Promise<{ ok: boolean; err?: string }> {
@@ -1900,10 +2220,10 @@ function powerAction(action: "sleep" | "shutdown"): Promise<{ ok: boolean; err?:
 // (a laptop on its battery still sleeps).
 let awakeBlocker: number | null = null;
 function applyKeepAwake() {
-  const want = !!phoneLink?.keepAwake() && !powerMonitor.onBatteryPower;
+  const want = (!!phoneLink?.keepAwake() || !!percy?.awake()) && !powerMonitor.onBatteryPower;
   if (want && awakeBlocker === null) {
     awakeBlocker = powerSaveBlocker.start("prevent-app-suspension");
-    log("phone", "keeping this PC awake for the phone");
+    log("phone", "keeping this PC awake (for the phone, or for Percy)");
   } else if (!want && awakeBlocker !== null) {
     powerSaveBlocker.stop(awakeBlocker);
     awakeBlocker = null;
@@ -1911,30 +2231,40 @@ function applyKeepAwake() {
   }
 }
 
-/** "Allow this phone?" on this PC. */
+/** "Allow this phone?" on this PC: a card over the window. */
 async function askAllowPhone(req: { name: string; code: string; allowedOn: string | null }): Promise<boolean> {
   const view = team();
   const shared = view.on && view.people.size > 1;
   // (Only a PC known to be yours: anything else was somebody's yes, perhaps not yours.)
   const yours = !shared || (!!view.me && view.owners.get((req.allowedOn ?? "").toLowerCase()) === view.me);
-  const win = mainWin && !mainWin.isDestroyed() ? mainWin : null;
-  if (win) {
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-  }
-  const opts: Electron.MessageBoxOptions = {
-    type: "question",
-    title: "Allow this phone?",
-    message: `Allow this phone?`,
-    detail: `${req.allowedOn ? `${yours ? `You allowed "${req.name}"` : "It was allowed"} on ${req.allowedOn}. Each ${PC} asks once. ` : ""}"${req.name}" wants to read the chats in this workspace and run them on this ${PC}, with your sign-ins, including answering Claude's questions and approvals.\n\nCode on the phone: ${req.code.split("").join(" ")}\n\n${shared ? "Other people use this workspace, so this can be someone else's phone. Only allow it if it's yours, it's in your hand, and it shows the same code." : "Only allow your own phone, and only if it shows the same code."}`,
-    buttons: ["Allow", "Don't allow"],
-    defaultId: 1,
-    cancelId: 1,
-    noLink: true,
+  showMain();
+  phoneQuestion?.answer(false);
+  const q: PhoneAsking = {
+    id: randomUUID(),
+    name: req.name,
+    code: req.code,
+    before: req.allowedOn ? `${yours ? "You allowed it" : "It was allowed"} on ${req.allowedOn} already: each ${PC} asks once.` : null,
+    shared,
   };
-  const r = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
-  return r.response === 0;
+  return new Promise((done) => {
+    phoneQuestion = {
+      q,
+      answer: (yes) => {
+        phoneQuestion = null;
+        tellWindows("phone-asking", null);
+        done(yes);
+      },
+    };
+    tellWindows("phone-asking", q);
+  });
+}
+/** The phone being asked about in the window (renderer/features/PhoneAsk.tsx); a window opened later asks for it. */
+let phoneQuestion: { q: PhoneAsking; answer: (yes: boolean) => void } | null = null;
+function registerPhoneAsk() {
+  handle("phone:asking", () => phoneQuestion?.q ?? null);
+  handle("phone:answer", (id: unknown, yes: unknown) => {
+    if (phoneQuestion && phoneQuestion.q.id === id) phoneQuestion.answer(yes === true);
+  });
 }
 
 const BAD_ID = "That conversation id isn't valid";
@@ -1948,26 +2278,6 @@ function isUsableFolder(p: string): boolean {
   }
 }
 
-// Images a message can carry: the types the API accepts, 5 MB each counted as base64 (the
-// window makes bigger ones fit), ten at a time. From the picker, up to 100 MB to make fit.
-const IMAGE_TYPES: Record<string, Attachment["mediaType"]> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
-const MAX_IMAGE_BASE64 = 5 * 1024 * 1024;
-const MAX_PICKED_IMAGE_BYTES = 100 * 1024 * 1024;
-const MAX_IMAGES = 10;
-
-/** The attachments from the window, checked; null when any of them is not acceptable. */
-function validAttachments(raw: unknown): Attachment[] | null {
-  if (raw === undefined || raw === null) return [];
-  if (!Array.isArray(raw) || raw.length > MAX_IMAGES) return null;
-  const types = new Set(Object.values(IMAGE_TYPES));
-  const out: Attachment[] = [];
-  for (const a of raw as Record<string, unknown>[]) {
-    if (!a || typeof a !== "object" || typeof a.data !== "string" || typeof a.mediaType !== "string" || !types.has(a.mediaType as Attachment["mediaType"])) return null;
-    if (a.data.length > MAX_IMAGE_BASE64 || !/^[A-Za-z0-9+/=]+$/.test(a.data)) return null;
-    out.push({ name: String(a.name ?? "image").slice(0, 200), mediaType: a.mediaType as Attachment["mediaType"], data: a.data });
-  }
-  return out;
-}
 const isProjectId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 400;
 const without = (o: Record<string, string>, key: string) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== key));
 
@@ -2033,6 +2343,27 @@ function registerIpc() {
     return updatesState();
   });
   handle("app:checkForUpdates", () => checkNow());
+  handle("app:betas", async () => {
+    // What turning them off goes back to: the release branch as this PC last saw it.
+    const normal = await new Promise<string | null>((done) =>
+      execFile("git", ["-C", appRepoDir(), "show", "origin/release:_app/dist/app.json"], { windowsHide: true, timeout: 20_000 }, (err, out) => done(err ? null : (readVersion(out)?.version ?? null))),
+    );
+    return { on: betasOn(), running: !!RUNNING.beta, normal };
+  });
+  handle("app:setBetas", async (on: unknown) => {
+    if (typeof on !== "boolean" || !updatesHere()) return { ready: updateReady, current: APP_VERSION, error: "Updates aren't checked from this copy of Pigeon." };
+    // (A check under way was for the other setting: this one's comes after it.)
+    await checking?.catch(() => {});
+    try {
+      if (on) fs.writeFileSync(betaFile(), new Date().toISOString());
+      else fs.rmSync(betaFile(), { force: true });
+    } catch (e) {
+      log("app", `could not change beta versions: ${(e as Error).message}`);
+      return { ready: updateReady, current: APP_VERSION, error: "That couldn't be saved." };
+    }
+    log("app", `beta versions ${on ? "on" : "off"}`);
+    return checkNow();
+  });
   handle("app:restart", () => restartForUpdate());
   // Workspaces: one Claude account each; switching restarts the app into the other one.
   // Each workspace's Claude account as Claude Code reports it (cached for a minute).
@@ -2080,8 +2411,16 @@ function registerIpc() {
   });
   handle("workspace:add", async (input: unknown) => {
     const i = (input ?? {}) as { id?: unknown; name?: unknown; remote?: unknown };
-    if (typeof i.name !== "string" || !isRemote(i.remote)) return { ok: false, err: "Give it a name and the repository's address" };
-    return setUpWorkspace({ id: isWorkspaceId(i.id) ? i.id : undefined, name: i.name, remote: i.remote });
+    if (typeof i.name !== "string" || typeof i.remote !== "string" || i.remote.length > 400) return { ok: false, err: "Give it a name and the repository's address" };
+    // One on GitHub is looked at first, as in the setup: private, yours to write to, and a workspace or empty.
+    let at: Awaited<ReturnType<typeof lookAtLink>>;
+    try {
+      at = await lookAtLink(i.remote.trim());
+    } catch (e) {
+      return { ok: false, err: (e as Error).message };
+    }
+    if (!isRemote(at.remote)) return { ok: false, err: "Give it a name and the repository's address" };
+    return setUpWorkspace({ id: isWorkspaceId(i.id) ? i.id : undefined, name: i.name, remote: at.remote, account: at.account });
   });
   // Its people (Figma T1, T2, T11): this window's workspace, or one just added.
   const workspaceAt = (id: unknown) => {
@@ -2128,7 +2467,10 @@ function registerIpc() {
           if (w.id === currentWorkspace().id) void chat.releaseIdle();
           // Only what Claude Code then says counts (a clean exit alone isn't proof); a test's stand-in signs nothing in.
           if (s?.loggedIn === false && !fake) broadcast("signin-finished", { id: w.id, ok: false, err: "Claude Code still isn't signed in: try again" });
-          else broadcast("signin-finished", { id: w.id, ok: true, email: s?.email ?? null });
+          else {
+            autoSort?.again();
+            broadcast("signin-finished", { id: w.id, ok: true, email: s?.email ?? null });
+          }
         } else broadcast("signin-finished", { id: w.id, ok: false, err: out || null });
       });
     return { ...r, id: w.id, name: w.name };
@@ -2251,7 +2593,10 @@ function registerIpc() {
   handle("codex:usage", () => codexUsage());
   // Antigravity: its install, the Google sign-in, its usage (Settings > Accounts, the sidebar).
   handle("agy:account", () => agyAccount());
-  handle("agy:signIn", () => startAgySignIn((signedIn) => broadcast("agy-account", { ok: signedIn })));
+  handle("agy:signIn", () => startAgySignIn((signedIn) => {
+    if (signedIn) autoSort?.again();
+    broadcast("agy-account", { ok: signedIn });
+  }));
   handle("agy:signInCancel", () => cancelAgySignIn());
   handle("agy:signOut", async () => {
     const r = await agySignOut();
@@ -2357,57 +2702,76 @@ function registerIpc() {
   };
   handle("app:pickFolder", () => pickFolder({ title: "New chat in which folder?", buttonLabel: "Chat here", properties: ["openDirectory"] }));
 
-  // Projects (Figma A3 to A5). One is in the sidebar as soon as it's added, chats or not.
-  const addProject = (id: string, folder: string | null) => {
-    const s = settings.get();
-    settings.set({ projects: [id, ...s.projects.filter((x) => x !== id)].slice(0, 1000), ...(folder ? { folders: { ...s.folders, [id]: folder } } : {}) });
-    broadcast("index-changed", []);
+  // Projects (Figma A3 to A5, P1 to P4): projects-ipc.ts.
+  const setSettings = (patch: Partial<Settings>) => {
+    settings.set(patch);
+    projectsChanged();
   };
-  handle("project:place", async (choose: unknown) => {
-    const usual = path.join(app.getPath("documents"), "Pigeon");
-    const parent = choose === true ? await pickFolder({ title: "Where should the project’s folder go?", buttonLabel: "Use this place", defaultPath: fs.existsSync(usual) ? usual : app.getPath("documents"), properties: ["openDirectory", "createDirectory"] }) : usual;
-    return parent ? { parent, shown: shownPath(parent) } : null;
+  const firstPrompt = (id: string) => ((index.db.prepare("SELECT first_prompt AS t FROM conversations WHERE id = ?").get(id) as { t: string | null } | undefined)?.t ?? "").slice(0, 1000);
+  const { addProject, places, apply: applySort } = registerProjects({
+    handle,
+    shared: sharedProjects,
+    home: () => app.getPath("home"),
+    documents: () => app.getPath("documents"),
+    generic: isGenericFolder,
+    folders,
+    setFolder: (id, folder) => setSettings({ folders: folder ? { ...settings.get().folders, [id]: folder } : without(settings.get().folders, id) }),
+    view: projects,
+    pickFolder,
+    openFolder: async (folder) => {
+      const err = await shell.openPath(folder);
+      return err ? { ok: false, err } : { ok: true };
+    },
+    serverProjects: {
+      add: (id) => setSettings({ projects: [id, ...settings.get().projects.filter((x) => x !== id)].slice(0, 1000) }),
+      remove: (id) => setSettings({ projects: settings.get().projects.filter((x) => x !== id), projectNames: without(settings.get().projectNames, id) }),
+      rename: (id, n) => setSettings({ projectNames: n ? { ...settings.get().projectNames, [id]: n } : without(settings.get().projectNames, id) }),
+    },
+    chats: () => (index.ready ? listConversations(index.db, { scope: { kind: "all" }, filter: "all" }, ctx()).rows.map((r) => ({ id: r.id, title: r.title, projectId: r.projectId, private: r.private || isSecret(r.id), lastAt: r.lastAt, began: firstPrompt(r.id), keep: r.runningHere || (!!r.starter && !r.starter.me), theirs: !!r.starter && !r.starter.me })) : []),
+    secretlyUsed: () => new Set(index.ready ? listConversations(index.db, { scope: { kind: "archived" }, filter: "all" }, ctx()).rows.filter((r) => r.private || isSecret(r.id)).map((r) => r.projectId) : []),
+    listed: () => sidebarProjects().map((p) => ({ id: p.id, label: p.label, group: p.group ?? null })),
+    sort: (ask) => index.sort(ask),
+    worked: (ids) => index.worked(ids),
+    ask: askAi,
+    openSort: () => {
+      showMain();
+      mainWin?.webContents.send("event:sort-chats", null);
+    },
   });
-  handle("project:create", (name: unknown, parent: unknown) => {
-    if (typeof parent !== "string" || parent.length > 1000 || !path.isAbsolute(parent)) return { ok: false, err: "Choose where its folder goes." };
-    const r = createProject(parent, name, folders(), projects().labels);
-    if (!r.ok) return r;
-    // (A name given to an earlier project with the same id isn't this one's.)
-    if (settings.get().projectNames[r.id]) settings.set({ projectNames: without(settings.get().projectNames, r.id) });
-    addProject(r.id, r.folder);
-    return { ok: true, id: r.id };
+  autoSort = new AutoSort({
+    file: path.join(currentWorkspace().dataDir, "auto-sort.json"),
+    on: () => settings.get().sortNewChats,
+    fresh: () => Date.now() - Date.parse(settings.get().termsAcceptedAt ?? "") < 24 * 60 * 60_000,
+    chats: () => {
+      if (!index.ready || !listRead || needsWelcome()) return null;
+      const open = chat.openIds();
+      return listConversations(index.db, { scope: { kind: "all" }, filter: "all" }, ctx()).rows.map((r) => ({
+        id: r.id,
+        title: r.title,
+        projectId: r.projectId,
+        prompts: r.prompts,
+        settled: !r.runningHere && (open.has(r.id) || !r.live),
+        skip: !!r.private || isSecret(r.id),
+        never: !!r.server || !r.onThisPc || (!!r.starter && !r.starter.me) || (!!r.lastPc && r.lastPc !== thisMachine()) || !!automations.forChat(r.id),
+      }));
+    },
+    chosen: (id) => sharedProjects.chosen(id),
+    projects: places,
+    said: (id) => {
+      const all = (index.db.prepare("SELECT json FROM items WHERE conversation_id = ? AND json LIKE '{\"kind\":\"user\"%' ORDER BY seq").all(id) as { json: string }[]).map((r) => JSON.parse(r.json) as { text?: string; queued?: boolean }).flatMap((x) => (x.text?.trim() && !x.queued ? [x.text] : []));
+      return all.length > 8 ? [...all.slice(0, 2), ...all.slice(-6)] : all;
+    },
+    worked: (ids) => index.worked(ids),
+    ask: askAi,
+    apply: applySort,
+    label: (id) => projects().labels[id] ?? id.replace(/^folder:/, ""),
+    watched: () => !!mainWin && !mainWin.isDestroyed() && mainWin.isFocused(),
+    tell: (t) => mainWin?.webContents.send("event:chats-sorted", t),
+    log: (text) => log("projects", text),
   });
-  handle("project:open", async () => {
-    const folder = await pickFolder({ title: "Open a folder as a project", buttonLabel: "Open", properties: ["openDirectory"] });
-    if (!folder) return null;
-    const known = folders();
-    const p = projectFor(folder, known);
-    // (A repository whose top is Downloads, the Desktop or home is never remembered as in there.)
-    const at = known[p.id] && fs.existsSync(known[p.id]) ? null : p.id.startsWith("folder:") || !isGenericFolder(p.top) ? p.top : null;
-    addProject(p.id, at);
-    return { id: p.id, folder: p.other ? folder : null };
-  });
-  handle("project:rename", (id: unknown, name: unknown) => {
-    if (!isProjectId(id) || typeof name !== "string") return { ok: false, err: "That name can’t be used." };
-    const n = name.replace(/\s+/g, " ").trim().slice(0, 80);
-    const names = without(settings.get().projectNames, id);
-    settings.set({ projectNames: n ? { ...names, [id]: n } : names });
-    broadcast("index-changed", []);
-    return { ok: true };
-  });
-  handle("project:remove", (id: unknown) => {
-    if (!isProjectId(id)) return;
-    const s = settings.get();
-    settings.set({ projects: s.projects.filter((x) => x !== id), projectNames: without(s.projectNames, id), folders: without(s.folders, id) });
-    broadcast("index-changed", []);
-  });
-  handle("project:show", async (id: unknown) => {
-    const folder = isProjectId(id) ? folders()[id] : null;
-    if (remoteFor(folder)) return { ok: false, err: "Its folder is on your server." };
-    if (!folder || !fs.existsSync(folder)) return { ok: false, err: "Its folder isn’t there any more." };
-    const err = await shell.openPath(folder);
-    return err ? { ok: false, err } : { ok: true };
-  });
+  setInterval(() => autoSort?.soon(0), 5 * 60_000).unref();
+  app.on("will-quit", () => autoSort?.stop());
+  app.on("browser-window-focus", () => autoSort?.say());
   handle("app:pickFiles", async () => {
     const win = BrowserWindow.getFocusedWindow() ?? mainWin;
     const opts: Electron.OpenDialogOptions = { title: "Attach", properties: ["openFile", "multiSelections"] };
@@ -2427,7 +2791,7 @@ function registerIpc() {
     }
     return { images, paths };
   });
-  handle("app:showSettings", (section?: unknown) => openSettings(typeof section === "string" && /^[a-z-]{1,32}$/.test(section) ? section : undefined));
+  handle("app:showSettings", (section?: unknown) => openSettings(typeof section === "string" && /^[a-z-]{1,32}(\/[a-z-]{1,32})?$/.test(section) ? section : undefined));
   handle("app:toggleFlyout", () => toggleFlyout());
   handle("app:showMain", (conversationId?: unknown) => {
     flyout?.hide();
@@ -2474,6 +2838,80 @@ function registerIpc() {
     return true;
   });
 
+  // The rest of your setup, between your own PCs only (main/setup/rest): Settings > Sync & folders, and setting up a PC.
+  const rest = startRest({
+    shelf: personalShelf,
+    pc: thisMachine,
+    codexDir: () => codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"),
+    projects: folders,
+    projectName: (id) => projects().labels[id] ?? id.replace(/^folder:/, "").split("/").pop()!,
+    claude: async () => (await refreshClaude()).path,
+    codex: () => codexInstall().path,
+    protector,
+    terminal: launchInTerminal,
+    tell: (text) => broadcast("toast", { text }),
+  });
+  // (Turned on where nothing was kept yet: its locked place is made first.)
+  const share = async (on: unknown, quiet = false) => {
+    const err = on === true ? await follow?.prepare(quiet) : null;
+    if (err) return { sent: 0, err };
+    const r = (await rest.handlers["rest:share"](on)) as { sent: number; err?: string };
+    // Key files of projects with their own repository go with it: now, not at the next look in ten minutes.
+    if (on === true && !r.err) void follow?.all();
+    return r;
+  };
+  for (const [channel, fn] of Object.entries({ ...rest.handlers, "rest:share": (on: unknown) => share(on) })) handle(channel, fn);
+  app.on("will-quit", rest.stop);
+
+  // Your projects' files on every PC (main/follow): begun once the passwords and the setup are (registerFollowing).
+  registerFollowing = () => {
+    const placed = (p: { folder?: string | null; away?: boolean }) => (p.folder && !p.away && fs.existsSync(p.folder) ? p.folder : null);
+    follow = startFollow({
+      handle, broadcast, dataDir: currentWorkspace().dataDir, account: setupGitHub(), protector, passwords: passwordSync!,
+      vault: () => vaultFor(currentWorkspace().dataDir),
+      preferHello: () => readBrowserPreferences(currentWorkspace().dataDir).helloFirst,
+      team: () => team().on,
+      connected: () => /github\.com[/:]/i.test(readSyncConfig()?.remote ?? "") || !!testGitHub(),
+      workspace: () => readSyncConfig()?.remote ?? null,
+      projects: () => {
+        const records = sharedProjects.records();
+        // (One that was combined with another keeps its folder, so its files still follow.)
+        const at = folders();
+        const combined = [...records.values()].filter((r) => r.into && !(at[r.id] && isGenericFolder(at[r.id]))).map((r) => ({ id: r.id, label: projects().labels[r.id] ?? r.id.split("/").pop()!, folder: at[r.id] ?? null }));
+        return [...sidebarProjects().filter((p) => p.kind !== "home" && !p.server), ...combined].map((p) => {
+          const r = records.get(p.id);
+          return { id: p.id, label: p.label, folder: placed(p), place: r?.place ?? null, repo: isFolderId(p.id) ? null : (r?.repo ?? `https://${p.id}`) };
+        });
+      },
+      setFolder: (id, folder) => {
+        setSettings({ folders: { ...settings.get().folders, [id]: folder } });
+        projectsChanged();
+      },
+      savedChanged: projectsChanged,
+      working: () => [...chat.workingIds()].flatMap((id) => chat.folderOf(id) ?? []),
+      pc: thisMachine,
+      otherPc: () => devices().find((d) => !d.isThisPc)?.name ?? null,
+      sharing: rest.sharing,
+      home: () => app.getPath("home"),
+      documents: () => app.getPath("documents"),
+      shown: (f) => shownPath(f),
+      pickFolder: (title) => pickFolder({ title, buttonLabel: "Use this folder", properties: ["openDirectory", "createDirectory"] }),
+      open: (project) => {
+        showMain();
+        mainWin?.webContents.send("event:follow-open", { project });
+      },
+    });
+    app.on("will-quit", () => follow?.stop());
+  };
+  shareRest = () => {
+    // (Turned off by you once: letting a PC in doesn't turn it on again.)
+    if (rest.sharing() || rest.declined() || team().on) return;
+    void share(true, true).then((r) => {
+      log("setup", `the rest of the setup goes to your other PCs: ${r.err ?? "on"}`);
+      if (!r.err) broadcast("toast", { text: "Your servers, skills and Claude’s memory go to that PC too, locked. Settings > Sync & folders turns it off." });
+    }, () => {});
+  };
+
   // (Each has a version for the phone, which never hears of a chat kept private here.)
   const forBoth = (channel: string, fn: (phone: boolean, ...args: any[]) => unknown) => {
     handle(channel, (...args: unknown[]) => fn(false, ...args));
@@ -2506,6 +2944,7 @@ function registerIpc() {
   handle("list:markSeen", (id: unknown) => {
     if (!isUuid(id)) return;
     quickWrite("mark seen", () => markSeen(index.db, id));
+    phoneNews?.seen([id]);
     broadcast("index-changed", [id]);
   });
   forBoth("list:search", (phone, text: unknown, opts?: { includeTools?: boolean }) => {
@@ -2564,25 +3003,6 @@ function registerIpc() {
   handle("sync:openLog", () => shell.openPath(path.join(syncDir(), "sync.log")));
   handle("sync:setUploadQuiet", (seconds: unknown) => scheduler.setUploadQuiet(typeof seconds === "number" ? seconds : NaN));
 
-  handle("cli:open", async (id: unknown) => {
-    if (!isUuid(id)) return { ok: false, message: BAD_ID };
-    const d = conversationDetail(index.db, id, ctx(), folders());
-    if (!d) return { ok: false, message: `That conversation isn't on this ${PC} yet` };
-    if (chat.agentsRunning(id)) return { ok: false, message: "Claude's agents are still working in this chat. Stop them or let them finish, then open it in the CLI." };
-    const there = remoteOf(id) ?? remoteFor(d.folder);
-    if (there) return openOnServer(there, id);
-    return openInCli({
-      id,
-      projectId: d.row.projectId,
-      projectLabel: d.row.projectLabel,
-      folder: d.folder,
-      recordedCwd: d.row.cwd,
-      win: mainWin,
-      stopAppSession: (x) => chat.release(x),
-      appLastWriteAt: (x) => chat.lastAppWriteAt(x),
-      localTranscript,
-    });
-  });
   handle("cli:newChat", async (projectId: unknown) => {
     const pid = isProjectId(projectId) ? projectId : null;
     const f = folders();
@@ -2592,18 +3012,14 @@ function registerIpc() {
       if (folder && !isGenericFolder(folder)) settings.set({ folders: { ...settings.get().folders, [pid]: folder } });
     }
     const there = remoteFor(folder);
-    return there ? openOnServer(there, null) : newChatInCli(folder ?? app.getPath("home"));
+    return there ? openOnServer(there) : newChatInCli(folder ?? app.getPath("home"));
   });
-  /** A chat on a server, in a terminal here: ssh there, in its folder, with the server's Claude Code. */
-  const openOnServer = async (there: NonNullable<ReturnType<typeof remoteFor>>, id: string | null) => {
+  /** A new chat on a server, in a terminal here: ssh there, in its folder, with the server's Claude Code. */
+  const openOnServer = async (there: NonNullable<ReturnType<typeof remoteFor>>) => {
     try {
       await there.ready(true);
-      if (id) {
-        await chat.release(id);
-        await there.mirror(id).sync();
-      }
       const name = `open-${randomUUID().slice(0, 8)}.sh`;
-      await there.conn.ask("put", { name, d: Buffer.from(terminalScript(there.path, id ? ["--resume", id] : [])).toString("base64") });
+      await there.conn.ask("put", { name, d: Buffer.from(terminalScript(there.path, [])).toString("base64") });
       const dir = path.join(appDataDir(), "servers", there.server.id);
       const { exe, args } = terminalSsh(there.server.stored, `.pigeon-server/files/${name}`, dir);
       launchInTerminal(dir, exe, args);
@@ -2622,6 +3038,13 @@ function registerIpc() {
     if (attachments === null) return { ok: false, err: "Only PNG, JPEG, GIF or WebP images can be attached, at most 10 at a time" };
     if (!value && !attachments.length) return { ok: false, err: "Nothing to send" };
     if (value.length > 200_000) return { ok: false, err: "That message is too long to send" };
+    // Its project's files are still on their way, or your other PC saved newer ones: those first.
+    // (The one whose folder it runs in, which may have been combined with another.)
+    const its = id && index.ready ? conversationDetail(index.db, id, ctx(), folders()) : null;
+    const at = folders();
+    const about = id ? (its?.runsIn && (at[its.runsIn] || its.folder !== at[its.row.projectId]) ? its.runsIn : (its?.row.projectId ?? null)) : typeof opts?.folder !== "string" && isProjectId(opts?.projectId) ? opts.projectId : null;
+    const wait = about && about !== NO_PROJECT && !(id && chat.isRunning(id)) ? await follow?.ready(about) : null;
+    if (wait) return { ok: false, err: wait.err };
     // What a linked chat says goes into this one, and this one may go up to GitHub.
     if (!(id && isSecret(id)) && refsIn(value, id).some(isSecret)) return { ok: false, err: "That links to a private chat, and what's in it would go into this one. Share that chat first, or take the link out." };
     let cwd: string | null = null;
@@ -2646,7 +3069,7 @@ function registerIpc() {
         cwd = await chooseFolder(mainWin, d.row.projectLabel);
         if (!cwd) return { ok: false, err: `Chat needs a folder to work in on this ${PC}` };
         pickedFolder = { id, folder: cwd, at: Date.now() };
-        if (!isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [d.row.projectId]: cwd } });
+        if (!isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [d.runsIn ?? d.row.projectId]: cwd } });
       }
     } else if (typeof opts?.folder === "string" && isUsableFolder(opts.folder)) {
       // A folder you picked for this chat.
@@ -2655,9 +3078,11 @@ function registerIpc() {
       const asked = opts?.projectId;
       const pid = isProjectId(asked) ? asked : null;
       cwd = pid ? folders()[pid] ?? null : null;
-      if (!cwd && pid && pid !== "folder:_home" && !pid.startsWith("folder:")) {
-        cwd = await chooseFolder(mainWin, pid.split("/").pop() ?? "the project", false);
-        if (cwd && !isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [pid]: cwd } });
+      if (!cwd && pid && pid !== NO_PROJECT) {
+        // (Also a folder project whose folder is only on another PC: never a chat in your home folder instead.)
+        cwd = await chooseFolder(mainWin, projects().labels[pid] ?? pid.split("/").pop() ?? "the project", false);
+        if (!cwd) return { ok: false, err: `Chat needs a folder to work in on this ${PC}` };
+        if ( !isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [pid]: cwd } });
       }
       // Its folder was moved or deleted: said, never a chat somewhere else instead.
       if (cwd && !fs.existsSync(cwd)) return { ok: false, err: `The folder ${cwd} isn’t there any more. Choose another with Change folder.` };
@@ -2719,6 +3144,7 @@ function registerIpc() {
     if (id && copyBusy.has(id)) return turns.drop(id), { ok: false, err: COPY_BUSY };
     // You sent something: the app may move this chat at a limit again.
     if (id) limits.sent(id);
+    if (id && !isSecret(id)) percy?.sent(id);
     if (id) copySending.add(id);
     let sent: Awaited<ReturnType<typeof chat.send>>;
     try {
@@ -2738,6 +3164,8 @@ function registerIpc() {
     } finally {
       if (id) copySending.delete(id);
     }
+    // A new chat in a project whose folder here has another name is that project's all the same.
+    if (!id && sent.ok && sent.conversationId && isProjectId(opts?.projectId) && !there && opts.projectId !== NO_PROJECT && projectIdForCwd(cwd, app.getPath("home")).projectId !== opts.projectId) sharedProjects.putChats([{ chatId: sent.conversationId, to: opts.projectId }]);
     if (copy) {
       if (sent.ok && sent.conversationId) {
         saveCopy(sent.conversationId, copy);
@@ -2755,7 +3183,10 @@ function registerIpc() {
   });
   registerOwnCopy();
   registerAutomations();
+  registerPhoneAsk();
   registerBrowser();
+  registerGuide();
+  registerFollowing!();
   // Kept on this PC only, or shared again (Figma T5 to T7).
   handle("chat:setPrivate", async (rawId: unknown, on: unknown, evenIfUploaded: unknown) => {
     if (!isUuid(rawId) || typeof on !== "boolean") return { ok: false, err: BAD_ID };
@@ -2786,6 +3217,7 @@ function registerIpc() {
     }
     const r = await runEngineSerial<{ ok: boolean; err?: string; code?: string }>(["private", "--json", "--session", id, "--on", ...(evenIfUploaded === true ? ["--even-if-uploaded"] : [])], { timeoutMs: 5 * 60_000 });
     done();
+    if (r.ok) phoneNews?.forget(id);
     const code = r.json?.code;
     if (!r.ok) {
       const others = [...team().people.values()].filter((p) => p.id !== team().me).map((p) => p.name);
@@ -2804,7 +3236,7 @@ function registerIpc() {
     if (!folder) {
       folder = await chooseFolder(mainWin, d.row.projectLabel);
       if (!folder) return { ok: false, err: `Chat needs a folder to work in on this ${PC}` };
-      if (!isGenericFolder(folder)) settings.set({ folders: { ...settings.get().folders, [d.row.projectId]: folder } });
+      if (!isGenericFolder(folder)) settings.set({ folders: { ...settings.get().folders, [d.runsIn ?? d.row.projectId]: folder } });
     }
     const source = (index.db.prepare("SELECT primary_path AS p FROM conversations WHERE id = ?").get(id) as { p?: string | null } | undefined)?.p;
     try {
@@ -2823,9 +3255,9 @@ function registerIpc() {
     }
   });
   handle("chat:stop", (id: unknown) => (isUuid(id) ? chat.stop(id) : undefined));
-  handle("chat:cancelResume", (id: unknown) => (isUuid(id) ? limits.cancelResume(id) : undefined));
+  handle("chat:cancelResume", (id: unknown) => (isUuid(id) ? (limits.cancelResume(id), percy?.cancelResume(id)) : undefined));
   handle("chat:goal", (id: unknown, action: unknown) => (isUuid(id) && (action === "pause" || action === "resume" || action === "clear") ? chat.goalAction(id, action) : undefined));
-  handle("chat:resumes", () => limits.waits());
+  handle("chat:resumes", () => [...limits.waits(), ...(percy?.resumes() ?? [])]);
   // A "!" command in a new chat has no conversation id yet: it is stopped by the composer's key.
   handle("chat:stopShell", (key: unknown) => (isComposerKey(key) ? chat.stopDraftShell(key) : undefined));
   // Answers to Claude's questions: question text -> answer, strings only.
@@ -2867,9 +3299,14 @@ function registerIpc() {
   // The MCP hub (Figma C9): one sign-in per shared web server, kept on this PC, for Claude and
   // Codex both. A sign-in finished (or a server asking for one) reconnects it in every open chat.
   {
-    const hub = new McpHub(() => currentWorkspace().dataDir, protector);
-    hub.on("changed", (name: string) => void chat.reconnectEverywhere(name));
-    void hub.start().then(() => setHub(hub), (e) => log("mcp", `hub didn't start: ${(e as Error).message}`));
+    const hub = new McpHub(() => currentWorkspace().dataDir, protector, appSecrets);
+    hub.on("changed", (name: string) => {
+      void chat.reconnectEverywhere(name);
+      tellWindows("connections", null);
+      void appAsks.look();
+    });
+    startConnections();
+    void hub.start().then(() => (setHub(hub), connections?.synced()), (e) => log("mcp", `hub didn't start: ${(e as Error).message}`));
   }
   /**
    * The panel's rows with the hub's say for the servers shared through it (those of the chat's own
@@ -3026,6 +3463,15 @@ function registerIpc() {
     if (rejected.length) log("settings", `refused from the window: ${rejected.join(", ")}`);
     return Object.keys(clean).length ? settings.set(clean) : settings.get();
   });
+
+  handle("pet:get", () => pet?.info() ?? null);
+  handle("pet:open", (id: unknown) => {
+    openInWindow = isUuid(id) ? id : null;
+    pet?.seen(openInWindow);
+    if (openInWindow && mainInUse()) phoneNews?.seen([openInWindow]);
+  });
+  handle("pet:set", (patch: unknown) => pet?.set(patch) ?? null);
+  registerPercy();
 
   ipcMain.on("window:minimize", (e) => BrowserWindow.fromWebContents(e.sender)?.minimize());
   ipcMain.on("window:toggleMaximize", (e) => {
@@ -3188,6 +3634,423 @@ function alertChat(id: string, why: AlertWhy, again = false) {
 }
 const alerts = new AlertWatcher(alertChat);
 
+// Percy, the desktop pet on the taskbar (src/pet, src/main/pet): Windows only, off until you
+// switch him on. Never in the way of the app: without him everything goes on.
+let pet: PetService | null = null;
+function startPet() {
+  if (process.platform !== "win32" || pet) return;
+  const companies = { claude: "Anthropic", codex: "OpenAI", gemini: "Google" } as const;
+  try {
+    pet = new PetService({
+      dist: DIST,
+      dir: sharedDataFile("percy"),
+      ws: currentWorkspace().id,
+      looking: (id) => id === openInWindow && !!mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && mainWin.isFocused(),
+      status: (id) => chat.status(id),
+      title: (id) => (index.ready ? ((index.db.prepare("SELECT title FROM conversations WHERE id = ?").get(id) as { title?: string } | undefined)?.title ?? null) : null),
+      resetAt: (company, id) => limitResetAt(companies[company], id),
+      exists: (id) => !index.ready || !!index.db.prepare("SELECT 1 FROM conversations WHERE id = ?").get(id),
+      geminiUsage: () => knownAgyUsage(),
+      online: () => net.isOnline(),
+      open: (c) => {
+        if (!c) showMain();
+        else if (c.ws === currentWorkspace().id) openFromPigeon(c.id);
+        else openWorkspaceWindow(c.ws, [`--open-chat=${c.id}`]);
+      },
+      openPercy: (ws, message) => (ws === currentWorkspace().id ? openPercy(message) : void openWorkspaceWindow(ws, [`--open-percy=${message}`])),
+      openSettings: () => openSettings("percy"),
+      changed: (info) => {
+        broadcast("pet-changed", info);
+        percy?.refresh();
+      },
+      log: (text) => log("percy", text),
+    });
+    // Back in the window: the chat that is open in it has been seen (a moment later: a click on
+    // Percy opens another one first).
+    app.on("browser-window-focus", (_e, w) => {
+      if (w === mainWin) setTimeout(() => pet?.seen(openInWindow), 600).unref();
+    });
+  } catch (e) {
+    log("percy", `could not start: ${(e as Error).message}`);
+  }
+}
+// Percy, the assistant (src/percy, src/main/percy): off until you switch him on. The pigeon only
+// shows what he says.
+let percy: PercyService | null = null;
+/** The way to your phone (Telegram), as this PC keeps it. */
+let percyPhone: Telegram | null = null;
+const mainInUse = () => !!mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && !mainWin.isMinimized() && mainWin.isFocused();
+/** Without a pigeon (a Mac), the snooze is kept here. */
+let snoozedHere: number | null = null;
+function openPercy(message: string | null) {
+  flyout?.hide();
+  showMain();
+  mainWin?.webContents.send("event:open-percy", message);
+}
+/** A click on the pigeon: what Percy said about the chat, if he did; otherwise the chat. */
+function openFromPigeon(id: string) {
+  const m = percy?.messageAbout(id);
+  if (m) openPercy(m);
+  else openConversation(id);
+}
+/** Where a chat goes on here without asking you anything, or null. */
+function folderHere(id: string, projectId: string): string | null {
+  const remote = remoteOf(id);
+  if (remote) return remote.dir;
+  const own = copyFor(id);
+  const there = (p: string | null | undefined): p is string => !!p && fs.existsSync(p);
+  const folder = openCopy(id)?.path ?? (own && there(own.repo) ? own.repo : folders()[projectId]);
+  const transcript = localTranscript(id);
+  if (transcript) return folderForTranscript(transcript, [folder, recordedCwdOnThisPc(id)]);
+  return there(folder) ? folder : null;
+}
+let googleAsked: { at: number; signedIn: boolean } | null = null;
+function startPercy() {
+  if (percy) return;
+  try {
+    // (Tests, never a packaged app: a made-up Telegram at another address.)
+    const phone = (percyPhone = new Telegram({
+      file: path.join(currentWorkspace().dataDir, "percy-phone.json"),
+      seal: protector,
+      base: app.isPackaged ? undefined : process.env.CONVERSATIONS_TEST_TELEGRAM || undefined,
+      changed: () => percy?.phoneChanged(),
+      log: (text) => log("percy", text),
+    }));
+    percy = new PercyService({
+      phone: { state: () => phone.state(), send: (text) => phone.send(text) },
+      telegram: () => phoneNews?.telegram() ?? true,
+      phoneApp: () => phoneNews?.reaches("percy") ?? false,
+      phones: { can: () => phoneNews?.canRing() ?? false, ring: (r) => phoneNews?.ring(r) ?? 0, hush: (id, taken) => phoneNews?.hush(id, taken) },
+      callKey: () => vaultFor(currentWorkspace().dataDir).usedFor("calls"),
+      openai: app.isPackaged ? undefined : process.env.CONVERSATIONS_TEST_OPENAI || undefined,
+      battery: () => powerMonitor.onBatteryPower,
+      awake: () => applyKeepAwake(),
+      version: APP_VERSION,
+      files: {
+        dir: currentWorkspace().dataDir,
+        repo: repoDir(),
+        config: () => readSyncConfig(),
+        machine: () => thisMachine(),
+        engine: (args, serial) => (serial ? runEngineSerial : runEngine)(args, { timeoutMs: 3 * 60_000 }) as Promise<{ ok: boolean; json: any }>,
+      },
+      chats: {
+        db: () => (index.ready ? index.db : null),
+        // (Private chats stay on this PC, and his notes don't.)
+        ctx: () => ctx(true),
+        hidden: isSecret,
+        folders,
+        chat,
+        looking: (id) => id === openInWindow && mainInUse(),
+        folderFor: (id, row) => folderHere(id, row.projectId),
+        picked: (id) => composer.get().prefs[id] ?? {},
+        usual: () => ({ model: settings.get().defaultModel ?? claudeDefaultModel() ?? "opus", mode: settings.get().defaultPermissionMode }),
+        deliver: async (a) => {
+          if (!a.id) return startOwn(a.cwd, a.ownCopy ? a.text : null, a);
+          if (copyBusy.has(a.id)) return { ok: false, err: COPY_BUSY };
+          // (In a team he waits for someone else's reply, as you do.)
+          const busy = await takeTurn(a.id);
+          if (busy) return { ok: false, err: busy };
+          copySending.add(a.id);
+          try {
+            const r = await chat.send({ ...a, id: a.id, effort: null });
+            if (!r.ok && !chat.isRunning(a.id)) turns.drop(a.id);
+            return r;
+          } catch (e) {
+            if (!chat.isRunning(a.id)) turns.drop(a.id);
+            throw e;
+          } finally {
+            copySending.delete(a.id);
+          }
+        },
+        moved: (id, model) => {
+          composer.save({ prefs: { [id]: { ...(composer.get().prefs[id] ?? {}), model } } });
+          broadcast("model-switched", { conversationId: id, model });
+          automations.runner.switched(id, model);
+        },
+        refs: (text, id, lookup) => prepareRefs(text, id, lookup),
+        cutOff: (id) => unfinishedNote(cutOff(chat.status(id)?.agents, Date.now() - 30 * 60_000)),
+        edit: (id, field, value) => applyEdit(id, field, value),
+        mayMove: (id) => switchesOnLimit(id || null),
+        mayResume: (id) => !automations.forChat(id) && settings.get().carryOnAtReset,
+        // (The same steps as your own click on the card.)
+        respond: (requestId, allow) => {
+          const ok = chat.respond(requestId, allow ? "allow" : "deny");
+          if (ok) clearApproval(requestId);
+          updateTrayBadge();
+          return ok;
+        },
+      },
+      plans: {
+        read: async (fresh) => {
+          const claude = claudeInstall();
+          const google = async () => {
+            if (fresh || !googleAsked || Date.now() - googleAsked.at > 5 * 60_000) googleAsked = { at: Date.now(), signedIn: (await agyAccount()).signedIn };
+            return googleAsked.signedIn;
+          };
+          const [own, own2, chatgpt, chatgpt2, g, g2] = await Promise.all([fresh ? updateUsage(20_000).catch(() => lastUsage()) : lastUsage(), claudeSignedIn(claude).catch(() => null), codexUsage(fresh).catch(() => null), codexAccount().catch(() => null), agyUsage(fresh).catch(() => null), google().catch(() => null)]);
+          const one = (company: Company, usage: PlanUsage | null, name: string | null, signedIn: boolean | null) => ({ company, usage: signedIn === false ? null : usage, name, signedIn });
+          return [one("Anthropic", own, own?.plan ?? null, own2), one("OpenAI", chatgpt, chatgpt2?.plan ?? chatgpt?.plan ?? null, chatgpt2?.signedIn ?? null), one("Google", g, g?.plan ?? null, g2)];
+        },
+      },
+      // (His own tab in this window's browser, opened when he first needs it.)
+      browser: browserPort({ pane: browser, existing: () => browserPane, preferences: () => readBrowserPreferences(currentWorkspace().dataDir) }),
+      hub: appsHub,
+      claudePath: () => claudeInstall().path,
+      retrySync: async () => {
+        await scheduler.syncNow();
+        return !["attention", "signin", "public"].includes(scheduler.status().phase);
+      },
+      online: () => net.isOnline(),
+      windowInUse: mainInUse,
+      idle: () => powerMonitor.getSystemIdleTime(),
+      snooze: { get: () => (pet ? pet.snoozedUntil : snoozedHere), set: (until) => (pet ? void pet.set({ snoozeUntil: until }) : (snoozedHere = until)) },
+      notify: (title, body, message) => {
+        if (!Notification.isSupported()) return;
+        const n = new Notification({ title, body, silent: true });
+        n.on("click", () => openPercy(message));
+        n.show();
+      },
+      state: (s) => {
+        tellWindows("percy", s);
+        phoneTeller?.percy(s);
+      },
+      brief: (b) => tellWindows("percy-brief", b),
+      facts: (f) => pet?.percy(f),
+      resume: (id, at, label) => broadcast("chat-resume", { conversationId: id, at: at ? new Date(at).toISOString() : null, label }),
+      log: (text) => log("percy", text),
+      ...percyTest(),
+    });
+    app.on("browser-window-focus", (_e, w) => {
+      if (w === mainWin) percy?.focused();
+    });
+    powerMonitor.on("resume", () => setTimeout(() => percy?.beat(), 5000).unref());
+    applyKeepAwake();
+  } catch (e) {
+    percy = null;
+    log("percy", `the assistant could not start: ${(e as Error).stack ?? e}`);
+  }
+}
+// ---------------------------------------------------------------- the apps you connected
+/** Every app of yours, whichever way it is reached: Percy's and the Connections page's. */
+const appsHub: AppsHub = {
+  servers: () => Object.fromEntries(Object.entries(percyServers().hub).map(([name, h]) => [name, { url: h.url, signIn: currentHub()?.state(h.id) === "needs-sign-in" }])),
+  own: () => ({ ...connections?.forPercy(), ...percyServers().own }),
+  signIn: async (name) => {
+    const h = percyServers().hub[name];
+    return h ? ((await currentHub()?.signIn(h.id))?.url ?? null) : null;
+  },
+  offer: async (words) => connections?.offer(words) ?? "Apps can’t be connected right now.",
+  claude: claudeApps({ claudePath: () => claudeInstall().path, signedIn: () => claudeSignedIn(claudeInstall()), cwd: () => os.homedir(), servers: () => percyServers().claude }),
+};
+/** The apps' sign-ins and keys, sealed with the saved passwords, so your other PCs have them too. */
+const appSecrets: SharedSecrets = {
+  read: (name) => {
+    try {
+      return vaultFor(currentWorkspace().dataDir).appSecret(name);
+    } catch {
+      return null;
+    }
+  },
+  write: (name, value) => {
+    // (In a workspace shared with other people they stay on this PC: the apps are yours.)
+    if (value !== null && team().on) return;
+    if (vaultFor(currentWorkspace().dataDir).setAppSecret(name, value)) passwordSync?.schedule();
+  },
+  pull: async () => {
+    await passwordSync?.sync();
+  },
+};
+let connections: Connections | null = null;
+/** The cards in chats whose model needs an app. */
+const appAsks = new Asks({
+  offer: async (app, by) => connections?.offer(app, by) ?? "Apps can’t be connected right now.",
+  on: async (o) => connections?.has(o) ?? false,
+  running: (id) => chat.isRunning(id) || chat.agentsRunning(id),
+  release: (id) => chat.release(id, { onlyIdle: true }),
+  send: async (id, text) => (await handlers.get("chat:send")!(id, text, {})) as { ok: boolean; err?: string },
+  changed: () => tellWindows("connections", null),
+  log: (text) => log("mcp", text),
+});
+function startConnections() {
+  const dir = currentWorkspace().dataDir;
+  try {
+    const test = app.isPackaged ? undefined : process.env.CONVERSATIONS_TEST_REGISTRY;
+    connections = new Connections({
+      store: new ConnectionStore({ dir, repo: repoDir(), config: () => readSyncConfig(), machine: () => thisMachine(), engine: (args, serial) => (serial ? runEngineSerial : runEngine)(args, { timeoutMs: 3 * 60_000 }) as Promise<{ ok: boolean; json: any }>, log: (t) => log("mcp", t), protector, secrets: appSecrets }),
+      hub: currentHub,
+      apps: appsHub,
+      chatgpt: chatGptApps({ codex: codexHub as unknown as CodexSide, signedIn: async () => (await codexAccount()).signedIn, cwd: () => os.homedir() }),
+      signedIn: async (c) => (c === "claude" ? claudeSignedIn(claudeInstall()) : (await codexAccount()).signedIn),
+      open: async (url) => {
+        const page = openableSignIn(url);
+        if (page && !test) await shell.openExternal(page);
+        else if (page) Object.assign(globalThis, { openedSignIn: page });
+        return !!page;
+      },
+      programs: () => programs(),
+      logos: new Logos(() => dir),
+      usedIn: () => percyServers().places,
+      addresses: () => {
+        const s = percyServers();
+        const at = (o: Record<string, { url?: string }>) => Object.entries(o).flatMap(([n, x]) => (x.url ? [[n, x.url] as const] : []));
+        return Object.fromEntries([...Object.entries(s.hub).flatMap(([n, h]) => ((u) => (u ? [[n, u] as const] : []))(currentHub()?.get(h.id)?.url)), ...at(s.own), ...at(s.claude)]);
+      },
+      dir,
+      home: () => os.homedir(),
+      refresh: () => (percySeen = null),
+      changed: () => {
+        tellWindows("connections", null);
+        void appAsks.look();
+      },
+      ...(test ? { catalogue: new Catalogue({ registry: test }) } : {}),
+    });
+    // (The setup: those that came over from another PC are there already.)
+    guideFact("apps", () => connections?.any() || undefined);
+    passwordSync?.on("status", () => currentHub()?.adopt());
+    app.on("will-quit", () => connections?.stop());
+  } catch (e) {
+    log("mcp", `the connected apps couldn't be read: ${(e as Error).stack ?? e}`);
+  }
+}
+function registerConnections() {
+  const text = (v: unknown, max: number) => (typeof v === "string" && v.length <= max && !/[\u0000-\u0008]/.test(v) ? v : "");
+  const name = (v: unknown) => text(v, 200);
+  const company = (v: unknown): GuideCompany | null => (v === "chatgpt" || v === "claude" || v === "gemini" ? v : null);
+  const need = () => {
+    if (!connections) throw new Error("Your apps can’t be read right now. Start Pigeon again.");
+    return connections;
+  };
+  handle("connections:list", () => connections?.list() ?? []);
+  // (Tests: what a chat's model would ask for, without one.)
+  if (!app.isPackaged && process.env.CONVERSATIONS_TEST_REGISTRY) Object.assign(globalThis, { testAsks: appAsks });
+  handle("connections:came", () => connections?.came() ?? null);
+  handle("connections:asks", () => appAsks.list().filter((a) => !isSecret(a.chat)));
+  handle("connections:notNow", (id: unknown) => (isUuid(id) ? appAsks.forget(id) : undefined));
+  handle("connections:check", () => need().check());
+  handle("connections:again", (n: unknown) => need().again(name(n)));
+  handle("connections:suggestions", () => need().suggestions());
+  handle("connections:search", (q: unknown) => need().search(text(q, 100)));
+  handle("connections:logo", (id: unknown) => connections?.logo(name(id)) ?? null);
+  handle("connections:ideas", (id: unknown) => KNOWN.find((k) => k.id === id)?.ask ?? []);
+  handle("connections:tryIt", (t: unknown) => {
+    showMain();
+    mainWin?.webContents.send("event:new-chat", text(t, 300));
+  });
+  handle("connections:connect", (id: unknown, o: unknown) => {
+    const x = (o && typeof o === "object" ? o : {}) as { keys?: unknown; account?: unknown };
+    const keys = x.keys && typeof x.keys === "object" ? Object.fromEntries(Object.entries(x.keys).flatMap(([k, v]) => (typeof v === "string" && v.length < 8000 ? [[k, v]] : []))) : undefined;
+    return need().connect(name(id), { keys, account: text(x.account, 80) || undefined });
+  });
+  handle("connections:other", (what: unknown, title: unknown) => need().addOther(text(what, 4000), text(title, 80)));
+  handle("connections:signIn", (n: unknown) => need().signIn(name(n)).catch((e: Error) => ({ ok: false, err: e.message.slice(0, 300) })));
+  handle("connections:cancel", (n: unknown) => need().cancel(name(n)));
+  handle("connections:remove", (n: unknown) => need().remove(name(n)));
+  handle("connections:tools", (n: unknown) => need().tools(name(n)));
+  handle("connections:setModel", (names: unknown, c: unknown, on: unknown) => {
+    const who = company(c);
+    if (who && Array.isArray(names)) need().setModel(names.slice(0, 50).map(name).filter(Boolean), who, on === true);
+  });
+}
+/** Every MCP server on this PC: yours for all projects, and each project's own (read again after half a minute). */
+let percySeen: { at: number; all: AllServers } | null = null;
+function percyServers(): AllServers {
+  if (percySeen && Date.now() - percySeen.at < 30_000) return percySeen.all;
+  const labels = projects().labels;
+  // (A test of the Connections page starts from none.)
+  const none = !app.isPackaged && !!process.env.CONVERSATIONS_TEST_REGISTRY;
+  const places = [{ cwd: os.homedir(), label: null }, ...Object.entries(none ? {} : folders()).map(([id, cwd]) => ({ cwd, label: labels[id] ?? path.basename(cwd) }))];
+  const all = allServers(places, { shared: (cwd) => sharedServers(cwd, undefined, undefined, { plugins: true, asWritten: true }), hubbed: (cwd) => hubbedFor(cwd, true), direct: (url) => currentHub()?.isDirect(url) ?? false, claude: () => !!claudeInstall().path });
+  percySeen = { at: Date.now(), all };
+  return all;
+}
+/** Tests only (never a packaged app): the test sets the clock, the model, the plans and the apps. */
+function percyTest() {
+  if (app.isPackaged || process.env.CONVERSATIONS_TEST_PERCY !== "1") return {};
+  const t = { ahead: 0, ports: {} as Partial<CorePorts>, service: () => percy };
+  Object.assign(globalThis, { percyTest: t });
+  const now = () => Date.now() + t.ahead;
+  return { test: { now, windows: process.env.PIGEON_TEST_WINDOWS_STATE ?? null, ports: (real: CorePorts) => new Proxy(real, { get: (o, k) => (t.ports as Record<string | symbol, unknown>)[k] ?? (o as unknown as Record<string | symbol, unknown>)[k] }) } };
+}
+/** What the key for his calls is called in Settings > Passwords & keys. */
+const CALLS_KEY = "OPENAI_KEY_FOR_CALLS";
+function registerPercy() {
+  const id = (v: unknown) => (isUuid(v) ? v : "");
+  registerConnections();
+  handle("percy:state", () => percy?.state() ?? null);
+  handle("percy:brief", () => percy?.brief() ?? { on: false, unread: 0 });
+  handle("percy:set", (patch: unknown) => percy?.setSettings(patch) ?? null);
+  // (With pictures or without. Pictures that can't be taken are refused whole: nothing of it is sent.)
+  handle("percy:write", (text: unknown, images?: unknown) => {
+    const pictures = validAttachments(images, MOST_IMAGES);
+    if (pictures === null) throw new Error(`Only PNG, JPEG, GIF or WebP images can be sent, at most ${MOST_IMAGES} at a time`);
+    if (typeof text === "string") void percy?.core.write(text, pictures);
+  });
+  // A picture you sent him, for his chat: small, or whole when it is opened (null: it isn't on this PC).
+  handle("percy:image", async (v: unknown, whole: unknown) => {
+    const a = isPictureId(v) ? (percy?.core.picture(v) ?? null) : null;
+    const buf = a && Buffer.from(a.data, "base64");
+    if (!a || !buf || !decodable(buf)) return null;
+    const shown = whole === true ? { buf, mediaType: a.mediaType } : await thumbnail(buf, a.mediaType, null).catch(() => null);
+    return shown && `data:${shown.mediaType};base64,${shown.buf.toString("base64")}`;
+  });
+  handle("percy:retry", (m: unknown) => void percy?.core.retry(id(m)));
+  handle("percy:decide", async (a: unknown, yes: unknown) => void (await percy?.core.decide(id(a), yes === true)));
+  handle("percy:cancelJob", (j: unknown) => percy?.core.cancelJob(id(j)) ?? false);
+  handle("percy:startJob", (j: unknown) => percy?.core.startJob(id(j)) ?? { ok: false });
+  handle("percy:undo", (l: unknown) => percy?.core.undo(id(l)) ?? { ok: false });
+  handle("percy:editPoint", (p: unknown, change: unknown) => percy?.core.editPoint(p === null ? null : id(p), change as Parameters<PercyService["core"]["editPoint"]>[1]));
+  handle("percy:stopEye", (e: unknown) => percy?.core.stopEye(id(e)));
+  // Your boundaries and what you told him: only these change them, and only a window of the app calls them.
+  handle("percy:setBounds", (change: unknown) => percy?.core.setBounds(change) ?? false);
+  handle("percy:addOrder", (text: unknown) => percy?.core.addOrder(text) ?? { ok: false, err: "Percy isn’t here now." });
+  handle("percy:forgetOrder", (o: unknown) => percy?.core.forgetOrder(id(o)));
+  handle("percy:endAway", (how: unknown) => percy?.core.endAway(how === "page" ? "page" : "said") ?? false);
+  handle("percy:plans", () => percy?.plans() ?? []);
+  handle("percy:apps", () => percy?.appList() ?? []);
+  handle("percy:browser", () => percy?.browserOff() ?? null);
+  handle("percy:phoneStart", async (token: unknown) => (percyPhone && typeof token === "string" ? percyPhone.start(token.trim().slice(0, 200)) : { ok: false, err: "Percy isn't running." }));
+  handle("percy:phoneYes", () => percyPhone?.yes() ?? false);
+  handle("percy:phoneNo", () => void percyPhone?.no());
+  handle("percy:phoneRemove", () => void percyPhone?.remove());
+  // (Your own click: the app's line, not one of his.)
+  handle("percy:phoneTest", async () => (await percyPhone?.send("A test from Pigeon. This is where Percy’s messages will reach you.")) ?? { ok: false, err: "Percy isn't running." });
+  handle("percy:setAwake", (on: unknown) => void percy?.setAwake(on === true));
+  const appName = (v: unknown) => (typeof v === "string" && /^[^\u0000-\u001f]{1,200}$/.test(v) ? v : "");
+  handle("percy:checkApps", () => ((percySeen = null), percy?.appCheck() ?? []));
+  handle("percy:againApp", (name: unknown) => ((percySeen = null), percy?.appAgain(appName(name)) ?? []));
+  handle("percy:open", (on: unknown) => percy?.setOpen(on === true));
+  handle("percy:call", (sdp: unknown) => (percy && typeof sdp === "string" ? percy.startCall(sdp) : { ok: false, why: "failed", err: "Percy isn't running." }));
+  handle("percy:callEnd", (c: unknown) => void percy?.calls.end(isUuid(c) ? c : undefined));
+  handle("percy:callWords", (m: unknown) => percy?.core.callWords(id(m)) ?? null);
+  handle("percy:callKey", async (value: unknown) => {
+    const { dataDir } = currentWorkspace();
+    const vault = vaultFor(dataDir);
+    try {
+      if (value === null) for (const k of vault.secretList()) k.use === "calls" && vault.removeSecret(k.id);
+      else {
+        const key = typeof value === "string" ? value.trim() : "";
+        const no = percy ? await percy.calls.tryKey(key) : "Percy isn't running.";
+        if (no) return { ok: false, err: no };
+        await vault.saveSecret(CALLS_KEY, key, false, readBrowserPreferences(dataDir).helloFirst, "calls");
+      }
+      passwordSync?.schedule();
+      percy?.keyChanged();
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, err: (e as Error).message };
+    }
+  });
+  handle("percy:snooze", (until: unknown) => percy?.snooze(typeof until === "number" && Number.isFinite(until) ? until : null));
+}
+
+/** The hidden demo: --percy-demo, or --percy-demo=<ms for each state>. */
+function petDemo(argv: string[]): boolean {
+  const a = argv.find((x) => /^--percy-demo(=\d+)?$/.test(x));
+  if (!a) return false;
+  pet?.demo(Math.min(60_000, Math.max(300, Number(a.split("=")[1]) || 5000)));
+  return true;
+}
+
 function openConversation(id: string) {
   flyout?.hide();
   showMain();
@@ -3200,6 +4063,7 @@ function updateTrayBadge(onlyIfChanged = false) {
   const key = waiting.map((p) => p.requestId).join(",");
   if (onlyIfChanged && key === lastWaiting) return;
   lastWaiting = key;
+  phoneTeller?.asks(waiting);
   // Notifications for requests that ended without an answer here come down too.
   pruneApprovals(new Set(waiting.map((p) => p.requestId)));
   if (!tray) return;
@@ -3225,6 +4089,15 @@ function handleSecondInstance(argv: string[]) {
     });
     return;
   }
+  if (petDemo(argv)) return;
+  // A click on Percy, shown by another workspace's window: the chat is here.
+  const toOpen = argv.find((a) => a.startsWith("--open-chat="))?.slice(12);
+  if (isUuid(toOpen)) {
+    log("app", "another window opened a chat here");
+    return openFromPigeon(toOpen);
+  }
+  const message = argv.find((a) => a.startsWith("--open-percy="))?.slice(13);
+  if (isUuid(message)) return openPercy(message);
   // A start at login while this one runs already: it stays in the tray.
   if (argv.includes("--hidden")) return;
   if (askedFor(argv)) log("app", "another window brought this one forward");
@@ -3267,6 +4140,7 @@ app.on("before-quit", () => {
   // the app's own Quit does, but the workspace stays marked open, as after a Windows shutdown.
   // What runs on your servers carries on, however the app is ended.
   leaveServers();
+  pet?.stop();
   if (isMac && !quitting) {
     chat.closeAll();
     scheduler?.stop();
@@ -3387,7 +4261,13 @@ void app.whenReady().then(async () => {
   index.on("changed", (ids: string[]) => {
     // Edits GitHub now knows about no longer need the local overlay.
     overlay.settle(ids);
+    projectsSeen = null;
+    listRead = true;
+    autoSort?.soon(15_000);
     broadcast("index-changed", ids);
+    percy?.listChanged();
+    shareProjects();
+    sharedProjects.look();
   });
   index.on("team", teamChanged);
   setInterval(noteReplies, 5_000).unref();
@@ -3413,9 +4293,13 @@ void app.whenReady().then(async () => {
       return true;
     },
   });
-  scheduler.on("status", (st) => broadcast("sync-status", st));
+  scheduler.on("status", (st) => {
+    broadcast("sync-status", st);
+    percy?.syncStatus(st);
+  });
   void scheduler.start();
   // The phone link starts once sync has had a moment to bring the repository up to date.
+  startPhoneNews();
   phoneLink = new PhoneLink({
     handlers,
     askAllow: askAllowPhone,
@@ -3426,6 +4310,7 @@ void app.whenReady().then(async () => {
       return who && who !== view.me ? (view.people.get(who)?.name ?? "someone else") : null;
     },
     relayUrl: () => process.env.CONVERSATIONS_RELAY_URL || DEFAULT_RELAY_URL || null,
+    localRelay: () => (app.isPackaged ? null : process.env.CONVERSATIONS_TEST_RELAY || null),
     onKeepAwake: () => applyKeepAwake(),
     onBattery: () => powerMonitor.onBatteryPower,
     runningChats: () =>
@@ -3435,6 +4320,13 @@ void app.whenReady().then(async () => {
       }),
     power: (action) => powerAction(action),
     privateChats: secretIds,
+    notify: (phone, v) => phoneNews?.subscribe(phone, v),
+    allowed: (phones) => phoneNews?.keep(phones),
+    pushed: (phone, token, how) => phoneNews?.pushed(phone, token, how),
+    percyOpen: (on) => percy?.setOnPhone(on),
+    keyOf: (phone) => phoneNews?.keyOf(phone) ?? null,
+    rang: (ring, what) => percy?.rang(ring, what),
+    opened: () => phoneNews?.opened(),
     pcs: { on: () => team().active, message: (pc, body) => turns.received(pc.device, body), changed: () => turns.link(), look: () => void scheduler?.retrySoon() },
   });
   powerMonitor.on("on-ac", applyKeepAwake);
@@ -3443,6 +4335,19 @@ void app.whenReady().then(async () => {
   startPhoneLink(Number(process.env.CONVERSATIONS_PHONE_LINK_DELAY_MS) || 20_000);
   // A download may have brought a newly allowed (or removed) phone.
   scheduler.on("status", () => phoneLink?.refresh());
+  // Apps connected on your other PCs.
+  scheduler.on("status", (st) => st.phase !== "syncing" && connections?.synced());
+  // Your automations on your other PCs.
+  try {
+    sharedAutomations = new SharedAutomations(
+      { dir: currentWorkspace().dataDir, repo: repoDir(), config: () => readSyncConfig(), machine: () => thisMachine(), engine: (args, serial) => (serial ? runEngineSerial : runEngine)(args, { timeoutMs: 3 * 60_000 }) as Promise<{ ok: boolean; json: any }>, log: (t) => log("auto", t) },
+      () => automations.runner.list(),
+      () => broadcast("automations-changed", null),
+    );
+  } catch (e) {
+    log("auto", `the other PCs' automations can't be read: ${(e as Error).message}`);
+  }
+  scheduler.on("status", (st) => st.phase !== "syncing" && sharedAutomations?.look());
   // The model menu's list, fetched quietly once the app has settled.
   setTimeout(() => knownModels(claudeInstall().path), 20_000).unref();
   setTimeout(() => void updateTools(), 4_000).unref();
@@ -3464,7 +4369,7 @@ void app.whenReady().then(async () => {
     setTimeout(keepMainCurrent, 45_000).unref();
     setInterval(keepMainCurrent, 10 * 60_000).unref();
   }
-  // With more than one workspace, Open in CLI starts Claude Code through the workspace's
+  // With more than one workspace, a terminal starts Claude Code through the workspace's
   // own command, which sets its folders: a Windows Terminal window another workspace
   // opened keeps that workspace's environment for its new tabs.
   if (listWorkspaces().workspaces.length > 1) {
@@ -3483,12 +4388,20 @@ void app.whenReady().then(async () => {
   chat.on("returned", (id: string, items: unknown) => broadcast("chat-returned", { conversationId: id, items }));
   chat.on("status", (st) => {
     broadcast("chat-status", st);
+    void appAsks.look();
     alerts.note(st);
+    phoneTeller?.status(st);
+    if (!st.conversationId || !isSecret(st.conversationId)) percy?.status(st);
     automations.runner.onStatus(st.conversationId, st);
     // The list's Live marks follow the app's own running chats.
     const busy = chat.runningIds();
-    // A reply just finished: the meters moved.
+    // A reply just finished: its project is saved, and the meters moved.
+    for (const x of lastBusy) if (!busy.has(x)) {
+      const folder = chat.folderOf(x);
+      if (folder) follow?.replied(folder);
+    }
     if ([...lastBusy].some((x) => !busy.has(x))) {
+      autoSort?.soon(4_000);
       if (usageAfterReply) clearTimeout(usageAfterReply);
       usageAfterReply = setTimeout(() => void updateUsage(30_000), 4_000);
     }
@@ -3500,6 +4413,7 @@ void app.whenReady().then(async () => {
   });
   // Claude Code moved a chat to a new conversation (/clear): the window follows it.
   chat.on("rekeyed", (before: string, after: string) => {
+    pet?.rekey(before);
     // The same chat goes on under another id: in the mode you picked.
     const mode = composer.mode(before);
     if (mode) keepMode(after, mode);
@@ -3531,7 +4445,7 @@ void app.whenReady().then(async () => {
   });
   servers.connectAll();
   chat.on("closed", () => scheduler?.retrySoon());
-  chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => automations.runner.switchPending(id, limits.atLimit(id, model, mode, cwd)));
+  chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => automations.runner.switchPending(id, percy?.on && model && !remoteOf(id) && !isSecret(id) ? percy.atLimit(id, model, mode, cwd) : limits.atLimit(id, model, mode, cwd)));
   chat.on("handoff-failed", (_id: string, text: string) => broadcast("toast", { text }));
   chat.on("changed", () => updateTrayBadge());
   chat.on("permission", (p) => {
@@ -3553,6 +4467,9 @@ void app.whenReady().then(async () => {
   });
 
   buildTray();
+  startPet();
+  startPercy();
+  petDemo(process.argv);
   const hidden = process.argv.includes("--hidden");
   // The welcome shows even on a start out of sight: nothing else opens until it's finished.
   if (needsWelcome()) showWelcome();

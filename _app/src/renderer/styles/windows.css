@@ -56,11 +56,6 @@
   flex: none;
 }
 /* A row that points to where something is done (Passwords and API keys to PCs & security). */
-.s-notice {
-  margin-bottom: 12px;
-  border-radius: var(--radius-lg);
-  background: var(--fill-quaternary);
-}
 .s-elsewhere {
   margin-bottom: 12px;
 }
@@ -89,6 +84,11 @@
 .s-group-title {
   padding: 0 12px 8px;
   font: 600 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.s-group-note {
+  padding: 8px 12px 0;
+  font: 400 12px/16px var(--font-ui);
   color: var(--label-secondary);
 }
 .s-card {
@@ -151,16 +151,6 @@
 }
 .s-more::before {
   display: none;
-}
-.s-cmd {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-  padding: 2px 2px 2px 10px;
-  border-radius: var(--radius-md);
-  background: var(--bg-content);
-  font: 400 12px/16px var(--font-mono);
 }
 .s-detail {
   font: 400 12px/16px var(--font-ui);
@@ -341,47 +331,10 @@ body[data-window="flyout"] {
   color: var(--label-primary);
 }
 
-.s-browser-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.s-browser-heading h2 {
-  margin: 0;
-  font: 600 15px/20px var(--font-ui);
-}
-.s-browser-workspace .s-detail {
-  display: block;
-}
-.s-browser-site input {
-  flex: 1;
-  min-width: 0;
-  padding: 5px 8px;
-  border: 1px solid var(--separator-default);
-  border-radius: var(--radius-md);
-  background: var(--bg-content);
-  color: var(--label-primary);
-  font: 400 13px/18px var(--font-ui);
-}
 
 /* Saved passwords between PCs (Figma B13 to B16). */
-.s-pairing {
-  padding-top: 16px;
-  padding-bottom: 16px;
-}
-.s-pairing .s-text {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
 .s-wrap {
   white-space: normal;
-}
-/* The pairing code: four words, as easy to compare aloud as by eye. */
-.s-code {
-  font: 600 22px/32px var(--font-ui);
-  word-spacing: 10px;
-  color: var(--label-primary);
 }
 .s-actions-row {
   display: flex;
@@ -452,40 +405,6 @@ body[data-window="flyout"] {
 .s-dialog .s-detail {
   white-space: normal;
 }
-.s-import-sources {
-  border-radius: var(--radius-lg);
-  background: var(--fill-quaternary);
-}
-.s-import-source {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 11.5px 12px;
-  cursor: pointer;
-}
-.s-import-source + .s-import-source::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 40px;
-  right: 0;
-  height: 1px;
-  background: var(--fill-tertiary);
-}
-.s-import-source input {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--bg-accent);
-}
-.s-import-source .s-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
 .s-dialog-option {
   display: flex;
   align-items: center;
@@ -544,4 +463,215 @@ body[data-window="flyout"] {
 }
 .s-field input[aria-invalid="true"] {
   border-color: var(--status-danger);
+}
+
+/* The settings pages of "Connections (for review)" (Figma rows 5 to 9). */
+.s-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+  padding: 0 12px 8px;
+}
+.s-group-head .s-group-title {
+  padding: 0;
+}
+.s-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin: -4px -8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  font: 500 13px/18px var(--font-ui);
+  color: var(--label-link);
+}
+.s-add:hover:not(:disabled) {
+  background: var(--fill-quaternary);
+}
+.s-add:disabled {
+  color: var(--label-tertiary);
+}
+.s-inline {
+  font: inherit;
+  color: var(--label-link);
+}
+.s-inline:hover {
+  text-decoration: underline;
+}
+.s-link .s-text.s-wide {
+  flex: 1 1 auto;
+  max-width: none;
+}
+.s-link .s-text.s-wide + .s-value {
+  flex: none;
+}
+.s-link:disabled,
+.s-row[data-off] .s-text,
+.s-row[data-off] .s-value {
+  opacity: 0.45;
+}
+.s-link:disabled:hover {
+  background: none;
+}
+.s-danger-row .s-label {
+  color: var(--status-danger);
+}
+.s-none {
+  color: var(--label-secondary);
+}
+.s-check {
+  flex: none;
+  color: var(--label-link);
+}
+.s-said:empty {
+  display: none;
+}
+.s-label.ellipsis,
+.s-label .ellipsis {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.s-label:has(> .s-wrap) {
+  white-space: normal;
+}
+.s-head .ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.s-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 14px;
+  box-shadow: inset 0 0 0 1px var(--separator-default);
+  color: var(--icon-secondary);
+}
+.s-search:focus-within {
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+.s-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-primary);
+}
+.s-search input::placeholder {
+  color: var(--label-secondary);
+}
+.s-dialog .s-field > .s-detail:first-child {
+  color: var(--label-secondary);
+}
+.s-dialog:focus {
+  outline: none;
+}
+.s-words-four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.s-words-four li {
+  justify-content: center;
+  padding-inline: 4px;
+  font-weight: 600;
+}
+.s-pick {
+  max-height: 320px;
+  overflow: auto;
+}
+/* An app's mark in a list: its picture, a sign, or its first letter, on a quiet tile. */
+.app-tile {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--bg-content);
+  box-shadow: inset 0 0 0 1px var(--separator-default);
+  font-family: var(--font-ui);
+  font-weight: 600;
+  color: var(--icon-secondary);
+}
+.app-tile img {
+  object-fit: contain;
+  border-radius: 3px;
+}
+/* What went wrong, and what went well, in a row's second line. */
+.s-detail .s-wrong,
+.s-detail.s-wrong {
+  color: var(--status-danger);
+}
+.s-detail .s-good {
+  color: var(--status-success);
+}
+.s-one {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The list in "Add an app": it scrolls, its search doesn't. */
+.s-found {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-height: min(420px, calc(100vh - 260px));
+  margin: 0 -8px;
+  padding: 0 8px;
+  overflow: auto;
+}
+.s-found[aria-busy] {
+  opacity: 0.6;
+}
+/* Connecting an app: its logo, who can use it, and one button. */
+.s-dialog.s-app-sheet {
+  align-items: center;
+  width: min(360px, calc(100vw - 32px));
+  text-align: center;
+}
+.s-app-sheet .s-field,
+.s-app-sheet .s-try {
+  align-self: stretch;
+  text-align: left;
+}
+.s-who {
+  display: flex;
+  gap: 20px;
+}
+.s-who > span {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  font: 400 11px/14px var(--font-ui);
+  color: var(--label-secondary);
+}
+.s-sheet-buttons {
+  display: flex;
+  gap: 8px;
+}
+.app-tile + .s-text .s-label {
+  font-weight: 500;
+}
+.app-tile .logo-claude {
+  color: var(--brand-assistant);
+}
+.app-tile .logo-gemini {
+  color: var(--brand-gemini);
+}
+.app-tile .logo-openai {
+  color: var(--label-primary);
+}
+.s-row:has(> .app-tile) + .s-row:has(> .app-tile)::before {
+  left: 48px;
+}
+.s-row:has(> .icon:first-child) + .s-row:has(> .icon:first-child)::before {
+  left: 40px;
 }

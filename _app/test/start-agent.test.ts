@@ -736,7 +736,7 @@ describe("the tool server", () => {
       const h = start.registerAgentHost(() => host("auto"));
       const post = (body: unknown, accept = "application/json") => fetch(h.url!, { method: "POST", headers: { "content-type": "application/json", accept }, body: JSON.stringify(body) });
       const list = await (await post({ jsonrpc: "2.0", id: 1, method: "tools/list" })).json();
-      expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(["start_agent", "agent_result"]);
+      expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(["start_agent", "agent_result", "connect_app"]);
       expect(list.result.tools[0].description).toContain("GPT-6.3 Astra (gpt-6.3-astra, OpenAI)");
       const call = { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "start_agent", arguments: { model: "opus", prompt: "x" } } };
       const res = await post(call, "application/json, text/event-stream");

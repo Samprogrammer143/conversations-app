@@ -1,15 +1,21 @@
+import { FollowSheet } from "./features/setup/Projects";
 import { useEffect, useRef, useState } from "react";
 import { LEAVE_MS } from "./lib/motion";
 import { Sidebar, UsageMeters } from "./features/Sidebar";
 import { ConversationList } from "./features/ConversationList";
 import { Detail } from "./features/Detail";
 import { AutomationDetail, AutomationList } from "./features/Automations";
+import { PercyDetail } from "./features/Percy";
+import { PairingCard } from "./features/setup/PairingCard";
+import { PhoneAsk } from "./features/PhoneAsk";
 import { ContextMenu, SearchResults, ShortcutOverlay, SyncPopover, Toasts, Welcome, copyResumeCommand } from "./features/Overlays";
 import { AddWorkspaceSheet, DisconnectWorkspaceSheet, RenameWorkspaceSheet, SignInSheet, SwitchingOverlay, switchWorkspace } from "./features/Workspaces";
 import { useStore } from "./lib/store";
 import { TagMenu, TagPicker } from "./features/Tags";
 import { PrivacySheet, WhoPrompt } from "./features/People";
 import { NewProjectSheet, ProjectMenu } from "./features/Projects";
+import { SortChats } from "./features/SortChats";
+import { TidyProjects } from "./features/TidyProjects";
 import { ServerMenu, ServerSheets } from "./features/Servers";
 import { ImportEarlierChats } from "./features/ImportChats";
 import { api } from "./lib/api";
@@ -32,6 +38,7 @@ export function App() {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const focus = useStore((s) => s.focus);
   const automations = useStore((s) => s.automations);
+  const percy = useStore((s) => s.percy);
   // The browser beside the chat takes the list's room (Figma B1); collapsed, the list comes back.
   // Only beside a chat: a new chat, or none open, keeps the list.
   const browserShown = useStore((s) => !!s.browser?.shown && !!s.detail && !s.draft);
@@ -76,7 +83,8 @@ export function App() {
       }
       window.clearTimeout(holdTimer);
       if (s().showShortcuts) useStore.setState({ showShortcuts: false });
-      const id = s().selectedId;
+      // (In Percy's chat no key acts on the chat you came from.)
+      const id = s().percy && !s().focus ? null : s().selectedId;
       const key = e.key.toLowerCase();
       if (mod(e) && !e.shiftKey && key === "f") {
         // Focus mode: only the chat, and the usage meters. The same key comes back.
@@ -110,7 +118,7 @@ export function App() {
         const ws = s().workspaces;
         const w = ws?.workspaces.filter((x) => x.setUp && !x.disconnected)[Number(e.code.slice(5)) - 1];
         if (w && w.id !== ws?.current) void switchWorkspace(w);
-      } else if (mod(e) && ["1", "2", "3"].includes(e.key) && !s().focus && !s().automations) {
+      } else if (mod(e) && ["1", "2", "3"].includes(e.key) && !s().focus && !s().automations && !s().percy) {
         e.preventDefault();
         s().setFilter((["all", "updated", "live"] as const)[Number(e.key) - 1]);
       } else if (mod(e) && !e.shiftKey && key === "d" && id) {
@@ -125,9 +133,6 @@ export function App() {
         const b = s().browser;
         if (!b?.open) void api.browser.open("https://www.google.com/");
         else void api.browser.setShown(!b.shown);
-      } else if (mod(e) && e.shiftKey && key === "o" && id) {
-        e.preventDefault();
-        void api.cli.open(id).then((r) => s().toast({ text: r.message, icon: r.ok ? "terminal" : "alert" }));
       } else if (mod(e) && e.shiftKey && key === "c" && id && !typing) {
         e.preventDefault();
         copyResumeCommand(id);
@@ -215,9 +220,9 @@ export function App() {
     <>
       <div className={`app${sidebarInline && !focus ? "" : " collapsed"}${focus ? " focus" : ""}`}>
         {sidebarInline && !focus && <Sidebar />}
-        <main className={`content${stacked || focus ? " stacked" : ""}${browserShown && !stacked && !focus && !automations ? " no-list" : ""}${back ? " view-back" : ""}`}>
-          {!focus && !(browserShown && !stacked && !automations) && (!stacked || !showDetail) && (automations ? <AutomationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} /> : <ConversationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} />)}
-          {(focus || !stacked || showDetail) && (automations && !focus ? <AutomationDetail narrow={!wide} onBack={stacked ? () => setShowDetail(false) : undefined} /> : <Detail narrow={!wide && !focus} onBack={stacked && !focus ? () => setShowDetail(false) : undefined} />)}
+        <main className={`content${stacked || focus ? " stacked" : ""}${browserShown && !stacked && !focus && !automations || (percy && !focus && !stacked) ? " no-list" : ""}${back ? " view-back" : ""}`}>
+          {!focus && !percy && !(browserShown && !stacked && !automations) && (!stacked || !showDetail) && (automations ? <AutomationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} /> : <ConversationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} />)}
+          {(focus || percy || !stacked || showDetail) && (percy && !focus ? <PercyDetail sidebarToggle={!sidebarInline} /> : automations && !focus ? <AutomationDetail narrow={!wide} onBack={stacked ? () => setShowDetail(false) : undefined} /> : <Detail narrow={!wide && !focus} onBack={stacked && !focus ? () => setShowDetail(false) : undefined} />)}
         </main>
         {focus && (
           <div className="focus-usage">
@@ -238,10 +243,15 @@ export function App() {
       <TagMenu />
       <ProjectMenu />
       <NewProjectSheet />
+      <FollowSheet />
+      <SortChats />
+      <TidyProjects />
       <ServerMenu />
       <ServerSheets />
       <ImportEarlierChats />
       <Toasts />
+      <PairingCard />
+      <PhoneAsk />
       <AddWorkspaceSheet />
       <RenameWorkspaceSheet />
       <DisconnectWorkspaceSheet />

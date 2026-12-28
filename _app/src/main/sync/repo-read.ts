@@ -77,7 +77,7 @@ export function normaliseRemote(url: string | null | undefined): string | null {
 }
 
 export function projectLabel(projectId: string): string {
-  if (projectId === "folder:_home") return "Home folder";
+  if (projectId === "folder:_home") return "Not in a project";
   if (projectId.startsWith("folder:")) return projectId.slice("folder:".length);
   return projectId.split("/").pop() || projectId;
 }
@@ -199,6 +199,27 @@ export interface Edits {
   tagName?: string | null;
   tagColor?: string | null;
   tagDeleted?: boolean;
+  /** The project you chose for it: null, not in one; "", the one worked out from its folder again. */
+  project?: string | null;
+}
+
+/** What a project's own record says (its fields in the edit logs, as the engine writes them). */
+export interface ProjectFields {
+  projId?: string;
+  projName?: string | null;
+  projGroup?: string | null;
+  projOrder?: number | null;
+  projPlace?: string[] | null;
+  projRepo?: string | null;
+  projShown?: boolean | null;
+  /** The project its chats are in instead (it was combined with that one, or taken off the list with its chats). */
+  projInto?: string | null;
+}
+
+/** The id of a project's record: made from the project's, so that two PCs that write down the same project write the same record. */
+export function projectRecordId(projectId: string): string {
+  const h = crypto.createHash("sha256").update(`pigeon project ${projectId}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
 // The same rules as the sync engine's (engine.mjs STATE_FIELDS).
@@ -208,6 +229,20 @@ export const PERSONAL = new Set(["myPin", "follow"]);
 export interface PersonalEdits {
   myPin?: boolean;
   follow?: boolean;
+  project?: string | null;
+}
+/** Projects: each person's own in a team's workspace, one list in any other (engine.mjs PROJECT_FIELDS). */
+const PROJECT = new Set(["project", "projId", "projName", "projGroup", "projOrder", "projPlace", "projRepo", "projShown", "projInto"]);
+const lineOfText = (v: unknown, max: number): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v);
+/** Where a project's folder is, as names under your own folder: never a way out of it, or another PC's full path. */
+export const isPlace = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.length > 0 && v.length <= 40 && v.join("/").length <= 1000 && v.every((n) => lineOfText(n, 255) && !/[<>:"/\\|?*]/.test(n) && !/[. ]$/.test(n) && !/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(n));
+/** A repository's address, and never a sign-in in it. */
+export function isRepoAddress(v: unknown): v is string {
+  if (!lineOfText(v, 400) || /\s/.test(v)) return false;
+  const m = v.match(/^(https?|ssh|git):\/\/([^/?#]+)\/[^?#]+$/i);
+  if (m) return m[1].toLowerCase() === "ssh" ? /^([^@:]+@)?[^@]+$/.test(m[2]) : !m[2].includes("@");
+  return /^([A-Za-z0-9._-]+@)?[A-Za-z0-9.-]{2,}:[^\\:@?#]+$/.test(v) && !v.includes("//");
 }
 const COLORS = new Set(["red", "orange", "yellow", "green", "teal", "blue", "purple", "grey"]);
 const validValue = (field: string, v: unknown) => {
@@ -216,17 +251,41 @@ const validValue = (field: string, v: unknown) => {
   if (field === "tags") return Array.isArray(v) && v.length <= 30 && v.every(isUuid);
   if (field === "tagName") return typeof v === "string" && v.trim().length > 0 && v.length <= 40;
   if (field === "tagColor") return typeof v === "string" && COLORS.has(v);
+  if (field === "project") return v === "" || lineOfText(v, 400);
+  if (field === "projId") return lineOfText(v, 400);
+  if (field === "projName") return lineOfText(v, 80);
+  if (field === "projGroup") return lineOfText(v, 40);
+  if (field === "projOrder") return typeof v === "number" && Number.isFinite(v);
+  if (field === "projPlace") return isPlace(v);
+  if (field === "projRepo") return isRepoAddress(v);
+  if (field === "projInto") return lineOfText(v, 400);
   return typeof v === "boolean";
 };
 
 /** Merges every PC's _state log: per conversation and field, the highest hybrid clock wins. */
 export const readEdits = (repoDir: string): Map<string, Edits> => readAllEdits(repoDir).edits;
 
-/** The same, and each person's own pins and follows, by "<person> <conversation>". */
-export function readAllEdits(repoDir: string): { edits: Map<string, Edits>; personal: Map<string, PersonalEdits> } {
+/**
+ * The same, and each person's own pins, follows and chosen projects, by "<person> <conversation>";
+ * and the projects' records, by "<person or nothing> <record>". In a team's workspace a project's
+ * entry that names nobody is theirs whose PC wrote it, unless it was given to someone when the team
+ * began; in any other the newest counts, whoever it names (the engine's readStateLogs).
+ */
+export function readAllEdits(repoDir: string): { edits: Map<string, Edits>; personal: Map<string, PersonalEdits>; projects: Map<string, ProjectFields> } {
   type Best = Map<string, Record<string, { value: unknown; hlc: string; pc?: string }>>;
   const best: Best = new Map();
   const own: Best = new Map();
+  type Op = { session: string; field: string; value?: unknown; hlc: string; pc?: unknown; person?: unknown };
+  const put = (op: Op, who: string | null | undefined) => {
+    const into = who ? own : best;
+    const at = who ? `${who} ${op.session}` : op.session;
+    const cur = into.get(at) ?? {};
+    if (!cur[op.field] || op.hlc > cur[op.field].hlc) cur[op.field] = { value: op.value, hlc: op.hlc, ...(typeof op.pc === "string" ? { pc: op.pc } : {}) };
+    into.set(at, cur);
+  };
+  const team = readJson<{ team?: unknown }>(path.join(repoDir, "_shared", "team.json"))?.team === true;
+  const nobodys: Op[] = [];
+  const given = new Set<string>();
   const dir = path.join(repoDir, "_state");
   let files: string[] = [];
   try {
@@ -241,32 +300,51 @@ export function readAllEdits(repoDir: string): { edits: Map<string, Edits>; pers
     }
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
-      let op: { session?: string; field?: string; value?: unknown; hlc?: string; pc?: unknown; person?: unknown };
+      let op: Partial<Op>;
       try {
         op = JSON.parse(line);
       } catch {
         continue;
       }
-      const personal = PERSONAL.has(op?.field ?? "");
-      if (!isUuid(op?.session) || !op.field || !(personal || FIELDS.has(op.field)) || typeof op.hlc !== "string" || !validValue(op.field, op.value ?? null)) continue;
+      const personal = PERSONAL.has(op?.field ?? "") || (PROJECT.has(op?.field ?? "") && op.person !== undefined);
+      if (!isUuid(op?.session) || !op.field || !(personal || FIELDS.has(op.field) || PROJECT.has(op.field)) || typeof op.hlc !== "string" || !validValue(op.field, op.value ?? null)) continue;
       if (personal && !isUuid(op.person)) continue;
-      const into = personal ? own : best;
-      const at = personal ? `${op.person} ${op.session}` : op.session;
-      const cur = into.get(at) ?? {};
-      if (!cur[op.field] || op.hlc > cur[op.field].hlc) cur[op.field] = { value: op.value, hlc: op.hlc, ...(typeof op.pc === "string" ? { pc: op.pc } : {}) };
-      into.set(at, cur);
+      const o = op as Op;
+      const person = isUuid(op.person) ? op.person : null;
+      if (!PROJECT.has(o.field)) put(o, PERSONAL.has(o.field) ? person : null);
+      else if (!team) put(o, null);
+      else if (!person) nobodys.push(o);
+      else {
+        given.add(`${o.session} ${o.field} ${o.hlc}`);
+        put(o, person);
+      }
     }
   }
+  if (nobodys.length) {
+    const whose = new Map(readDevices(repoDir).map((d) => [d.slug, isUuid(d.person) ? d.person : null]));
+    for (const o of nobodys) put(o, given.has(`${o.session} ${o.field} ${o.hlc}`) ? null : whose.get(o.hlc.replace(/^\d+-\d+-/, "")));
+  }
+  const projects = new Map<string, ProjectFields>();
+  /** A project's record goes in a list of its own. */
+  const isRecord = (at: string, fields: Record<string, { value: unknown }>): boolean => {
+    const its = Object.entries(fields).filter(([k]) => k !== "project" && PROJECT.has(k));
+    if (its.length) projects.set(at, Object.fromEntries(its.map(([k, v]) => [k, v.value ?? null])) as ProjectFields);
+    return its.length > 0;
+  };
   const out = new Map<string, Edits>();
   for (const [id, fields] of best) {
+    if (isRecord(` ${id}`, fields) && Object.keys(fields).every((k) => PROJECT.has(k) && k !== "project")) continue;
     const e: Edits = {};
-    for (const [k, v] of Object.entries(fields)) (e as Record<string, unknown>)[k] = v.value;
+    for (const [k, v] of Object.entries(fields)) if (k === "project" || !PROJECT.has(k)) (e as Record<string, unknown>)[k] = v.value ?? null;
     if (fields.pinned?.pc) e.pinnedBy = fields.pinned.pc;
     out.set(id, e);
   }
   const personal = new Map<string, PersonalEdits>();
-  for (const [at, fields] of own) personal.set(at, { ...(fields.myPin ? { myPin: fields.myPin.value === true } : {}), ...(fields.follow ? { follow: fields.follow.value === true } : {}) });
-  return { edits: out, personal };
+  for (const [at, fields] of own) {
+    isRecord(at, fields);
+    if (fields.myPin || fields.follow || fields.project) personal.set(at, { ...(fields.myPin ? { myPin: fields.myPin.value === true } : {}), ...(fields.follow ? { follow: fields.follow.value === true } : {}), ...(fields.project ? { project: (fields.project.value as string | null | undefined) ?? null } : {}) });
+  }
+  return { edits: out, personal, projects };
 }
 
 // ------------------------------------------------------------ local git, no spawning

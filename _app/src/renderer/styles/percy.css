@@ -1,0 +1,807 @@
+/* Percy's view (features/Percy.tsx): built from the Automations view's cards and the chat's own
+   bubble, prose and message box. */
+
+.percy-item .unread {
+  width: 8px;
+  height: 8px;
+  margin-right: 3px;
+  border-radius: 4px;
+  background: var(--bg-accent);
+  flex: none;
+}
+.sb-content:focus-within .percy-item[aria-current="true"] .unread {
+  background: var(--label-on-accent);
+}
+.percy-bird {
+  image-rendering: pixelated;
+}
+
+.percy-label {
+  margin: 12px 0 0;
+  font: 600 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.percy-label.with-add {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+  padding-right: 1px;
+}
+
+/* The top of his chat (P17, P18): himself in the middle, his name, what he is up to, and three
+   quiet buttons. In a low or narrow window he is one line, and the chat keeps its room (P19). */
+.percy-chat {
+  --toolbar: 136px;
+}
+.percy-top {
+  align-items: flex-start;
+  padding-left: 12px;
+  padding-top: 12px;
+  gap: 6px;
+}
+.percy-top > :not(.percy-self, .spacer) {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+}
+.percy-top .toolbar-btn {
+  height: 28px;
+  border: 0;
+  background: transparent;
+}
+.percy-top .toolbar-btn:not(:focus-visible) {
+  box-shadow: none;
+}
+.percy-top .toolbar-btn:is(:hover, [aria-expanded="true"]) {
+  background: var(--fill-secondary);
+}
+.percy-self {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  translate: -50%;
+}
+.percy-big {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 64px;
+  height: 60px;
+}
+.percy-big .percy-bird,
+.percy-little .percy-bird {
+  flex: none;
+}
+.percy-name {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  margin-top: 2px;
+  padding: 0 8px 0 12px;
+  border-radius: 14px;
+  background: var(--bg-elevated);
+  box-shadow: inset 0 0 0 1px var(--separator-default);
+  font: 600 15px/20px var(--font-ui);
+  letter-spacing: -0.009em;
+  color: var(--label-primary);
+}
+.percy-name:hover {
+  background: var(--fill-tertiary);
+}
+.percy-name .icon {
+  color: var(--icon-secondary);
+}
+.percy-little {
+  display: none;
+}
+.percy-doing {
+  max-width: 320px;
+  margin-top: 6px;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+@media (max-height: 720px), (max-width: 1000px) {
+  .percy-chat {
+    --toolbar: 52px;
+  }
+  .percy-self {
+    top: 8px;
+  }
+  .percy-big {
+    display: none;
+  }
+  .percy-name {
+    height: 36px;
+    margin-top: 0;
+    padding-left: 8px;
+    border-radius: 18px;
+    font-size: 13px;
+  }
+  .percy-little {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    width: 40px;
+    height: 27px;
+  }
+  .percy-doing {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    clip-path: inset(50%);
+  }
+}
+@media (max-width: 1000px) {
+  .percy-self {
+    position: static;
+    margin-top: -4px;
+    translate: none;
+  }
+}
+.percy-page:not(.percy-start) > .detail-toolbar::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
+  background: var(--fill-tertiary);
+}
+.percy-under {
+  position: relative;
+  flex: none;
+}
+.menu.percy-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: -14px;
+  min-width: 200px;
+}
+/* Under his name, in the middle of the page. */
+.percy-self .menu.percy-menu {
+  right: auto;
+  left: 50%;
+  translate: -50%;
+}
+.percy-menu .menu-item:focus {
+  background: var(--bg-accent);
+  color: var(--label-on-accent);
+  outline: none;
+}
+.percy-menu .menu-item:hover:not(:focus) {
+  background: transparent;
+  color: inherit;
+}
+.percy-menu .menu-item:hover:not(:focus) .icon {
+  color: var(--icon-secondary);
+}
+.percy-menu .menu-item:focus .icon {
+  color: var(--label-on-accent);
+}
+.menu.percy-waits {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 345px;
+  max-height: calc(100vh - 120px);
+  padding: 14px 12px 12px;
+  overflow-y: auto;
+}
+.percy-waits > .percy-label:first-child {
+  margin-top: 0;
+}
+.percy-waits > .percy-label {
+  margin-top: 8px;
+}
+.percy-job {
+  gap: 2px;
+  min-height: 53px;
+  padding-right: 8px;
+}
+.percy-job .lead {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  margin-right: 8px;
+  flex: none;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.percy-job .lead .ok {
+  color: var(--status-success);
+}
+.percy-job .lead .bad {
+  color: var(--status-danger);
+}
+.percy-job .text {
+  gap: 1px;
+}
+.percy-job button.title,
+.percy-log button.title {
+  max-width: 100%;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+.percy-job button.title {
+  align-self: flex-start;
+}
+.percy-job button.title:hover,
+.percy-log button.title:hover {
+  text-decoration: underline;
+}
+
+/* What he knows, his list, Log, settings and apps: pages in the chat's place, one column (P8, P9, P11, P16). */
+.percy-page .auto-body > * {
+  max-width: 600px;
+}
+.percy-page .auto-body {
+  padding-top: 12px;
+}
+.percy-page .auto-body > .percy-label {
+  margin: 12px auto 0;
+  padding: 0 12px;
+}
+.percy-page .auto-body > .percy-label:first-child {
+  margin-top: 14px;
+}
+.percy-set .auto-row {
+  position: relative;
+  min-height: 44px;
+  padding: 11px 12px;
+}
+.percy-set .auto-row + .auto-row {
+  border-top: 0;
+}
+.percy-set .auto-row + .auto-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 12px;
+  height: 1px;
+  background: var(--separator-default);
+}
+.percy-set .auto-row:not(.static):hover {
+  border-radius: var(--radius-lg);
+}
+.percy-set .percy-link {
+  font: 400 13px/18px var(--font-ui);
+}
+.percy-sections {
+  display: flex;
+  flex-direction: column;
+}
+.percy-sections .auto-card {
+  margin-top: 6px;
+}
+.percy-link {
+  max-width: 100%;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  color: var(--label-link);
+  text-align: left;
+  font: inherit;
+}
+.percy-link:hover {
+  text-decoration: underline;
+}
+.percy-from {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  min-width: 0;
+}
+.percy-from > span {
+  flex: none;
+}
+.percy-point:hover .percy-tools,
+.percy-point:focus-within .percy-tools {
+  opacity: 1;
+}
+.percy-point textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-primary);
+}
+.percy-log .title {
+  overflow-wrap: anywhere;
+}
+
+.percy-column {
+  gap: 18px;
+}
+.percy-msg {
+  position: relative;
+  scroll-margin-top: calc(var(--toolbar) + 20px);
+}
+.percy-msg::before {
+  content: "";
+  position: absolute;
+  inset: -8px -12px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-accent-tint);
+  opacity: 0;
+  transition: opacity 400ms var(--ease-out);
+  pointer-events: none;
+}
+.percy-msg.lit::before {
+  opacity: 1;
+}
+.percy-msg > * {
+  position: relative;
+}
+/* The app's own line, when he couldn't think: not a bubble, because it isn't his. */
+.percy-status {
+  margin: 2px auto;
+  max-width: 460px;
+  text-align: center;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-tertiary);
+}
+/* A call you had with him (K6), and what was said on it (K7). */
+.percy-call {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin: 2px auto;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 15px;
+  background: var(--fill-quaternary);
+  color: var(--label-secondary);
+  font: 400 12px/16px var(--font-ui);
+}
+button.percy-call:hover {
+  background: var(--fill-tertiary);
+}
+.percy-words {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.s-dialog.percy-call-sheet {
+  width: min(520px, calc(100vw - 32px));
+  overflow: hidden;
+  outline: none;
+}
+.percy-call-sheet .top {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.percy-call-sheet .words {
+  min-height: 0;
+  overflow-y: auto;
+}
+.percy-day,
+.percy-new {
+  margin-bottom: 14px;
+  text-align: center;
+  font: 500 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.percy-new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--label-link);
+}
+.percy-new::before,
+.percy-new::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--separator-default);
+}
+/* His bubbles on the left, yours on the right in his blue. In a group only the last has its corner. */
+.percy-said {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 600px;
+}
+.percy-said > .percy-meta,
+.percy-chat .you > .percy-meta {
+  margin: 2px 14px 0;
+}
+.percy-msg.joined {
+  margin-top: -10px;
+}
+.percy-bubble {
+  max-width: min(520px, 100%);
+  padding: 9px 14px;
+  border-radius: var(--radius-2xl);
+  background: var(--bg-bubble);
+}
+.percy-bubble:not(:has(+ .percy-bubble)) {
+  border-bottom-left-radius: var(--radius-xs);
+}
+.percy-bubble .prose {
+  width: auto;
+}
+.percy-bubble.new {
+  transform-origin: 0 100%;
+  animation: percy-bubble 180ms var(--ease-out);
+}
+@keyframes percy-bubble {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+}
+:is(.percy-chat, .percy-call-sheet) .you .bubble {
+  border-bottom-right-radius: var(--radius-xs);
+  background: var(--bg-accent);
+  color: var(--label-on-accent);
+}
+.percy-chat .you .bubble::selection {
+  background: var(--label-on-accent);
+  color: var(--bg-accent);
+}
+.percy-typing {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 42px;
+}
+.percy-typing i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--label-secondary);
+  opacity: 0.35;
+  animation: percy-typing 1.2s infinite;
+}
+.percy-typing i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.percy-typing i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .percy-typing i,
+  .percy-bubble.new {
+    animation: none;
+  }
+}
+@keyframes percy-typing {
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+  60% {
+    opacity: 0.35;
+    transform: none;
+  }
+}
+.percy-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.run-dot.next {
+  background: var(--bg-accent);
+}
+.percy-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--separator-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+}
+/* An app to connect, under what he said. */
+.percy-app {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(360px, 100%);
+  margin-top: 4px;
+  padding: 8px 10px 8px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--fill-quaternary);
+}
+.percy-app .text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.percy-app .title {
+  font: 500 13px/18px var(--font-ui);
+}
+.percy-app .sub {
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.percy-app .sub.wrong {
+  color: var(--status-danger);
+}
+.percy-app .sub.good {
+  color: var(--status-success);
+}
+.percy-ask .why {
+  margin-top: -6px;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.percy-ask .details {
+  max-height: 260px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--fill-quaternary);
+  font: 400 13px/19px var(--font-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.percy-ask .do {
+  display: flex;
+  gap: 8px;
+}
+.percy-ask .state {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.percy-ask .state .icon {
+  flex: none;
+  margin-top: 1px;
+}
+.percy-ask .state.done .icon {
+  color: var(--status-success);
+}
+.percy-ask .state.failed .icon {
+  color: var(--status-danger);
+}
+.percy-busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-secondary);
+}
+.percy-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.percy-composer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+/* Pictures waiting to go to him: a row of their own above the box. */
+.percy-composer .attachments {
+  flex: 0 0 100%;
+  padding-bottom: 0;
+  margin-bottom: -8px;
+}
+.percy-composer > .icon-btn {
+  margin: 0 -8px 8px 8px;
+}
+.percy-composer > .icon-btn + textarea {
+  padding-left: 8px;
+}
+/* Pictures you sent him that this device doesn't have: how many there were. */
+.percy-images-away {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 8px;
+  border-radius: 8px;
+  background: var(--fill-tertiary);
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-secondary);
+}
+.percy-composer textarea {
+  /* (Beside the buttons, also now that the box may wrap for the pictures' row.) */
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  padding: 10px 0 10px 16px;
+}
+.percy-composer .send {
+  margin: 0 8px 8px 0;
+}
+.percy-cap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--status-warning-tint);
+  font: 400 13px/18px var(--font-ui);
+}
+.percy-cap > span {
+  flex: 1 1 auto;
+}
+
+.percy-point {
+  position: relative;
+  min-height: 53px;
+}
+.percy-point:hover {
+  background: var(--fill-secondary);
+}
+.percy-point:first-child:hover {
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+.percy-point:last-child:hover {
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+.percy-point:only-child:hover {
+  border-radius: var(--radius-lg);
+}
+.percy-tools {
+  display: flex;
+  flex: none;
+  margin-right: -4px;
+  opacity: 0;
+}
+.percy-log {
+  display: flex;
+  gap: 10px;
+  padding: 8px 0;
+  font: 400 13px/18px var(--font-ui);
+}
+.percy-log .run-dot {
+  align-self: flex-start;
+  margin-top: 6px;
+}
+.percy-log .text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.percy-log .title.undone {
+  color: var(--label-secondary);
+  text-decoration: line-through;
+}
+.percy-log .sub,
+.percy-log .end {
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.percy-log .end {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex: none;
+}
+.percy-log .end .percy-link {
+  font-weight: 500;
+}
+
+/* What he keeps an eye on: rows as in the log, with Remove while you are on one. */
+.percy-eye .text > * {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.percy-eye .end > span {
+  line-height: 18px;
+}
+.percy-eye .percy-link {
+  opacity: 0;
+}
+.percy-eye:hover .percy-link,
+.percy-eye:focus-within .percy-link {
+  opacity: 1;
+}
+
+
+
+.percy-item .run-dot.ok,
+.percy-log .run-dot.ok {
+  background: var(--status-success-dot);
+}
+.percy-need {
+  display: flex;
+  justify-content: center;
+}
+
+.percy-ask .top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.percy-ask .title {
+  font: 600 13px/18px var(--font-ui);
+}
+.percy-ask .sub {
+  flex: none;
+  max-width: 50%;
+  font: 400 12px/16px var(--font-ui);
+}
+.percy-ask span.sub {
+  color: var(--label-secondary);
+}
+
+/* Before he is on (P12). */
+.percy-page .auto-body.percy-intro {
+  gap: 16px;
+  padding-top: 0;
+}
+.percy-page .auto-body.percy-intro > * {
+  max-width: 560px;
+}
+.percy-intro > :first-child {
+  margin-top: auto;
+}
+.percy-intro > :last-child {
+  margin-bottom: auto;
+}
+.percy-hello {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 8px;
+  text-align: center;
+}
+.percy-hello h1 {
+  margin: 8px 0 0;
+  font: 700 22px/28px var(--font-ui);
+  letter-spacing: -0.018em;
+}
+.percy-hello p {
+  max-width: 440px;
+  margin: 0;
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-secondary);
+  text-wrap: pretty;
+}
+.percy-intro .auto-card:not(.percy-set) .auto-row {
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+}
+.percy-intro .auto-card:not(.percy-set) .auto-row .icon {
+  margin-top: 1px;
+  color: var(--icon-primary);
+}
+.percy-intro .auto-card:not(.percy-set) .k {
+  gap: 1px;
+  font-weight: 500;
+}
+.percy-intro .auto-card:not(.percy-set) .k .d {
+  font: 400 13px/18px var(--font-ui);
+}
+.percy-on {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding-top: 8px;
+  text-align: center;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.percy-on .btn {
+  height: 32px;
+  padding: 0 16px;
+}

@@ -1,5 +1,5 @@
-// Shortcuts: Ctrl on Windows, Cmd on a Mac. Labels are written the Windows way ("Ctrl+Shift+O")
-// and shown as each system writes them ("⇧⌘O" on a Mac). The platform is read at call time.
+// Shortcuts: Ctrl on Windows, Cmd on a Mac. Labels are written the Windows way ("Ctrl+Shift+C")
+// and shown as each system writes them ("⇧⌘C" on a Mac). The platform is read at call time.
 
 import { isMac } from "./platform";
 
@@ -48,7 +48,7 @@ function macLabel(s: string, ctrlIsControl: boolean): string {
   return marks + (SYMBOLS[rest] ?? rest);
 }
 
-/** "Ctrl+Shift+O" as this system shows it: unchanged on Windows, "⇧⌘O" on a Mac ("Ctrl" alone is "⌘"). */
+/** "Ctrl+Shift+C" as this system shows it: unchanged on Windows, "⇧⌘C" on a Mac ("Ctrl" alone is "⌘"). */
 export function keyLabel(s: string): string {
   return isMac() ? macLabel(s, false) : s;
 }

@@ -103,13 +103,14 @@ describe("the sidebar", () => {
     expect(sb.projects[0]).toMatchObject({ id: "folder:summer-charters", label: "Summer charters", count: 0, added: true, kind: "folder" });
     expect(listConversations(db, { scope: { kind: "project", id: "folder:summer-charters" }, filter: "all" }, c).counts.all).toBe(0);
   });
-  it("gives Downloads a row once it's opened as a project; until then it's under Other folders, and the two always agree", () => {
+  it("gives Downloads a row once it's opened as a project; until then its chats are in no project, and every chat is counted once", () => {
     for (const [added, own] of [[[], false], [["folder:downloads"], true]] as [string[], boolean][]) {
       const c = ctx(added);
       const sb = sidebarData(db, c, [], folders);
       expect(sb.projects.some((p) => p.id === "folder:downloads")).toBe(own);
-      expect(listConversations(db, { scope: { kind: "project", id: "folder:*" }, filter: "all" }, c).counts.all).toBe(sb.otherFolders.count);
-      expect(sb.projects.reduce((n, p) => n + p.count, 0) + sb.otherFolders.count).toBe(sb.total);
+      expect(sb.projects.find((p) => p.kind === "home")?.count ?? 0).toBe(own ? 1 : 2);
+      for (const p of sb.projects) expect(listConversations(db, { scope: { kind: "project", id: p.id }, filter: "all" }, c).counts.all).toBe(p.count);
+      expect(sb.projects.reduce((n, p) => n + p.count, 0)).toBe(sb.total);
     }
   });
   it("uses the name you gave, in the list too, and still says which folder it is", () => {

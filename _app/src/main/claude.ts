@@ -1,4 +1,4 @@
-// Finds this PC's Claude Code: the executable the in-app chat and Open in CLI use.
+// Finds this PC's Claude Code: the executable the in-app chat and a terminal use.
 // The app never reads credentials; "signed in" only checks that Claude Code has
 // a login on this PC. Nothing here blocks the app: the PATH lookup and the
 // version check run as background processes, and their result is kept.

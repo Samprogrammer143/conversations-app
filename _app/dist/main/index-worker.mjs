@@ -15,6 +15,7 @@ function openDb(file, { readOnly = false } = {}) {
     migrate(db2);
     addTags(db2);
     addTeam(db2);
+    addProjects(db2);
   }
   db2.exec("PRAGMA foreign_keys = OFF");
   return db2;
@@ -30,6 +31,10 @@ function addTeam(db2) {
   if (!cols.has("private")) db2.exec("ALTER TABLE edits ADD COLUMN private INTEGER");
   db2.exec("CREATE TABLE IF NOT EXISTS personal (person TEXT NOT NULL, conversation_id TEXT NOT NULL, my_pin INTEGER, follow INTEGER, PRIMARY KEY (person, conversation_id)) WITHOUT ROWID");
   db2.exec("CREATE TABLE IF NOT EXISTS senders (conversation_id TEXT PRIMARY KEY, sig TEXT NOT NULL, started_by TEXT, sent TEXT NOT NULL, machines TEXT NOT NULL, uploaded_to TEXT, last_by TEXT, last_ts TEXT)");
+}
+function addProjects(db2) {
+  for (const t of ["edits", "personal"]) if (!db2.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === "project")) db2.exec(`ALTER TABLE ${t} ADD COLUMN project TEXT`);
+  db2.exec("CREATE TABLE IF NOT EXISTS project_defs (person TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (person, id)) WITHOUT ROWID");
 }
 function migrate(db2) {
   db2.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)");
@@ -580,11 +585,11 @@ function plainText(md) {
   return md.replace(/```[\s\S]*?```/g, " ").replace(/`([^`\n]*)`/g, (_, c) => `\uE000${code.push(c) - 1}\uE000`).replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^#{1,6}[ \t]+/gm, "").replace(/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm, " ").replace(/^[ \t]*[-*+][ \t]+/gm, "").replace(/^[ \t]*\d+\.[ \t]+/gm, "").replace(/^[ \t]*(?:>[ \t]?)+/gm, "").replace(/[*~|]/g, "").replace(/(^|[^\p{L}\p{N}\p{M}_])(__?)(?=[^\s_])([^_\n]*[^\s_])\2(?![\p{L}\p{N}\p{M}_]|\.[\p{L}\p{N}])/gu, "$1$3").replace(/\uE000(\d+)\uE000/g, (_, i) => code[Number(i)] ?? "").replace(/\s+/g, " ").trim();
 }
 function previewOf(md) {
-  const plain = plainText(md);
-  if (plain.length <= 200) return plain;
-  const tail = plain.slice(-240);
+  const plain2 = plainText(md);
+  if (plain2.length <= 200) return plain2;
+  const tail = plain2.slice(-240);
   const cut = tail.search(/[.!?]\s+[A-Z]/);
-  return clip(cut > 0 && cut < 160 ? tail.slice(cut + 2) : plain, 200);
+  return clip(cut > 0 && cut < 160 ? tail.slice(cut + 2) : plain2, 200);
 }
 var SERVER_LABELS = [
   [/figma/i, "Figma"],
@@ -1049,13 +1054,13 @@ function parseTranscript(buf, ctx) {
           }
           continue;
         }
-        const plain = typeof c === "string" ? c : blocks.filter((b) => b.type === "text").map((b) => String(b.text ?? "")).join("");
-        const slash = !e.isMeta && !e.isSidechain && !e.isCompactSummary ? slashRecord(plain) : null;
+        const plain2 = typeof c === "string" ? c : blocks.filter((b) => b.type === "text").map((b) => String(b.text ?? "")).join("");
+        const slash = !e.isMeta && !e.isSidechain && !e.isCompactSummary ? slashRecord(plain2) : null;
         if (slash) {
           addCommand(slash, e);
           continue;
         }
-        const printed = !e.isSidechain ? localOutput(plain) : null;
+        const printed = !e.isSidechain ? localOutput(plain2) : null;
         if (printed !== null) {
           commandOutput(printed);
           continue;
@@ -1308,7 +1313,7 @@ function normaliseRemote(url) {
   return `${host}/${parts.join("/")}`.toLowerCase();
 }
 function projectLabel(projectId) {
-  if (projectId === "folder:_home") return "Home folder";
+  if (projectId === "folder:_home") return "Not in a project";
   if (projectId.startsWith("folder:")) return projectId.slice("folder:".length);
   return projectId.split("/").pop() || projectId;
 }
@@ -1374,8 +1379,30 @@ function listRemoteSessions(repoDir) {
   }
   return out;
 }
+function readDevices(repoDir) {
+  const dir = path.join(repoDir, "_devices");
+  const out = [];
+  try {
+    for (const f of fs2.readdirSync(dir)) {
+      if (!f.endsWith(".json")) continue;
+      const d = readJson(path.join(dir, f));
+      if (d?.name) out.push({ ...d, slug: f.replace(/\.json$/, "") });
+    }
+  } catch {
+  }
+  return out;
+}
 var FIELDS = /* @__PURE__ */ new Set(["pinned", "title", "archived", "deleted", "app", "tags", "tagName", "tagColor", "tagDeleted"]);
 var PERSONAL = /* @__PURE__ */ new Set(["myPin", "follow"]);
+var PROJECT = /* @__PURE__ */ new Set(["project", "projId", "projName", "projGroup", "projOrder", "projPlace", "projRepo", "projShown", "projInto"]);
+var lineOfText = (v, max) => typeof v === "string" && v.trim().length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v);
+var isPlace = (v) => Array.isArray(v) && v.length > 0 && v.length <= 40 && v.join("/").length <= 1e3 && v.every((n) => lineOfText(n, 255) && !/[<>:"/\\|?*]/.test(n) && !/[. ]$/.test(n) && !/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(n));
+function isRepoAddress(v) {
+  if (!lineOfText(v, 400) || /\s/.test(v)) return false;
+  const m = v.match(/^(https?|ssh|git):\/\/([^/?#]+)\/[^?#]+$/i);
+  if (m) return m[1].toLowerCase() === "ssh" ? /^([^@:]+@)?[^@]+$/.test(m[2]) : !m[2].includes("@");
+  return /^([A-Za-z0-9._-]+@)?[A-Za-z0-9.-]{2,}:[^\\:@?#]+$/.test(v) && !v.includes("//");
+}
 var COLORS = /* @__PURE__ */ new Set(["red", "orange", "yellow", "green", "teal", "blue", "purple", "grey"]);
 var validValue = (field, v) => {
   if (v === null) return true;
@@ -1383,11 +1410,29 @@ var validValue = (field, v) => {
   if (field === "tags") return Array.isArray(v) && v.length <= 30 && v.every(isUuid);
   if (field === "tagName") return typeof v === "string" && v.trim().length > 0 && v.length <= 40;
   if (field === "tagColor") return typeof v === "string" && COLORS.has(v);
+  if (field === "project") return v === "" || lineOfText(v, 400);
+  if (field === "projId") return lineOfText(v, 400);
+  if (field === "projName") return lineOfText(v, 80);
+  if (field === "projGroup") return lineOfText(v, 40);
+  if (field === "projOrder") return typeof v === "number" && Number.isFinite(v);
+  if (field === "projPlace") return isPlace(v);
+  if (field === "projRepo") return isRepoAddress(v);
+  if (field === "projInto") return lineOfText(v, 400);
   return typeof v === "boolean";
 };
 function readAllEdits(repoDir) {
   const best = /* @__PURE__ */ new Map();
   const own = /* @__PURE__ */ new Map();
+  const put = (op, who) => {
+    const into = who ? own : best;
+    const at = who ? `${who} ${op.session}` : op.session;
+    const cur = into.get(at) ?? {};
+    if (!cur[op.field] || op.hlc > cur[op.field].hlc) cur[op.field] = { value: op.value, hlc: op.hlc, ...typeof op.pc === "string" ? { pc: op.pc } : {} };
+    into.set(at, cur);
+  };
+  const team = readJson(path.join(repoDir, "_shared", "team.json"))?.team === true;
+  const nobodys = [];
+  const given = /* @__PURE__ */ new Set();
   const dir = path.join(repoDir, "_state");
   let files = [];
   try {
@@ -1409,26 +1454,44 @@ function readAllEdits(repoDir) {
       } catch {
         continue;
       }
-      const personal2 = PERSONAL.has(op?.field ?? "");
-      if (!isUuid(op?.session) || !op.field || !(personal2 || FIELDS.has(op.field)) || typeof op.hlc !== "string" || !validValue(op.field, op.value ?? null)) continue;
+      const personal2 = PERSONAL.has(op?.field ?? "") || PROJECT.has(op?.field ?? "") && op.person !== void 0;
+      if (!isUuid(op?.session) || !op.field || !(personal2 || FIELDS.has(op.field) || PROJECT.has(op.field)) || typeof op.hlc !== "string" || !validValue(op.field, op.value ?? null)) continue;
       if (personal2 && !isUuid(op.person)) continue;
-      const into = personal2 ? own : best;
-      const at = personal2 ? `${op.person} ${op.session}` : op.session;
-      const cur = into.get(at) ?? {};
-      if (!cur[op.field] || op.hlc > cur[op.field].hlc) cur[op.field] = { value: op.value, hlc: op.hlc, ...typeof op.pc === "string" ? { pc: op.pc } : {} };
-      into.set(at, cur);
+      const o = op;
+      const person = isUuid(op.person) ? op.person : null;
+      if (!PROJECT.has(o.field)) put(o, PERSONAL.has(o.field) ? person : null);
+      else if (!team) put(o, null);
+      else if (!person) nobodys.push(o);
+      else {
+        given.add(`${o.session} ${o.field} ${o.hlc}`);
+        put(o, person);
+      }
     }
   }
+  if (nobodys.length) {
+    const whose = new Map(readDevices(repoDir).map((d) => [d.slug, isUuid(d.person) ? d.person : null]));
+    for (const o of nobodys) put(o, given.has(`${o.session} ${o.field} ${o.hlc}`) ? null : whose.get(o.hlc.replace(/^\d+-\d+-/, "")));
+  }
+  const projects = /* @__PURE__ */ new Map();
+  const isRecord = (at, fields) => {
+    const its = Object.entries(fields).filter(([k]) => k !== "project" && PROJECT.has(k));
+    if (its.length) projects.set(at, Object.fromEntries(its.map(([k, v]) => [k, v.value ?? null])));
+    return its.length > 0;
+  };
   const out = /* @__PURE__ */ new Map();
   for (const [id, fields] of best) {
+    if (isRecord(` ${id}`, fields) && Object.keys(fields).every((k) => PROJECT.has(k) && k !== "project")) continue;
     const e = {};
-    for (const [k, v] of Object.entries(fields)) e[k] = v.value;
+    for (const [k, v] of Object.entries(fields)) if (k === "project" || !PROJECT.has(k)) e[k] = v.value ?? null;
     if (fields.pinned?.pc) e.pinnedBy = fields.pinned.pc;
     out.set(id, e);
   }
   const personal = /* @__PURE__ */ new Map();
-  for (const [at, fields] of own) personal.set(at, { ...fields.myPin ? { myPin: fields.myPin.value === true } : {}, ...fields.follow ? { follow: fields.follow.value === true } : {} });
-  return { edits: out, personal };
+  for (const [at, fields] of own) {
+    isRecord(at, fields);
+    if (fields.myPin || fields.follow || fields.project) personal.set(at, { ...fields.myPin ? { myPin: fields.myPin.value === true } : {}, ...fields.follow ? { follow: fields.follow.value === true } : {}, ...fields.project ? { project: fields.project.value ?? null } : {} });
+  }
+  return { edits: out, personal, projects };
 }
 function gitDirOf(dir) {
   const dotgit = path.join(dir, ".git");
@@ -1678,7 +1741,7 @@ var Indexer = class {
       list.push(s);
       byId.set(s.id, list);
     }
-    this.syncEdits(secret);
+    const sorted = this.syncEdits(secret);
     if (!this.db.prepare("SELECT 1 FROM meta WHERE key = 'named-folders'").get()) {
       this.db.prepare("UPDATE conversations SET sig = '' WHERE project_id = 'folder:_root'").run();
       this.db.prepare("INSERT INTO meta (key, value) VALUES ('named-folders', '1')").run();
@@ -1704,8 +1767,8 @@ var Indexer = class {
       }
     }
     const said = /* @__PURE__ */ new Set([...changed, ...removed]);
-    for (const id of [...moved, ...this.syncSenders(remote, secret)]) if (!said.has(id)) changed.push(id);
-    return { changed, removed, total: byId.size, ms: Date.now() - t0 };
+    for (const id of /* @__PURE__ */ new Set([...moved, ...sorted.chats, ...this.syncSenders(remote, secret)])) if (!said.has(id)) changed.push(id);
+    return { changed, removed, total: byId.size, ms: Date.now() - t0, projects: sorted.records };
   }
   /** The chats kept private here, and those that became so or stopped since the last look. */
   readPrivateChats() {
@@ -1893,9 +1956,16 @@ var Indexer = class {
       this.db.prepare("DELETE FROM sources WHERE conversation_id = ?").run(id);
     });
   }
-  /** Pins, renames, archive and delete from every PC's log. */
+  /** Every chat's chosen project, and the projects' records, to tell what changed. */
+  projectState() {
+    const chats = /* @__PURE__ */ new Map();
+    for (const r of this.db.prepare("SELECT conversation_id AS id, project AS p, '' AS who FROM edits WHERE project IS NOT NULL UNION ALL SELECT conversation_id, project, person FROM personal WHERE project IS NOT NULL ORDER BY 1, 3").all()) chats.set(r.id, `${chats.get(r.id) ?? ""}|${r.who}=${r.p}`);
+    return { chats, records: JSON.stringify(this.db.prepare("SELECT person, id, json FROM project_defs ORDER BY person, id").all()) };
+  }
+  /** Pins, renames, archive, delete and projects from every PC's log. The chats whose project changed, and whether the projects' own records did. */
   syncEdits(secret = this.readPrivateChats().secret) {
-    const { edits, personal } = readAllEdits(this.opts.repoDir);
+    const { edits, personal, projects } = readAllEdits(this.opts.repoDir);
+    const before = this.projectState();
     for (const [id, c] of secret) {
       const e = c.edits ?? {};
       edits.set(id, { ...e, deleted: e.deleted === true, pinnedBy: this.opts.thisMachine });
@@ -1904,23 +1974,29 @@ var Indexer = class {
       this.db.exec("DELETE FROM edits");
       this.db.exec("DELETE FROM tag_defs");
       this.db.exec("DELETE FROM personal");
-      const insOwn = this.db.prepare("INSERT OR REPLACE INTO personal (person, conversation_id, my_pin, follow) VALUES (?, ?, ?, ?)");
+      this.db.exec("DELETE FROM project_defs");
+      const insProject = this.db.prepare("INSERT OR REPLACE INTO project_defs (person, id, json) VALUES (?, ?, ?)");
+      for (const [at, f] of projects) insProject.run(...at.split(" "), JSON.stringify(f));
+      const chosen = (v) => v === void 0 ? null : v ?? "folder:_home";
+      const insOwn = this.db.prepare("INSERT OR REPLACE INTO personal (person, conversation_id, my_pin, follow, project) VALUES (?, ?, ?, ?, ?)");
       const flag = (v) => v === void 0 || v === null ? null : v === true ? 1 : 0;
       for (const [at, e] of personal) {
         const [person, id] = at.split(" ");
-        if (!secret.has(id.toLowerCase())) insOwn.run(person, id, flag(e.myPin), flag(e.follow));
+        if (!secret.has(id.toLowerCase())) insOwn.run(person, id, flag(e.myPin), flag(e.follow), chosen(e.project));
       }
-      for (const [id, c] of secret) if (c.edits && ("myPin" in c.edits || "follow" in c.edits)) insOwn.run("me", id, flag(c.edits.myPin), flag(c.edits.follow));
-      const ins = this.db.prepare("INSERT INTO edits (conversation_id, pinned, title, archived, deleted, app, tags, pinned_by, private) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      for (const [id, c] of secret) if (c.edits && ("myPin" in c.edits || "follow" in c.edits)) insOwn.run("me", id, flag(c.edits.myPin), flag(c.edits.follow), null);
+      const ins = this.db.prepare("INSERT INTO edits (conversation_id, pinned, title, archived, deleted, app, tags, pinned_by, private, project) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
       const insTag = this.db.prepare("INSERT INTO tag_defs (id, name, color, deleted) VALUES (?, ?, ?, ?)");
       for (const [id, e] of edits) {
         if (e.tagName !== void 0 || e.tagColor !== void 0 || e.tagDeleted !== void 0) insTag.run(id, e.tagName ?? null, e.tagColor ?? null, e.tagDeleted ? 1 : 0);
         const hidden = secret.has(id.toLowerCase());
-        if (!hidden && e.pinned === void 0 && e.title === void 0 && e.archived === void 0 && e.deleted === void 0 && e.app === void 0 && e.tags === void 0) continue;
-        ins.run(id, e.pinned === void 0 ? null : e.pinned ? 1 : 0, e.title ?? null, e.archived === void 0 ? null : e.archived ? 1 : 0, e.deleted ? 1 : 0, e.app ? 1 : 0, e.tags?.length ? JSON.stringify(e.tags) : null, e.pinnedBy ?? null, hidden ? 1 : null);
+        if (!hidden && e.pinned === void 0 && e.title === void 0 && e.archived === void 0 && e.deleted === void 0 && e.app === void 0 && e.tags === void 0 && e.project === void 0) continue;
+        ins.run(id, e.pinned === void 0 ? null : e.pinned ? 1 : 0, e.title ?? null, e.archived === void 0 ? null : e.archived ? 1 : 0, e.deleted ? 1 : 0, e.app ? 1 : 0, e.tags?.length ? JSON.stringify(e.tags) : null, e.pinnedBy ?? null, hidden ? 1 : null, chosen(e.project));
       }
       this.db.exec("DELETE FROM conversations WHERE item_count = -1 AND id IN (SELECT conversation_id FROM edits WHERE app = 1)");
     });
+    const after = this.projectState();
+    return { chats: [.../* @__PURE__ */ new Set([...before.chats.keys(), ...after.chats.keys()])].filter((id) => before.chats.get(id) !== after.chats.get(id)), records: before.records !== after.records };
   }
   /** First run: everything already here counts as read, so only later changes show as Updated. */
   markAllSeen() {
@@ -1931,11 +2007,340 @@ var Indexer = class {
   }
 };
 
+// src/main/index/sort.ts
+var plain = (p) => p.replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
+var underHome = (p) => p.match(/^(?:[a-z]:\/users|\/(?:users|home))\/[^/]+\/(.+)$/)?.[1] ?? null;
+var places = /* @__PURE__ */ new WeakMap();
+function placesOf2(projects) {
+  let at = places.get(projects);
+  if (!at) places.set(projects, at = projects.map((p) => ({ id: p.id, folder: p.folder ? plain(p.folder) : null, place: p.place?.length ? plain(p.place.join("/")) : null })));
+  return at;
+}
+function projectOfFile(file, projects) {
+  const f = plain(file);
+  if (!f || /(^|\/)\.\.(\/|$)/.test(f)) return null;
+  const mine = underHome(f);
+  let best = null;
+  for (const p of placesOf2(projects)) {
+    for (const [at, dir] of [[f, p.folder], [mine, p.place]]) {
+      if (!at || !dir || !at.startsWith(`${dir}/`)) continue;
+      if (!best || dir.length > best.len) best = { id: p.id, len: dir.length };
+    }
+  }
+  return best?.id ?? null;
+}
+var SCRATCH = /\/appdata\/local\/temp\/|^\/(private\/)?(tmp|var\/folders)\/|\/\.claude\//i;
+function foldersOf(files) {
+  const count = /* @__PURE__ */ new Map();
+  for (const f of new Set(files.map((x) => x.replace(/[\\/]+/g, "/")))) {
+    if (SCRATCH.test(f) || !/^([a-z]:)?\//i.test(f)) continue;
+    const parts = (f.match(/^(?:[a-z]:\/users|\/(?:users|home))\/[^/]+\/(.+)$/i)?.[1] ?? f).split("/").slice(0, -1);
+    if (parts.length) count.set(parts.slice(0, 4).join("/"), (count.get(parts.slice(0, 4).join("/")) ?? 0) + 1);
+  }
+  return [...count].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([d, n]) => `${d.slice(0, 120)} (${n} ${n === 1 ? "file" : "files"})`);
+}
+function projectByFiles(files, projects) {
+  const count = /* @__PURE__ */ new Map();
+  const all = new Set(files.map(plain).filter((f) => f && !SCRATCH.test(f)));
+  for (const f of all) {
+    const id = projectOfFile(f, projects);
+    if (id) count.set(id, (count.get(id) ?? 0) + 1);
+  }
+  const [top] = [...count].sort((a, b) => b[1] - a[1]);
+  return top && top[1] / all.size >= 0.75 ? top[0] : null;
+}
+var COMMON = new Set(
+  `the and for you your with that this from have has had not but are was were can could should would will just like get got its it's our out all any one two now new old use used using make made makes how what when where which who why then than them they their there here also only more most some such very into onto over under about after before again still too yes please thanks thank okay want need needs lets let try tried look looks see seen say says said tell show shows give take put way thing things something anything everything nothing really maybe right wrong good better best well much many same other another each every both few first last next back does did done doing being been because while through between without within isn't don't doesn't didn't can't won't i'm i've it'll that's there's what's work works working worked keep going gone come know think sure able instead actually already though whether
+  add added adds adding fix fixed fixes fixing change changed changes changing update updated updates updating remove removed delete deleted create created creates creating write written rewrite edit edited check checked checks test tests tested testing run runs running ran build built start started stop open opened close closed find found set sets setup move moved copy help issue issues problem problems error errors bug bugs broken fail fails failed failing file files folder folders code line lines name names list lists page pages text word words button click screen image images picture version step steps part parts question answer read reading send sent today yesterday tomorrow week month year day days time times minute hour claude chatgpt codex gemini pigeon chat chats conversation conversations message messages project projects app apps function component json html css http https www com src index main user users value data info number example`.split(/\s+/)
+);
+function countedAs(raw) {
+  let w = raw.replace(/’/g, "'");
+  if (COMMON.has(w)) return null;
+  w = w.replace(/'s?$/, "");
+  if (w.length > 3 && /[^s]s$/.test(w) && !/(us|is|ss)$/.test(w)) w = w.replace(/ies$/, "y").replace(/s$/, "");
+  if (w.length < 3 && !/[^\u0000-\u024f]/.test(w)) return null;
+  return w.length > 30 || COMMON.has(w) ? null : w;
+}
+var seenWords = /* @__PURE__ */ new Map();
+var SEEN_MAX = 5e4;
+function counted(raw) {
+  let w = seenWords.get(raw);
+  if (w === void 0) {
+    if (seenWords.size >= SEEN_MAX) seenWords.clear();
+    seenWords.set(raw, w = countedAs(raw));
+  }
+  return w;
+}
+function wordsOf(text) {
+  const out = [];
+  for (const [raw] of text.normalize("NFKC").toLowerCase().matchAll(new RegExp("\\p{L}[\\p{L}\\p{M}'\u2019]*", "gu"))) {
+    const w = counted(raw);
+    if (w) out.push(w);
+  }
+  return out;
+}
+function counts(c) {
+  const v = /* @__PURE__ */ new Map();
+  const add = (w, n) => v.set(w, (v.get(w) ?? 0) + n);
+  for (const w of wordsOf(c.title)) add(w, 3);
+  for (const w of wordsOf(c.words)) add(w, 1);
+  return v;
+}
+function weighed(v, idf) {
+  const out = /* @__PURE__ */ new Map();
+  let sum = 0;
+  for (const [w, n] of v) {
+    const x = (1 + Math.log(n)) * idf(w);
+    out.set(w, x);
+    sum += x * x;
+  }
+  const len = Math.sqrt(sum) || 1;
+  for (const [w, x] of out) out.set(w, x / len);
+  return out;
+}
+var LIKE = 0.22;
+var SHARED_WORDS = 3;
+var CLEARLY = 2;
+var ENOUGH_CHATS = 3;
+var THEME_CHATS = 4;
+var THEME_WORDS = 60;
+var THEMES_MAX = 50;
+function* sorting(chats, sorted, projects) {
+  const groups = [];
+  const put = (why, projectId, c, more = {}) => {
+    let g = groups.find((x) => x.why === why && x.projectId === projectId && x.about === more.about);
+    if (!g) groups.push(g = { why, projectId, ...more, chats: [] });
+    g.chats.push({ id: c.id, title: c.title });
+  };
+  const known = new Set(projects.map((p) => p.id));
+  const byFiles = /* @__PURE__ */ new Map();
+  for (const c of chats) {
+    const id = projectByFiles(c.files, projects);
+    if (id) byFiles.set(c.id, id);
+    yield;
+  }
+  const vectors = /* @__PURE__ */ new Map();
+  const df = /* @__PURE__ */ new Map();
+  for (const c of [...sorted, ...chats]) {
+    if (vectors.has(c.id)) continue;
+    const v = counts(c);
+    vectors.set(c.id, v);
+    for (const w of v.keys()) df.set(w, (df.get(w) ?? 0) + 1);
+    yield;
+  }
+  const total = vectors.size;
+  const idf = (w) => Math.log(1 + total / (df.get(w) ?? 1));
+  const members = /* @__PURE__ */ new Map();
+  const join = (id, chat) => {
+    const list = members.get(id);
+    if (list) list.push(chat);
+    else members.set(id, [chat]);
+  };
+  for (const c of sorted) if (known.has(c.projectId)) join(c.projectId, c.id);
+  for (const [chat, id] of byFiles) join(id, chat);
+  const saidIn = /* @__PURE__ */ new Map();
+  const inProjects = /* @__PURE__ */ new Map();
+  for (const [id, list] of members) {
+    const sum = /* @__PURE__ */ new Map();
+    const within = /* @__PURE__ */ new Map();
+    for (const chat of list) {
+      for (const [w, x] of weighed(vectors.get(chat), idf)) {
+        sum.set(w, (sum.get(w) ?? 0) + x);
+        within.set(w, (within.get(w) ?? 0) + 1);
+        inProjects.set(w, (inProjects.get(w) ?? 0) + 1);
+      }
+      yield;
+    }
+    if (list.length < ENOUGH_CHATS) continue;
+    const label = new Set(wordsOf(projects.find((p) => p.id === id).label));
+    const top = [...sum].filter(([w]) => within.get(w) > 1 || label.has(w)).sort((a, b) => b[1] - a[1]).slice(0, 80);
+    const len = Math.sqrt(top.reduce((n, [, x]) => n + x * x, 0)) || 1;
+    for (const [w, x] of top) {
+      const by = saidIn.get(w);
+      if (by) by.push({ id, much: x / len });
+      else saidIn.set(w, [{ id, much: x / len }]);
+    }
+  }
+  const left = [];
+  for (const c of chats) {
+    yield;
+    const file = byFiles.get(c.id);
+    if (file) {
+      put("files", file, c);
+      continue;
+    }
+    const scores = /* @__PURE__ */ new Map();
+    for (const [w, x] of saidIn.size ? weighed(vectors.get(c.id), idf) : [])
+      for (const { id, much } of saidIn.get(w) ?? []) {
+        const s = scores.get(id);
+        if (s) {
+          s.score += x * much;
+          s.shared++;
+        } else scores.set(id, { id, score: x * much, shared: 1 });
+      }
+    const [one, two] = [...scores.values()].sort((a, b) => b.score - a.score);
+    if (one && one.score >= LIKE && one.shared >= SHARED_WORDS && one.score >= CLEARLY * (two?.score ?? 0)) put("like", one.id, c);
+    else left.push(c);
+  }
+  const labels = new Set(projects.flatMap((p) => wordsOf(p.label)));
+  const numbers = /* @__PURE__ */ new Map();
+  const said = /* @__PURE__ */ new Map();
+  const has = /* @__PURE__ */ new Map();
+  const mostSaid = /* @__PURE__ */ new Map();
+  for (const c of left) {
+    if (c.private) continue;
+    let words = [...vectors.get(c.id)].filter(([w]) => df.get(w) > 1);
+    if (words.length > THEME_WORDS) words = words.sort((a, b) => b[1] - a[1] || df.get(b[0]) - df.get(a[0]) || (a[0] < b[0] ? -1 : 1)).slice(0, THEME_WORDS);
+    said.set(c, words.map(([w]) => numbers.get(w) ?? (numbers.set(w, numbers.size), numbers.size - 1)));
+    const most = words.filter(([, n]) => n >= 2).map(([w]) => w);
+    mostSaid.set(c, most);
+    for (const w of most) {
+      const list = has.get(w);
+      if (list) list.add(c);
+      else has.set(w, /* @__PURE__ */ new Set([c]));
+    }
+    yield;
+  }
+  for (const [w, list] of has) if (list.size < THEME_CHATS || labels.has(w)) has.delete(w);
+  const tally = new Uint32Array(numbers.size);
+  const also = /* @__PURE__ */ new Map();
+  const taken = /* @__PURE__ */ new Set();
+  for (let n = 0; n < THEMES_MAX; n++) {
+    let best = null;
+    for (const [w, list2] of [...has].sort((a, b) => b[1].size - a[1].size)) {
+      if (list2.size < THEME_CHATS || best && list2.size < best.list.size) break;
+      if ((inProjects.get(w) ?? 0) > list2.size * 0.2) continue;
+      let k = also.get(w);
+      if (k === void 0) {
+        also.set(w, k = alsoShared(numbers.get(w), list2));
+        yield;
+      }
+      if (k > 0 && (!best || k > best.also || k === best.also && w.localeCompare(best.w) < 0)) best = { w, list: list2, also: k };
+    }
+    if (!best) break;
+    const list = left.filter((c) => best.list.has(c));
+    const more = { about: shownWord(best.w, list), newName: themeName(best.w, list) };
+    for (const c of list) {
+      put("theme", null, c, more);
+      taken.add(c);
+      for (const w of mostSaid.get(c)) if (has.get(w)?.delete(c)) also.delete(w);
+    }
+    yield;
+  }
+  for (const c of left) if (!taken.has(c)) put("unsure", null, c);
+  const rank = { files: 0, like: 1, theme: 2, claude: 2, unsure: 3 };
+  return groups.sort((a, b) => rank[a.why] - rank[b.why] || b.chats.length - a.chats.length);
+  function alsoShared(w, list) {
+    let shared = 0;
+    const enough = Math.ceil(list.size / 2);
+    for (const c of list) for (const x of said.get(c)) if (++tally[x] === enough && x !== w) shared++;
+    for (const c of list) for (const x of said.get(c)) tally[x] = 0;
+    return shared;
+  }
+}
+function shownWord(word, list) {
+  const n = /* @__PURE__ */ new Map();
+  for (const c of list) for (const m of `${c.title} ${c.words}`.matchAll(new RegExp("\\p{L}[\\p{L}\\p{M}'\u2019]*", "gu"))) if (counted(m[0].normalize("NFKC").toLowerCase()) === word) n.set(m[0], (n.get(m[0]) ?? 0) + 1);
+  const most = [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? word;
+  return most.length > 1 && most === most.toUpperCase() && most !== most.toLowerCase() ? most : most.toLowerCase();
+}
+function themeName(word, list) {
+  const pairs = /* @__PURE__ */ new Map();
+  for (const c of list) {
+    const here = /* @__PURE__ */ new Set();
+    for (const part of `${c.title}
+${c.words}`.normalize("NFKC").toLowerCase().split(/[^\p{L}\p{M}'’ ]+/u)) {
+      const all = part.split(" ").filter(Boolean);
+      for (let i = 0; i + 1 < all.length; i++) {
+        const [a, b] = [counted(all[i]), counted(all[i + 1])];
+        if (a && b && a !== b && (a === word || b === word)) here.add(`${all[i]} ${all[i + 1]}`);
+      }
+    }
+    for (const p of here) pairs.set(p, (pairs.get(p) ?? 0) + 1);
+  }
+  const [best] = [...pairs].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const name = best && best[1] >= list.length / 2 ? best[0] : shownWord(word, list);
+  return (name.charAt(0).toUpperCase() + name.slice(1)).slice(0, 60);
+}
+var EDITS = /* @__PURE__ */ new Set(["edit", "write"]);
+var WORDS_MAX = 6e3;
+function factsFrom(db2) {
+  const tools = db2.prepare(`SELECT json FROM items WHERE conversation_id = ? AND json LIKE '{"kind":"tools"%'`);
+  const typed = db2.prepare("SELECT f.body FROM fts_rows r JOIN fts f ON f.rowid = r.row WHERE r.conversation_id = ? AND r.row > 0 AND f.role = 'prompt' LIMIT 40");
+  return (c, withFiles) => {
+    const files = /* @__PURE__ */ new Set();
+    if (withFiles)
+      for (const { json } of tools.all(c.id)) {
+        if (!json.includes('"kind":"edit"') && !json.includes('"kind":"write"')) continue;
+        for (const call of JSON.parse(json).calls) if (EDITS.has(call.kind) && call.detail && !call.denied && !call.isError) files.add(call.detail);
+      }
+    let words = "";
+    for (const { body } of typed.all(c.id)) {
+      words += `${body}
+`;
+      if (words.length > WORDS_MAX) break;
+    }
+    return { ...c, files: [...files], words: words.slice(0, WORDS_MAX) };
+  };
+}
+var AT_ONCE = 40;
+async function workedFrom(db2, ids) {
+  const facts = factsFrom(db2);
+  const out = [];
+  let since = performance.now();
+  for (const id of ids) {
+    const at = foldersOf(facts({ id, title: "" }, true).files);
+    if (at.length) out.push([id, at]);
+    if (performance.now() - since < AT_ONCE) continue;
+    await new Promise((r) => setImmediate(r));
+    since = performance.now();
+  }
+  return out;
+}
+async function sortFromIndex(db2, ask) {
+  const facts = factsFrom(db2);
+  let since = performance.now();
+  const giveWay = async () => {
+    if (performance.now() - since < AT_ONCE) return;
+    await new Promise((r) => setImmediate(r));
+    since = performance.now();
+  };
+  const per = /* @__PURE__ */ new Map();
+  const sorted = ask.sorted.filter((c) => {
+    const n = (per.get(c.projectId) ?? 0) + 1;
+    per.set(c.projectId, n);
+    return n <= 60;
+  });
+  const [mine, theirs] = [[], []];
+  for (const c of ask.chats) {
+    mine.push(facts(c, true));
+    await giveWay();
+  }
+  for (const c of sorted) {
+    theirs.push({ ...facts(c, false), projectId: c.projectId });
+    await giveWay();
+  }
+  const work = sorting(mine, theirs, ask.projects);
+  for (; ; ) {
+    const r = work.next();
+    if (r.done) return r.value;
+    await giveWay();
+  }
+}
+
 // src/main/index/worker.ts
 var { dbPath, opts } = workerData;
 var db = openDb(dbPath);
 var indexer = new Indexer(db, opts);
 parentPort.on("message", (m) => {
+  if (m.type === "sort") {
+    const { ask } = m;
+    void ("worked" in ask ? workedFrom(db, ask.worked) : sortFromIndex(db, ask)).then(
+      (found) => parentPort.postMessage({ type: "sorted", n: m.n, found }),
+      (e) => parentPort.postMessage({ type: "sorted", n: m.n, err: String(e.stack || e) })
+    );
+    return;
+  }
   try {
     if (m.type === "scan") {
       const r = indexer.scan({ only: m.only ? new Set(m.only) : void 0 });

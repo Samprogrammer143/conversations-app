@@ -1,7 +1,7 @@
 // The Microsoft Store version's first screens, in the real app with a pretend home folder:
 // stand-ins for the installers and for GitHub, everything else real (the app's repository copied
 // from this one's commits, the sync set up against a local repository). Windows only.
-//   node test/e2e/first-run.e2e.mjs [new|move] [--shots <folder>]
+//   node test/e2e/first-run.e2e.mjs [new|move|another] [--shots <folder>]
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const only = ["new", "move"].find((n) => process.argv.includes(n));
+const only = ["new", "move", "another"].find((n) => process.argv.includes(n));
 const shots = process.argv.includes("--shots") ? process.argv[process.argv.indexOf("--shots") + 1] : null;
 let failed = 0;
 const check = (name, ok, detail = "") => {
@@ -104,6 +104,8 @@ async function newPc() {
   const server = http.createServer((q, r) => {
     let b = "";
     q.on("data", (d) => (b += d)).on("end", () => {
+      // (Only what makes one is of interest; anything else asked finds nothing.)
+      if (q.method !== "POST") return r.writeHead(q.url === "/user" ? 200 : 404, { "content-type": "application/json" }), r.end(q.url === "/user" ? '{"id":7,"login":"me"}' : "{}");
       const j = JSON.parse(b);
       asked.push({ url: q.url, auth: q.headers.authorization, ...j });
       const taken = j.name === "pigeon-chats";
@@ -150,6 +152,9 @@ async function newPc() {
     await shot(win, "A2-earlier");
     await win.getByRole("switch", { name: "Bring in old" }).click();
     await press(win, "Bring in 1 chat");
+    // (The guided setup asks what brings you here first; "new" goes on as before.)
+    await win.waitForSelector("text=What brings you here?");
+    await win.getByText("I’m new to Pigeon").click();
     await win.waitForSelector("text=Keep your chats in sync?");
     await shot(win, "F4-sync");
     await press(win, "Connect");
@@ -275,6 +280,67 @@ async function move() {
   }
 }
 
+/** The guided setup in the Store's version: a PC of someone who has Pigeon on another one. */
+async function another() {
+  const w = world();
+  fs.symlinkSync(realGit, path.join(w.pf, "Git"), "junction");
+  fs.symlinkSync(realNode, path.join(w.pf, "nodejs"), "junction");
+  const bin = path.join(w.home, ".local", "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "where.exe"), path.join(bin, "claude.exe"));
+  // The repository the other PC uses.
+  // Keep the temp directory as Git sees it on Windows, including its short path if present.
+  const bare = path.join(os.tmpdir(), path.basename(w.dir), "mine.git");
+  const seed = path.join(w.dir, "seed");
+  git(["init", "-q", "--bare", "-b", "main", bare]);
+  git(["clone", "-q", bare, seed]);
+  fs.mkdirSync(path.join(seed, "_devices"));
+  fs.writeFileSync(path.join(seed, "_devices", "home-pc.json"), JSON.stringify({ name: "Home PC" }));
+  git(["add", "."], seed);
+  git(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init"], seed);
+  git(["push", "-q", "origin", "HEAD:main"], seed);
+  const asked = [];
+  const repo = { id: 5, name: "mine", full_name: "me/mine", owner: { login: "me" }, private: true, clone_url: bare, size: 10, permissions: { push: true } };
+  const server = http.createServer((q, r) => {
+    const at = q.url.split("?")[0];
+    asked.push(`${q.method} ${at}`);
+    const body = at === "/user" ? { id: 7, login: "me" } : at === "/user/repos" ? [repo] : at === "/repositories/5" ? repo : at === "/repos/me/mine/contents/" ? [{ name: "_devices" }] : at.includes("/git/trees/") ? { tree: [] } : at === "/user/repository_invitations" ? [] : null;
+    r.writeHead(body ? 200 : 404, { "content-type": "application/json", date: new Date().toUTCString() });
+    r.end(JSON.stringify(body ?? {}));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  w.env.PIGEON_TEST_GITHUB = `http://127.0.0.1:${server.address().port}`;
+  w.env.PIGEON_TEST_MANAGER = "!f() { test \"$1\" = get && echo username=me && echo password=made-up-token; }; f";
+  let app, win;
+  try {
+    ({ app, win } = await launch(w));
+    await press(win, "I’ll do it myself");
+    await win.waitForSelector("text=What brings you here?", { timeout: 30_000 });
+    check("the Store's version asks what brings you here, after its own screens", true);
+    await win.getByText("I already use it on another PC").click();
+    await win.getByRole("button", { name: "Use mine" }).waitFor({ timeout: 30_000 });
+    await win.locator(".terms input").check();
+    await win.getByRole("button", { name: "Use mine" }).click();
+    const here = await win.waitForSelector("text=Your chats are here", { timeout: 60_000 }).then(() => true, () => false);
+    check("the chats come, with Pigeon's own parts fetched on the way", here, `${await win.locator(".fitted").innerText()}\n${log(w)}`);
+    if (here) await shot(win, "Store-chats-here");
+    check("nothing is made on GitHub", !asked.some((a) => a.startsWith("POST")), asked.join());
+    const s = json(path.join(w.store, "Conversations", "settings.json"));
+    check("accepting there counts for the welcome too", s.welcomed === true && !!s.termsAcceptedAt && s.storeSetupDone === true, JSON.stringify(s));
+    const gone = app.waitForEvent("window", { timeout: 20_000 });
+    await win.locator(".welcome-window .close").click();
+    const main = await gone;
+    check("closing it opens the app, with the rest on the card", !!(await until(() => main.locator(".setup-card").isVisible(), 15_000)), log(w));
+    await app.close();
+    ({ app, win } = await launch(w));
+    check("a later start goes straight to the app", (await until(() => win.evaluate(() => document.body.dataset.window), 20_000)) === "main");
+  } finally {
+    await app?.close().catch(() => {});
+    server.close();
+    done(w);
+  }
+}
+
 function done(w) {
   // The links first: only they go, never the real tools they lead to.
   for (const l of ["Git", "nodejs"]) {
@@ -286,7 +352,7 @@ function done(w) {
   fs.rmSync(w.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 });
 }
 
-const runs = [["new", newPc], ["move", move]].filter(([n]) => !only || n === only);
+const runs = [["new", newPc], ["move", move], ["another", another]].filter(([n]) => !only || n === only);
 for (const [n, f] of runs)
   try {
     await f();

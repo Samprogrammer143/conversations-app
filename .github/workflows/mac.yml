@@ -9,7 +9,7 @@ name: Test and release
 
 on:
   push:
-    branches: [main, mac]
+    branches: [main, mac, beta]
   pull_request:
   workflow_dispatch:
 
@@ -73,7 +73,9 @@ jobs:
           set +e
           node test.mjs 2>&1 | tee ../out/sync.txt; a=${PIPESTATUS[0]}
           node test-team.mjs 2>&1 | tee -a ../out/sync.txt; b=${PIPESTATUS[0]}
-          exit $((a + b))
+          node test-projects.mjs 2>&1 | tee -a ../out/sync.txt; c=${PIPESTATUS[0]}
+          node test-devices.mjs 2>&1 | tee -a ../out/sync.txt; d=${PIPESTATUS[0]}
+          exit $((a + b + c + d))
 
       - name: Build
         run: npm run build
@@ -194,7 +196,9 @@ jobs:
           set +e
           node test.mjs 2>&1 | tee ../out/sync.txt; a=${PIPESTATUS[0]}
           node test-team.mjs 2>&1 | tee -a ../out/sync.txt; b=${PIPESTATUS[0]}
-          exit $((a + b))
+          node test-projects.mjs 2>&1 | tee -a ../out/sync.txt; c=${PIPESTATUS[0]}
+          node test-devices.mjs 2>&1 | tee -a ../out/sync.txt; d=${PIPESTATUS[0]}
+          exit $((a + b + c + d))
 
       - name: Build
         run: npm run build

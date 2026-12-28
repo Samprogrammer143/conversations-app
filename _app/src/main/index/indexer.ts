@@ -38,6 +38,8 @@ export interface ScanResult {
   removed: string[];
   total: number;
   ms: number;
+  /** The projects' names, groups or order changed (on another PC). */
+  projects?: boolean;
 }
 
 const PROFILE_RE = /^([a-z]:\\users\\[^\\]+)/i;
@@ -178,7 +180,7 @@ export class Indexer {
       byId.set(s.id, list);
     }
     // First: it says which chats are the app's own, and those are kept where a script's would be left out.
-    this.syncEdits(secret);
+    const sorted = this.syncEdits(secret);
     // Once: folders with names like "日本語" shared one project, and each has its own now.
     if (!this.db.prepare("SELECT 1 FROM meta WHERE key = 'named-folders'").get()) {
       this.db.prepare("UPDATE conversations SET sig = '' WHERE project_id = 'folder:_root'").run();
@@ -205,8 +207,8 @@ export class Indexer {
       }
     }
     const said = new Set([...changed, ...removed]);
-    for (const id of [...moved, ...this.syncSenders(remote, secret)]) if (!said.has(id)) changed.push(id);
-    return { changed, removed, total: byId.size, ms: Date.now() - t0 };
+    for (const id of new Set([...moved, ...sorted.chats, ...this.syncSenders(remote, secret)])) if (!said.has(id)) changed.push(id);
+    return { changed, removed, total: byId.size, ms: Date.now() - t0, projects: sorted.records };
   }
 
   /** The chats kept private here, and those that became so or stopped since the last look. */
@@ -418,9 +420,17 @@ export class Indexer {
     });
   }
 
-  /** Pins, renames, archive and delete from every PC's log. */
-  syncEdits(secret: Map<string, PrivateChat> = this.readPrivateChats().secret) {
-    const { edits, personal } = readAllEdits(this.opts.repoDir);
+  /** Every chat's chosen project, and the projects' records, to tell what changed. */
+  private projectState() {
+    const chats = new Map<string, string>();
+    for (const r of this.db.prepare("SELECT conversation_id AS id, project AS p, '' AS who FROM edits WHERE project IS NOT NULL UNION ALL SELECT conversation_id, project, person FROM personal WHERE project IS NOT NULL ORDER BY 1, 3").all() as { id: string; p: string; who: string }[]) chats.set(r.id, `${chats.get(r.id) ?? ""}|${r.who}=${r.p}`);
+    return { chats, records: JSON.stringify(this.db.prepare("SELECT person, id, json FROM project_defs ORDER BY person, id").all()) };
+  }
+
+  /** Pins, renames, archive, delete and projects from every PC's log. The chats whose project changed, and whether the projects' own records did. */
+  syncEdits(secret: Map<string, PrivateChat> = this.readPrivateChats().secret): { chats: string[]; records: boolean } {
+    const { edits, personal, projects } = readAllEdits(this.opts.repoDir);
+    const before = this.projectState();
     for (const [id, c] of secret) {
       const e = (c.edits ?? {}) as Edits & PersonalEdits;
       edits.set(id, { ...e, deleted: e.deleted === true, pinnedBy: this.opts.thisMachine });
@@ -429,28 +439,35 @@ export class Indexer {
       this.db.exec("DELETE FROM edits");
       this.db.exec("DELETE FROM tag_defs");
       this.db.exec("DELETE FROM personal");
-      const insOwn = this.db.prepare("INSERT OR REPLACE INTO personal (person, conversation_id, my_pin, follow) VALUES (?, ?, ?, ?)");
+      this.db.exec("DELETE FROM project_defs");
+      const insProject = this.db.prepare("INSERT OR REPLACE INTO project_defs (person, id, json) VALUES (?, ?, ?)");
+      for (const [at, f] of projects) insProject.run(...(at.split(" ") as [string, string]), JSON.stringify(f));
+      // (Kept as text: not in a project is home's id, never chosen is nothing at all.)
+      const chosen = (v: string | null | undefined) => (v === undefined ? null : (v ?? "folder:_home"));
+      const insOwn = this.db.prepare("INSERT OR REPLACE INTO personal (person, conversation_id, my_pin, follow, project) VALUES (?, ?, ?, ?, ?)");
       const flag = (v: unknown) => (v === undefined || v === null ? null : v === true ? 1 : 0);
       for (const [at, e] of personal) {
         const [person, id] = at.split(" ");
-        if (!secret.has(id.toLowerCase())) insOwn.run(person, id, flag(e.myPin), flag(e.follow));
+        if (!secret.has(id.toLowerCase())) insOwn.run(person, id, flag(e.myPin), flag(e.follow), chosen(e.project));
       }
       // (A private chat's own pin and follow: whoever this PC belongs to, by the name "me".)
-      for (const [id, c] of secret) if (c.edits && ("myPin" in c.edits || "follow" in c.edits)) insOwn.run("me", id, flag(c.edits.myPin), flag(c.edits.follow));
-      const ins = this.db.prepare("INSERT INTO edits (conversation_id, pinned, title, archived, deleted, app, tags, pinned_by, private) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      for (const [id, c] of secret) if (c.edits && ("myPin" in c.edits || "follow" in c.edits)) insOwn.run("me", id, flag(c.edits.myPin), flag(c.edits.follow), null);
+      const ins = this.db.prepare("INSERT INTO edits (conversation_id, pinned, title, archived, deleted, app, tags, pinned_by, private, project) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
       const insTag = this.db.prepare("INSERT INTO tag_defs (id, name, color, deleted) VALUES (?, ?, ?, ?)");
       for (const [id, e] of edits) {
         // A tag's own record (its name, colour, deletion), not a conversation's.
         if (e.tagName !== undefined || e.tagColor !== undefined || e.tagDeleted !== undefined) insTag.run(id, e.tagName ?? null, e.tagColor ?? null, e.tagDeleted ? 1 : 0);
         // (Both, should an id ever carry both: a conversation's own edits are never hidden.)
         const hidden = secret.has(id.toLowerCase());
-        if (!hidden && e.pinned === undefined && e.title === undefined && e.archived === undefined && e.deleted === undefined && e.app === undefined && e.tags === undefined) continue;
-        ins.run(id, e.pinned === undefined ? null : e.pinned ? 1 : 0, e.title ?? null, e.archived === undefined ? null : e.archived ? 1 : 0, e.deleted ? 1 : 0, e.app ? 1 : 0, e.tags?.length ? JSON.stringify(e.tags) : null, e.pinnedBy ?? null, hidden ? 1 : null);
+        if (!hidden && e.pinned === undefined && e.title === undefined && e.archived === undefined && e.deleted === undefined && e.app === undefined && e.tags === undefined && e.project === undefined) continue;
+        ins.run(id, e.pinned === undefined ? null : e.pinned ? 1 : 0, e.title ?? null, e.archived === undefined ? null : e.archived ? 1 : 0, e.deleted ? 1 : 0, e.app ? 1 : 0, e.tags?.length ? JSON.stringify(e.tags) : null, e.pinnedBy ?? null, hidden ? 1 : null, chosen(e.project));
       }
       // A chat another PC's app marked as its own after this PC left it out:
       // forget the "left out" record so this scan reads it again.
       this.db.exec("DELETE FROM conversations WHERE item_count = -1 AND id IN (SELECT conversation_id FROM edits WHERE app = 1)");
     });
+    const after = this.projectState();
+    return { chats: [...new Set([...before.chats.keys(), ...after.chats.keys()])].filter((id) => before.chats.get(id) !== after.chats.get(id)), records: before.records !== after.records };
   }
 
   /** First run: everything already here counts as read, so only later changes show as Updated. */

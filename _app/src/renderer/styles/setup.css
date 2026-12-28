@@ -1,0 +1,453 @@
+/* The guided setup (Figma: Setup, S1 to S9). */
+.guide .step-count {
+  position: fixed;
+  z-index: 1;
+  top: 18px;
+  left: 20px;
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.guide .lede .spinner {
+  display: inline-block;
+  vertical-align: -2px;
+}
+.guide .row-actions .btn {
+  height: 32px;
+  padding: 0 16px;
+}
+.guide .terms {
+  margin-bottom: 20px;
+}
+.guide .account {
+  gap: 10px;
+  padding-right: 10px;
+}
+.guide .foot .who {
+  margin-top: 4px;
+}
+.text-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 500 12px/16px var(--font-ui);
+  color: var(--label-link);
+  cursor: pointer;
+}
+.text-link:hover {
+  text-decoration: underline;
+}
+.check-row.pick {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.check-row.pick:hover {
+  background: var(--fill-quaternary);
+}
+.check-row.pick:first-child {
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+.check-row.pick:last-child {
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+.check-row.account + .check-row.account::before {
+  left: 44px;
+}
+/* "Connect your apps": the search over its rows. */
+.step-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  margin-bottom: 8px;
+  padding: 0 12px;
+  border-radius: var(--radius-full);
+  box-shadow: inset 0 0 0 1px var(--separator-default);
+  color: var(--icon-secondary);
+}
+.step-search:focus-within {
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+.step-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-primary);
+}
+.step-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.check-row .t2.one {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.check-row .t2.in {
+  color: var(--status-success);
+}
+.check-row .t2.wrong,
+.pair-card .wrong {
+  color: var(--status-danger);
+}
+.check-row .links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin-top: 4px;
+}
+.check-row .paste {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.check-row .paste input,
+.guide textarea {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--separator-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-content);
+  color: var(--label-primary);
+  font: 400 13px/18px var(--font-ui);
+  outline: none;
+}
+.guide textarea {
+  width: 100%;
+  height: auto;
+  margin-top: 8px;
+  padding: 6px 10px;
+  resize: none;
+}
+.check-row .paste input:focus,
+.guide textarea:focus {
+  border-color: var(--icon-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--icon-accent) 22%, transparent);
+}
+.guide .bar {
+  height: 6px;
+  margin: 8px 0 6px;
+  border-radius: 3px;
+  background: var(--fill-secondary);
+  overflow: hidden;
+}
+.guide .bar span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--bg-accent);
+  transition: width 400ms linear;
+}
+.guide .now {
+  margin: 0 0 8px;
+  font: 500 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.four-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.four-words span {
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--bg-accent-tint);
+  font: 600 16px/22px var(--font-ui);
+  user-select: text;
+}
+.guide > .fitted > .four-words {
+  justify-content: center;
+  margin-bottom: 28px;
+}
+
+/* The question on the PC that has the passwords (S7, S7b), and its picture on the one that asks (S5). */
+.pair-card {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: 12px;
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  padding: 18px;
+  border-radius: 14px;
+  background: var(--bg-elevated);
+  text-align: left;
+}
+.pair-card.picture {
+  margin: 0 auto 28px;
+  border: 1px solid var(--separator-default);
+}
+.pair-card.floating {
+  position: fixed;
+  z-index: 60;
+  top: 72px;
+  right: 20px;
+  box-shadow: var(--elevation-popover);
+}
+.pair-card .title {
+  font: 600 15px/22px var(--font-ui);
+}
+.pair-card .what {
+  margin-top: 2px;
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-secondary);
+}
+.pair-card > .four-words,
+.pair-card > .what,
+.pair-card > .buttons {
+  grid-column: 1 / -1;
+}
+.pair-card .buttons {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.pair-card > div > .buttons {
+  margin-top: 12px;
+}
+
+/* A phone asks to be let in: its code, a figure at a time. */
+.phone-ask {
+  gap: 12px;
+  width: min(360px, calc(100vw - 32px));
+  text-align: center;
+  text-wrap: balance;
+}
+.phone-ask .tile {
+  align-self: center;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--fill-tertiary);
+  color: var(--icon-secondary);
+}
+.phone-ask .code {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin: 4px 0;
+}
+.phone-ask .code span {
+  width: 40px;
+  padding: 8px 0;
+  border-radius: var(--radius-md);
+  background: var(--fill-tertiary);
+  font: 600 24px/32px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.phone-ask .s-actions-row {
+  margin-top: 8px;
+}
+.phone-ask .s-actions-row > .btn {
+  flex: 1;
+  justify-content: center;
+}
+
+/* What's left, in the sidebar (S8). */
+.setup-card {
+  flex: none;
+  margin: 8px 12px 4px;
+  padding: 10px 6px 8px;
+  border: 1px solid var(--separator-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-content);
+}
+.setup-card .head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 0 4px 6px;
+}
+.setup-card .title {
+  flex: 1;
+  font: 600 13px/18px var(--font-ui);
+}
+.setup-card .count {
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.setup-card .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+.setup-card .step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  text-align: left;
+  font: 500 12px/16px var(--font-ui);
+  color: var(--label-primary);
+}
+.setup-card .step > span {
+  flex: 1;
+  min-width: 0;
+}
+.setup-card .step > .icon {
+  flex: none;
+  margin-top: 1px;
+}
+.setup-card .step small {
+  display: block;
+  font: 400 11px/15px var(--font-ui);
+  color: var(--label-secondary);
+}
+.setup-card .step.done {
+  font-weight: 400;
+  color: var(--label-secondary);
+}
+.setup-card button.step {
+  cursor: pointer;
+}
+.setup-card button.step:hover {
+  background: var(--fill-tertiary);
+}
+
+/* Settings > Accounts (S9): the same rows. */
+.s-row.account + .s-row.account::before {
+  left: 44px;
+}
+.s-row .s-detail.in {
+  color: var(--status-success);
+}
+.s-row .s-detail.wrong {
+  color: var(--status-danger);
+}
+.s-row.account .s-label {
+  font-weight: 600;
+}
+.s-row .links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin-top: 4px;
+}
+.s-row .paste {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.s-row .paste input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--separator-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-content);
+  color: var(--label-primary);
+  font: 400 13px/18px var(--font-ui);
+}
+.s-row.run-setup {
+  justify-content: space-between;
+}
+
+/* Your projects on every PC (Figma S4b, P5, P5b). */
+.setup-rest.inside {
+  display: contents;
+}
+.guide .checklist.scroll {
+  max-height: min(348px, calc(100vh - 360px));
+  overflow-y: auto;
+}
+.guide .check-row .acts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+.guide .check-row .btn {
+  flex: none;
+}
+.guide .lede.small {
+  font: 400 12px/16px var(--font-ui);
+}
+.guide .files {
+  max-height: 220px;
+  overflow-y: auto;
+  text-align: left;
+}
+.s-dialog.follow-sheet {
+  position: relative;
+  width: min(620px, calc(100vw - 32px));
+  height: auto;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 0;
+  text-align: center;
+}
+.s-dialog.follow-sheet .close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+}
+.s-dialog.follow-sheet .close:hover {
+  background: var(--fill-tertiary);
+  color: var(--icon-primary);
+}
+.s-dialog.follow-sheet .lede,
+.s-dialog.follow-sheet .welcome-icon {
+  margin-inline: auto;
+}
+.s-dialog.follow-sheet .checklist {
+  text-align: left;
+}
+.new-project-keep {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+.new-project-keep .s-text {
+  flex: 1;
+}
+
+/* Over the message box while a project is on its way (P2, P2b). */
+.project-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--separator-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+}
+.project-card > .icon,
+.project-card > .spinner {
+  flex: none;
+  color: var(--icon-secondary);
+}
+.project-card .text {
+  flex: 1;
+  min-width: 0;
+}
+.project-card .t1 {
+  font: 600 13px/18px var(--font-ui);
+}
+.project-card .t2 {
+  font: 400 12px/16px var(--font-ui);
+  color: var(--label-secondary);
+}
+.project-card .t2[data-error] {
+  color: var(--status-danger);
+}
+.project-card .btn {
+  flex: none;
+}

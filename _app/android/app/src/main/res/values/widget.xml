@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_back">#FFFFFF</color>
+    <color name="widget_text">#1D1D1F</color>
+    <color name="widget_soft">#6E6E73</color>
+    <color name="widget_track">#14000000</color>
+    <color name="widget_session">#5F709A</color>
+    <color name="widget_week">#178FA6</color>
+    <color name="widget_warm">#FF9500</color>
+    <color name="widget_hot">#D70015</color>
+    <color name="widget_gemini">#6F86F0</color>
+</resources>

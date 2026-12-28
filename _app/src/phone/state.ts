@@ -88,7 +88,8 @@ export function useWorkspaceName(room: string | undefined): string | null {
 }
 
 /** Switching workspace (M11) and starting over after "Remove this phone" (M12): set by main.tsx. */
-export const control: { switchTo(w: WorkspaceLink): void; restart(): void } = {
+export const control: { switchTo(w: WorkspaceLink): void; restart(): void; /** Android's back, with nothing open over the screen: false leaves the app. */ back(): boolean } = {
   switchTo: () => {},
   restart: () => location.reload(),
+  back: () => false,
 };

@@ -76,7 +76,7 @@ export function stillUnfinished(then: CutOff[], now: AgentRun[] | undefined, mov
   });
 }
 
-function unfinishedNote(agents: CutOff[]): string {
+export function unfinishedNote(agents: CutOff[]): string {
   if (!agents.length) return "";
   const list = (which: CutOff[], what: string) =>
     which.length ? ` ${which.length === 1 ? "An agent" : `${which.length} agents`} it had started ${what}: ${which.slice(0, 20).map((a) => `"${a.name}"`).join(", ")}${which.length > 20 ? `, and ${which.length - 20} more` : ""}.` : "";
@@ -159,7 +159,7 @@ export class LimitSwitcher {
     }
     if (!to) {
       if (notSignedIn && tried.size === 1) {
-        this.d.toast(`${from}'s usage limit is reached. ${SIGN_IN[notSignedIn]} (Settings > Accounts) to carry on with its models.`);
+        this.d.toast(`${from}'s usage limit is reached. ${SIGN_IN[notSignedIn]} (Settings > Connections) to carry on with its models.`);
         return null;
       }
       return this.waitForReset(id, model, mode, cwd, chosen, tried.size > 1 ? "Every plan is at its usage limit." : null);

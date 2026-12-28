@@ -65,6 +65,81 @@ async function pair(home: Vault, laptop: Vault, shared: Folder) {
   return { id, code, joined: done.joined };
 }
 
+describe("typed in, changed, and a PC taken off", () => {
+  const login = (v: Vault) => v.list().logins[0];
+  it("one you type is saved like the rest, never over one that is there", async () => {
+    const v = pc("sam");
+    await v.add("https://docs.example.com", "alex", "first-secret", true);
+    await expect(v.add("https://docs.example.com", "alex", "other", true)).rejects.toThrow(/saved already/);
+    await v.add("https://docs.example.com", "sam", "second", true);
+    expect(v.list().logins.length).toBe(2);
+  });
+  it("a change keeps the password unless there is a new one, and reaches the other PC", async () => {
+    const shared = folder();
+    const home = pc("sam");
+    const laptop = pc("sam-laptop");
+    await home.add("https://docs.example.com", "alex", "first-secret", true);
+    sync(home, shared, "Home PC");
+    expect((await pair(home, laptop, shared)).joined).toBe(true);
+    sync(laptop, shared, "Laptop");
+    const { id, created } = login(home);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(home.edit(id, { origin: "https://docs.example.com", username: "alex@example.com", password: null })).toMatchObject({ id, username: "alex@example.com", created });
+    sync(home, shared, "Home PC");
+    sync(laptop, shared, "Laptop");
+    expect(login(laptop).username).toBe("alex@example.com");
+    expect(await laptop.reveal(id, "test")).toBe("first-secret");
+    await new Promise((r) => setTimeout(r, 5));
+    home.edit(id, { origin: "https://docs.example.com", username: "alex@example.com", password: "new-secret" });
+    sync(home, shared, "Home PC");
+    sync(laptop, shared, "Laptop");
+    expect(await laptop.reveal(id, "test")).toBe("new-secret");
+    expect(sealed(shared, "first-secret", "new-secret", "alex@example.com")).toBe(true);
+  });
+  it("a change can't make two of the same, nor bring back one that is gone", async () => {
+    const v = pc("sam");
+    await v.add("https://a.example.com", "alex", "a", true);
+    const b = await v.add("https://b.example.com", "alex", "b", true);
+    expect(() => v.edit(b.id, { origin: "https://a.example.com", username: "alex", password: null })).toThrow(/saved already/);
+    v.remove(b.id);
+    expect(() => v.edit(b.id, { origin: "https://b.example.com", username: "alex", password: "x" })).toThrow(/isn't saved any more/);
+  });
+  it("a PC taken off drops its copy, and can ask again; the others keep theirs", async () => {
+    const shared = folder();
+    const home = pc("sam");
+    const laptop = pc("sam-laptop");
+    await home.add("https://docs.example.com", "alex", "secret", true);
+    sync(home, shared, "Home PC");
+    await pair(home, laptop, shared);
+    sync(laptop, shared, "Laptop");
+    const both = sync(laptop, shared, "Laptop");
+    expect([both.pcs.sort(), Object.keys(both.added!).sort()]).toEqual([["Home PC", "Laptop"], ["Home PC", "Laptop"]]);
+    shared.apply(home.drop("Laptop", shared.files));
+    expect(sync(laptop, shared, "Laptop")).toMatchObject({ joined: false, othersHave: true, dropped: true });
+    expect(laptop.list().logins).toEqual([]);
+    expect(sync(home, shared, "Home PC").pcs).toEqual(["Home PC"]);
+    expect(login(home).username).toBe("alex");
+    expect((await pair(home, laptop, shared)).joined).toBe(true);
+    expect(sync(laptop, shared, "Laptop").joined).toBe(true);
+    expect(login(laptop).username).toBe("alex");
+  });
+  it("only a PC that has the passwords can take one off", async () => {
+    const shared = folder();
+    const home = pc("sam");
+    const laptop = pc("sam-laptop");
+    await home.add("https://docs.example.com", "alex", "secret", true);
+    sync(home, shared, "Home PC");
+    const { id } = await pair(home, laptop, shared);
+    sync(laptop, shared, "Laptop");
+    shared.files[`dropped/${id}.json`] = { at: new Date().toISOString(), mac: "made up" };
+    expect(sync(laptop, shared, "Laptop").joined).toBe(true);
+    expect(login(laptop).username).toBe("alex");
+    expect(pc("stranger").drop("Home PC", shared.files)).toEqual([]);
+    // (Nor itself, by its own name.)
+    expect(home.drop("Home PC", shared.files)).toEqual([]);
+  });
+});
+
 describe("saved passwords between PCs", () => {
   it("the first PC's passwords go up sealed; a second PC is let in once both show the same code", async () => {
     const shared = folder();

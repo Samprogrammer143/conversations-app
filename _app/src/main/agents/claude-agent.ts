@@ -13,6 +13,7 @@ import { describeCall, toolKind } from "../index/parse";
 import { verbsFor } from "../chat/agents";
 import { AGENTS_SERVER, shortName } from "../../shared/agent-call";
 import { claudeMode } from "../bypass";
+import { forClaude } from "../mcp-hub";
 import { log } from "../log";
 import { claudeOn, newKey, onServerNote } from "../servers/run";
 import { agentSide } from "../servers/side";
@@ -72,6 +73,8 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
       let authFailed = false;
       let lastWasError = false;
       const agentsUrl = side.url(a.agentsUrl);
+      // (An agent on your server has the server's own.)
+      const apps = remote ? { mcpServers: {}, disallowedTools: [] } : forClaude(a.cwd);
       try {
         q = query({
           prompt: a.prompt,
@@ -85,7 +88,8 @@ export function claudeEngine(deps: { claudePath: () => string | null }): Engine 
             ...(a.context === "chat" && a.conversationId ? { resume: a.conversationId, forkSession: true } : {}),
             settingSources: ["user", "project", "local"],
             systemPrompt: { type: "preset", preset: "claude_code", append: remote ? `${AGENT_NOTE}\n${onServerNote(remote)}` : AGENT_NOTE },
-            mcpServers: agentsUrl ? { [AGENTS_SERVER]: { type: "http" as const, url: agentsUrl } } : {},
+            mcpServers: { ...apps.mcpServers, ...(agentsUrl ? { [AGENTS_SERVER]: { type: "http" as const, url: agentsUrl } } : {}) },
+            ...(apps.disallowedTools.length ? { disallowedTools: apps.disallowedTools } : {}),
             abortController: abort,
             canUseTool,
             env,

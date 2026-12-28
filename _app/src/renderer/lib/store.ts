@@ -26,6 +26,14 @@ interface State {
   settings: Settings | null;
   sidebar: SidebarData | null;
   scope: Scope;
+  /** Percy's chat is open (instead of a list of conversations); `percyAt`: the message to show. */
+  percy: boolean;
+  /** What he knows, what he keeps an eye on, his log, settings or apps, in the chat's place (null: the chat). */
+  percyPage: "knows" | "eyes" | "log" | null;
+  percyAt: { id: string; n: number } | null;
+  setPercy(open: boolean, message?: string | null): void;
+  /** Out of Percy's or the Automations view, to a chat. */
+  openChat(id: string): void;
   /** The Automations view is open (instead of a list of conversations). */
   automations: boolean;
   setAutomations(open: boolean): void;
@@ -87,7 +95,8 @@ interface State {
   /** The tag being renamed in the sidebar. */
   renamingTag: string | null;
   /** The + menu beside Projects (id null), or one project's own menu. */
-  projectMenu: { id: string | null; x: number; y: number } | null;
+  /** `group`: a group's own menu; `chat`: where to move that chat. */
+  projectMenu: { id: string | null; x: number; y: number; group?: string; chat?: string } | null;
   renamingProject: string | null;
   /** Your own servers (null: not known, or this is the phone, which isn't told). */
   servers: ServerInfo[] | null;
@@ -97,7 +106,14 @@ interface State {
   serverAsks: ServerAsk[];
   /** The New project sheet, and the one that brings in earlier chats. */
   newProject: boolean;
+  /** The sheet with the projects that follow you, at one of them (id) or all. */
+  following: { id: string | null } | null;
   importingChats: boolean;
+  /** Sorting the chats that aren't in a project (Figma P3): its sheet. */
+  sorting: boolean;
+  /** "Tidy up projects" is open. */
+  tidying: boolean;
+  openSort(): void;
   /** Shows a project just added, with a new chat ready in it (`folder`: the folder it must run in, when that isn't the project's own). */
   openProject(id: string, folder: string | null): Promise<void>;
   welcome: boolean;
@@ -160,6 +176,7 @@ function flushDrafts() {
   void api.composer.save({ drafts }).catch(() => {});
 }
 
+const onPhone = () => typeof document !== "undefined" && document.body?.dataset.platform === "android";
 const rowsOf = (s: State) => s.list?.rows ?? [];
 
 let githubSignInToast = 0;
@@ -169,6 +186,9 @@ export const useStore = create<State>((set, get) => ({
   settings: null,
   sidebar: null,
   scope: { kind: "all" },
+  percy: false,
+  percyPage: null,
+  percyAt: null,
   automations: false,
   automationId: null,
   filter: "all",
@@ -228,24 +248,30 @@ export const useStore = create<State>((set, get) => ({
   serverMenu: null,
   serverAsks: [],
   newProject: false,
+  following: null,
   importingChats: false,
+  sorting: false,
+  tidying: false,
+  openSort: () => set({ sorting: true }),
   welcome: false,
-  draft: null,
+  // (The phone's home is a new chat, from its first moment.)
+  draft: onPhone() ? { projectId: null, label: "" } : null,
   sent: {},
 
   startDraft(projectId, folder = null) {
     const s = get();
     const label = folder
       ? folder.split(/[\\/]/).filter(Boolean).pop() ?? folder
-      : projectId
+      : projectId && projectId !== "folder:_home"
         ? s.sidebar?.projects.find((p) => p.id === projectId)?.label ?? projectId.replace(/^folder:/, "").split("/").pop() ?? "this project"
-        : "your Home folder";
-    set({ draft: { projectId, label, folder }, selectedId: null, detail: null });
+        : "your home folder";
+    set({ draft: { projectId, label, folder }, selectedId: null, detail: null, percy: false });
     // Bypassing picked for a new chat that was never sent isn't for the next one there.
     const c = get().composer;
     const prefs = Object.fromEntries(Object.entries(c.prefs).map(([k, p]) => [k, k.startsWith("new:") && p.mode === "bypassPermissions" ? { ...p, mode: undefined } : p]));
     set({ composer: { ...c, prefs } });
-    window.setTimeout(() => window.dispatchEvent(new Event("app:focus-composer")), 50);
+    // (On a phone the keyboard would jump up by itself: it comes when the message box is tapped.)
+    if (!onPhone()) window.setTimeout(() => window.dispatchEvent(new Event("app:focus-composer")), 50);
   },
 
   noteSent(id, text) {
@@ -348,7 +374,10 @@ export const useStore = create<State>((set, get) => ({
     window.addEventListener("blur", flushDrafts);
     const list = await api.list.conversations({ scope: get().scope, filter: get().filter });
     set({ list });
-    if (list.rows[0] && !get().selectedId) void get().select(list.rows[0].id);
+    // (The phone starts on its home, a new chat, not in the last one.)
+    if (onPhone()) {
+      if (!get().selectedId) get().startDraft(null);
+    } else if (list.rows[0] && !get().selectedId) void get().select(list.rows[0].id);
     // Changes that come close together are read together: none of the chats is left out.
     // (null, after an import: everything, the open chat too.)
     let changedIds: string[] | undefined = [];
@@ -379,7 +408,12 @@ export const useStore = create<State>((set, get) => ({
       if (u && (!get().usage || u.at > get().usage!.at)) set({ usage: u });
     });
     api.on("settings-changed", (s) => set({ settings: s }));
-    api.on("open-conversation", (id) => void get().select(id));
+    api.on("open-conversation", (id) => (set({ percy: false }), void get().select(id)));
+    api.on("new-chat", (text) => {
+      get().startDraft(null);
+      get().setDraft("new:home", text);
+    });
+    api.on("open-percy", (message) => get().setPercy(true, message));
     // Keys in the first moments after alert mode took the window change nothing that matters.
     window.addEventListener(
       "keydown",
@@ -395,22 +429,26 @@ export const useStore = create<State>((set, get) => ({
       if (Date.now() < get().alertGuardUntil) set({ alertGuardUntil: Date.now() + 3000 });
     });
     api.on("alert", ({ id, raised, text, why }) => {
-      const tell = () => get().toast({ text, icon: why === "finished" ? "check" : "alert", actionLabel: "Open", onAction: () => void get().select(id), durationMs: 15_000 });
+      const tell = () => get().toast({ text, icon: why === "finished" ? "check" : "alert", actionLabel: "Open", onAction: () => (set({ percy: false }), void get().select(id)), durationMs: 15_000 });
       // A sheet is open, or a chat is being renamed: that isn't taken away from you.
       const busy = !!document.querySelector(".scrim") || !!get().renaming;
       // Into the message box, never onto a card's Allow button: a stray key must not approve anything.
       if (raised) set({ alertGuardUntil: Date.now() + 20_000 });
       if (!raised || busy) {
-        if (get().selectedId !== id) tell();
+        if (get().selectedId !== id || get().percy) tell();
         return;
       }
       (document.activeElement as HTMLElement | null)?.blur();
+      set({ percy: false });
       void Promise.resolve(get().select(id)).finally(() => {
         window.dispatchEvent(new Event("app:show-chat"));
         for (const ms of [0, 300, 900]) window.setTimeout(() => window.dispatchEvent(new Event("app:focus-composer")), ms);
       });
     });
     api.on("toast", (t) => void get().toast({ text: t.text }));
+    api.on("follow-said", (t) => void get().toast({ text: t.text, ...(t.project ? { actionLabel: "See", onAction: () => set({ following: { id: t.project } }), durationMs: 20_000 } : {}) }));
+    api.on("follow-open", (t) => set({ following: { id: t.project } }));
+    api.on("sort-chats", () => get().openSort());
     // The app moved a chat to another model (a usage limit): the model chip follows.
     api.on("model-switched", (r) => get().setPrefs(r.conversationId, { model: r.model }));
     // (Kept already, where it was picked: only shown here.)
@@ -428,8 +466,13 @@ export const useStore = create<State>((set, get) => ({
     });
     // An update stays on screen until you act on it.
     const offerUpdate = (v: string | null) => {
-      if (!v || get().toasts.some((t) => t.text.startsWith("Pigeon "))) return;
-      get().toast({ text: `Pigeon ${v} is ready to install`, icon: "check", actionLabel: "Restart", onAction: () => void api.app.restart(), durationMs: 24 * 60 * 60 * 1000 });
+      const text = `Pigeon ${v} is ready to install`;
+      // One offer at a time, and none for a version that isn't coming any more.
+      const shown = get().toasts.filter((t) => /^Pigeon .* is ready to install$/.test(t.text));
+      if (v && shown.some((t) => t.text === text)) return;
+      for (const t of shown) get().dismissToast(t.id);
+      if (!v) return;
+      get().toast({ text, icon: "check", actionLabel: "Restart", onAction: () => void api.app.restart(), durationMs: 24 * 60 * 60 * 1000 });
     };
     api.on("update-ready", offerUpdate);
     void api.app.updateReady().then(offerUpdate);
@@ -452,7 +495,18 @@ export const useStore = create<State>((set, get) => ({
   },
 
   setAutomations(open) {
-    set({ automations: open, sidebarOpen: false });
+    set({ automations: open, percy: false, sidebarOpen: false });
+  },
+
+  setPercy(open, message = null) {
+    set({ percy: open, percyPage: null, percyAt: message ? { id: message, n: Date.now() } : null, automations: false, sidebarOpen: false, focus: open ? false : get().focus });
+    if (open) window.dispatchEvent(new Event("app:show-chat"));
+  },
+
+  openChat(id) {
+    set({ percy: false, automations: false });
+    void get().select(id);
+    window.dispatchEvent(new Event("app:show-chat"));
   },
 
   selectAutomation(id) {
@@ -461,7 +515,7 @@ export const useStore = create<State>((set, get) => ({
 
   async openProject(id, folder) {
     const scope: Scope = { kind: "project", id };
-    set({ scope, filter: "all", sidebarOpen: false, automations: false });
+    set({ scope, filter: "all", sidebarOpen: false, automations: false, percy: false });
     const [sidebar, list] = await Promise.all([api.list.sidebar(), api.list.conversations({ scope, filter: "all" })]);
     set({ sidebar });
     if (get().scope !== scope) return;
@@ -470,12 +524,12 @@ export const useStore = create<State>((set, get) => ({
   },
 
   setScope(scope) {
-    set({ scope, sidebarOpen: false, automations: false });
+    set({ scope, sidebarOpen: false, automations: false, percy: false });
     void api.list.conversations({ scope, filter: get().filter }).then((list) => {
       if (get().scope !== scope) return;
       set({ list });
       // A project with no chats yet: a new one, ready to type in (Figma A5).
-      if (scope.kind === "project" && scope.id !== "folder:*" && !list.counts.all && document.body.dataset.platform !== "android") return get().startDraft(scope.id);
+      if (scope.kind === "project" && !list.counts.all && document.body.dataset.platform !== "android") return get().startDraft(scope.id);
       const sel = get().selectedId;
       if (!sel || !list.rows.some((r) => r.id === sel)) void get().select(list.rows[0]?.id ?? null);
     });
@@ -528,7 +582,10 @@ export const useStore = create<State>((set, get) => ({
   toast(t) {
     const id = toastSeq++;
     const toast: Toast = { durationMs: t.actionLabel ? 6000 : 3500, ...t, id };
-    set((s) => ({ toasts: [...s.toasts.filter((x) => !x.onExpire), toast].slice(-3) }));
+    const all = [...get().toasts, toast];
+    set({ toasts: all.slice(-3) });
+    // (One with no room left: its time is up.)
+    for (const x of all.slice(0, -3)) x.onExpire?.();
     window.setTimeout(() => {
       const still = get().toasts.find((x) => x.id === id);
       if (!still) return;
@@ -633,6 +690,8 @@ export const useStore = create<State>((set, get) => ({
 }));
 
 function selectNeighbour(s: State, id: string) {
+  // (On the phone the list isn't beside the chat: an archived or deleted one leaves you at home.)
+  if (onPhone()) return s.startDraft(null);
   const rows = rowsOf(s).filter((r) => !s.hidden.has(r.id));
   const i = rows.findIndex((r) => r.id === id);
   const next = rows[i + 1] ?? rows[i - 1] ?? null;

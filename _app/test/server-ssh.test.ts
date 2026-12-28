@@ -62,7 +62,7 @@ describe("signing in", () => {
   });
 });
 
-describe("Open in CLI on a server", () => {
+describe("A new chat on a server, in a terminal here", () => {
   it("no argument has a space, whatever the folders here are called", () => {
     const { args } = terminalSsh({ address: { user: "sam", host: "box", port: 2222 }, auth: "key", keyFile: "C:\\My keys\\id" }, ".pigeon-server/files/open-1.sh", dir);
     expect(args).toEqual(["-t", "-F", "terminal.conf", "box", "sh", ".pigeon-server/files/open-1.sh"]);

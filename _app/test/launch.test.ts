@@ -1,7 +1,7 @@
 // Starting Claude Code in a window of its own: folder names are never parsed as commands.
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { encodePowerShell, focusScript, psQuote, terminalCommand } from "../src/main/launch";
+import { encodePowerShell, psQuote, terminalCommand } from "../src/main/launch";
 
 const decode = (args: string[]) => Buffer.from(args[args.indexOf("-EncodedCommand") + 1], "base64").toString("utf16le");
 
@@ -12,7 +12,7 @@ function powershellReads(quoted: string): string {
   return Buffer.from(r.stdout.trim(), "base64").toString("utf8");
 }
 
-describe("Open in CLI's launch", () => {
+describe("Claude Code's launch in a terminal", () => {
   it("uses Windows Terminal with plain arguments", () => {
     expect(terminalCommand("C:\\a&b\\100%", "C:\\x\\claude.exe", ["--resume", "id"], true)).toEqual({ file: "wt.exe", args: ["-d", "C:\\a&b\\100%", "C:\\x\\claude.exe", "--resume", "id"] });
   });
@@ -39,11 +39,4 @@ describe("Open in CLI's launch", () => {
       expect(powershellReads(psQuote(name)), name).toBe(name);
     }
   }, 120_000);
-
-  it("brings a window forward only for a real process id", () => {
-    expect(focusScript(4242)).toContain("$id = 4242");
-    expect(() => focusScript(0)).toThrow();
-    expect(() => focusScript(1.5)).toThrow();
-    expect(() => focusScript(Number("12; calc"))).toThrow();
-  });
 });

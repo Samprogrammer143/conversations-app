@@ -36,6 +36,10 @@ export interface RelayLinkOptions {
   acceptIntroductions?: boolean;
   /** A message from someone whose key isn't known here (a PC that has just joined, perhaps). */
   onStranger?: () => void;
+  /** What came of a push (see `push`): "gone" when the app isn't on that phone any more. */
+  onPushed?(ref: string, how: "ok" | "gone" | "failed"): void;
+  /** A phone's own code said something without its app (sealed with its push key). */
+  onSaid?(from: string, data: string): void;
   log?(msg: string): void;
 }
 
@@ -216,7 +220,7 @@ export class RelayLink {
   private async received(raw: string) {
     this.pingSentAt = 0;
     if (raw === "pong") return;
-    let m: { t: string; from?: string; data?: string; devices?: Peer[]; device?: string } & Partial<Peer>;
+    let m: { t: string; from?: string; data?: string; ref?: string; how?: string; devices?: Peer[]; device?: string } & Partial<Peer>;
     try {
       m = JSON.parse(raw);
     } catch {
@@ -231,6 +235,10 @@ export class RelayLink {
     } else if (m.t === "leave" && m.device) {
       this.peers.delete(m.device);
       this.o.onPeers?.(this.present());
+    } else if (m.t === "pushed" && typeof m.ref === "string") {
+      this.o.onPushed?.(m.ref, m.how === "ok" || m.how === "gone" ? m.how : "failed");
+    } else if (m.t === "said" && typeof m.from === "string" && typeof m.data === "string") {
+      this.o.onSaid?.(m.from, m.data);
     } else if (m.t === "msg" && m.from && typeof m.data === "string") {
       await this.data(m.from, m.data);
     }
@@ -289,6 +297,18 @@ export class RelayLink {
     const m = sealed as { f?: unknown; b?: unknown } | null;
     if (!m || m.f !== from) throw new Error("not from its sender");
     return m.b;
+  }
+
+  /** Asks the relay to push this (sealed already) to a phone whose app isn't connected. An older relay does nothing. `ttl`: seconds it may wait for a phone that is off. */
+  push(ref: string, token: string, data: string, urgent: boolean, ttl?: number): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== 1) return false;
+    try {
+      ws.send(JSON.stringify({ t: "push", ref, token, data, urgent, ...(ttl ? { ttl } : {}) }));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**

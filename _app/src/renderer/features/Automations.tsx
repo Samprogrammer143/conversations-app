@@ -36,8 +36,8 @@ function useAutomations(): Data | null {
 }
 
 const toReview = (r: AutomationRun) => !r.reviewed && !!r.conversationId && (r.state === "done" || r.state === "failed");
-const running = (r: AutomationRun) => r.state === "running" || r.state === "waiting";
-const MODES: { value: Automation["permissionMode"]; label: string }[] = [
+export const running = (r: AutomationRun) => r.state === "running" || r.state === "waiting";
+export const MODES: { value: Automation["permissionMode"]; label: string }[] = [
   { value: "default", label: "Ask first" },
   { value: "acceptEdits", label: "Accept edits" },
   { value: "auto", label: "Auto" },
@@ -59,13 +59,13 @@ const TELL: { value: Automation["tellMe"]; label: string }[] = [
   { value: "never", label: "Don't notify me" },
 ];
 
-function projectName(a: Pick<Automation, "projectId" | "folder">, projects: { id: string; label: string }[]): string {
+export function projectName(a: Pick<Automation, "projectId" | "folder">, projects: { id: string; label: string }[]): string {
   if (a.folder) return a.folder.split(/[\\/]/).filter(Boolean).pop() ?? a.folder;
   return projects.find((p) => p.id === a.projectId)?.label ?? a.projectId?.replace(/^folder:/, "").split("/").pop() ?? "No project";
 }
 
 /** "Today, 08:00", "Yesterday, 08:00", "Mon 15 Dec, 08:00". */
-function runDay(iso: string): string {
+export function runDay(iso: string): string {
   const d = new Date(iso);
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((day(new Date()) - day(d)) / 86_400_000);
@@ -73,10 +73,10 @@ function runDay(iso: string): string {
   return `${when}, ${time24(iso)}`;
 }
 
-const minutes = (ms: number | null) => (ms == null ? null : ms < 60_000 ? "under a minute" : `${Math.round(ms / 60_000)} min`);
+export const minutes = (ms: number | null) => (ms == null ? null : ms < 60_000 ? "under a minute" : `${Math.round(ms / 60_000)} min`);
 
 /** "Done: fixed 2 failing tests", "Stopped: …", "Skipped: Home PC was off". */
-function runLine(r: AutomationRun): string {
+export function runLine(r: AutomationRun): string {
   if (r.state === "running") return "Running now";
   if (r.state === "waiting") return "Waiting for your OK";
   if (r.state === "skipped" || r.state === "failed") return r.summary ?? "Stopped";
@@ -103,7 +103,8 @@ export function AutomationList({ showSidebarToggle, onOpen }: { showSidebarToggl
   const [creating, setCreating] = useState(false);
   const list = data?.automations ?? [];
   const runs = data?.runs ?? [];
-  const review = runs.filter(toReview).reverse();
+  // (Another PC's runs are looked over there.)
+  const review = runs.filter((r) => toReview(r) && !list.some((a) => a.away && a.id === r.automationId)).reverse();
   const paused = list.filter((a) => a.paused);
   const shown = filter === "paused" ? paused : filter === "review" ? [] : list;
   // The first one opens by itself.
@@ -288,7 +289,7 @@ export function AutomationDetail({ onBack }: { narrow: boolean; onBack?: () => v
         <ToolbarButton icon="zap" onClick={() => void runNow()} disabled={!here} title={here ? "Run it now" : `It runs on ${a.machine}`}>
           Run now
         </ToolbarButton>
-        <GlassCircle icon="ellipsis" label="More" onClick={() => setMenu(!menu)} />
+        {!a.away && <GlassCircle icon="ellipsis" label="More" onClick={() => setMenu(!menu)} />}
         {menu && (
           <div className="menu auto-menu" role="menu">
             <button type="button" className="menu-item" role="menuitem" onClick={() => (setMenu(false), setEditing(true))}>
@@ -327,18 +328,19 @@ export function AutomationDetail({ onBack }: { narrow: boolean; onBack?: () => v
         <div className="auto-label">Settings</div>
         <div className="auto-card">
           {rows.map(([k, v]) => (
-            <button key={k} type="button" className="auto-row" onClick={() => setEditing(true)}>
+            <button key={k} type="button" className="auto-row" disabled={a.away} onClick={() => setEditing(true)}>
               <span className="k">{k}</span>
               <span className="v">{v}</span>
-              <Icon name="chevron-right" size={12} />
+              {!a.away && <Icon name="chevron-right" size={12} />}
             </button>
           ))}
         </div>
+        {a.away && <div className="auto-none">{`You change it on ${a.machine}.`}</div>}
         <div className="auto-label">Recent runs</div>
         {runs.length ? (
           <div className="auto-card">
             {runs.slice(0, 30).map((r) => {
-              const tone = toReview(r) ? "review" : r.state === "done" ? "ok" : r.state === "failed" ? "bad" : running(r) ? "live" : "off";
+              const tone = toReview(r) && !a.away ? "review" : r.state === "done" ? "ok" : r.state === "failed" ? "bad" : running(r) ? "live" : "off";
               const sub = [runLine(r), r.switchedTo ? `finished on ${modelLabel(r.switchedTo)}` : null, r.files ? `${plural(r.files, "file")} changed` : null, minutes(r.durationMs)].filter(Boolean).join(SEP);
               return (
                 <div key={r.id} className="auto-run">
@@ -347,7 +349,7 @@ export function AutomationDetail({ onBack }: { narrow: boolean; onBack?: () => v
                     <span className="title">{runDay(r.at)}</span>
                     <span className="sub">{sub}</span>
                   </div>
-                  {r.conversationId && (toReview(r) ? (
+                  {r.conversationId && (toReview(r) && !a.away ? (
                     <Button kind="primary" onClick={() => openRun(r)}>
                       Review
                     </Button>
@@ -375,7 +377,7 @@ export function AutomationDetail({ onBack }: { narrow: boolean; onBack?: () => v
  * The models as the Model menu shows them: Default first, then by ability (M1), and the one in
  * the menu that is the saved model (an alias like "opus" ticks its own row, not a second one).
  */
-function modelMenu(models: ModelChoice[], current: string): { options: PickerOption<string>[]; value: string } {
+export function modelMenu(models: ModelChoice[], current: string): { options: PickerOption<string>[]; value: string } {
   const out: PickerOption<string>[] = [];
   const def = models.find((m) => m.value === DEFAULT_MODEL);
   if (def) out.push({ value: def.value, label: def.label });
@@ -385,7 +387,7 @@ function modelMenu(models: ModelChoice[], current: string): { options: PickerOpt
   return { options: [{ value: current, label: modelLabel(current) ?? current }, ...out], value: current };
 }
 
-function useModelList(): ModelChoice[] {
+export function useModelList(): ModelChoice[] {
   const [models, setModels] = useState<ModelChoice[]>([]);
   useEffect(() => void api.chat.models().then(setModels, () => setModels([])), []);
   return models;
@@ -533,7 +535,7 @@ export function AutomationSheet({ initial, onClose }: { initial?: Automation; on
                 options={[
                   ...(!f.projectId && !f.folder ? [{ value: "", label: "Pick a project" }] : []),
                   ...(f.folder ? [{ value: "folder", label: f.folder.split(/[\\/]/).filter(Boolean).pop() ?? f.folder }] : []),
-                  ...projects.filter((p) => p.id !== "folder:*").map((p) => ({ value: p.id, label: p.label })),
+                  ...projects.map((p) => ({ value: p.id, label: p.label })),
                   { value: "pick", label: "Choose a folder…" },
                 ]}
                 onChange={(v) => {

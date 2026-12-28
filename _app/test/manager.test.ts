@@ -437,7 +437,7 @@ describe("a chat whose agents are still at work", () => {
       vi.useRealTimers();
     }
   });
-  it("a chat with agents at work counts as working, for switching, updating, deleting and Open in CLI", async () => {
+  it("a chat with agents at work counts as working, for switching, updating and deleting", async () => {
     const { m, s } = await running();
     expect(m.isRunning(ID)).toBe(false);
     expect(m.agentsRunning(ID)).toBe(true);

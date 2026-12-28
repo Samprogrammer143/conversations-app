@@ -7,8 +7,14 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { finishMove, waitingDir } from "../src/main/first-run/finish-move";
 import { makeRepository } from "../src/main/first-run/github";
+import { findWorkspaces } from "../src/main/setup/find-workspaces";
+import { GitHubAccount } from "../src/main/setup/github-account";
+import { MadeNote } from "../src/main/setup/guide";
 import { gitDownload, mergePath, nodeDownload, nodeVersion } from "../src/main/first-run/tools";
 
+// (Set in some terminals: the stand-ins here answer by them.)
+delete process.env.GCM_INTERACTIVE;
+delete process.env.GIT_ASKPASS;
 const SHA = "a".repeat(64);
 const made: string[] = [];
 const temp = () => {
@@ -88,7 +94,63 @@ describe("Make a new one", () => {
     const r = await makeRepository({ manager: m.manager, fetcher: github([[401, {}]]).fetcher });
     expect(r.ok).toBe(false);
     expect(JSON.stringify(r)).not.toContain("stand-in");
-    expect(m.asked()).toEqual(["get", "erase"]);
+    // (Asked for again once, with the browser open for it: see "signs in first".)
+    expect(m.asked()).toEqual(["get", "erase", "get"]);
+  });
+
+  /** As Git Credential Manager is: with nothing saved it opens a window, unless it was told never to. */
+  const likeGcm = (saved: string | null, { cancelled = false } = {}) => {
+    const dir = temp().replace(/\\/g, "/");
+    if (saved) fs.writeFileSync(`${dir}/saved`, saved);
+    if (cancelled) fs.writeFileSync(`${dir}/cancelled`, "");
+    fs.writeFileSync(`${dir}/m.sh`, `#!/bin/sh
+IN=$(cat)
+echo "$1" >> "${dir}/asked"
+case "$1" in
+get) if [ ! -f "${dir}/saved" ]; then
+    [ "$GCM_INTERACTIVE" = never ] && exit 1
+    echo window >> "${dir}/asked"
+    [ -f "${dir}/cancelled" ] && rm "${dir}/cancelled" && exit 1
+    printf 'username=me\\npassword=new\\n'; exit 0
+  fi
+  printf 'username=me\\npassword=%s\\n' "$(cat "${dir}/saved")";;
+store) echo "$IN" | sed -n 's/^password=//p' | tr -d '\\n' > "${dir}/saved";;
+erase) rm -f "${dir}/saved";;
+esac
+exit 0
+`);
+    return { manager: `!sh "${dir}/m.sh"`, windows: () => fs.readFileSync(`${dir}/asked`, "utf8").split("\n").filter((x) => x === "window").length };
+  };
+  const hub = () => {
+    const made: string[] = [];
+    const fetcher = (async (url: string, o: any) => {
+      const j = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
+      if (o.headers.authorization !== "Bearer new") return j({}, 401);
+      if (url.endsWith("/user")) return j({ id: 1, login: "me" });
+      if (o.method !== "POST") return j({}, 404);
+      made.push(JSON.parse(o.body).name);
+      return j({ id: 5, name: "pigeon-chats", full_name: "me/pigeon-chats", owner: { login: "me" }, private: true, clone_url: "https://github.com/me/pigeon-chats.git" }, 201);
+    }) as unknown as typeof fetch;
+    return { made, fetcher };
+  };
+  const note = () => new MadeNote(() => path.join(temp(), "made.json"));
+  it("signs in first when nobody has on this PC, in one window", async () => {
+    const [m, g] = [likeGcm(null), hub()];
+    expect(await makeRepository({ manager: m.manager, fetcher: g.fetcher, note: note() })).toEqual({ ok: true, remote: "https://github.com/me/pigeon-chats.git" });
+    expect(m.windows()).toBe(1);
+  });
+  it("asks for a new sign-in when GitHub no longer takes the saved one", async () => {
+    const [m, g] = [likeGcm("old"), hub()];
+    expect((await makeRepository({ manager: m.manager, fetcher: g.fetcher, note: note() })).ok).toBe(true);
+    expect([m.windows(), g.made]).toEqual([1, ["pigeon-chats"]]);
+  });
+  it("after a sign-in you closed, the next press asks again", async () => {
+    const [m, g] = [likeGcm(null, { cancelled: true }), hub()];
+    // (The guide's: one account object for its list and its "Make it".)
+    const account = new GitHubAccount({ manager: m.manager, fetcher: g.fetcher });
+    expect((await findWorkspaces(account)).error).toMatch(/didn't finish/);
+    expect((await makeRepository({ account, note: note() })).ok).toBe(true);
+    expect(m.windows()).toBe(2);
   });
 
   it("asks GitHub for nothing when the sign-in didn't finish", async () => {

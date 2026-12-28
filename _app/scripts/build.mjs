@@ -43,6 +43,20 @@ await esbuild({
   logLevel: "warning",
 });
 
+// Percy, the desktop pet (src/pet): a page and a bridge of his own.
+fs.rmSync(path.join(dist, "pet"), { recursive: true, force: true });
+await esbuild({
+  absWorkingDir: root,
+  entryPoints: { "pet/window": "src/pet/window.ts" },
+  outdir: "dist",
+  bundle: true,
+  format: "iife",
+  target: "chrome140",
+  logLevel: "warning",
+});
+await esbuild({ absWorkingDir: root, entryPoints: ["src/preload/pet.ts"], outfile: "dist/preload/pet.cjs", bundle: true, platform: "node", format: "cjs", target: "chrome140", external: ["electron"], logLevel: "warning" });
+for (const f of ["src/pet/index.html", "src/pet/pet.css", "src/renderer/fonts/InterVariable.ttf"]) fs.copyFileSync(path.join(root, f), path.join(dist, "pet", path.basename(f)));
+
 // What runs on your own servers (src/main/servers): sent there as it is.
 fs.copyFileSync(path.join(root, "src/server-helper/helper.mjs"), path.join(dist, "main", "server-helper.mjs"));
 
@@ -96,7 +110,7 @@ for (const f of ["icon.ico", "icon.png", "icon-mac.png", "tray.ico", "tray-badge
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 // The shell compares this with the copy it was installed with (see src/shell/choose.ts).
-fs.writeFileSync(path.join(dist, "app.json"), `${JSON.stringify({ version: pkg.version, minShell: "1.0.0", builtAt: new Date().toISOString() }, null, 2)}\n`);
+fs.writeFileSync(path.join(dist, "app.json"), `${JSON.stringify({ version: pkg.version, ...(pkg.beta ? { beta: pkg.beta } : {}), minShell: "1.0.0", builtAt: new Date().toISOString() }, null, 2)}\n`);
 fs.writeFileSync(path.join(root, "dist-forwarder", "app.json"), `${JSON.stringify({ version: pkg.version, minShell: "1.0.0", forwarder: true, builtAt: new Date().toISOString() }, null, 2)}\n`);
 
 console.log(`built in ${Date.now() - t0} ms`);

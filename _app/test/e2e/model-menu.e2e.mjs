@@ -1,4 +1,4 @@
-// The model menu by ability and Settings > Accounts and Chats, in the sandbox with this
+// The model menu by ability and Settings > Connections and Chats, in the sandbox with this
 // account's real model list. (Figma: "Codex (for review)" C1, C2, C7.)
 //   node test/e2e/model-menu.e2e.mjs <shots dir>
 import fs from "node:fs";
@@ -16,6 +16,11 @@ let failed = 0;
 const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
   if (!ok) failed++;
+};
+
+const until = async (f, ms) => {
+  for (const t = Date.now(); Date.now() - t < ms; await new Promise((r) => setTimeout(r, 100))) if (await f()) return true;
+  return false;
 };
 
 fs.writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(saved), windowMaterial: "solid", welcomed: true }));
@@ -81,7 +86,7 @@ try {
   check("the model in use is ticked exactly when it's in the short list", (await win.locator('.model-menu [aria-checked="true"]').count()) === (inShort ? 1 : 0), chipBefore ?? "");
   await win.keyboard.press("Escape");
 
-  // 3. Settings > Accounts and Chats.
+  // 3. Settings > Connections and Chats.
   const before = app.windows().length;
   await win.evaluate(() => window.conversations.app.showSettings("accounts"));
   for (let i = 0; i < 40 && app.windows().length === before; i++) await win.waitForTimeout(250);
@@ -89,38 +94,32 @@ try {
   await settings.waitForSelector(".s-body");
   await settings.waitForTimeout(1500);
   const nav = await settings.evaluate(() => [...document.querySelectorAll(".s-nav .sb-label")].map((e) => e.textContent));
-  check("Settings lists Accounts, and Chats replaces Claude Code", nav.includes("Accounts") && nav.includes("Chats") && !nav.includes("Claude Code"), nav.join(", "));
-  check("Accounts shows the workspace's Claude sign-in", (await settings.locator(".s-row .logo-claude").count()) >= 1);
-  const action = await settings.evaluate(() => [...document.querySelectorAll(".s-row .btn")].map((b) => b.textContent));
-  check("each sign-in has Sign out or Sign in…", action.length >= 1 && action.every((t) => t === "Sign out" || t === "Sign in…"), action.join(", "));
+  check("Settings lists Connections, and Chats replaces Claude Code", nav.includes("Connections") && nav.includes("Chats") && !nav.includes("Claude Code"), nav.join(", "));
+  check("Connections shows the workspace's Claude sign-in", (await settings.locator(".s-row .logo-claude").count()) >= 1);
+  const models = settings.locator(".s-group", { hasText: "AI models" });
+  check("the three models are there, each signed in or with its button", (await models.locator(".s-row").count()) === 3, await models.innerText());
   await settings.screenshot({ path: path.join(out, "3-accounts.png") });
   await settings.locator(".s-nav .sb-label", { hasText: "About" }).click();
   await settings.waitForTimeout(800);
   check("About says what is installed", (await settings.locator(".s-label", { hasText: "Claude Code" }).count()) >= 1);
-  await settings.locator(".s-nav .sb-label", { hasText: "Accounts" }).click();
-  await settings.waitForTimeout(500);
   await settings.locator(".s-nav .sb-item", { hasText: "Chats" }).click();
   await settings.waitForTimeout(300);
-  // Sign out asks first, in the row (the first step signs nothing out); Cancel leaves it be.
-  await settings.locator(".s-nav .sb-item", { hasText: "Accounts" }).click();
-  // Claude's row, by its logo (never ChatGPT's, first in the list: that would sign the real Codex out).
-  const claudeRow = settings.locator(".s-row", { has: settings.locator(".logo-claude") }).first();
-  await claudeRow.locator(".btn", { hasText: "Sign out" }).click();
-  await settings.waitForSelector(".s-detail.s-warn");
-  const warn = await settings.locator(".s-detail.s-warn").textContent();
-  check("Sign out asks first, saying what it stops", /can't use Claude until you sign in again/.test(warn ?? ""), warn ?? "");
-  check("for the first workspace, that the terminal is signed out too", /terminal/.test(warn ?? ""));
-  await settings.screenshot({ path: path.join(out, "3b-sign-out-confirm.png") });
-  await claudeRow.locator(".btn", { hasText: "Cancel" }).click();
-  // ChatGPT's Sign out asks first too (only looked at, then cancelled).
-  const gptRow = settings.locator(".s-row", { has: settings.locator(".logo-openai") }).first();
-  if (await gptRow.locator(".btn", { hasText: "Sign out" }).count()) {
-    await gptRow.locator(".btn", { hasText: "Sign out" }).click();
-    const gptWarn = await gptRow.locator(".s-detail.s-warn").textContent();
-    check("ChatGPT's Sign out asks first, saying Codex's app is signed out too", /can't use OpenAI's models/.test(gptWarn ?? "") && /Codex's own app/.test(gptWarn ?? ""), gptWarn ?? "");
-    await gptRow.locator(".btn", { hasText: "Cancel" }).click();
-  }
-  check("Cancel leaves it signed in", (await settings.locator(".s-row .btn", { hasText: "Sign out" }).count()) >= 1 && (await settings.locator(".s-detail.s-warn").count()) === 0);
+  // Sign out asks first, on the model's own page (the first step signs nothing out); Cancel leaves it be.
+  const leaves = async (name, says) => {
+    await settings.locator(".s-nav .sb-item", { hasText: "Connections" }).click();
+    const row = models.getByRole("button", { name: new RegExp(`^${name}`) });
+    if (!(await until(() => row.count(), 10_000))) return check(`${name} isn't signed in here: nothing to sign out`, true);
+    await row.click();
+    await settings.getByRole("button", { name: `Sign out of ${name}` }).click();
+    const sheet = settings.getByRole("alertdialog").or(settings.getByRole("dialog"));
+    const warn = await sheet.innerText();
+    check(`${name}: Sign out asks first, saying what it stops`, says.every((x) => x.test(warn)), warn);
+    await settings.screenshot({ path: path.join(out, `3b-sign-out-${name}.png`) });
+    await sheet.getByRole("button", { name: "Cancel" }).click();
+    check(`${name}: Cancel leaves it signed in`, (await settings.getByRole("button", { name: `Sign out of ${name}` }).count()) === 1);
+  };
+  await leaves("Claude", [/can’t use Claude until you sign in again/, /terminal/]);
+  await leaves("ChatGPT", [/can’t use OpenAI’s models/, /Codex’s own app/]);
   await settings.locator(".s-nav .sb-item", { hasText: "Chats" }).click();
   await settings.waitForTimeout(200);
   check("Chats keeps the permission mode", (await settings.locator(".s-label", { hasText: "Ask before tools run" }).count()) === 1);

@@ -549,6 +549,16 @@
   color: var(--accent-glyph);
 }
 /* The chats' repository is public: nothing syncs until it's private. */
+.banner.app-ask {
+  background: var(--bg-elevated);
+  box-shadow: inset 0 0 0 1px var(--separator-default);
+}
+.app-ask .btn {
+  flex: none;
+}
+.app-ask .sub.wrong {
+  color: var(--status-danger);
+}
 .banner.danger {
   background: var(--status-danger-tint);
 }

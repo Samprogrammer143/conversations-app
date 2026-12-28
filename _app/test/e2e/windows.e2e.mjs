@@ -63,6 +63,10 @@ if (exe) {
 
 // CONVERSATIONS_E2E_EXE: run the installed app instead (its shell runs the code committed in this checkout).
 const env = launchEnv({ CLAUDE_CONFIG_DIR: claudeDir, CONVERSATIONS_DATA_DIR: dataDir, CLAUDE_SYNC_HOME: syncHome, CONVERSATIONS_LAUNCHER_DIR: path.join(T, "bin"), CONVERSATIONS_TEST_NO_RELAUNCH: "1", ...(exe ? { CONVERSATIONS_APP_HOME: path.resolve(root, "..") } : {}) });
+// (Percy: Windows says nothing is on the whole screen, whatever is on this PC's.)
+const windowsFile = path.join(T, "windows-state.txt");
+fs.writeFileSync(windowsFile, "5 0 1");
+env.PIGEON_TEST_WINDOWS_STATE = windowsFile;
 const appArgs = exe ? [] : [root];
 const openDir = path.join(dataDir, "open");
 const mark = (id) => {
@@ -146,6 +150,34 @@ try {
   await sleep(1500);
   check("...and this window doesn't switch or restart", app.process().exitCode === null && !(await win.evaluate(() => !!document.querySelector(".switching"))) && (await win.evaluate(() => document.querySelector(".ws-name")?.textContent)) === "Main");
   check("...nor does its copy end", alive(opened?.pid ?? 0));
+
+  // One Percy for both: the copy open longest shows him, and a click on the other's chat opens it there.
+  if (process.platform === "win32" && !exe) {
+    const pets = (n) => path.join(dataDir, "percy", `ws-${n}.json`);
+    const note = (n) => {
+      try {
+        return JSON.parse(fs.readFileSync(pets(n), "utf8"));
+      } catch {
+        return null;
+      }
+    };
+    await win.evaluate(() => window.conversations.pet.set({ on: true }));
+    const both = await until(() => (note("main") && note(wsId) ? [note("main"), note(wsId)] : null), 15_000);
+    check("Percy, switched on here: both copies say what their chats do", !!both && both[0].pid === mainPid && both[1].pid === opened?.pid && both[0].since < both[1].since);
+    const percy = () => app.windows().find((w) => !w.isClosed() && w.url().endsWith("/pet/index.html"));
+    check("...and the first one shows him", !!(await until(() => percy(), 10_000)));
+    const id = "cccccccc-0000-4000-8000-000000000003";
+    const told = note(wsId);
+    told.facts.chats = [{ id, ws: wsId, company: "codex", needs: { kind: "question", at: 1 } }];
+    fs.writeFileSync(pets(wsId), JSON.stringify(told));
+    check("he shows the other workspace's chats too", !!(await until(() => percy().evaluate(() => document.body.dataset.pose === "needs-you"), 10_000)));
+    const was = fs.readFileSync(wsLog, "utf8").length;
+    // (A click, as his page sends it.)
+    await percy().evaluate(() => window.percy.send({ t: "click" }));
+    check("a click on it opens it in that workspace's window", !!(await until(() => fs.readFileSync(wsLog, "utf8").slice(was).includes("another window opened a chat here") || null, 20_000)));
+    await win.evaluate(() => window.conversations.pet.set({ on: false }));
+    check("switched off here: gone, and neither copy keeps a note", !!(await until(() => !percy() && !note("main") && !note(wsId), 15_000)));
+  }
 
   // Disconnecting it from here would leave its window in a workspace that's gone.
   const off = await win.evaluate((id) => window.conversations.workspace.disconnect(id), wsId);

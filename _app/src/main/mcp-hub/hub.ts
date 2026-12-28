@@ -16,6 +16,7 @@ import path from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { log } from "../log";
+import { answer, type Bridge } from "../connections/bridge";
 import { authorizeUrl, discover, exchange, refresh, register, NoRegistration, type AuthServer, type Client, type Tokens } from "./oauth";
 
 export interface Protector {
@@ -37,12 +38,26 @@ interface Saved {
   client: Client;
   tokens?: Tokens;
   scopes?: string[];
+  /** When it was signed in, or renewed with a new refresh token: of two PCs' the later one counts. */
+  at?: number;
 }
+/** Sign-ins as your other PCs have them (sealed with the saved passwords). */
+export interface SharedSignIns {
+  read(name: string): { value: string; at: number } | null;
+  write(name: string, value: string | null): void;
+  pull(): Promise<void>;
+}
+/** Its sign-in only lets apps registered by hand in. */
+export class OnlyKnownApps extends Error {}
+/** The address itself: what follows a # only tells one account's sign-in from another's. */
+const plain = (url: string) => url.replace(/#.*$/, "");
 interface Stored {
   v: number;
   servers: Record<string, string>;
   /** Servers whose sign-in only lets apps registered by hand in: Claude and Codex sign in to them themselves. */
   direct?: string[];
+  /** Servers known to need a sign-in (so one that was never finished says so after a restart, too). */
+  asks?: string[];
 }
 
 export type HubState = "signed-in" | "needs-sign-in" | "open";
@@ -68,9 +83,13 @@ export class McpHub extends EventEmitter {
   /** One renewal at a time per server: a second would spend the same refresh token (and some servers then end the sign-in). */
   private renewing = new Map<string, Promise<string | null>>();
 
+  /** Apps one of your accounts holds the sign-in of, answered here (connections/bridge.ts). */
+  private bridges = new Map<string, Bridge>();
+
   constructor(
     private dataDir: () => string,
     private protector: Protector,
+    private shared: SharedSignIns | null = null,
   ) {
     super();
   }
@@ -99,6 +118,13 @@ export class McpHub extends EventEmitter {
     for (const s of list) if (!direct.has(s.url)) this.servers.set(serverId(s.name, s.url), s);
   }
 
+  /** An app an account of yours holds, under this name: its id here. */
+  bridge(b: Bridge, via: string): string {
+    const id = serverId(b.name, `bridge:${via}`);
+    this.bridges.set(id, b);
+    return id;
+  }
+
   isDirect(url: string): boolean {
     return (this.stored().direct ?? []).includes(url);
   }
@@ -110,7 +136,7 @@ export class McpHub extends EventEmitter {
 
   /** The hub's address for a server, as Claude and Codex are given it. */
   urlFor(id: string): string | null {
-    return this.server && this.servers.has(id) ? `http://127.0.0.1:${this.port}/hub/${this.secret}/${id}` : null;
+    return this.server && (this.servers.has(id) || this.bridges.has(id)) ? `http://127.0.0.1:${this.port}/hub/${this.secret}/${id}` : null;
   }
 
   /** The server a hub address is for (the panel tells them apart by the address a chat was given). */
@@ -124,12 +150,16 @@ export class McpHub extends EventEmitter {
     if (!s) return "open";
     const st = this.states.get(s.url);
     if (this.load()[s.url]?.tokens) return st === "needs-sign-in" ? "needs-sign-in" : "signed-in";
-    return st ?? "open";
+    return st ?? (this.stored().asks?.includes(s.url) ? "needs-sign-in" : "open");
   }
 
   private setState(url: string, state: HubState) {
     if (this.states.get(url) === state) return;
     this.states.set(url, state);
+    if (state === "needs-sign-in" && !this.stored().asks?.includes(url))
+      try {
+        this.write((raw) => (raw.asks = [...(raw.asks ?? []), url].slice(-300)));
+      } catch {}
     // Every name it's shared under connects again.
     for (const s of this.servers.values()) if (s.url === url) this.emit("changed", s.name);
   }
@@ -169,6 +199,31 @@ export class McpHub extends EventEmitter {
     fs.renameSync(tmp, this.file());
   }
 
+  private sharedName = (url: string) => `SIGNIN_${createHash("sha256").update(url).digest("hex").slice(0, 24)}`;
+  private share(url: string, saved: Saved | null) {
+    try {
+      this.shared?.write(this.sharedName(url), saved ? JSON.stringify(saved) : null);
+    } catch (e) {
+      log("mcp", `a sign-in stays on this PC: ${(e as Error).message}`);
+    }
+  }
+  /** What another PC of yours signed in to, or renewed since, is this one's too. */
+  adopt(only?: string) {
+    if (!this.shared || !this.protector.available()) return;
+    const mine = this.load();
+    for (const url of only ? [only] : new Set([...this.servers.values()].map((s) => s.url))) {
+      try {
+        const there = this.shared.read(this.sharedName(url));
+        if (!there) continue;
+        const saved = JSON.parse(there.value) as Saved;
+        if (!saved?.tokens?.access_token || (saved.at ?? 0) <= (mine[url]?.at ?? 0)) continue;
+        this.save(url, saved);
+        this.states.delete(url);
+        this.setState(url, "signed-in");
+      } catch {}
+    }
+  }
+
   private save(url: string, saved: Saved | null) {
     if (saved && !this.protector.available()) throw new Error("This PC can't keep sign-ins encrypted right now.");
     this.write((raw) => {
@@ -183,7 +238,7 @@ export class McpHub extends EventEmitter {
     if (!s || !this.server) throw new Error("That server isn't shared through the app.");
     const redirect = `http://127.0.0.1:${this.port}/hub/callback`;
     const known = this.load()[s.url];
-    const found = await discover(s.url);
+    const found = await discover(plain(s.url));
     let client: Client;
     try {
       // Registered again only when the sign-in server changed or the address it comes back to did (a new run).
@@ -193,11 +248,12 @@ export class McpHub extends EventEmitter {
       // Only apps registered by hand: Claude and Codex keep signing in to it themselves.
       this.write((raw) => (raw.direct = [...new Set([...(raw.direct ?? []), s.url])]));
       for (const [k, v] of this.servers) if (v.url === s.url) this.servers.delete(k);
-      throw new Error(`${s.name} only lets apps it knows sign in, so Claude and Codex each sign in to it themselves. Start the chat again, then use Sign in.`);
+      throw new OnlyKnownApps(`${s.name} only lets apps it knows sign in, so Claude and Codex each sign in to it themselves. Start the chat again, then use Sign in.`);
     }
     const saved: Saved = { server: found.server, client, tokens: known?.tokens, scopes: found.scopes };
-    const p = authorizeUrl(found.server, client, s.url, found.scopes);
+    const p = authorizeUrl(found.server, client, plain(s.url), found.scopes);
     for (const [state, old] of this.pending) if (old.url === s.url) (clearTimeout(old.timer), this.pending.delete(state));
+    if (!known?.tokens) this.setState(s.url, "needs-sign-in");
     this.pending.set(p.state, { url: s.url, verifier: p.verifier, saved, timer: setTimeout(() => this.pending.delete(p.state), SIGN_IN_MS) });
     return { url: p.url, callbackExpected: true };
   }
@@ -207,6 +263,7 @@ export class McpHub extends EventEmitter {
     if (!s) return;
     const had = !!this.load()[s.url]?.tokens;
     this.save(s.url, null);
+    this.share(s.url, null);
     this.renewing.delete(s.url);
     // A server that never needed signing in stays as it was.
     if (had) this.setState(s.url, "needs-sign-in");
@@ -219,21 +276,23 @@ export class McpHub extends EventEmitter {
       res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       res.end(`<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:15px system-ui;margin:15vh auto;max-width:420px;text-align:center"><h1 style="font-size:20px">${title}</h1><p>${text}</p></body>`);
     };
-    if (!job) return page("This sign-in has expired", "Start it again from the MCP servers panel in Pigeon.", 400);
+    if (!job) return page("This sign-in has expired", "Start it again in Pigeon.", 400);
     this.pending.delete(state);
     clearTimeout(job.timer);
     const names = [...this.servers.values()].filter((s) => s.url === job.url).map((s) => s.name.replace(/[<>&"']/g, ""));
-    if (url.searchParams.get("error") || !names.length) return page("Not signed in", "The server didn't sign you in. Try again from the MCP servers panel in Pigeon.", 400);
+    if (url.searchParams.get("error") || !names.length) return page("Not signed in", "It didn't sign you in. Try again in Pigeon.", 400);
     try {
-      const tokens = await exchange(job.saved.server, job.saved.client, url.searchParams.get("code") ?? "", job.verifier, job.url);
-      this.save(job.url, { ...job.saved, tokens });
+      const tokens = await exchange(job.saved.server, job.saved.client, url.searchParams.get("code") ?? "", job.verifier, plain(job.url));
+      const saved = { ...job.saved, tokens, at: Date.now() };
+      this.save(job.url, saved);
+      this.share(job.url, saved);
       this.renewing.delete(job.url);
       this.states.delete(job.url);
       this.setState(job.url, "signed-in");
-      page(`Signed in to ${names.join(", ")}`, "Claude and Codex both use it now. You can close this tab.");
+      page(`Signed in to ${names.join(", ")}`, "Your models can all use it now. You can close this tab and go back to Pigeon.");
     } catch (e) {
       log("mcp", `sign-in to ${new URL(job.url).host} didn't finish: ${(e as Error).message}`);
-      page("Not signed in", "The server didn't finish the sign-in. Try again from the MCP servers panel in Pigeon.", 400);
+      page("Not signed in", "The sign-in didn't finish. Try again in Pigeon.", 400);
     }
   }
 
@@ -241,23 +300,39 @@ export class McpHub extends EventEmitter {
 
   /** The access token to send: renewed first when it's about to run out (or `force`: it just stopped working). One renewal at a time. */
   private token(url: string, force = false): Promise<string | null> {
-    const saved = this.load()[url];
+    let saved = this.load()[url];
     if (!saved?.tokens) return Promise.resolve(null);
     const soon = saved.tokens.expires_at !== undefined && saved.tokens.expires_at < Date.now() + 60_000;
     if (!force && !soon) return Promise.resolve(saved.tokens.access_token);
     const running = this.renewing.get(url);
     if (running) return running;
-    const used = saved.tokens.refresh_token;
+    let used = saved.tokens.refresh_token;
     const job = (async () => {
       try {
-        const tokens = await refresh(saved.server, saved.client, saved.tokens!, url);
+        // Another PC of yours may have renewed it: then that one's is used, since a refresh token
+        // spent twice can end the sign-in for both.
+        if (this.shared?.read(this.sharedName(url))) {
+          await this.shared.pull().catch(() => {});
+          this.adopt(url);
+          const newer = this.load()[url];
+          if (newer?.tokens && newer.tokens.refresh_token !== used) {
+            if (newer.tokens.access_token !== saved.tokens!.access_token && (newer.tokens.expires_at ?? Infinity) > Date.now() + 60_000) return newer.tokens.access_token;
+            // (Whole: a sign-in belongs to the registration it was made with.)
+            saved = newer;
+            used = newer.tokens.refresh_token;
+          }
+        }
+        const tokens = await refresh(saved.server, saved.client, saved.tokens!, plain(url));
         // Signed out or in again meanwhile: that sign-in stands, not this renewal.
         const now = this.load()[url];
         if (!now?.tokens || now.tokens.refresh_token !== used) return now?.tokens?.access_token ?? null;
-        this.save(url, { ...now, tokens });
+        const renewed = { ...now, tokens, ...(tokens.refresh_token !== used ? { at: Date.now() } : {}) };
+        this.save(url, renewed);
+        // (One that keeps its refresh token serves every PC as it is.)
+        if (tokens.refresh_token !== used) this.share(url, renewed);
         return tokens.access_token;
       } catch {
-        return force ? null : saved.tokens!.access_token;
+        return force ? null : saved!.tokens!.access_token;
       } finally {
         this.renewing.delete(url);
       }
@@ -269,7 +344,7 @@ export class McpHub extends EventEmitter {
   /** One request to the server itself, streamed; aborted when `signal` fires. */
   private upstream(s: HubServer, req: http.IncomingMessage, body: Buffer | undefined, token: string | null, signal: AbortSignal): Promise<http.IncomingMessage> {
     // The server's own address as set up (its query kept), plus anything Claude or Codex added.
-    const target = new URL(s.url);
+    const target = new URL(plain(s.url));
     const incoming = new URL(req.url ?? "/", "http://127.0.0.1");
     for (const [k, v] of incoming.searchParams) target.searchParams.set(k, v);
     const headers: Record<string, string> = {};
@@ -288,6 +363,29 @@ export class McpHub extends EventEmitter {
     });
   }
 
+  /** A message for an app one of your accounts holds. */
+  private async carry(b: Bridge, req: http.IncomingMessage, res: http.ServerResponse) {
+    if (req.method !== "POST") return void res.writeHead(req.method === "DELETE" ? 200 : 405, { allow: "POST" }).end();
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const c of req) {
+      size += (c as Buffer).length;
+      if (size > MAX_BODY) return void res.writeHead(413).end();
+      chunks.push(c as Buffer);
+    }
+    let said: unknown;
+    try {
+      said = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+      return void res.writeHead(400).end();
+    }
+    const many = Array.isArray(said);
+    const out = (await Promise.all((many ? (said as unknown[]) : [said]).map((m) => answer(b, m as never)))).filter((x) => x);
+    if (!out.length) return void res.writeHead(202).end();
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(many ? out : out[0]));
+  }
+
   private async handle(req: http.IncomingMessage, res: http.ServerResponse) {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     if (req.headers.host !== `127.0.0.1:${this.port}`) return void res.writeHead(404).end();
@@ -295,6 +393,8 @@ export class McpHub extends EventEmitter {
     if (url.pathname === "/hub/callback" && req.method === "GET") return this.callback(url, res);
     const m = /^\/hub\/([\w-]+)\/([a-f0-9]{20})$/.exec(url.pathname);
     if (req.headers.origin || !m || m[1] !== this.secret) return void res.writeHead(404).end();
+    const bridge = this.bridges.get(m[2]);
+    if (bridge) return this.carry(bridge, req, res);
     const s = this.servers.get(m[2]);
     if (!s) return void res.writeHead(404).end();
     // Claude or Codex hanging up ends the server's request too (a stream is never left open).
@@ -311,15 +411,22 @@ export class McpHub extends EventEmitter {
     let up = await this.upstream(s, req, body, await this.token(s.url), gone.signal);
     if (up.statusCode === 401) {
       up.resume();
-      const again = await this.token(s.url, true);
+      let again = await this.token(s.url, true);
       if (again) up = await this.upstream(s, req, body, again, gone.signal);
+      // (That may have been another PC's newer sign-in, run out as well: then it is renewed here.)
+      if (again && up.statusCode === 401 && this.shared?.read(this.sharedName(s.url))) {
+        up.resume();
+        const last: string | null = await this.token(s.url, true);
+        if (last && last !== again) up = await this.upstream(s, req, body, last, gone.signal);
+        again = last;
+      }
       if (!again || up.statusCode === 401) {
         up.resume();
         // Only a request (not a GET stream some servers refuse anyway) says the sign-in is needed.
         if (req.method === "POST") this.setState(s.url, "needs-sign-in");
         // No WWW-Authenticate: Claude and Codex mustn't start their own sign-in against the hub.
         res.writeHead(401, { "content-type": "application/json" });
-        return void res.end(JSON.stringify({ error: "needs_sign_in", error_description: `Sign in to ${s.name} in Pigeon's MCP servers panel.` }));
+        return void res.end(JSON.stringify({ error: "needs_sign_in", error_description: `Sign in to ${s.name} in Pigeon, under Settings > Connections.` }));
       }
     }
     if (req.method === "POST" && (up.statusCode ?? 500) < 300 && this.states.get(s.url) === "needs-sign-in") this.setState(s.url, "signed-in");

@@ -291,7 +291,7 @@ check("v3: the main folder gets the worktree's chat at startup", has(path.join(A
 // ---- 20. device registry rides along with uploads
 const devA = remoteFile("_devices", "pc-a.json", "");
 const devAJ = devA ? JSON.parse(devA.toString("utf8")) : null;
-check("v3: each PC's device file is on GitHub with its engine version", devAJ?.name === "PC-A" && devAJ?.engine === 5 && !!devAJ?.lastPushAt, devA?.toString());
+check("v3: each PC's device file is on GitHub with its engine version", devAJ?.name === "PC-A" && devAJ?.engine === 6 && !!devAJ?.lastPushAt, devA?.toString());
 const beforeNoop = commitsFor(ID);
 r = run(A, ["push", "--session", ID, "--cwd", PA]);
 check("v3: the device file never makes a commit on its own", commitsFor(ID) === beforeNoop && /Already up to date/.test(r.stdout), r.stdout + r.stderr);
@@ -367,7 +367,7 @@ check("v3: an app chat uploads when the app marks it", !!waitFor(() => remoteFil
 
 // ---- 27. status and folders for the app
 const st27 = jsonOf(run(A, ["status", "--json"]));
-check("v3: status reports engine, devices and nothing waiting to upload", st27?.engine === 5 && st27.devices.some((d) => d.name === "PC-B") && st27.unpushedCommits === 0 && !!st27.lastFetchAt, JSON.stringify(st27).slice(0, 400));
+check("v3: status reports engine, devices and nothing waiting to upload", st27?.engine === 6 && st27.devices.some((d) => d.name === "PC-B") && st27.unpushedCommits === 0 && !!st27.lastFetchAt, JSON.stringify(st27).slice(0, 400));
 const fo27 = jsonOf(run(B, ["folders", "--json", "--refresh"]));
 const pbFolder = fo27?.folders?.["github.com/acme/website"];
 check("v3: folders finds where each project lives on this PC", !!pbFolder && (samePathT(pbFolder, PB) || samePathT(pbFolder, PB2)), JSON.stringify(fo27));
@@ -1477,6 +1477,72 @@ console.log(JSON.stringify({ ...r, asked }));`;
   gitq(["push", "-q", "origin", "HEAD:refs/heads/experiment"], W);
   refresh(P1);
   check("release line: no other branch is downloaded", sh("git", ["branch", "-r"], { cwd: P1 }).stdout.split("\n").every((b) => !b.includes("experiment")));
+  // Beta versions (Settings > About): the beta branch, on a PC that asked for it.
+  const sha = (dir, ref = "HEAD") => sh("git", ["rev-parse", ref], { cwd: dir }).stdout.trim();
+  const beta = (n, from) => {
+    gitq(["checkout", "-q", "-B", "beta", from], W);
+    fs.writeFileSync(path.join(W, "version.txt"), `${n}\n`);
+    gitq(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", `beta ${n}`], W);
+    gitq(["push", "-q", "-f", "origin", "beta"], W);
+    const at = sha(W);
+    gitq(["checkout", "-q", "main"], W);
+    return at;
+  };
+  const wants = (home, on) => (on ? fs.writeFileSync(path.join(home, ".git", "conversations-beta"), "") : fs.rmSync(path.join(home, ".git", "conversations-beta"), { force: true }));
+  const P6 = install("pc6");
+  refresh(P6, false);
+  wants(P6, true);
+  const noBeta = refresh(P6);
+  check("beta: with no beta branch, a PC that wants betas stays on the release branch", noBeta.r?.ok && noBeta.r.branch === "release" && noBeta.v === "4", noBeta.detail);
+  const b1 = beta("b1", c4);
+  const onBeta = refresh(P6);
+  check("beta: a PC that asked for betas gets the beta", onBeta.r?.ok && onBeta.r.updated && onBeta.r.branch === "beta" && onBeta.v === "b1" && onBeta.clean, onBeta.detail);
+  const other = refresh(P2);
+  check("beta: another PC neither gets nor downloads it", other.v === "4" && other.r?.branch === "release" && !sh("git", ["branch", "-r"], { cwd: P2 }).stdout.includes("beta"), other.detail);
+  beta("b2", b1);
+  const next = refresh(P6);
+  check("beta: the next beta follows", next.r?.updated && next.v === "b2" && next.clean, next.detail);
+  beta("b3", c4);
+  const anew = refresh(P6);
+  check("beta: a beta made anew replaces the one before", anew.r?.ok && anew.v === "b3" && anew.clean, anew.detail);
+  wants(P6, false);
+  const left = refresh(P6);
+  check("beta: turned off, the PC goes back to the release branch", left.r?.ok && left.r.updated && left.r.branch === "release" && left.v === "4" && left.clean, left.detail);
+  const stays = refresh(P6);
+  check("beta: and stays there", stays.r?.ok && !stays.r.updated && stays.v === "4", stays.detail);
+  // Work of someone's own on top of a beta is never thrown away, committed or not.
+  wants(P6, true);
+  refresh(P6);
+  fs.writeFileSync(path.join(P6, "version.txt"), "mine\n");
+  wants(P6, false);
+  const changed = refresh(P6);
+  check("beta: turned off with changes in the copy, nothing is touched", changed.r?.skipped === "changed" && changed.v === "mine", changed.detail);
+  gitq(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "mine"], P6);
+  const own = sha(P6);
+  const kept = refresh(P6);
+  check("beta: turned off with commits of its own, the copy isn't moved back", sha(P6) === own && kept.v === "mine", kept.detail);
+  // A fix released after the beta was made: a PC that already has it keeps to the release branch.
+  const P7 = install("pc7");
+  const c5 = sha(W, "origin/main");
+  release(c5);
+  refresh(P7, false);
+  wants(P7, true);
+  const behind = refresh(P7);
+  check("beta: one that lacks what the PC already has isn't taken; releases go on", behind.r?.ok && behind.r.branch === "release" && behind.v === "5" && behind.clean, behind.detail);
+  // The beta becomes the release: the PC follows releases again until there is a newer beta.
+  const b4 = beta("b4", c5);
+  const took = refresh(P7);
+  release(b4);
+  const same = refresh(P7);
+  check("beta: once it is released, the PC is on the release branch", took.v === "b4" && same.r?.branch === "release" && !same.r.updated && same.v === "b4", took.detail + same.detail);
+  gitq(["push", "-q", "-f", "origin", `${c5}:refs/heads/release`], W);
+  const P8 = install("pc8");
+  refresh(P8, false);
+  wants(P8, true);
+  refresh(P8);
+  gitq(["push", "-q", "origin", ":refs/heads/beta"], W);
+  const gone = refresh(P8);
+  check("beta: withdrawn from GitHub, the PC goes back to the release branch", gone.r?.ok && gone.r.branch === "release" && gone.v === "5" && gone.clean, gone.detail);
   release(null);
   commit(6);
   const g = refresh(P1);
@@ -1756,6 +1822,34 @@ console.log(JSON.stringify({ ...r, asked }));`;
   const ask = jsonOf(run(B, ["browser-write", "--file", changes, "--message", "a PC asks for the saved passwords", "--json"]));
   const ra2 = jsonOf(run(A, ["browser-read", "--json"]));
   check("browser: removing a file that isn't there doesn't stop the rest of the write", ask?.ok === true && ra2?.files?.["requests/pc-0000002.json"]?.name === "PC-B" && !ra2?.files?.["answers/pc-0000002.json"], JSON.stringify(ask));
+}
+
+// ---- Percy: each PC's own file, and one PC at a time on watch.
+{
+  const f = path.join(T, "percy.json");
+  const put = (P, who, value) => (fs.writeFileSync(f, JSON.stringify(value)), jsonOf(run(P, ["percy-write", "--path", who, "--file", f, "--json"])));
+  const set = (P, value, expect) => (fs.writeFileSync(f, JSON.stringify(value)), jsonOf(run(P, ["percy-lease-set", "--who", "me", "--file", f, ...(expect ? ["--expect", expect] : []), "--json"])));
+  const get = (P) => jsonOf(run(P, ["percy-lease", "--who", "me", "--json"]));
+  check("percy: a PC writes its own file", put(A, "me/pc-a.json", { v: 1, entries: { a: 1 } })?.ok === true);
+  run(B, ["pull-all", "--json"]);
+  check("percy: another PC has it after a sync", JSON.parse(fs.readFileSync(path.join(B.sync, "repo", "_shared", "percy", "me", "pc-a.json"), "utf8")).entries.a === 1);
+  const key = `sk-ant-${"a1B2".repeat(12)}`;
+  put(A, "me/pc-a.json", { v: 1, entries: { a: { v: `it says ${key}` } } });
+  const up = gitq(["show", "main:_shared/percy/me/pc-a.json"], REMOTE).stdout;
+  check("percy: a key that turned up in a chat doesn't go up", up.includes("it says") && !up.includes(key), up);
+  check("percy: nothing outside his folder can be written", put(A, "../../x.json", { v: 1 })?.ok === false && put(A, "me/../x.json", { v: 1 })?.ok === false);
+  check("percy: his folder is never listed as a project", !JSON.stringify(jsonOf(run(A, ["list", "--json"])) ?? {}).includes("_shared"));
+  const none = get(A);
+  check("percy: nobody is on watch at first", none?.ok === true && none.rev === null && none.value === null, JSON.stringify(none));
+  const a1 = set(A, { pc: "a", n: "it's 100% \"A\"" });
+  const b1 = set(B, { pc: "b" });
+  check("percy: of two PCs, one goes on watch", a1?.ok === true && b1?.ok === false && b1.code === "taken", JSON.stringify([a1, b1]));
+  const seen = get(B);
+  check("percy: the other sees who is", seen?.value?.pc === "a" && seen.value.n === "it's 100% \"A\"" && seen.rev === a1.rev, JSON.stringify(seen));
+  const b2 = set(B, { pc: "b" }, seen.rev);
+  const a2 = set(A, { pc: "a", again: true }, a1.rev);
+  check("percy: it changes hands by the rev it was read at, and only once", b2?.ok === true && a2?.code === "taken" && get(A)?.value?.pc === "b", JSON.stringify([b2, a2]));
+  check("percy: it leaves no commit on the branch", !gitq(["log", "--format=%s", "main"], REMOTE).stdout.includes('"pc"'));
 }
 
 // ---- A repository made public after setup: while the app's marker is there, nothing goes up.

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Taken with the phone locked: over the app until its call screen is up (MainActivity.java). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/app_back"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center"
+    android:orientation="vertical">
+
+    <TextView
+        style="@style/Ring.Text"
+        android:fontFamily="@font/inter_bold"
+        android:letterSpacing="-0.01"
+        android:text="Percy"
+        android:textColor="@color/ring_text"
+        android:textSize="26sp" />
+
+    <TextView
+        style="@style/Ring.Text"
+        android:layout_marginTop="6dp"
+        android:text="Connecting…"
+        android:textColor="@color/ring_soft" />
+</LinearLayout>

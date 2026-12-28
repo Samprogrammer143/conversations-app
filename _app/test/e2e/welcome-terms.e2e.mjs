@@ -23,19 +23,27 @@ fs.mkdirSync(claudeDir, { recursive: true });
 fs.mkdirSync(dataDir, { recursive: true });
 const settingsFile = path.join(dataDir, "settings.json");
 fs.writeFileSync(settingsFile, JSON.stringify({ welcomed: false, syncAutomatically: false, startAtLogin: false }));
-const env = launchEnv({ CLAUDE_CONFIG_DIR: claudeDir, CONVERSATIONS_DATA_DIR: dataDir });
+const env = launchEnv({ CLAUDE_CONFIG_DIR: claudeDir, CLAUDE_SYNC_HOME: path.join(scratch, "sync"), CODEX_HOME: path.join(scratch, ".codex"), CONVERSATIONS_DATA_DIR: dataDir, CONVERSATIONS_RELAY_URL: "http://127.0.0.1:9" });
 const saved = () => JSON.parse(fs.readFileSync(settingsFile, "utf8"));
 const launch = () => electron.launch({ args: [root], cwd: root, env, timeout: 60_000 });
 // Get started, or Continue without chat when this PC has no Claude Code. (Not Check again,
 // beside it then: that only looks for Claude Code again, and never goes on.)
 const goOn = ".welcome-window .btn-primary:not(.row-actions > *), .welcome-window .row-actions .btn-plain";
 
+async function openTerms(w) {
+  const terms = w.locator(".welcome-window .terms input");
+  const fresh = w.getByRole("button", { name: /I.m new to Pigeon/ });
+  await fresh.or(terms).first().waitFor({ timeout: 20_000 });
+  if (await fresh.isVisible()) await fresh.click();
+  await terms.waitFor({ timeout: 20_000 });
+}
+
 try {
   // 1. Closed without accepting.
   {
     const app = await launch();
     const w = await app.firstWindow();
-    await w.waitForSelector(".welcome-window .terms input", { timeout: 20_000 });
+    await openTerms(w);
     const states = await w.evaluate((sel) => [...document.querySelectorAll(sel)].map((b) => b.disabled), goOn);
     check("going on waits for the box", states.length > 0 && states.every(Boolean), JSON.stringify(states));
     const exited = new Promise((r) => app.process().once("exit", () => r(true)));
@@ -56,7 +64,7 @@ try {
     const app = await electron.launch({ args: [root, "--hidden"], cwd: root, env, timeout: 60_000 });
     try {
       const w = await app.firstWindow();
-      await w.waitForSelector(".welcome-window .terms input", { timeout: 20_000 });
+      await openTerms(w);
       check("a hidden start before accepting still shows the welcome", true);
       await w.evaluate(() => window.conversations.app.showSettings());
       await w.waitForTimeout(1000);
@@ -72,7 +80,7 @@ try {
     const app = await launch();
     try {
       const w = await app.firstWindow();
-      await w.waitForSelector(".welcome-window .terms input", { timeout: 20_000 });
+      await openTerms(w);
       check("the welcome asks again after it was closed", true);
       await w.locator(".welcome-window .terms input").check();
       const go = w.locator(goOn).last();

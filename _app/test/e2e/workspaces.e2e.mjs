@@ -33,14 +33,24 @@ spawnSync("git", ["init", "-q", "--bare", bare]);
 fs.mkdirSync(dataDir, { recursive: true });
 fs.writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify({ welcomed: true, syncAutomatically: false }));
 
-// The first workspace's sync folder: a clone of the sandbox's copy, so its engine is the one in this checkout.
-const sandboxRepo = launchEnv().CLAUDE_SYNC_HOME ? path.join(launchEnv().CLAUDE_SYNC_HOME, "repo") : null;
+// Make the first workspace's repository here too, so sharing the second one can sync to it.
 fs.mkdirSync(syncHome, { recursive: true });
-// The first workspace's repository, written another way (case, a trailing backslash): a new workspace must refuse it.
 const mainRepo = path.join(T, "main.git");
-fs.mkdirSync(mainRepo, { recursive: true });
-fs.writeFileSync(path.join(syncHome, "config.json"), JSON.stringify({ remote: mainRepo.toUpperCase() + "\\", machine: "Test PC" }));
-if (sandboxRepo && fs.existsSync(sandboxRepo)) spawnSync("git", ["clone", "-q", "--no-checkout", sandboxRepo, path.join(syncHome, "repo")]);
+const clone = path.join(syncHome, "repo");
+function git(...args) {
+  const result = spawnSync("git", args, { encoding: "utf8", windowsHide: true });
+  if (result.status !== 0) throw new Error(result.stderr || result.error?.message || "Git failed");
+}
+git("init", "-q", "--bare", "-b", "main", mainRepo);
+git("clone", "-q", mainRepo, clone);
+git("-C", clone, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Start the test workspace", "--allow-empty");
+git("-C", clone, "push", "-q", "origin", "HEAD:main");
+// Written another way on Windows: adding the same repository must still be refused.
+const mainAddress = process.platform === "win32" ? mainRepo.toUpperCase() + "\\" : `${mainRepo}/`;
+fs.writeFileSync(path.join(syncHome, "config.json"), JSON.stringify({ remote: mainAddress, machine: "Test PC" }));
+// This PC has its own app repository, so the first workspace can be disconnected.
+const appRepo = path.join(T, "app-repo");
+git("init", "-q", appRepo);
 
 const conversation = (dir, id, cwd, text) => {
   const folder = path.join(dir, "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
@@ -82,7 +92,7 @@ const CODEX_ID = "01a2811d-fc5c-7e53-aeee-20df51170099";
   ];
   fs.writeFileSync(path.join(day, `rollout-2026-12-01T10-00-00-${CODEX_ID}.jsonl`), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
 }
-const env = launchEnv({ CODEX_HOME: codexHome, CONVERSATIONS_TEST_LOGIN: `${process.execPath}|${fakeLogin}`,  CLAUDE_CONFIG_DIR: claudeDir, CONVERSATIONS_DATA_DIR: dataDir, CLAUDE_SYNC_HOME: syncHome, CONVERSATIONS_LAUNCHER_DIR: bin, CONVERSATIONS_TEST_NO_RELAUNCH: "1" });
+const env = launchEnv({ CODEX_HOME: codexHome, CONVERSATIONS_TEST_LOGIN: `${process.execPath}|${fakeLogin}`,  CLAUDE_CONFIG_DIR: claudeDir, CONVERSATIONS_DATA_DIR: dataDir, CLAUDE_SYNC_HOME: syncHome, CONVERSATIONS_LAUNCHER_DIR: bin, CONVERSATIONS_TEST_NO_RELAUNCH: "1", CONVERSATIONS_RELAY_URL: "http://127.0.0.1:9", CONVERSATIONS_APP_HOME: appRepo, CONVERSATIONS_APP_REPO_URL: path.resolve(root, "..") });
 async function launch() {
   const app = await electron.launch({ args: [root], cwd: root, env, timeout: 60_000 });
   const win = await app.firstWindow();
@@ -225,7 +235,7 @@ try {
   const procEnv = await app.evaluate(() => ({ claude: process.env.CLAUDE_CONFIG_DIR, sync: process.env.CLAUDE_SYNC_HOME, data: process.env.CONVERSATIONS_DATA_DIR, engine: process.env.CONVERSATIONS_ENGINE, launcher: process.env.CONVERSATIONS_CLAUDE_LAUNCHER }));
   check("everything it starts uses the workspace's folders", procEnv.claude === wsDir?.claude && procEnv.sync === wsDir?.sync && !!procEnv.data?.includes("workspaces"), JSON.stringify(procEnv));
   check("its sync engine is the first workspace's", !!procEnv.engine && procEnv.engine.endsWith(path.join("_sync", "sync.mjs")) && !procEnv.engine.startsWith(wsDir?.sync ?? "?"), procEnv.engine ?? "");
-  check("Open in CLI uses its claude-<id> command", !!procEnv.launcher && procEnv.launcher.endsWith(".cmd"), procEnv.launcher ?? "");
+  check("a terminal uses its claude-<id> command", !!procEnv.launcher && procEnv.launcher.endsWith(".cmd"), procEnv.launcher ?? "");
   // Not signed in (a scratch Claude folder): the window says so where you'd type, with a way in.
   await win.evaluate((id) => document.querySelector(`[data-id="${id}"]`)?.click(), WS_ID);
   const banner = await waitFor(win, () => [...document.querySelectorAll(".banner")].map((b) => b.textContent).find((t) => t.includes("isn't signed in")) ?? null, null, 15_000);

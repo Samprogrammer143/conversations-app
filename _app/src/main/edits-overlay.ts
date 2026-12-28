@@ -4,10 +4,14 @@
 
 import type { EditField, EditValue } from "../shared/api";
 
-export type Overlay = Partial<Record<EditField, EditValue>>;
+/** A chat's project and the projects' own records are edits too (shared-projects.ts); the window can't set them as such. */
+export type ProjectField = "project" | "projId" | "projName" | "projGroup" | "projOrder" | "projPlace" | "projRepo" | "projShown" | "projInto";
+type Field = EditField | ProjectField;
+type Value = EditValue | number;
+export type Overlay = Partial<Record<Field, Value>>;
 
 /** Values compared as saved: no tags is the same as none set, false the same as unset. */
-const norm = (v: EditValue | undefined) => JSON.stringify(v === undefined || v === false || (Array.isArray(v) && !v.length) ? null : v);
+const norm = (v: Value | undefined) => JSON.stringify(v === undefined || v === false || (Array.isArray(v) && !v.length) ? null : v);
 
 export class EditsOverlay {
   readonly pending = new Map<string, Overlay>();
@@ -25,7 +29,7 @@ export class EditsOverlay {
   }
 
   /** Shows an edit at once. Returns what to put back if it fails. */
-  apply(id: string, field: EditField, value: EditValue): { had: boolean; previous: EditValue | undefined } {
+  apply(id: string, field: Field, value: Value): { had: boolean; previous: Value | undefined } {
     const p = this.pending.get(id) ?? {};
     const had = field in p;
     const previous = p[field];
@@ -35,7 +39,7 @@ export class EditsOverlay {
   }
 
   /** The engine refused it: the overlay goes back to what it was before this edit. */
-  rollback(id: string, field: EditField, before: { had: boolean; previous: EditValue | undefined }) {
+  rollback(id: string, field: Field, before: { had: boolean; previous: Value | undefined }) {
     const p = this.pending.get(id);
     if (!p) return;
     if (before.had) p[field] = before.previous;
@@ -52,7 +56,7 @@ export class EditsOverlay {
     for (const [id, p] of this.pending) {
       if (this.saving.has(id)) continue;
       const s = stored(id);
-      for (const f of Object.keys(p) as EditField[]) if (norm(p[f]) === norm(s[f])) delete p[f];
+      for (const f of Object.keys(p) as Field[]) if (norm(p[f]) === norm(s[f])) delete p[f];
       if (Object.keys(p).length === 0) this.pending.delete(id);
     }
   }

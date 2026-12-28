@@ -9,7 +9,7 @@ import path from "node:path";
 import type { McpServerInfo } from "../../shared/types";
 
 /** What Claude Code's config says of one server (loosely). */
-interface ClaudeServer {
+export interface ClaudeServer {
   type?: string;
   command?: string;
   args?: unknown;
@@ -115,12 +115,21 @@ export function projectRoot(cwd: string): string {
   return path.resolve(cwd);
 }
 
+/** The apps you connected in Pigeon itself (connections/store.ts), as servers: every model's, in every folder. */
+export const ownApps: { servers: () => Record<string, ClaudeServer> } = { servers: () => ({}) };
+
 export interface SharedServers {
   servers: Record<string, CodexServer>;
+  /** Those of them that are Pigeon's own (ownApps). */
+  own?: string[];
   /** Servers only Claude can use, by name, with why. */
   claudeOnly: { name: string; why: string }[];
   /** Web servers with their own way of signing in (a headers helper, an app registered by hand): never through the app's hub. */
   hubSkip?: string[];
+  /** With `asWritten`: what only Claude Code can connect to, as its config has it. */
+  asWritten?: Record<string, ClaudeServer>;
+  /** With `asWritten` and `plugins`: the servers that come from a plugin, by name, with the name Claude Code has them under (its sign-in is kept under that one). */
+  fromPlugin?: Record<string, string>;
 }
 
 /** Path keys in ~/.claude.json's "projects" use forward slashes; compare them case-blind on Windows. */
@@ -134,7 +143,7 @@ const sameFolder = (a: string, b: string) => {
  * .mcp.json (or plugin.json's mcpServers), from where it's installed. ${CLAUDE_PLUGIN_ROOT} is
  * its folder, as in Claude Code.
  */
-export function pluginServers(claudeDir: string, cwd?: string): Record<string, ClaudeServer> {
+export function pluginServers(claudeDir: string, cwd?: string, ids?: Record<string, string>): Record<string, ClaudeServer> {
   const readJson = (file: string) => {
     try {
       return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -175,6 +184,8 @@ export function pluginServers(claudeDir: string, cwd?: string): Record<string, C
       if (!raw || typeof raw !== "object" || out[name]) continue;
       try {
         out[name] = JSON.parse(JSON.stringify(raw).split("${CLAUDE_PLUGIN_ROOT}").join(folder)) as ClaudeServer;
+        // (Claude Code's own name for it: plugin:<plugin>:<server>.)
+        if (ids) ids[name] = `plugin:${id.split("@")[0]}:${name}`;
       } catch {}
     }
   }
@@ -186,7 +197,7 @@ export function pluginServers(claudeDir: string, cwd?: string): Record<string, C
  * ~/.claude.json), and the project's .mcp.json ones you approved, later scopes winning on a name.
  * With `plugins` (for Codex, which has none of its own), your Claude Code plugins' too, below the rest.
  */
-export function sharedServers(cwd: string, configFile = claudeConfigFile(), env: NodeJS.ProcessEnv = process.env, { plugins = false } = {}): SharedServers {
+export function sharedServers(cwd: string, configFile = claudeConfigFile(), env: NodeJS.ProcessEnv = process.env, { plugins = false, asWritten = false } = {}): SharedServers {
   type Approvals = { enabledMcpjsonServers?: string[]; disabledMcpjsonServers?: string[]; enableAllProjectMcpServers?: boolean };
   let cfg: { mcpServers?: Record<string, ClaudeServer>; projects?: Record<string, Approvals & { mcpServers?: Record<string, ClaudeServer>; disabledMcpServers?: string[] }> } = {};
   try {
@@ -214,13 +225,28 @@ export function sharedServers(cwd: string, configFile = claudeConfigFile(), env:
   // A project's .mcp.json servers count once you have approved them, as in Claude Code.
   const approved = Object.fromEntries(Object.entries(projectFile).filter(([n]) => !disabled.has(n) && (allowAll || enabled.has(n))));
   const claudeDir = env.CLAUDE_CONFIG_DIR ?? path.join(path.dirname(configFile), ".claude");
-  const all: Record<string, ClaudeServer> = { ...(plugins ? pluginServers(claudeDir, cwd) : {}), ...(cfg.mcpServers ?? {}), ...approved, ...(project?.mcpServers ?? {}) };
+  const ids: Record<string, string> = {};
+  const plugged = plugins ? pluginServers(claudeDir, cwd, ids) : {};
+  let own: Record<string, ClaudeServer> = {};
+  try {
+    own = ownApps.servers();
+  } catch {}
+  const all: Record<string, ClaudeServer> = { ...own, ...plugged, ...(cfg.mcpServers ?? {}), ...approved, ...(project?.mcpServers ?? {}) };
   // Turned off for this project in Claude Code's /mcp: off for Codex too.
   const off = new Set(project?.disabledMcpServers ?? []);
   const out: SharedServers = { servers: {}, claudeOnly: [] };
   for (const [name, c] of Object.entries(all)) {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(name) || off.has(name)) continue;
     if (c && (c.headersHelper !== undefined || c.oauth !== undefined)) (out.hubSkip ??= []).push(name);
+    if (asWritten && c && (c.type === "sse" || c.headersHelper !== undefined || c.oauth !== undefined)) (out.asWritten ??= {})[name] = c;
+    if (c && c === own[name]) {
+      // (As it is: a ${…} in it is only text, and what it needs is all there.)
+      (out.own ??= []).push(name);
+      if (c.url) out.servers[name] = { url: c.url, ...(c.headers ? { http_headers: stringMap(c.headers) } : {}) };
+      else if (c.command) out.servers[name] = windowsCommand(c.command, strings(c.args), env);
+      continue;
+    }
+    if (asWritten && ids[name] && c === plugged[name]) (out.fromPlugin ??= {})[name] = ids[name];
     try {
       const s = toCodexServer(c ?? {}, env);
       if (s) out.servers[name] = s;

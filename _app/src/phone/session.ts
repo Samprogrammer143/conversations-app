@@ -3,6 +3,7 @@
 // the desktop) talks to it through window.conversations, as it would to Electron.
 
 import { RelayLink, type LinkState, type Peer } from "../shared/relay-link";
+import type { PhoneMessage } from "../shared/phone-news";
 import { loadIdentity, newIdentity, pairingCode, type Identity, type StoredIdentity } from "../shared/relay-crypto";
 
 /** A workspace as the phone knows it: where its relay is, and its PCs' keys (from GitHub). */
@@ -177,15 +178,23 @@ export class PhoneSession {
       const last = localStorage.getItem(`${STORE}pc.${this.ws.room}`);
       current = usable(last) ? last : (pcs.find((p) => p.online && p.allowed)?.device ?? null);
     }
-    if (current !== this.state.current && this.state.current && current) {
-      // Requests go to another PC now: the window shows what that one has.
-      queueMicrotask(() => {
-        for (const cb of this.listeners.get("index-changed") ?? []) cb([]);
-      });
-    }
+    const another = !!current && !!this.last && current !== this.last;
+    this.last = current ?? this.last;
     this.set({ pcs, current });
     // Every PC that let it in hears from it (settings for each PC; events only count from the current one).
     for (const d of this.allowedBy) if (on.has(d) && !this.welcomed.has(d)) void this.hello(d);
+    if (another) this.moved(current!);
+  }
+
+  /** The PC requests went to last (kept while none is on). */
+  private last: string | null = null;
+  /** Requests go to another PC now: the window shows what that one has. */
+  private moved(device: string) {
+    void this.whenReady(20_000).then(() => {
+      if (this.state.current !== device) return;
+      for (const cb of this.listeners.get("index-changed") ?? []) cb(null);
+      for (const cb of this.catchUp) cb();
+    }, () => {});
   }
 
   /** Asks a PC to allow this phone (or, when it already has, to say so). */
@@ -231,8 +240,11 @@ export class PhoneSession {
   /** Sends requests to another PC from now on. */
   usePc(device: string) {
     localStorage.setItem(`${STORE}pc.${this.ws.room}`, device);
+    const another = this.last !== device;
+    this.last = device;
     this.set({ current: device });
     if (!this.welcomed.has(device)) void this.hello(device);
+    if (another) this.moved(device);
   }
 
   private message(from: string, body: unknown) {
@@ -277,12 +289,18 @@ export class PhoneSession {
         }
         c.reject(new Error(m.err === "stale-session" ? "The PC restarted; try again" : (m.err ?? "The PC couldn't do that")));
       }
+    } else if (m.k === "push") {
+      const said = (m as { m?: PhoneMessage }).m;
+      if (said && typeof said === "object") this.onPush?.(from, said);
     } else if (m.k === "event" && m.ev) {
       // Only the PC requests go to speaks for the app (another PC's events are its own).
       if (from !== this.state.current) return;
       for (const cb of this.listeners.get(m.ev) ?? []) cb(m.payload);
     }
   }
+
+  /** What any of its PCs wants shown as a notification (they send it as a push too, for when the app is closed). */
+  onPush: ((from: string, m: PhoneMessage) => void) | null = null;
 
   /** A request to the current PC, like ipcRenderer.invoke: waits a while for one to be ready; tried again once after the PC restarted. */
   async call(channel: string, args: unknown[]): Promise<unknown> {
@@ -296,8 +314,12 @@ export class PhoneSession {
     }
   }
 
-  private callNow(channel: string, args: unknown[]): Promise<unknown> {
-    const pc = this.state.current;
+  /** A request to one PC, whichever the window works through. */
+  callOn(device: string, channel: string, args: unknown[]): Promise<unknown> {
+    return this.callNow(channel, args, device);
+  }
+
+  private callNow(channel: string, args: unknown[], pc = this.state.current): Promise<unknown> {
     if (!pc) return Promise.reject(new Error("None of your PCs is on"));
     const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
     return new Promise((resolve, reject) => {
@@ -333,9 +355,13 @@ export class PhoneSession {
     });
   }
 
+  /** What else on this phone goes with it (its push address, what Android shows). */
+  beforeForget: (() => Promise<unknown>) | null = null;
+
   /** Takes this phone off every PC that's on, and forgets its keys here. The PCs that are off drop it from GitHub too. */
   async forgetMe(): Promise<void> {
     for (const d of this.allowedBy) await this.pcCall(d, "forget-me").catch(() => undefined);
+    await this.beforeForget?.().catch(() => undefined);
     for (const k of Object.keys(localStorage)) if (k.startsWith(STORE)) localStorage.removeItem(k);
   }
 

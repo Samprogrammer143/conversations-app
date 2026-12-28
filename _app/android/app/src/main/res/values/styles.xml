@@ -13,6 +13,8 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- The app's own background, behind the status bar and the keyboard. -->
+        <item name="android:windowBackground">@color/app_back</item>
     </style>
 
 

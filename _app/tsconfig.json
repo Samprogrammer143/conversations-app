@@ -14,7 +14,8 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": false,
     "types": ["node"],
-    "noEmit": true
+    "noEmit": true,
+    "allowImportingTsExtensions": true
   },
   "include": ["src", "test", "scripts"]
 }

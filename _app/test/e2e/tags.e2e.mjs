@@ -44,8 +44,8 @@ try {
   };
 
   // (What a run that was cut short left behind.)
-  while (await win.locator(".sb-item", { hasText: "E2E" }).count()) {
-    await win.locator(".sb-item", { hasText: "E2E" }).first().click({ button: "right" });
+  while (await win.locator(".sb-item:has(.lead-tag)", { hasText: "E2E" }).count()) {
+    await win.locator(".sb-item:has(.lead-tag)", { hasText: "E2E" }).first().click({ button: "right" });
     await win.locator(".tag-menu .menu-item", { hasText: "Delete tag" }).click();
     await win.waitForTimeout(800);
   }
@@ -81,7 +81,7 @@ try {
 
   // 3. Chips on the rows, Tags in the sidebar.
   await shot("4-list-and-sidebar", 1500);
-  const sideTags = await win.locator(".sb-item", { hasText: "E2E" }).allInnerTexts();
+  const sideTags = await win.locator(".sb-item:has(.lead-tag)", { hasText: "E2E" }).allInnerTexts();
   check("the sidebar lists both tags with counts", sideTags.some((t) => /E2E Bugs\s*2/.test(t)) && sideTags.some((t) => /E2E Client work\s*1/.test(t)), JSON.stringify(sideTags));
   check("rows show chips", (await win.locator(".row .tag-chip").count()) >= 2);
 
@@ -110,7 +110,7 @@ try {
     await win.locator(".tag-menu .menu-item", { hasText: "Delete tag" }).click();
     await win.waitForTimeout(800);
   }
-  check("deleted tags leave the sidebar and the rows", (await win.locator(".sb-item", { hasText: "E2E" }).count()) === 0 && (await win.locator(".row .tag-chip").count()) === 0);
+  check("deleted tags leave the sidebar and the rows", (await win.locator(".sb-item:has(.lead-tag)", { hasText: "E2E" }).count()) === 0 && (await win.locator(".row .tag-chip").count()) === 0);
 } finally {
   await app.close();
   fs.writeFileSync(settingsFile, saved);

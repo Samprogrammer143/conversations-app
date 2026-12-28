@@ -2,6 +2,8 @@
 // about 3.75 MB of file: a bigger one (most full-screen screenshots) is made smaller here,
 // keeping text readable, rather than refused.
 
+import type { Attachment } from "../../shared/types";
+
 export const MAX_BASE64 = 5 * 1024 * 1024;
 const MAX_FILE = Math.floor((MAX_BASE64 * 3) / 4) - 1024;
 
@@ -71,4 +73,23 @@ export async function fitImage(blob: Blob, mediaType: string): Promise<{ mediaTy
   } finally {
     bitmap.close();
   }
+}
+
+/** An image attached to a message that hasn't been sent yet. */
+export type Pending = Attachment & { key: string };
+const IMAGE_MEDIA = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const newKey = () => `${Date.now()}-${Math.random()}`;
+
+/** Reads an image file from a paste, a drop or the picker into an attachment. */
+export async function readImage(file: File): Promise<Pending | null> {
+  if (!IMAGE_MEDIA.has(file.type)) return null;
+  const fit = await fitImage(file, file.type);
+  return fit && { key: newKey(), name: file.name || "Pasted image", mediaType: fit.mediaType as Attachment["mediaType"], data: fit.data };
+}
+
+/** Images from the picker: a big one is made to fit, as a paste or a drop is. `lost`: how many couldn't be. */
+export async function fitPicked(images: Attachment[]): Promise<{ images: Pending[]; lost: number }> {
+  const fitted = await Promise.all(images.map(async (a) => (a.data.length <= MAX_BASE64 ? a : { ...a, ...(await fitImage(fromBase64(a.data, a.mediaType), a.mediaType)) })));
+  const usable = fitted.filter((a) => a.data.length <= MAX_BASE64) as Attachment[];
+  return { images: usable.map((a) => ({ ...a, key: newKey() })), lost: fitted.length - usable.length };
 }

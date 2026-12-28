@@ -14,6 +14,8 @@ import { appDataDir, projectsDir, repoDir, syncDir, thisMachine } from "../paths
 import { LEFT_OUT } from "../left-out";
 import { isStore } from "../../shared/dirs";
 import { log } from "../log";
+import type { SortGroup } from "../../shared/types";
+import type { SortAsk } from "./sort";
 import { PARTS_FILE, PART_FILE, isPackedTranscript } from "../sync/repo-read";
 
 export class IndexService extends EventEmitter {
@@ -92,6 +94,8 @@ export class IndexService extends EventEmitter {
       });
       worker.on("exit", (code) => {
         if (this.worker !== worker) return;
+        for (const w of this.sorting.values()) w.reject(new Error("the index stopped"));
+        this.sorting.clear();
         if (!ready) {
           reject(new Error(`index worker exited with code ${code} before it was ready`));
           return;
@@ -118,12 +122,17 @@ export class IndexService extends EventEmitter {
       this.busy = false;
       const changed = [...((m.changed as string[]) ?? []), ...((m.removed as string[]) ?? [])];
       // After a restart the window re-reads everything, in case the lost scan had changes.
-      if (changed.length || m.reason === "startup" || m.reason === "restart") this.emit("changed", changed, m);
+      if (changed.length || m.projects || m.reason === "startup" || m.reason === "restart") this.emit("changed", changed, m);
       if (m.reason === "startup") log("index", `startup scan: ${(m.changed as string[]).length} indexed of ${m.total} in ${m.ms} ms`);
       if (this.queued) {
         this.queued = false;
         this.flush();
       }
+    } else if (m.type === "sorted") {
+      const w = this.sorting.get(m.n as number);
+      this.sorting.delete(m.n as number);
+      if (m.err) w?.reject(new Error(String(m.err)));
+      else w?.resolve(m.found);
     } else if (m.type === "first-run") {
       this.firstRun = true;
       this.emit("first-run", m.total);
@@ -137,6 +146,24 @@ export class IndexService extends EventEmitter {
   scan(reason = "manual") {
     this.dirtyAll = true;
     this.flushSoon(reason === "startup" ? 0 : 50, reason);
+  }
+
+  private sorting = new Map<number, { resolve: (found: any) => void; reject: (e: Error) => void }>();
+  private sorts = 0;
+  /** Pigeon's best guess for chats that aren't in a project (sort.ts), worked out in the worker. */
+  sort(ask: SortAsk): Promise<SortGroup[]> {
+    return this.askWorker(ask);
+  }
+  /** The folders each of these chats changed files in (none: not in there). */
+  worked(ids: string[]): Promise<[string, string[]][]> {
+    return this.askWorker({ worked: ids });
+  }
+  private askWorker<T>(ask: SortAsk | { worked: string[] }): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const n = ++this.sorts;
+      this.sorting.set(n, { resolve, reject });
+      this.worker.postMessage({ type: "sort", n, ask });
+    });
   }
 
   /** A conversation the app itself started: keep it even though it was made by the SDK. */

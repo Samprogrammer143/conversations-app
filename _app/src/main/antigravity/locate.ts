@@ -76,6 +76,7 @@ export interface AgyAccount {
   installed: boolean;
   version: string | null;
   signedIn: boolean;
+  unknown?: boolean;
   email: string | null;
 }
 
@@ -86,7 +87,7 @@ export async function agyAccount(): Promise<AgyAccount> {
   const r = await runAgy(["login", "--status"], 20_000);
   const text = `${r.out}\n${r.err}`;
   const email = /signed in as\s+([^\s()]+@[^\s()]+)/i.exec(text)?.[1] ?? null;
-  return { installed: true, version: agyInstall().version, signedIn: r.code === 0, email };
+  return { installed: true, version: agyInstall().version, signedIn: r.code === 0, email, ...(r.code === 0 || r.code === 1 ? {} : { unknown: true }) };
 }
 
 interface UsageBucket {

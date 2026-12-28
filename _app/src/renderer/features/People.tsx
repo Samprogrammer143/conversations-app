@@ -8,6 +8,7 @@ import { companyOfId } from "../../shared/models";
 import { AppMark } from "../components/AppMark";
 import { ConfirmSheet } from "../components/ConfirmSheet";
 import { Icon } from "../components/Icon";
+import { OverAll } from "../components/OverAll";
 import { Button, GlassCircle, IconButton, Spinner, Toggle, ToolbarButton } from "../components/controls";
 import { api } from "../lib/api";
 import { SEP, plural, time24 } from "../lib/format";
@@ -118,47 +119,49 @@ function PlainSheet({ title, lines, action, onAction, close }: { title: string; 
     return () => void requestAnimationFrame(() => before?.isConnected && before.focus());
   }, []);
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div
-        className="s-dialog plain-sheet"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={`${id}-t`}
-        aria-describedby={`${id}-d`}
-        ref={box}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.key === "Escape") close();
-          if (e.key !== "Tab") return;
-          const items = [...(box.current?.querySelectorAll<HTMLElement>("button") ?? [])];
-          e.preventDefault();
-          items[(items.indexOf(document.activeElement as HTMLElement) + (e.shiftKey ? items.length - 1 : 1)) % items.length]?.focus();
-        }}
-      >
-        <h2 id={`${id}-t`}>{title}</h2>
-        <div id={`${id}-d`} className="plain-lines">
-          {lines.map((l) => (
-            <p key={l} className="s-detail">
-              {l}
-            </p>
-          ))}
-        </div>
-        <div className="s-actions-row">
-          <Button kind="plain" autoFocus onClick={close}>
-            Cancel
-          </Button>
-          <Button
-            kind="primary"
-            onClick={() => {
-              close();
-              onAction();
-            }}
-          >
-            {action}
-          </Button>
+    <OverAll>
+      <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+        <div
+          className="s-dialog plain-sheet"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby={`${id}-t`}
+          aria-describedby={`${id}-d`}
+          ref={box}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Escape") close();
+            if (e.key !== "Tab") return;
+            const items = [...(box.current?.querySelectorAll<HTMLElement>("button") ?? [])];
+            e.preventDefault();
+            items[(items.indexOf(document.activeElement as HTMLElement) + (e.shiftKey ? items.length - 1 : 1)) % items.length]?.focus();
+          }}
+        >
+          <h2 id={`${id}-t`}>{title}</h2>
+          <div id={`${id}-d`} className="plain-lines">
+            {lines.map((l) => (
+              <p key={l} className="s-detail">
+                {l}
+              </p>
+            ))}
+          </div>
+          <div className="s-actions-row">
+            <Button kind="plain" autoFocus onClick={close}>
+              Cancel
+            </Button>
+            <Button
+              kind="primary"
+              onClick={() => {
+                close();
+                onAction();
+              }}
+            >
+              {action}
+            </Button>
+          </div>
         </div>
       </div>
-    </div>
+    </OverAll>
   );
 }
 
@@ -535,7 +538,7 @@ export function SharePage({ workspace }: { workspace: { id: string; name: string
       <section className="s-group">
         <div className="s-group-title">What they get</div>
         <div className="s-card">
-          {row("Every chat, old and new", "Except the ones kept private.", "Straight away")}
+          {row("Every chat, old and new", "Except the ones kept private. The names of your projects can be read too.", "Straight away")}
           {row("Saved logins and API keys", `The website passwords and keys saved in ${workspace.name}.`, "Once you approve their PC")}
           {row("Your Claude, ChatGPT and Google accounts", "Everyone signs in with their own.", "Never")}
         </div>

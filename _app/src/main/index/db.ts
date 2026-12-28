@@ -15,6 +15,7 @@ export function openDb(file: string, { readOnly = false } = {}): DatabaseSync {
     migrate(db);
     addTags(db);
     addTeam(db);
+    addProjects(db);
   }
   db.exec("PRAGMA foreign_keys = OFF");
   return db;
@@ -35,6 +36,12 @@ function addTeam(db: DatabaseSync) {
   db.exec("CREATE TABLE IF NOT EXISTS personal (person TEXT NOT NULL, conversation_id TEXT NOT NULL, my_pin INTEGER, follow INTEGER, PRIMARY KEY (person, conversation_id)) WITHOUT ROWID");
   // Who sent what in the chats GitHub has: from people.json, and the PCs meta.json names.
   db.exec("CREATE TABLE IF NOT EXISTS senders (conversation_id TEXT PRIMARY KEY, sig TEXT NOT NULL, started_by TEXT, sent TEXT NOT NULL, machines TEXT NOT NULL, uploaded_to TEXT, last_by TEXT, last_ts TEXT)");
+}
+
+/** Projects shared between the PCs, too: what was chosen for a chat, and the projects' own records (whose: a person's id, or nothing). */
+function addProjects(db: DatabaseSync) {
+  for (const t of ["edits", "personal"]) if (!(db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).some((c) => c.name === "project")) db.exec(`ALTER TABLE ${t} ADD COLUMN project TEXT`);
+  db.exec("CREATE TABLE IF NOT EXISTS project_defs (person TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (person, id)) WITHOUT ROWID");
 }
 
 function migrate(db: DatabaseSync) {

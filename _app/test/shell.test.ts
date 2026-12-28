@@ -375,7 +375,7 @@ describe("a command's record is never lost or offered again", () => {
     expect(r.err).toMatch(/^The command ran, but/);
   });
 
-  it("Open in CLI during a run stops the command and writes nothing", async () => {
+  it("Closing the chat during a run stops the command and writes nothing", async () => {
     const { m, created, runs } = setup();
     const p = m.shell({ id: ID, text: "", command: "sleep 30", cwd: CWD });
     await tick();
@@ -444,7 +444,7 @@ describe("the session keeps records through Stop and merged turns", () => {
     s.send("first");
     s.appendShell(record, "! ls");
     await s.interrupt();
-    // The stopped turn has not reported yet; closing (Open in CLI) writes the record now.
+    // The stopped turn has not reported yet; closing writes the record now.
     void s.settle(10);
     expect(x.input.items.map((i) => i.message.content)).toEqual(["first", record[0], record[1]]);
     expect(xs.quietResults).toBe(2);

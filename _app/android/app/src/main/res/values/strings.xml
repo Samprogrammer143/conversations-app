@@ -4,4 +4,7 @@
     <string name="title_activity_main">Pigeon</string>
     <string name="package_name">com.samcan.conversations</string>
     <string name="custom_url_scheme">com.samcan.conversations</string>
+    <string name="widget_none">Open Pigeon to see your usage</string>
+    <string name="widget_about">How much of each plan you have used</string>
+    <string name="widget_name">Usage</string>
 </resources>

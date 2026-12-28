@@ -39,7 +39,7 @@ const write = (cwd, id) => {
 write(contract, "aaaaaaaa-1111-4111-8111-111111111111");
 write(contract, "aaaaaaaa-1111-4111-8111-222222222222");
 
-const env = launchEnv({ CLAUDE_CONFIG_DIR: claudeDir, CONVERSATIONS_DATA_DIR: dataDir, CLAUDE_SYNC_HOME: syncHome, CONVERSATIONS_LAUNCHER_DIR: path.join(T, "bin") });
+const env = launchEnv({ CLAUDE_CONFIG_DIR: claudeDir, CONVERSATIONS_DATA_DIR: dataDir, CLAUDE_SYNC_HOME: syncHome, CONVERSATIONS_LAUNCHER_DIR: path.join(T, "bin"), CODEX_HOME: path.join(T, ".codex"), CONVERSATIONS_RELAY_URL: "http://127.0.0.1:9" });
 const app = await electron.launch({ args: [root], cwd: root, env, colorScheme: "light", timeout: 60_000 });
 try {
   const win = await app.firstWindow();
@@ -70,7 +70,7 @@ try {
   await win.getByRole("button", { name: "Add a project" }).click();
   await win.waitForSelector(".project-menu");
   await shot("A3-menu");
-  check("the + menu offers all three", (await win.locator(".project-menu .menu-item").count()) === 3);
+  check("the + menu offers all four", (await win.locator(".project-menu .menu-item").count()) === 4);
   await win.getByRole("button", { name: "Add a project" }).click();
   check("+ again closes it", (await win.locator(".project-menu").count()) === 0);
   await win.getByRole("button", { name: "Add a project" }).click();
@@ -133,8 +133,9 @@ try {
   await win.locator(".project-menu .menu-item", { hasText: "Remove" }).click();
   await win.waitForTimeout(700);
   check("an empty one can, and its folder stays", (await row("Summer charters").count()) === 0 && fs.existsSync(path.join(place, "Summer charters")));
-  const kept = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
-  check("the rest is kept for the next start", kept.projects.includes("folder:photos-2026") && kept.projectNames["folder:yacht-contract"] === "Contracts", JSON.stringify(kept.projects));
+  // (There is no workspace in this test: what's said of the projects waits on this PC.)
+  const kept = fs.readFileSync(path.join(dataDir, "project-edits.json"), "utf8");
+  check("the rest is kept for the next start", kept.includes('"folder:photos-2026"') && kept.includes('"Contracts"'), kept.slice(0, 400));
 
   fs.rmSync(existing, { recursive: true });
   const r = await win.evaluate(() => window.conversations.chat.send(null, "hi", { projectId: "folder:photos-2026" }));

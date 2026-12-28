@@ -19,7 +19,7 @@ import type { BrowserPreferences } from "../../shared/api";
 import { browserOrigin, browserSiteAccess } from "./preferences";
 import { VaultLocked, type Vault } from "./vault";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
-import { FIND, FOCUS_STATE, FORM_SET, HIT_TEST, MARK_UPLOAD, PAGE_TEXT, POINT_TARGET, READ_TREE, SCROLL_AT, SECRET_FILLED, TYPE_ACTIVE } from "./page-script";
+import { DESCRIBE, FIND, FOCUS_STATE, FORM_SET, HIT_TEST, MARK_UPLOAD, PAGE_TEXT, POINT_TARGET, READ_TREE, SCROLL_AT, SECRET_FILLED, TYPE_ACTIVE } from "./page-script";
 import { CAN_CAPTURE, FILL_LOGIN, HAS_LOGIN_FORM, SENSITIVE_FRAME_HOST, TAKE_LOGIN, WATCH_LOGIN, LOCATE, PREPARE_TARGET, SHOW_ACTION } from "./page-script";
 
 export { addressFor, isWebUrl };
@@ -33,6 +33,8 @@ export interface TabAgent {
   state: "working" | "waiting" | "idle";
   /** What it is doing ("clicking Request indexing"), while working. */
   action: string | null;
+  /** Who it is, when it isn't a chat's model (Percy). */
+  name?: string;
 }
 
 export interface BrowserTab {
@@ -65,6 +67,10 @@ export interface AgentOwner {
   mode?: BrowserMode;
   /** The chat is on Auto (older callers; `mode` wins when both are given). */
   auto?: boolean;
+  /** Who it is, when it isn't a chat's model (Percy): shown in place of the model's name. */
+  name?: string;
+  /** Its tab never opens the browser beside the chat by itself (it works out of sight). */
+  quiet?: boolean;
   signal: AbortSignal;
   confirm: (request: BrowserApproval, signal: AbortSignal) => Promise<boolean>;
 }
@@ -794,7 +800,7 @@ export class BrowserPane extends EventEmitter {
   private agentState(id: number, state: TabAgent["state"], action: string | null = null) {
     const t = this.tabs.get(id), o = this.owners.get(id);
     if (!t || !o) return;
-    t.tab.agent = { company: OPENAI.test(o.owner.model) ? "OpenAI" : "Anthropic", model: o.owner.model, conversationId: o.owner.conversationId, state, action };
+    t.tab.agent = { company: OPENAI.test(o.owner.model) ? "OpenAI" : "Anthropic", model: o.owner.model, conversationId: o.owner.conversationId, state, action, ...(o.owner.name ? { name: o.owner.name } : {}) };
     if (o.idle) clearTimeout(o.idle);
     o.idle = state === "working" ? setTimeout(() => this.agentState(id, "idle"), IDLE_AFTER_MS) : null;
     this.changed();
@@ -1107,6 +1113,17 @@ export class BrowserPane extends EventEmitter {
     await this.approve(key, owner, signal, request);
   }
 
+  /**
+   * What an action would still be asked for on Auto (null: it goes ahead), known beforehand: for a
+   * caller that can't be asked (Percy), so it can say so instead of trying. As `gate` decides it.
+   */
+  heldOnAuto(at: { url: string; label?: string; destination?: string }): string | null {
+    const prefs = this.preferences();
+    if (prefs.noRestrictions) return null;
+    if (at.url !== "about:blank" && browserSiteAccess(prefs, at.url) === "allow" && (!at.destination || browserSiteAccess(prefs, at.destination) === "allow" || hostOf(at.destination) === hostOf(at.url))) return null;
+    return autoHeld(at.label ?? "", at.url, at.destination);
+  }
+
   private async approve(key: string, owner: AgentOwner, signal: AbortSignal, request: BrowserApproval) {
     if (signal.aborted) throw new AgentRefused("This browser request was cancelled.");
     this.agentWaiting(key, true);
@@ -1191,7 +1208,7 @@ export class BrowserPane extends EventEmitter {
   /** A new empty tab for a chat (in its place beside the chat only when you've chosen that). */
   private openBlank(key: string, owner: AgentOwner): number {
     if (!this.preferences().enabled) throw new AgentRefused("Browser access is disabled for this workspace.");
-    const id = this.open("about:blank", { show: this.preferences().showForModels || this.shown, background: this.shown, agent: { key, owner } });
+    const id = this.open("about:blank", { show: !owner.quiet && (this.preferences().showForModels || this.shown), background: owner.quiet || this.shown, agent: { key, owner } });
     if (id == null) throw new AgentRefused(`The browser has ${MAX_TABS} tabs open, its most. Ask the user to close some.`);
     this.agentState(id, "idle");
     return id;
@@ -1212,6 +1229,25 @@ export class BrowserPane extends EventEmitter {
     if (id == null) id = this.openBlank(key, owner);
     this.stillUsable(key, id, owner.signal);
     return { availableTabs: [this.tabInfo(id)], note: "Each chat has one tab of its own in the Pigeon browser (beside the chat): use this tabId with the other tools." };
+  }
+
+  /**
+   * A tab that was opened this moment is still loading its empty page, and a page opened in it now can
+   * be lost to that (the tab then stays empty, and reading it never answers). This waits until the
+   * empty page is there (at most a few seconds).
+   */
+  async agentReady(key: string, owner: AgentOwner): Promise<void> {
+    const { wc } = this.usable(key, owner);
+    if (wc.getURL()) return;
+    await new Promise<void>((ok) => {
+      const t = setTimeout(done, 3000);
+      function done() {
+        clearTimeout(t);
+        wc.off("did-stop-loading", done);
+        ok();
+      }
+      wc.on("did-stop-loading", done);
+    });
   }
 
   /** tabs_create_mcp: this chat's tab, opened (empty) when it has none; a chat has only the one. */
@@ -1286,6 +1322,16 @@ export class BrowserPane extends EventEmitter {
     return { ...value, title: this.redact(id, value.title), url: this.redact(id, value.url) };
   }
 
+  /**
+   * What these refs stand for now (null in the list: what has the keyboard), and the page they are
+   * on: for a caller that puts into words what it is about to act on. Reads only, as read_page does.
+   */
+  async agentDescribe(key: string, owner: AgentOwner, refs: (number | null)[]) {
+    const { id, value } = await this.readWith<{ url: string; title: string; targets: ({ name: string; role: string; secret: boolean; goes: string; form: string; frame: boolean } | null)[] }>(key, owner, DESCRIBE(refs.slice(0, 40).map((r) => (r === null ? null : Math.floor(r)))), "reading the page");
+    if (!this.allowedForModel(value.url)) throw new AgentRefused("The page moved to a blocked address.");
+    return { ...value, title: this.redact(id, value.title), url: this.redact(id, value.url) };
+  }
+
   // ------------------------------------------------------------ navigating
 
   /** navigate: an address (https:// unless it says otherwise), or "back" or "forward" in the tab's history. */
@@ -1349,7 +1395,7 @@ export class BrowserPane extends EventEmitter {
 
   private async show(id: number, wc: WebContents, at: { left: number; top: number; width: number; height: number; x: number; y: number }, verb: string, name: string) {
     const o = this.owners.get(id)!;
-    const who = OPENAI.test(o.owner.model) ? "Codex" : "Claude";
+    const who = o.owner.name ?? (OPENAI.test(o.owner.model) ? "Codex" : "Claude");
     const color = OPENAI.test(o.owner.model) ? "#10a37f" : "#d97757";
     const action = `${verb}${name ? ` ${name}` : ""}`;
     this.agentState(id, "working", action);
@@ -2055,6 +2101,14 @@ export class BrowserPane extends EventEmitter {
   agentWaiting(key: string, waiting: boolean) {
     const id = this.ownTab(key);
     if (id != null) this.agentState(id, waiting ? "waiting" : "idle");
+  }
+
+  /** Closes the tab a key has (Percy's, when he is switched off). */
+  closeOwn(key: string) {
+    const id = this.ownTab(key);
+    if (id != null) this.close(id);
+    this.plans.delete(key);
+    this.seenMode.delete(key);
   }
 
   /** The chat closed: its tab stays, as an ordinary tab. */

@@ -37,6 +37,7 @@ import { log } from "../log";
 import { projectsDir } from "../paths";
 import { encodeCwd } from "../resume-folder";
 import { AcpError, AcpProcess } from "./acp";
+import { doingOfCall } from "../chat/doing";
 import { agyInstall } from "./locate";
 import { agyLabel, agyModels, knownAgyModels } from "./models";
 import { agyLinkFor, saveAgyLink } from "./links";
@@ -88,6 +89,8 @@ export function agyLimitError(message: string): { title: string; body: string; k
 interface AgyApproval {
   /** An MCP tool's "server/tool", for Always allow. */
   mcpKey?: string;
+  /** What it would do, where that is there as a whole. */
+  input?: Record<string, unknown>;
   rpcId: number | string;
   options: { optionId?: string; kind?: string; name?: string }[];
   request: PermissionRequest;
@@ -186,6 +189,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
             conversationId: this.id,
             cwd: this.cwd,
             machine: this.machine,
+            by: "gemini",
             callerName: this.model ? agyLabel(this.model) : "Gemini",
             mode: this.mode,
             confirm: (request, signal) => this.confirmAgent(request, signal),
@@ -255,6 +259,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
   }
 
   private set(patch: Partial<ChatStatus>) {
+    if (patch.state && patch.doing === undefined) patch.doing = null;
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
     this.lastActivity = Date.now();
     this.emit("status", this.status);
@@ -447,7 +452,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
 
   /** The servers handed to the conversation: Claude Code's shared ones (web ones through the hub), the browser, start_agent. */
   private mcpServers(): unknown[] {
-    const shared = codexSharing.tools && !this.remote ? throughHub(sharedServers(this.cwd, undefined, undefined, { plugins: true }).servers, this.cwd) : {};
+    const shared = codexSharing.tools && !this.remote ? throughHub(sharedServers(this.cwd, undefined, undefined, { plugins: true }).servers, this.cwd, "gemini") : {};
     const all = toAcpServers({ ...shared, ...this.browserServer(), ...this.agentsServer() }) as { type?: string }[];
     return this.httpMcp ? all : all.filter((s) => s.type !== "http");
   }
@@ -504,7 +509,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
           if (this.writer) this.write(stepsForCall(this.writer, call));
           if (!this.calls.size && !this.message.text) this.side?.proc?.settled();
           if (this.status.state === "running-tool") this.set({ state: "thinking", activity: null });
-        } else if (this.status.state !== "waiting-approval") this.set({ state: "running-tool", activity: activityFor(call) });
+        } else if (this.status.state !== "waiting-approval") this.set({ state: "running-tool", activity: activityFor(call), doing: doingOfCall(call.kind, mcpCallOf(call)?.server ?? null) });
         return;
       }
       case "usage_update": {
@@ -573,9 +578,9 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
       error:
         (this.remote && serverTrouble(this.remote, "Antigravity", e.message, e instanceof NotSignedIn)) ??
         (e instanceof NotSignedIn
-          ? { title: "Antigravity isn't signed in to Google", body: "Sign in under Settings > Accounts, then send your message again." }
+          ? { title: "Antigravity isn't signed in to Google", body: "Sign in under Settings > Connections, then send your message again." }
           : e instanceof NotInstalled
-            ? { title: "Antigravity isn't installed", body: "Install it from Settings > Accounts (Google), then send your message again." }
+            ? { title: "Antigravity isn't installed", body: "Install it from Settings > Connections (Gemini), then send your message again." }
             : (limit ?? { title: "Gemini stopped", body: e.message })),
     });
     if (limit) this.emit("limit", e.message);
@@ -680,7 +685,7 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
     // (Finding out took a moment: the turn may have been stopped meanwhile.)
     if (this.remote && (this.ended || !this.turning)) return proc.respond(rpcId, { outcome: { outcome: "cancelled" } });
     if (this.mode === "bypassPermissions" && allowNow()) return;
-    this.pending.push({ rpcId, options, request, proc, mcpKey: mcp?.named ? `${mcp.server}/${mcp.tool}` : undefined });
+    this.pending.push({ rpcId, options, request, proc, mcpKey: mcp?.named ? `${mcp.server}/${mcp.tool}` : undefined, input: mcp ? (mcp.named ? mcp.args : undefined) : call.kind === "execute" && (args.CommandLine ?? args.command) ? { command: request.body } : undefined });
     this.showNext();
   }
 
@@ -719,6 +724,11 @@ export class AgyChatSession extends EventEmitter implements SessionLike {
 
   pendingRequests(): PermissionRequest[] {
     return this.pending.filter((p) => "answer" in p || p.proc.alive).map((p) => p.request);
+  }
+  /** Commands, and tools it names: those are there as a whole. */
+  pendingInput(requestId: string): Record<string, unknown> | null {
+    const p = this.pending.find((x) => x.request.requestId === requestId);
+    return p && !("answer" in p) ? (p.input ?? null) : null;
   }
 
   respond(requestId: string, answer: Decision): boolean {

@@ -1,3 +1,7 @@
+import { WhatBringsYou, GuideSteps } from "./setup/Guide";
+import { Terms, TERMS } from "./setup/Terms";
+import { useGuide } from "./setup/use";
+import { welcomeScreen } from "./setup/which";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { AgyAccount, AppInfo, CodexAccount, SearchHit } from "../../shared/types";
 import { type Company, LOGO } from "../../shared/models";
@@ -8,7 +12,7 @@ import { Button, IconButton, Kbd, Spinner, Tile } from "../components/controls";
 import { api } from "../lib/api";
 import { openProjectFolder } from "./Projects";
 import { askShare, makePrivate } from "./People";
-import { useStore } from "../lib/store";
+import { useStore, type Toast } from "../lib/store";
 import { FirstRun, useFittedWindow, useSetup } from "./FirstRun";
 import { SignInSheet, signInWorkspace } from "./Workspaces";
 import { SEP, agoLong, bytes, plural, rowTime, time24 } from "../lib/format";
@@ -51,7 +55,7 @@ export function SearchResults() {
   const allHits = search.result?.hits ?? [];
   const hits = showAll ? allHits : allHits.slice(0, TOP_HITS);
   const hiddenHits = allHits.length - hits.length;
-  const project = detail?.row.projectLabel;
+  const project = detail?.row.projectId === "folder:_home" ? undefined : detail?.row.projectLabel;
   const folderName = detail?.folder?.split(/[\\/]/).filter(Boolean).pop() ?? project;
 
   const actions = useMemo(() => {
@@ -66,18 +70,6 @@ export function SearchResults() {
       key: "Ctrl+N",
       run: () => useStore.getState().startDraft(detail?.row.projectId ?? null),
     });
-    if (detail)
-      list.push({
-        id: "cli",
-        icon: "square-terminal",
-        title: "Open selected in CLI",
-        sub: `claude --resume in ${isMac() ? "Terminal" : "Windows Terminal"}`,
-        key: "Ctrl+Shift+O",
-        run: async () => {
-          const r = await api.cli.open(detail.row.id);
-          toast({ text: r.message, icon: r.ok ? "terminal" : "alert" });
-        },
-      });
     list.push({ id: "folder", icon: "folder-open", title: "Open a folder…", sub: `Pick any folder on this ${pcWord()}; it becomes a project in the sidebar`, key: "", run: () => void openProjectFolder() });
     list.push({ id: "project", icon: "plus", title: "New project…", sub: "Makes an empty folder for it", key: "", run: () => useStore.setState({ newProject: true }) });
     list.push({ id: "sync", icon: "refresh-cw", title: "Sync now", sub: hits.length ? `Last synced ${sync?.lastSyncAt ? agoLong(sync.lastSyncAt) : "a while ago"}` : "A chat from another PC may not be here yet", key: "Ctrl+Shift+S", run: () => void api.sync.now() });
@@ -93,14 +85,13 @@ export function SearchResults() {
   ];
   const active = Math.min(search.active, rows.length - 1);
 
-  const run = (i: number, ctrl = false) => {
+  const run = (i: number) => {
     const r = rows[i];
     if (!r) return;
     if (r.kind === "hit") {
+      useStore.setState({ percy: false });
       void select(r.hit.id);
       setOpen(false);
-      if (ctrl)
-        void api.cli.open(r.hit.id).then((res) => toast({ text: res.message, icon: res.ok ? "terminal" : "alert" }));
     } else if (r.kind === "more") setShowAll(true);
     else if (r.kind === "suggest" && suggestion) setText(suggestion.text);
     else if (r.kind === "action") {
@@ -110,7 +101,7 @@ export function SearchResults() {
   };
 
   useEffect(() => {
-    const on = (e: Event) => run(active, !!(e as CustomEvent<{ ctrl: boolean }>).detail?.ctrl);
+    const on = () => run(active);
     window.addEventListener("app:search-enter", on);
     return () => window.removeEventListener("app:search-enter", on);
   });
@@ -212,9 +203,6 @@ export function SearchResults() {
         </span>
         <span>
           <b>↵</b>Open here
-        </span>
-        <span>
-          <b>{keyLabel("Ctrl+↵")}</b>Open in CLI
         </span>
         <span>
           <b>Hold {keyLabel("Ctrl")}</b>Show all shortcuts
@@ -423,7 +411,6 @@ export function ContextMenu() {
   const items: ({ sep: true } | { label: string; icon: string; key?: string; destructive?: boolean; run: () => void })[] = [
     ...(atPc
       ? [
-          { label: "Open in CLI", icon: "square-terminal", key: "Ctrl+Shift+O", run: async () => { const r = await api.cli.open(row.id); toast({ text: r.message, icon: r.ok ? "terminal" : "alert" }); } },
           { label: "Copy resume command", icon: "copy", key: "Ctrl+Shift+C", run: () => copyResumeCommand(row.id) },
         ]
       : []),
@@ -432,6 +419,7 @@ export function ContextMenu() {
     { label: "Rename…", icon: "pencil", key: "F2", run: () => useStore.setState({ renaming: row.id }) },
     // The picker opens beside the menu, level with this item.
     { label: "Tags…", icon: "tag", key: "T", run: () => useStore.setState({ tagPicker: { chatId: row.id, x: x + 304, y: y + tagsTop, tags: row.tags } }) },
+    ...(atPc && !row.server ? [{ label: "Move to a project…", icon: "folder", run: () => useStore.setState({ projectMenu: { id: null, chat: row.id, x, y } }) }] : []),
     { sep: true },
     ...(row.cwd && atPc
       ? [
@@ -511,27 +499,118 @@ export function ContextMenu() {
 
 export function Toasts() {
   const toasts = useStore((s) => s.toasts);
-  const dismiss = useStore((s) => s.dismissToast);
   return (
     <div className="toasts" role="status" aria-live="polite">
       {toasts.map((t) => (
-        <div key={t.id} className="toast">
-          <Icon name={t.icon === "terminal" ? "square-terminal" : t.icon === "alert" ? "info" : "check"} />
-          <span className="label">{t.text}</span>
-          {t.actionLabel && (
-            <button
-              type="button"
-              className="action"
-              onClick={() => {
-                t.onAction?.();
-                dismiss(t.id);
-              }}
-            >
-              {t.actionLabel}
-            </button>
-          )}
-        </div>
+        <ToastRow key={t.id} t={t} />
       ))}
+    </div>
+  );
+}
+
+/** From this far (or a quick flick) it goes; anything less and it slides back. */
+const AWAY_PX = 70;
+const FLICK_PX = 16;
+const FLICK_SPEED = 0.5; // px a ms
+
+/** Dragged away in any direction it goes at once, as if its time were up (a Delete goes ahead then). */
+function ToastRow({ t }: { t: Toast }) {
+  const dismiss = useStore((s) => s.dismissToast);
+  const box = useRef<HTMLDivElement>(null);
+  const dragged = useRef(false);
+  const stop = useRef<(() => void) | null>(null);
+  useEffect(() => () => stop.current?.(), []);
+  const expire = () => {
+    // (Its time may have run out while it flew off.)
+    if (!useStore.getState().toasts.some((x) => x.id === t.id)) return;
+    dismiss(t.id);
+    t.onExpire?.();
+  };
+  const down = (e: React.PointerEvent) => {
+    const el = box.current;
+    if (e.button !== 0 || !el || stop.current) return;
+    const id = e.pointerId;
+    const from = { x: e.clientX, y: e.clientY };
+    let at = [{ ...from, t: e.timeStamp }];
+    dragged.current = false;
+    // (A click on the button that slips a little is still a click.)
+    const button = !!(e.target as Element).closest("button");
+    const place = (x: number, y: number) => {
+      el.style.transform = `translate(${x}px, ${y}px)`;
+      el.style.opacity = String(Math.max(0.35, 1 - Math.hypot(x, y) / 260));
+    };
+    const move = (m: PointerEvent) => {
+      if (m.pointerId !== id) return;
+      const [x, y] = [m.clientX - from.x, m.clientY - from.y];
+      if (!dragged.current && Math.hypot(x, y) < (button ? 16 : 5)) return;
+      if (!dragged.current) {
+        dragged.current = true;
+        el.dataset.drag = "on";
+      }
+      at = [...at.filter((p) => m.timeStamp - p.t < 100), { x: m.clientX, y: m.clientY, t: m.timeStamp }];
+      place(x, y);
+    };
+    const end = (m: PointerEvent) => {
+      if (m.pointerId !== id) return;
+      stop.current?.();
+      if (!dragged.current) return;
+      // (After the click that ends a drag on the button.)
+      window.setTimeout(() => (dragged.current = false), 0);
+      const [x, y] = [m.clientX - from.x, m.clientY - from.y];
+      const far = Math.hypot(x, y);
+      const past = at.filter((p) => m.timeStamp - p.t < 100)[0];
+      const speed = past ? Math.hypot(m.clientX - past.x, m.clientY - past.y) / Math.max(1, m.timeStamp - past.t) : 0;
+      el.dataset.drag = "off";
+      if (m.type === "pointerup" && (far >= AWAY_PX || (!button && far >= FLICK_PX && speed >= FLICK_SPEED))) {
+        place((x / far) * (far + 160), (y / far) * (far + 160));
+        el.style.opacity = "0";
+        window.setTimeout(expire, 160);
+      } else {
+        el.style.transform = "";
+        el.style.opacity = "";
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    stop.current = () => {
+      stop.current = null;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+    };
+  };
+  return (
+    <div
+      ref={box}
+      className="toast"
+      title="Drag away to close"
+      onPointerDown={down}
+      onClickCapture={(e) => {
+        // A drag that began on the button isn't a click on it.
+        if (dragged.current) e.stopPropagation(), e.preventDefault();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        expire();
+      }}
+    >
+      <Icon name={t.icon === "terminal" ? "square-terminal" : t.icon === "alert" ? "info" : "check"} />
+      <span className="label">{t.text}</span>
+      {t.actionLabel && (
+        <button
+          type="button"
+          className="action"
+          onClick={() => {
+            t.onAction?.();
+            dismiss(t.id);
+          }}
+        >
+          {t.actionLabel}
+        </button>
+      )}
     </div>
   );
 }
@@ -547,7 +626,6 @@ const BADGES: { selector: string; keys: string; label: string; place: Place }[] 
   { selector: '.list-toolbar [aria-label^="New chat"]', keys: "Ctrl+N", label: "New chat", place: "left" },
   { selector: ".filters .segmented", keys: "Ctrl+1 2 3", label: "Filters", place: "right" },
   { selector: ".detail-title .title-text", keys: "Ctrl+D", label: "Pin", place: "right" },
-  { selector: '.detail-toolbar [title^="Open in CLI"], .detail-toolbar [aria-label^="Open in CLI"]', keys: "Ctrl+Shift+O", label: "Open in CLI", place: "left" },
   { selector: ".sync-status", keys: "Ctrl+Shift+S", label: "Sync", place: "above" },
   { selector: '.sb-footer [aria-label^="Settings"]', keys: "Ctrl+,", label: "Settings", place: "above-right" },
 ];
@@ -650,9 +728,25 @@ export function WelcomeApp() {
     // What the first screens changed (the tools now here).
     void api.app.info().then(setInfo);
   }, [setup]);
-  const win = useFittedWindow(first || !info || setup === undefined);
-  if (first) return <FirstRun s={setup} />;
-  if (!info || setup === undefined) return <div className="welcome-window" />;
+  // The guided setup (features/setup): what brings you here, and its steps.
+  const guide = useGuide();
+  const [finished, setFinished] = useState(false);
+  /** Back to "What brings you here?". */
+  const [again, setAgain] = useState(false);
+  useEffect(() => {
+    if (guide?.connected) void api.app.info().then(setInfo);
+  }, [guide?.connected]);
+  const show = !info || setup === undefined || !guide ? null : welcomeScreen(setup, guide, finished, again);
+  const win = useFittedWindow(show !== "welcome");
+  // The usual welcome next, with the terms: what's left stays on the sidebar's card.
+  const toWelcome = () => {
+    if (first) void api.setup.skipSync();
+    setFinished(true);
+  };
+  if (show === "first") return <FirstRun s={setup!} />;
+  if (show === "why") return <WhatBringsYou chosen={() => setAgain(false)} skip={() => void api.guide.begin("new").then(toWelcome)} />;
+  if (show === "steps") return <GuideSteps state={guide!} finish={() => (guide!.accepted ? window.close() : toWelcome())} restart={guide!.accepted ? undefined : () => setAgain(true)} />;
+  if (!info || show === null) return <div className="welcome-window" />;
   return (
     <div className="welcome-window">
       <div className="welcome-drag drag" />
@@ -672,20 +766,6 @@ export function WelcomeApp() {
     </div>
   );
 }
-
-const LICENCE_URL = "https://github.com/Samprogrammer143/conversations-app/blob/main/LICENSE";
-/** Each company's own terms, for whoever's program is here. */
-const TERMS: Record<Company, { name: string; url: string }> = {
-  Anthropic: { name: "Claude", url: "https://www.anthropic.com/legal" },
-  OpenAI: { name: "ChatGPT", url: "https://openai.com/policies/" },
-  Google: { name: "Gemini", url: "https://policies.google.com/terms" },
-};
-/** A link in the welcome text, opened in the browser. */
-const openLink = (url: string) => (e: React.MouseEvent) => {
-  e.preventDefault();
-  e.stopPropagation();
-  void api.app.openExternal(url);
-};
 
 /** "owner/name" for GitHub; a folder name for anything else (a local stand-in). */
 const repoLabel = (repo: string | null) => (!repo ? "" : /[\\:]/.test(repo) ? repo.split(/[\\/]/).filter(Boolean).pop()!.replace(/\.git$/, "") : repo);
@@ -734,10 +814,10 @@ function WelcomeContent({ info, pcs, total, store = false, onDone, onClose }: { 
   /** (Known once the two others have answered.) */
   const none = !claude?.found && codex?.installed === false && agy?.installed === false;
   /** Whoever's program is here, and whether you're signed in with them. */
-  const here: { company: Company; signedIn: boolean; email: string | null }[] = [
-    ...(claude?.found ? [{ company: "Anthropic" as const, signedIn: claude.signedIn !== false, email: null }] : []),
-    ...(codex?.installed ? [{ company: "OpenAI" as const, signedIn: codex.signedIn, email: codex.email }] : []),
-    ...(agy?.installed ? [{ company: "Google" as const, signedIn: agy.signedIn, email: agy.email }] : []),
+  const here: { company: Company; signedIn: boolean; unknown: boolean; email: string | null }[] = [
+    ...(claude?.found ? [{ company: "Anthropic" as const, signedIn: claude.signedIn === true, unknown: claude.signedIn === null, email: null }] : []),
+    ...(codex?.installed ? [{ company: "OpenAI" as const, signedIn: codex.signedIn, unknown: !!codex.error, email: codex.email }] : []),
+    ...(agy?.installed ? [{ company: "Google" as const, signedIn: agy.signedIn, unknown: !!agy.unknown, email: agy.email }] : []),
   ];
   return (
     <>
@@ -748,7 +828,7 @@ function WelcomeContent({ info, pcs, total, store = false, onDone, onClose }: { 
         <h1 id="welcome-title">Welcome to Pigeon</h1>
         <p className="lede">Your Claude, ChatGPT and Gemini chats from all your {computerWord()}s, in one place.</p>
         <div className="checklist">
-          {here.map(({ company, signedIn, email }) => (
+          {here.map(({ company, signedIn, unknown, email }) => (
             <div className="check-row" key={company}>
               <Icon name={LOGO[company]} className={`logo ${LOGO[company]}`} />
               <div className="text" style={{ flex: 1 }}>
@@ -764,7 +844,9 @@ function WelcomeContent({ info, pcs, total, store = false, onDone, onClose }: { 
                         ? email
                           ? `Signed in as ${email}`
                           : "Signed in, so chats here use your own plan"
-                        : "Sign in to chat on your own plan"}
+                        : unknown
+                          ? "It couldn’t be checked whether you’re signed in"
+                          : "Sign in to chat on your own plan"}
                 </div>
               </div>
               {signedIn ? (
@@ -813,27 +895,7 @@ function WelcomeContent({ info, pcs, total, store = false, onDone, onClose }: { 
           </div>
 
         </div>
-        <label className="terms">
-          <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
-          <span>
-            I accept the{" "}
-            <a href={LICENCE_URL} onClick={openLink(LICENCE_URL)}>
-              licence
-            </a>{" "}
-            and the{" "}
-            terms of the plans I use
-            {here.length > 0 && " ("}
-            {here.map(({ company }, i) => (
-              <Fragment key={company}>
-                {i > 0 && ", "}
-                <a href={TERMS[company].url} onClick={openLink(TERMS[company].url)}>
-                  {TERMS[company].name}
-                </a>
-              </Fragment>
-            ))}
-            {here.length > 0 && ")"}
-          </span>
-        </label>
+        <Terms here={here.map((h) => h.company)} accepted={accepted} onChange={setAccepted} />
         <div className="terms-note" id="welcome-terms-note">
           Pigeon is free under the MIT licence and comes with no warranty. Chats run on your own accounts.
         </div>

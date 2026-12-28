@@ -15,6 +15,7 @@ import { openElsewhere } from "./open-windows";
 import { findClaudeNow } from "./claude";
 import { isStore, localBase } from "../shared/dirs";
 import { PC } from "./words";
+import { accountFile, keepIn, type Chosen } from "./setup/github-account";
 
 /** Is this workspace's Claude Code signed in? (Only whether a login exists is read, never the login itself.) */
 export function signedIn(w: Workspace): boolean {
@@ -140,9 +141,10 @@ function baseMachine(): string {
  * Sets up a workspace on this PC: its sync folder and Claude Code folder, its
  * repository cloned (started, when empty), the hooks and skills in its Claude
  * Code, and its `claude-<id>` command. The PC keeps the same name as in the first
- * workspace. Nothing of the first workspace changes.
+ * workspace. Nothing of the first workspace changes. `account`: the GitHub account it was chosen
+ * with, its own from now on (null: the one this PC uses by itself).
  */
-export async function setUpWorkspace(input: { id?: string; name: string; remote: string }): Promise<{ ok: boolean; id?: string; err?: string }> {
+export async function setUpWorkspace(input: { id?: string; name: string; remote: string; account?: Chosen | null }): Promise<{ ok: boolean; id?: string; err?: string }> {
   const name = input.name.trim().slice(0, 40);
   if (!name) return { ok: false, err: "Give the workspace a name" };
   if (!isRemote(input.remote)) return { ok: false, err: "That doesn't look like a repository address (https://github.com/you/repo)" };
@@ -176,6 +178,13 @@ export async function setUpWorkspace(input: { id?: string; name: string; remote:
     const github = /could not read from remote|authentication failed|permission denied|repository not found|returned error: 40[34]/i.test(r.out);
     return { ok: false, id, err: github ? `GitHub didn't let this ${PC} into that repository. Check the address, and that you can open it on github.com while signed in.` : why };
   }
+  // (Before it's on the list: its window can open from then on.)
+  if (input.account !== undefined)
+    try {
+      keepIn(() => accountFile(w.dataDir)).write(input.account);
+    } catch (e) {
+      log("app", `could not note ${id}'s GitHub account: ${(e as Error).message}`);
+    }
   addWorkspace({ id, name, remote });
   await shareWorkspace({ id, name, remote });
   writeLauncher(w);
@@ -197,6 +206,9 @@ function seedSettings(w: Workspace) {
   } catch {}
   // Project folders belong to the other account's projects; this one finds its own.
   delete s.folders;
+  // (Its list of projects and their names too: they would go up into the new workspace.)
+  delete s.projects;
+  delete s.projectNames;
   try {
     fs.mkdirSync(w.dataDir, { recursive: true });
     fs.writeFileSync(target, JSON.stringify({ ...s, welcomed: true }, null, 2));

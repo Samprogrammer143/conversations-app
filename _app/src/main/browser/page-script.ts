@@ -286,6 +286,32 @@ export const PREPARE_TARGET = (ref: number | null) => String.raw`(() => {
 })()`;
 
 /**
+ * What each of these refs stands for now (null in the list: what has the keyboard), for a caller that
+ * must say in words what it is about to act on: its name as it shows and as the page labels it, what
+ * it is, where it leads, and the words on its form's buttons. null for one that is gone (or, for the
+ * keyboard, when nothing but the page has it). Reads only; a password field's value is never read.
+ */
+export const DESCRIBE = (refs: (number | null)[]) => String.raw`(() => {
+  ${TREE}
+  ${TARGET_STATE}
+  const one = (ref) => {
+    const el = target(ref);
+    if (!el || !el.isConnected || (ref === null && (el === document.body || el === document.documentElement))) return null;
+    const d = describe(el), role = roleOf(el) || el.tagName.toLowerCase();
+    // A field is named by its label alone: what it holds changes as it is typed into, and it must still be the same field then.
+    const field = el.isContentEditable || el.matches("select,textarea,input:not([type=button],[type=checkbox],[type=radio],[type=reset],[type=submit],[type=file],[type=image],[type=range],[type=color])");
+    const by = clean((el.getAttribute("aria-labelledby") || "").split(/\s+/).map((id) => (id && document.getElementById(id)?.innerText) || "").join(" "));
+    const label = (field && !["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) ? clean(el.getAttribute("aria-label")) || by || clean(el.getAttribute("placeholder") || el.getAttribute("data-placeholder") || el.getAttribute("title")) : nameOf(el, role)).slice(0, 160);
+    // Anything else: what it shows, and the label the page gave it, both when they differ.
+    const name = field ? label : d.name && label && !d.name.includes(label) ? label + " (" + d.name + ")" : d.name || label;
+    const form = el.form || el.closest("form");
+    const words = form ? [...form.querySelectorAll("button,input[type=submit],input[type=image]")].map((b) => clean(b.innerText || b.value || b.getAttribute("aria-label") || b.alt)).join(" ").slice(0, 300) : "";
+    return { name: name.slice(0, 300), role, secret: !!d.secret, goes: d.destination, form: words, frame: el.matches("iframe,frame") };
+  };
+  return { url: location.href, title: document.title, targets: ${JSON.stringify(refs)}.map(one) };
+})()`;
+
+/**
  * Right before real input at a point: the approved element is still the one there ("ok"), or
  * something covers it ("covered"), or it changed ("changed"). A password or file field: "sensitive".
  */

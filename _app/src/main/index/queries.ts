@@ -3,10 +3,10 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { TAG_COLORS, type ConversationDetail, type ConversationRow, type DeviceSummary, type ItemsPage, type ListQuery, type ListResult, type PersonRef, type PersonSummary, type ProjectSummary, type SearchHit, type SearchResult, type SidebarData, type TagColor, type TagInfo, type TranscriptItem } from "../../shared/types";
-import { projectLabel, type DeviceRecord } from "../sync/repo-read";
+import { projectLabel, type DeviceRecord, type ProjectFields } from "../sync/repo-read";
 import { sentBy, type TeamView } from "../sync/team-read";
 import { PC } from "../words";
-import { isFolderId, shownPath, type ProjectView } from "../projects";
+import { NO_PROJECT, isFolderId, leadsTo, shownPath, type ProjectView } from "../projects";
 import path from "node:path";
 import fs from "node:fs";
 
@@ -49,11 +49,12 @@ interface Row {
   s_uploaded_to: string | null;
   s_last_by: string | null;
   s_last_ts: string | null;
+  chosen_project: string | null;
   seen_last_at: string | null;
 }
 
 /** Edits made in this window that GitHub has not confirmed yet. They win until it does. */
-export type PendingEdits = Map<string, { pinned?: boolean; title?: string | null; archived?: boolean; deleted?: boolean; tags?: string[] | null; tagName?: string | null; tagColor?: string | null; tagDeleted?: boolean; follow?: boolean }>;
+export type PendingEdits = Map<string, { pinned?: boolean; title?: string | null; archived?: boolean; deleted?: boolean; tags?: string[] | null; tagName?: string | null; tagColor?: string | null; tagDeleted?: boolean; follow?: boolean; project?: string }>;
 
 export interface QueryContext {
   thisMachine: string;
@@ -70,14 +71,16 @@ export interface QueryContext {
   noPrivate?: boolean;
 }
 
-/** A folder with no row of its own in the sidebar: under "Other folders". */
-const underOther = (id: string, ctx: QueryContext) => isFolderId(id) && !ctx.projects?.own.has(id);
+/** A folder with no row of its own in the sidebar (Downloads, a temporary one): its chats aren't in a project. */
+const noRow = (id: string, ctx: QueryContext) => isFolderId(id) && !ctx.projects?.own.has(id);
 
-// (Whose pins: this PC's person, then what a private chat here has of its own.)
+// (Whose pins: this PC's person, then what a private chat here has of its own. In a team's
+// workspace a project someone chose without a name on it is nobody's.)
 const base = (ctx: QueryContext) => `
   SELECT c.*, e.pinned AS e_pinned, e.title AS e_title, e.archived AS e_archived, e.deleted AS e_deleted, e.tags AS e_tags, e.pinned_by AS e_pinned_by, e.private AS e_private,
     COALESCE(mine.my_pin, o.my_pin) AS o_my_pin, COALESCE(mine.follow, o.follow) AS o_follow,
-    sn.started_by AS s_started_by, sn.machines AS s_machines, sn.uploaded_to AS s_uploaded_to, sn.last_by AS s_last_by, sn.last_ts AS s_last_ts, s.seen_last_at
+    sn.started_by AS s_started_by, sn.machines AS s_machines, sn.uploaded_to AS s_uploaded_to, sn.last_by AS s_last_by, sn.last_ts AS s_last_ts, s.seen_last_at,
+    COALESCE(o.project, ${ctx.team?.on ? "CASE WHEN e.private = 1 THEN e.project END" : "e.project"}) AS chosen_project
   FROM conversations c
   LEFT JOIN edits e ON e.conversation_id = c.id
   LEFT JOIN personal o ON o.person = '${personOf(ctx)}' AND o.conversation_id = c.id
@@ -136,6 +139,14 @@ function senderOf(known: string | null, ts: string | null | undefined, pc: strin
   return ownerOf(team, pc);
 }
 
+/** A chat's project: the one you chose for it, else the one of the folder it ran in; or the one that was combined with. */
+function projectOf(r: Pick<Row, "id" | "project_id" | "project_label" | "chosen_project">, ctx: QueryContext): { id: string; label: string; chosen: boolean } {
+  const chosen = ctx.pending.get(r.id)?.project ?? r.chosen_project;
+  const id = leadsTo(chosen || r.project_id, ctx.projects?.records);
+  const label = id === NO_PROJECT ? projectLabel(id) : (ctx.projects?.labels[id] ?? (id === r.project_id ? r.project_label : projectLabel(id)));
+  return { id, label, chosen: !!chosen || id !== r.project_id };
+}
+
 function toRow(r: Row, ctx: QueryContext): ConversationRow {
   const p = ctx.pending.get(r.id) ?? {};
   const team = ctx.team;
@@ -168,13 +179,16 @@ function toRow(r: Row, ctx: QueryContext): ConversationRow {
   } catch {}
   // (A chat on one of your servers is that server's, whichever PC asked.)
   const server = ctx.projects?.servers?.[r.project_id]?.server;
+  const its = projectOf(r, ctx);
+  const loose = noRow(its.id, ctx);
+  const project = loose ? { id: NO_PROJECT, label: projectLabel(NO_PROJECT) } : its;
   return {
     id: r.id,
     title,
     preview: r.preview || r.last_prompt || r.first_prompt || "",
-    projectId: r.project_id,
-    projectLabel: ctx.projects?.labels[r.project_id] ?? r.project_label,
-    folderLabel: r.folder_key && r.folder_key !== r.project_label && !r.folder_key.startsWith("_") ? r.folder_key : null,
+    projectId: project.id,
+    projectLabel: project.label,
+    folderLabel: loose ? its.label : !its.chosen && r.folder_key && r.folder_key !== r.project_label && !r.folder_key.startsWith("_") ? r.folder_key : null,
     lastAt: r.last_at,
     startedAt: r.started_at,
     lastPc: server ?? lastPc,
@@ -210,8 +224,7 @@ export function listConversations(db: DatabaseSync, q: ListQuery, ctx: QueryCont
     rows = rows.filter((r) => !r.archived);
     if (scope.kind === "pinned") rows = rows.filter((r) => r.pinned);
     else if (scope.kind === "project") {
-      if (scope.id === "folder:*") rows = rows.filter((r) => underOther(r.projectId, ctx));
-      else rows = rows.filter((r) => r.projectId === scope.id);
+      rows = rows.filter((r) => r.projectId === scope.id);
     } else if (scope.kind === "device") rows = rows.filter((r) => r.lastPc === scope.name || (!r.lastPc && scope.name === ctx.thisMachine));
     else if (scope.kind === "tag") rows = rows.filter((r) => r.tags.includes(scope.id));
     else if (scope.kind === "person") rows = rows.filter((r) => r.starter?.id === scope.id);
@@ -238,34 +251,37 @@ export function sidebarData(db: DatabaseSync, ctx: QueryContext, devices: Device
     p.count++;
     byProject.set(r.projectId, p);
   }
-  const local = new Set((db.prepare("SELECT DISTINCT project_id FROM conversations WHERE local_path IS NOT NULL AND item_count >= 0").all() as { project_id: string }[]).map((r) => r.project_id));
+  const local = new Set(rows.filter((r) => r.onThisPc).map((r) => r.projectId));
   const projects: ProjectSummary[] = [];
-  const otherIds: string[] = [];
-  let otherCount = 0;
   // Those added here show before their first chat (Figma A5).
   const added = ctx.projects?.added ?? [];
   for (const id of added) if (!byProject.has(id)) byProject.set(id, { label: ctx.projects?.labels[id] ?? projectLabel(id), count: 0 });
+  // Which ones were combined with each.
+  const joined = new Map<string, { id: string; label: string }[]>();
+  for (const r of ctx.projects?.records?.values() ?? []) if (r.into && r.into !== NO_PROJECT) joined.set(r.into, [...(joined.get(r.into) ?? []), { id: r.id, label: ctx.projects?.labels[r.id] ?? projectLabel(r.id) }]);
   for (const [id, p] of byProject) {
-    if (id === "folder:_home") continue;
-    if (underOther(id, ctx)) {
-      otherIds.push(id);
-      otherCount += p.count;
-      continue;
-    }
+    if (id === NO_PROJECT) continue;
     const s = ctx.projects?.servers?.[id];
-    const at = s ? { where: `${s.shown} on ${s.server}${s.gone ? " (no longer in Pigeon)" : ""}`, path: null, server: { id: s.id, name: s.server, gone: s.gone } } : whereabouts(folders[id] ?? null);
-    projects.push({ id, label: p.label, kind: isFolderId(id) ? "folder" : "repo", count: p.count, folder: folders[id] ?? null, onThisPc: local.has(id), added: added.includes(id), ...at });
+    const shared = ctx.projects?.records?.get(id);
+    const at: Pick<ProjectSummary, "where" | "path" | "server"> = s ? { where: `${s.shown} on ${s.server}${s.gone ? " (no longer in Pigeon)" : ""}`, path: null, server: { id: s.id, name: s.server, gone: s.gone } } : whereabouts(folders[id] ?? null);
+    const combined = joined.get(id);
+    projects.push({ id, label: p.label, ...(combined ? { combined } : {}), kind: isFolderId(id) ? "folder" : "repo", count: p.count, folder: folders[id] ?? null, onThisPc: local.has(id), added: added.includes(id), group: shared?.group ?? null, away: !s && !(folders[id] && fs.existsSync(folders[id])), canDownload: !isFolderId(id) || !!shared?.repo || !!ctx.projects?.saved?.has(id), ...at });
   }
-  // The newest one with no chats yet first (you've just made it), then the busiest.
-  projects.sort((a, b) => Number(!b.count) - Number(!a.count) || (!a.count ? added.indexOf(a.id) - added.indexOf(b.id) : b.count - a.count) || a.label.localeCompare(b.label));
-  const home = byProject.get("folder:_home");
-  if (home) projects.push({ id: "folder:_home", label: "Home folder", kind: "home", count: home.count, folder: folders["folder:_home"] ?? null, added: added.includes("folder:_home"), where: null, path: null });
+  // As you put them, on every PC. Those nobody has put anywhere yet come after: the newest one with
+  // no chats first (you've just made it), then the busiest.
+  const place = (p: ProjectSummary) => ctx.projects?.records?.get(p.id)?.order ?? Infinity;
+  projects.sort((a, b) => (place(a) === place(b) ? 0 : place(a) - place(b)) || Number(!b.count) - Number(!a.count) || (!a.count ? added.indexOf(a.id) - added.indexOf(b.id) : b.count - a.count) || a.label.localeCompare(b.label));
+  // Those in a group sit together, where the group's first one is, under the ones in no group.
+  const groups = [...new Set(projects.map((p) => p.group))].sort((a, b) => Number(!!a) - Number(!!b));
+  projects.splice(0, projects.length, ...groups.flatMap((g) => projects.filter((p) => p.group === g)));
+  const home = byProject.get(NO_PROJECT);
+  if (home) projects.push({ id: NO_PROJECT, label: projectLabel(NO_PROJECT), kind: "home", count: home.count, folder: folders[NO_PROJECT] ?? null, added: added.includes(NO_PROJECT), where: null, path: null, group: null });
   return {
     total: visible.length,
     pinned: visible.filter((r) => r.pinned).length,
     archived: rows.filter((r) => r.archived).length,
     projects,
-    otherFolders: { count: otherCount, ids: otherIds },
+    otherFolders: { count: 0, ids: [] },
     devices: deviceSummaries(db, ctx, devices, rows),
     tags: tagList(db, ctx, visible),
     pcCount: 0,
@@ -366,7 +382,8 @@ export function conversationDetail(db: DatabaseSync, id: string, ctx: QueryConte
   const notMine = !!row.starter && !row.starter.me;
   const who = row.private ? `Private  ·  only on this ${PC}` : notMine ? `Started by ${row.starter!.name}` : row.server ? row.server : row.runningHere || (row.live && row.lastPc === ctx.thisMachine) ? `Live on this ${PC}` : `Last on ${row.lastPc === ctx.thisMachine ? `this ${PC}` : row.lastPc ?? "another PC"}`;
   const subtitle = [who, where, `${row.prompts} prompt${row.prompts === 1 ? "" : "s"}`].join("  ·  ");
-  const folder = folders[row.projectId] ?? (r.cwd && r.local_path ? r.cwd : null);
+  // (Where it runs is its own folder's, whatever project you put it in; that one's when this PC has no other.)
+  const folder = folders[r.project_id] ?? (r.cwd && r.local_path ? r.cwd : null) ?? (row.projectId === NO_PROJECT ? null : folders[row.projectId]) ?? null;
   const recentElsewhere = !row.server && row.lastPc && row.lastPc !== ctx.thisMachine && row.lastAt && ctx.now - Date.parse(row.lastAt) < LIVE_MS ? { pc: row.lastPc, at: row.lastAt } : null;
   return {
     row,
@@ -376,6 +393,7 @@ export function conversationDetail(db: DatabaseSync, id: string, ctx: QueryConte
     bytes: r.bytes,
     folder,
     canContinue: !!folder,
+    runsIn: r.project_id,
     alsoOpenOn: recentElsewhere,
     contextPercent: contextPercent(db, r),
     ...(notMine && !repliedIn(db, r, ctx.team!) ? { theirs: true } : {}),
@@ -555,6 +573,28 @@ export function search(db: DatabaseSync, text: string, ctx: QueryContext, { incl
   return { query: text, hits: out, suggestion, searchedConversations: rows.length, pcCount: pcs.size, tookMs: Math.round(performance.now() - t0) };
 }
 
+/** Where words were said: the message itself, not only its chat. */
+export interface Passage {
+  id: string;
+  seq: number;
+  who: "prompt" | "reply";
+  /** The words around the match. */
+  text: string;
+}
+/** The messages in which all the words are, the best match first. `chat`: only in this one. */
+export function passages(db: DatabaseSync, text: string, ctx: QueryContext, { chat = null, limit = 20, hidden = () => false }: { chat?: string | null; limit?: number; hidden?: (id: string) => boolean } = {}): Passage[] {
+  const q = ftsQuery(text);
+  if (!q) return [];
+  const known = new Set(allRows(db, ctx).map((r) => r.id));
+  const rows = db
+    .prepare(`SELECT conversation_id AS id, seq, role AS who, snippet(fts, 0, '', '', '…', 40) AS text FROM fts WHERE fts MATCH ? AND role IN ('prompt','reply')${chat ? " AND conversation_id = ?" : ""} ORDER BY bm25(fts) LIMIT 400`)
+    .all(...(chat ? [q, chat] : [q])) as unknown as Passage[];
+  return rows
+    .filter((r) => known.has(r.id) && !hidden(r.id))
+    .slice(0, limit)
+    .map((r) => ({ ...r, seq: Number(r.seq), text: r.text.replace(/\s+/g, " ").trim() }));
+}
+
 /**
  * A chat link's chat: its title and its latest items, in order; null when it isn't here or
  * was deleted. At most `limit` items, so a huge chat can't hold up a send.
@@ -568,17 +608,48 @@ export function chatForRef(db: DatabaseSync, id: string, ctx: QueryContext, limi
   return { title: toRow(r, ctx).title, items, cut };
 }
 
-/** What the index holds for an id's edits (a conversation's, or a tag's), as the overlay keeps them. */
-const stmts = new WeakMap<DatabaseSync, { edit: ReturnType<DatabaseSync["prepare"]>; tag: ReturnType<DatabaseSync["prepare"]>; own: ReturnType<DatabaseSync["prepare"]> }>();
+/** What others in the workspace can see of the projects. */
+export interface OpenProjects {
+  /** Those with a chat that has gone up, archived ones too. */
+  projects: ReadonlySet<string>;
+  /** The chats whose own project can be handed to the engine: gone up, or private (it keeps those on this PC). */
+  chats: ReadonlySet<string>;
+}
+/** `hidden`: kept private on this PC, also one the index hasn't heard about yet. */
+export function openProjects(db: DatabaseSync, ctx: QueryContext, hidden: (id: string) => boolean = () => false): OpenProjects {
+  const [projects, chats] = [new Set<string>(), new Set<string>()];
+  for (const r of db.prepare(base({ ...ctx, noPrivate: false })).all() as unknown as Row[]) {
+    const secret = r.e_private === 1 || hidden(r.id);
+    if (!secret && !r.repo_dir) continue;
+    chats.add(r.id);
+    if (!secret && !(ctx.pending.get(r.id)?.deleted ?? r.e_deleted === 1)) for (const id of [ctx.pending.get(r.id)?.project || r.chosen_project || r.project_id, projectOf(r, ctx).id]) projects.add(id);
+  }
+  return { projects, chats };
+}
 
-export function storedEdits(db: DatabaseSync, id: string, team?: TeamView): Record<string, string | boolean | string[] | null | undefined> {
+/** What the index holds for an id's edits (a conversation's, or a tag's), as the overlay keeps them. */
+const stmts = new WeakMap<DatabaseSync, { edit: ReturnType<DatabaseSync["prepare"]>; tag: ReturnType<DatabaseSync["prepare"]>; own: ReturnType<DatabaseSync["prepare"]>; project: ReturnType<DatabaseSync["prepare"]>; chosen: ReturnType<DatabaseSync["prepare"]> }>();
+
+/** Whose project records count here: yours in a team's workspace, in any other the one list (which names nobody: see readAllEdits). */
+const projectsOf = (team: TeamView | undefined): [string, string] => [team?.on ? "-" : "", team?.me ?? "-"];
+
+/** Every project's record as it's saved. */
+export function storedProjects(db: DatabaseSync, team?: TeamView): Map<string, ProjectFields> {
+  const out = new Map<string, ProjectFields>();
+  for (const r of db.prepare("SELECT id, json FROM project_defs WHERE person IN (?, ?) ORDER BY person").all(...projectsOf(team)) as { id: string; json: string }[]) out.set(r.id, { ...out.get(r.id), ...(JSON.parse(r.json) as ProjectFields) });
+  return out;
+}
+
+export function storedEdits(db: DatabaseSync, id: string, team?: TeamView): Record<string, string | number | boolean | string[] | null | undefined> {
   let q = stmts.get(db);
   if (!q) {
-    q = { edit: db.prepare("SELECT pinned, pinned_by, title, archived, deleted, tags FROM edits WHERE conversation_id = ?"), own: db.prepare("SELECT my_pin, follow FROM personal WHERE person IN (?, 'me') AND conversation_id = ? ORDER BY person = 'me' DESC LIMIT 1"), tag: db.prepare("SELECT name, color, deleted FROM tag_defs WHERE id = ?") };
+    q = { edit: db.prepare("SELECT pinned, pinned_by, title, archived, deleted, tags, project, private FROM edits WHERE conversation_id = ?"), own: db.prepare("SELECT my_pin, follow FROM personal WHERE person IN (?, 'me') AND conversation_id = ? ORDER BY person = 'me' DESC LIMIT 1"), tag: db.prepare("SELECT name, color, deleted FROM tag_defs WHERE id = ?"), project: db.prepare("SELECT p.json FROM project_defs p WHERE p.person IN (?, ?) AND p.id = ? ORDER BY p.person"), chosen: db.prepare("SELECT project FROM personal WHERE person = ? AND conversation_id = ?") };
     stmts.set(db, q);
   }
-  const e = q.edit.get(id) as { pinned: number | null; pinned_by: string | null; title: string | null; archived: number | null; deleted: number | null; tags: string | null } | undefined;
+  const e = q.edit.get(id) as { pinned: number | null; pinned_by: string | null; title: string | null; archived: number | null; deleted: number | null; tags: string | null; project: string | null; private: number | null } | undefined;
   const t = q.tag.get(id) as { name: string | null; color: string | null; deleted: number } | undefined;
+  const chosen = q.chosen.get(team?.me ?? "", id) as { project: string | null } | undefined;
+  const record = Object.assign({}, ...(q.project.all(...projectsOf(team), id) as { json: string }[]).map((r) => JSON.parse(r.json))) as ProjectFields;
   const own = q.own.get(team?.me ?? "", id) as { my_pin: number | null; follow: number | null } | undefined;
   let tags: string[] | null = null;
   try {
@@ -594,5 +665,15 @@ export function storedEdits(db: DatabaseSync, id: string, team?: TeamView): Reco
     tagName: t?.name ?? null,
     tagColor: t?.color ?? null,
     tagDeleted: t?.deleted === 1,
+    project: chosen?.project ?? (team?.on && !e?.private ? null : e?.project) ?? null,
+    projId: record.projId ?? null,
+    projName: record.projName ?? null,
+    projGroup: record.projGroup ?? null,
+    projOrder: record.projOrder ?? null,
+    projPlace: record.projPlace ?? null,
+    projRepo: record.projRepo ?? null,
+    // (Never said is not the same as taken off the list.)
+    projShown: record.projShown ?? "unsaid",
+    projInto: record.projInto ?? null,
   };
 }

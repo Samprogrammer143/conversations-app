@@ -17,6 +17,7 @@ import { registerAgentHost, knownLabel, isStartedAgent, agentDetail, type AgentA
 import { AGENT_TOOL_TIMEOUT_SEC } from "../agents/codex-agent";
 import { AGENTS_SERVER, START_TOOL } from "../../shared/agent-call";
 import { CodexSubAgents } from "./subagents";
+import { doingOfItem } from "../chat/doing";
 import type { BrowserApproval } from "../browser/pane";
 import fs from "node:fs";
 import os from "node:os";
@@ -268,6 +269,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
             conversationId: this.id,
             cwd: this.cwd,
             machine: this.machine,
+            by: "chatgpt",
             callerName: this.model ? knownLabel(this.model) : "Codex",
             mode: this.mode,
             confirm: (request, signal) => this.confirmAgent(request, signal),
@@ -401,6 +403,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   }
 
   private set(patch: Partial<ChatStatus>) {
+    if (patch.state && patch.doing === undefined) patch.doing = null;
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
     this.lastActivity = Date.now();
     this.emit("status", this.status);
@@ -714,16 +717,16 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       case "item/started":
         if (!item) return;
         if (item.type !== "userMessage") this.replies++;
-        if (item.type === "commandExecution") this.set({ state: "running-tool", activity: describe(unwrapShell(String(item.command ?? ""))) });
+        if (item.type === "commandExecution") this.set({ state: "running-tool", activity: describe(unwrapShell(String(item.command ?? ""))), doing: doingOfItem(item) });
         else if (item.type === "fileChange") {
           this.changes.set(String(item.id ?? ""), filesOf(item));
-          this.set({ state: "running-tool", activity: "Editing files" });
+          this.set({ state: "running-tool", activity: "Editing files", doing: doingOfItem(item) });
         }
         else if (item.type === "mcpToolCall" && item.server === AGENTS_SERVER && item.tool === START_TOOL) {
           const args = (item.arguments ?? {}) as { model?: unknown };
           this.set({ state: "running-tool", activity: `Waiting for ${knownLabel(String(args.model ?? "an agent"))}` });
-        } else if (item.type === "mcpToolCall") this.set({ state: "running-tool", activity: `Using ${String(item.server ?? "a tool")}` });
-        else if (item.type === "webSearch") this.set({ state: "running-tool", activity: "Searching the web" });
+        } else if (item.type === "mcpToolCall") this.set({ state: "running-tool", activity: `Using ${String(item.server ?? "a tool")}`, doing: doingOfItem(item) });
+        else if (item.type === "webSearch") this.set({ state: "running-tool", activity: "Searching the web", doing: doingOfItem(item) });
         else if (item.type === "imageGeneration") this.set({ state: "running-tool", activity: "Making an image" });
         else if (item.type === "reasoning") this.set({ state: "thinking", activity: null });
         return;
@@ -868,7 +871,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       permission: null,
       streamingText: "",
       error: (this.remote && serverTrouble(this.remote, "Codex", e.message, notSignedIn)) ?? (notSignedIn
-        ? { title: "Codex isn't signed in to ChatGPT", body: "Sign in under Settings > Accounts, then send your message again." }
+        ? { title: "Codex isn't signed in to ChatGPT", body: "Sign in under Settings > Connections, then send your message again." }
         : (limit ?? { title: /isn't installed/.test(e.message) ? "Codex isn't installed" : "Codex stopped", body: e.message })),
     });
     if (limit) this.emit("limit", e.message);
@@ -1005,6 +1008,12 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
 
   pendingRequests(): PermissionRequest[] {
     return this.pending.filter((p) => "answer" in p || p.server.alive).map((p) => p.request);
+  }
+  /** Only a command is there as a whole. What a change writes, and what leaving the sandbox would mean, is not. */
+  pendingInput(requestId: string): Record<string, unknown> | null {
+    const p = this.pending.find((x) => x.request.requestId === requestId);
+    if (!p || "answer" in p || p.method !== "item/commandExecution/requestApproval" || !p.request.body) return null;
+    return p.params.networkApprovalContext || p.params.additionalPermissions ? null : { command: p.request.body };
   }
 
   respond(requestId: string, answer: Decision): boolean {

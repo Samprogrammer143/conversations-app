@@ -1,6 +1,12 @@
 // The window's whole view of the app: window.conversations, exposed by the
 // preload script. Requests go through ipcRenderer.invoke; pushes arrive as events.
 
+import type { AppTools, ChatAsk, ConnectedApp, ConnectResult, FoundApp, Suggestions } from "./connections";
+import type { GuideCompany } from "./guide";
+import type { PetInfo, PetSettings } from "../pet/settings.ts";
+import type { Call } from "../percy/calls.ts";
+import type { AppView, Level, PercyBrief, PercySettings, PercyState, PlanView, Section } from "../percy/types.ts";
+import type { RestCompare, RestDone, RestUndone, RestView } from "./setup-rest";
 import type {
   AgentDetail,
   Automation,
@@ -38,13 +44,32 @@ import type {
   SetupState,
   ChatToolId, SetupToolId,
   SidebarData,
+  SortChoice,
+  SortGroup,
+  SuggestedBy,
+  TidyChoice,
+  TidyLook,
   SyncStatus,
   TeamInfo,
 } from "./types";
+import { FOLLOW_CHANNELS, type FollowApi, type FollowView } from "./follow";
+import { GUIDE_CHANNELS, type GuideAccount, type GuideApi, type GuideState, type Pairing } from "./guide";
 
 /** A conversation's fields, and (tagName, tagColor, tagDeleted) a tag's, under the tag's id. */
 export type EditField = "pinned" | "title" | "archived" | "deleted" | "tags" | "tagName" | "tagColor" | "tagDeleted" | "follow";
 export type EditValue = boolean | string | string[] | null;
+
+/** A phone that asks to be let in on this PC. */
+export interface PhoneAsking {
+  id: string;
+  name: string;
+  /** What the phone shows too. */
+  code: string;
+  /** It was allowed on another PC already: said in a sentence. */
+  before: string | null;
+  /** Other people use this workspace. */
+  shared: boolean;
+}
 
 export interface ConversationsApi {
   app: {
@@ -63,9 +88,16 @@ export interface ConversationsApi {
     setAutoUpdates(on: boolean): Promise<{ on: boolean; available: boolean }>;
     /** Brings the app's code up to date now, whatever the setting: the version ready to load, if any, or why it couldn't check. */
     checkForUpdates(): Promise<{ ready: string | null; current: string; error?: string }>;
+    /** Beta versions on this PC. `running`: this copy is one. `normal`: the version turning them off goes back to. */
+    betas(): Promise<{ on: boolean; running: boolean; normal: string | null }>;
+    /** Turns them on or off, and gets what that brings (its answer is a check for updates'). */
+    setBetas(on: boolean): Promise<{ ready: string | null; current: string; error?: string }>;
     /** Restarts into the newer version. Chats running in the app end and can be carried on afterwards. */
     restart(): Promise<void>;
     showSettings(section?: string): Promise<void>;
+    /** A phone that waits to be let in on this PC, and your answer. (No phone can ask either.) */
+    phoneAsking(): Promise<PhoneAsking | null>;
+    phoneAnswer(id: string, yes: boolean): Promise<void>;
     showMain(conversationId?: string): Promise<void>;
     toggleFlyout(): Promise<void>;
     copyText(text: string): Promise<void>;
@@ -97,6 +129,10 @@ export interface ConversationsApi {
     /** Shows the sync screen again, from Settings. */
     openSync(): Promise<boolean>;
   };
+  /** The guided setup (main/setup, features/setup). */
+  guide: GuideApi;
+  /** Your projects' files on every PC of yours. */
+  follow: FollowApi;
   window: {
     /** The first-run window fits the screen it shows. */
     setWelcomeHeight(height: number): void;
@@ -134,7 +170,6 @@ export interface ConversationsApi {
     setUploadQuiet(seconds: number): Promise<{ ok: boolean; err?: string }>;
   };
   cli: {
-    open(id: string): Promise<{ ok: boolean; message: string }>;
     newChat(projectId: string | null): Promise<{ ok: boolean; message: string }>;
   };
   chat: {
@@ -178,6 +213,18 @@ export interface ConversationsApi {
     /** The plan usage meters (the last reading; a fresh one follows as a "usage" event). */
     usage(): Promise<PlanUsage | null>;
   };
+  /** The rest of your setup, between your own PCs (Figma S4c, S4d; main/setup/rest). Ids are a list's own; keys are never in any of it. */
+  rest: {
+    compare(): Promise<RestView>;
+    /** Only what the last list showed, as it was there. */
+    bring(ids: string[]): Promise<RestDone>;
+    keepOff(ids: string[], off?: boolean): Promise<void>;
+    different(id: string): Promise<RestCompare | null>;
+    choose(id: string, which: "mine" | "theirs"): Promise<RestDone>;
+    undo(): Promise<RestUndone>;
+    share(on: boolean): Promise<{ sent: number; err?: string }>;
+    signIn(ids: string[]): Promise<{ ok: boolean; err?: string }>;
+  };
   /** Projects: folders on this PC whose chats sit together (Figma A3 to A5). */
   project: {
     /** Where a new project's folder goes: the usual place, or one you choose (null: you cancelled). */
@@ -186,12 +233,32 @@ export interface ConversationsApi {
     create(name: string, parent: string): Promise<{ ok: boolean; err?: string; id?: string }>;
     /** Asks for a folder and adds its project. `folder`: set when a chat there must name it (another copy of a project this PC has). */
     open(): Promise<{ id: string; folder: string | null } | null>;
-    /** Gives a project a name of its own here (empty: its folder's name again). */
+    /** Gives a project a name of its own, on all your PCs (empty: its folder's name again). */
     rename(id: string, name: string): Promise<{ ok: boolean; err?: string }>;
     /** Takes a project without chats out of the sidebar. Its folder stays. */
     remove(id: string): Promise<void>;
     /** Shows a project's folder in File Explorer. */
     show(id: string): Promise<{ ok: boolean; err?: string }>;
+    /** Puts it in a group of the sidebar (a new name makes one; null: in none), on all your PCs. */
+    group(id: string, group: string | null): Promise<{ ok: boolean; err?: string }>;
+    /** One up or down among its neighbours. */
+    move(id: string, delta: 1 | -1): Promise<void>;
+    /** Shows the main window with the sheet that sorts them open, from any window. */
+    sortOpen(): Promise<void>;
+    /** Pigeon's best guess for the chats that aren't in a project (Figma P3). Nothing is changed by it. */
+    sortLook(): Promise<{ total: number; groups: SortGroup[] } & SuggestedBy>;
+    /** What could be done to the whole list (Figma T2): asks Claude once, with your sign-in, with the projects' names and the chats' titles. */
+    tidyLook(): Promise<TidyLook>;
+    /** Does what was chosen, in one go; sortUndo takes it back. */
+    tidyApply(choice: TidyChoice): Promise<{ ok: boolean; err?: string; undo?: number }>;
+    /** One that was combined with another is itself again, with its chats. */
+    split(id: string): Promise<{ ok: boolean; err?: string }>;
+    /** Gives a group another name (null: its projects are in none). */
+    renameGroup(group: string, name: string | null): Promise<{ ok: boolean; err?: string }>;
+    /** Puts them there, in one go; `undo` is what sortUndo takes. */
+    sortApply(list: SortChoice[]): Promise<{ ok: boolean; err?: string; moved?: number; undo?: number }>;
+    /** Puts back those that haven't been changed since. */
+    sortUndo(undo: number | number[]): Promise<{ ok: boolean; err?: string; back?: number; kept?: number }>;
   };
   /** Your own servers, over SSH (Figma "Your own server"). */
   server: {
@@ -221,6 +288,98 @@ export interface ConversationsApi {
   settings: {
     get(): Promise<Settings>;
     set(patch: Partial<Settings>): Promise<Settings>;
+  };
+  /** Percy, the desktop pet (null: not on this system). */
+  pet: {
+    get(): Promise<PetInfo | null>;
+    set(patch: Partial<Omit<PetSettings, "show">> & { show?: Partial<PetSettings["show"]> }): Promise<PetInfo | null>;
+    /** The main window says which chat is open in it (null: none, a new one is being written). */
+    open(id: string | null): Promise<void>;
+  };
+  /** The apps you connected (Settings > Connections): every model's and Percy's. */
+  connections: {
+    list(): Promise<ConnectedApp[]>;
+    /** (A new PC) The PC of yours they came over from, while that is news. */
+    came(): Promise<string | null>;
+    /** The chats whose model needs an app: a card each. */
+    asks(): Promise<ChatAsk[]>;
+    /** That card is put away. */
+    notNow(chat: string): Promise<void>;
+    /** The same, once each has been asked whether it is there (it can take a while). */
+    check(): Promise<ConnectedApp[]>;
+    again(name: string): Promise<ConnectedApp[]>;
+    suggestions(): Promise<Suggestions>;
+    search(text: string): Promise<{ found: FoundApp[]; offline: boolean }>;
+    /** A found app's own logo, as a data: URL. */
+    logo(id: string): Promise<string | null>;
+    /** Two things to ask once it's connected. */
+    ideas(id: string): Promise<string[]>;
+    connect(id: string, o?: { keys?: Record<string, string>; account?: string }): Promise<ConnectResult>;
+    /** One by its address, or the command that starts it. */
+    other(what: string, title: string): Promise<ConnectResult>;
+    signIn(name: string): Promise<ConnectResult>;
+    /** You left before its sign-in was done. */
+    cancel(name: string): Promise<void>;
+    remove(name: string): Promise<boolean>;
+    tools(name: string): Promise<AppTools[]>;
+    setModel(names: string[], company: GuideCompany, on: boolean): Promise<void>;
+    /** A new chat, with this in its message box. */
+    tryIt(text: string): Promise<void>;
+  };
+  /** Percy, the assistant (src/percy). */
+  percy: {
+    state(): Promise<PercyState | null>;
+    brief(): Promise<PercyBrief>;
+    set(patch: Partial<PercySettings>): Promise<PercyState | null>;
+    /** With up to four pictures (or pictures only). */
+    write(text: string, images?: Attachment[]): Promise<void>;
+    /** A picture you sent him, as a data: URL: small for his chat, or whole (null: it isn't on this PC). */
+    image(id: string, whole?: boolean): Promise<string | null>;
+    retry(messageId: string): Promise<void>;
+    decide(actionId: string, yes: boolean): Promise<void>;
+    cancelJob(id: string): Promise<boolean>;
+    startJob(id: string): Promise<{ ok: boolean; err?: string }>;
+    undo(logId: string): Promise<{ ok: boolean; err?: string }>;
+    /** `id` null: a new point; `change` null: removed. */
+    editPoint(id: string | null, change: { text?: string; section?: Section } | null): Promise<void>;
+    /** Off his list of things he keeps an eye on. */
+    stopEye(id: string): Promise<void>;
+    /** How far he may go, or one app's limit (null: as above). Only the page Boundaries calls this. */
+    setBounds(change: { level?: Level; app?: { name: string; limit: "look" | "never" | null } }): Promise<boolean>;
+    /** A rule he keeps to from now on, written by you on the page Permissions. */
+    addOrder(text: string): Promise<{ ok: boolean; err?: string }>;
+    /** Takes back something you told him to do from now on. */
+    forgetOrder(id: string): Promise<void>;
+    /** You are back: he no longer stands in for you ("page": taken away on the page Boundaries). */
+    endAway(how: "said" | "page"): Promise<boolean>;
+    plans(): Promise<PlanView[]>;
+    apps(): Promise<AppView[]>;
+    /** Why he can't use the built-in browser now, whatever you let him (null: he can). */
+    browser(): Promise<string | null>;
+    /** Telegram, so he can reach your phone: the token of a bot of your own. Then he waits for you to press Start in it. */
+    phoneStart(token: string): Promise<{ ok: true; bot: string } | { ok: false; err: string }>;
+    /** The one who pressed Start is you (or not: he goes on waiting). */
+    phoneYes(): Promise<boolean>;
+    phoneNo(): Promise<void>;
+    phoneRemove(): Promise<void>;
+    /** Sends a line from the app there, to see that it arrives. */
+    phoneTest(): Promise<{ ok: boolean; err?: string }>;
+    /** This PC stays awake for him while it is plugged in. */
+    setAwake(on: boolean): Promise<void>;
+    /** The same, once each has been connected to (it can take a while). */
+    checkApps(): Promise<AppView[]>;
+    againApp(name: string): Promise<AppView[]>;
+    /** His chat is on the screen (what he says there is read). */
+    open(on: boolean): Promise<void>;
+    snooze(until: number | null): Promise<void>;
+    /** A call with him: your phone's side of the connection (its SDP) goes in, OpenAI's comes back. */
+    call(sdp: string): Promise<{ ok: true; call: string; sdp: string } | { ok: false; why: "no-key" | "failed"; err: string }>;
+    /** You hung up (no id: also one that is only being set up). */
+    callEnd(id?: string): Promise<void>;
+    /** What was said on a call. */
+    callWords(messageId: string): Promise<Call | null>;
+    /** The OpenAI key his calls run on: tried, then kept encrypted (null: removed). */
+    callKey(value: string | null): Promise<{ ok: boolean; err?: string }>;
   };
   /** Workspaces: one Claude account each. Switching restarts the app into the other one. */
   workspace: {
@@ -331,6 +490,8 @@ export interface ConversationsApi {
     passwordRecoveryCancel(workspaceId: string): Promise<void>;
     passwordRecoveryUse(workspaceId: string, words: string): Promise<PasswordSyncStatus>;
     forgetPassword(workspaceId: string, id: string): Promise<boolean>;
+    /** One you type in yourself, or a change to a saved one (`id`; no password: the one it has stays). */
+    savePassword(workspaceId: string, login: { id?: string; website: string; username: string; password: string }): Promise<boolean>;
     /** The offer to save a password you just signed in with (B6): save it, never for this site, or not now. */
     answerSave(tabId: number, answer: "save" | "never" | "dismiss"): Promise<{ ok: boolean; err?: string }>;
     open(url: string): Promise<boolean>;
@@ -347,6 +508,15 @@ export interface ConversationsApi {
     stopAgent(tabId: number): Promise<void>;
     /** Where the page goes in the window (CSS px); null: nowhere right now. */
     setBounds(bounds: { x: number; y: number; width: number; height: number } | null): void;
+  };
+  /** Settings > PCs & phones: what may open this workspace. */
+  devices: {
+    list(workspaceId: string): Promise<DeviceList>;
+    /** It stops syncing and drops its passwords and keys when it is next online. */
+    removePc(workspaceId: string, slug: string): Promise<{ ok: boolean; err?: string }>;
+    removePhone(workspaceId: string, id: string): Promise<{ ok: boolean; err?: string }>;
+    /** This PC was removed, and takes part again. */
+    rejoin(workspaceId: string): Promise<{ ok: boolean; err?: string }>;
   };
   /** "Its own copy": a chat's git worktree, its changes, merging and discarding. */
   copy: {
@@ -374,7 +544,8 @@ export interface ConversationsApi {
     save(patch: { drafts?: Record<string, string>; prefs?: Record<string, ComposerPrefs | null> }): Promise<void>;
   };
   on(event: "index-changed", cb: (ids: string[] | null) => void): () => void;
-  on(event: "update-ready", cb: (version: string) => void): () => void;
+  /** Null: there is none any more (betas were turned off again before a restart). */
+  on(event: "update-ready", cb: (version: string | null) => void): () => void;
   on(event: "sync-status", cb: (s: SyncStatus) => void): () => void;
   on(event: "usage", cb: (u: PlanUsage | null) => void): () => void;
   on(event: "workspaces-changed", cb: () => void): () => void;
@@ -409,6 +580,14 @@ export interface ConversationsApi {
   /** A sign-in ended in the browser, without a code from the window. */
   on(event: "signin-finished", cb: (r: { id: string; ok: boolean; email?: string | null; err?: string | null }) => void): () => void;
   on(event: "setup", cb: (s: SetupState) => void): () => void;
+  on(event: "follow", cb: (v: FollowView) => void): () => void;
+  on(event: "follow-said", cb: (t: { text: string; project: string | null }) => void): () => void;
+  on(event: "follow-open", cb: (t: { project: string | null }) => void): () => void;
+  on(event: "guide", cb: (s: GuideState) => void): () => void;
+  on(event: "guide-accounts", cb: (s: GuideAccount[]) => void): () => void;
+  on(event: "pairing", cb: (s: Pairing) => void): () => void;
+  /** A phone asks to be let in (null: it was answered). */
+  on(event: "phone-asking", cb: (q: PhoneAsking | null) => void): () => void;
   on(event: "chat-status", cb: (s: ChatStatus) => void): () => void;
   /** Messages Claude never read (Stop called them off, or its session ended): for the chat's message box. */
   on(event: "chat-returned", cb: (r: { conversationId: string; items: { text: string; attachments: Attachment[] }[] }) => void): () => void;
@@ -416,7 +595,20 @@ export interface ConversationsApi {
   /** Alert mode: `raised`, the window came forward for this chat; otherwise you are in another chat here. */
   on(event: "alert", cb: (a: { id: string; raised: boolean; text: string; why: "finished" | "stopped" | "needs-you" }) => void): () => void;
   on(event: "settings-changed", cb: (s: Settings) => void): () => void;
+  /** Percy's settings changed, or he was hidden or came back. */
+  on(event: "pet-changed", cb: (p: PetInfo) => void): () => void;
+  /** Percy the assistant: all he shows, how many messages are unread, and "show him, at this message". */
+  on(event: "percy", cb: (s: PercyState) => void): () => void;
+  on(event: "percy-brief", cb: (b: PercyBrief) => void): () => void;
+  /** Your connected apps changed: read them again. */
+  on(event: "connections", cb: () => void): () => void;
+  /** A new chat, with this in its message box. */
+  on(event: "new-chat", cb: (text: string) => void): () => void;
+  on(event: "open-percy", cb: (messageId: string | null) => void): () => void;
   on(event: "toast", cb: (t: { text: string; action?: string }) => void): () => void;
+  on(event: "sort-chats", cb: () => void): () => void;
+  /** New chats were put in their projects by themselves; `undo` is what sortUndo takes. */
+  on(event: "chats-sorted", cb: (t: { text: string; undo: number[] }) => void): () => void;
   on(event: "window-state", cb: (s: { maximized: boolean; focused: boolean }) => void): () => void;
   on(event: "chat-pending", cb: (p: PermissionRequest[]) => void): () => void;
 }
@@ -431,6 +623,8 @@ export const CHANNELS = [
   "app:autoUpdates",
   "app:setAutoUpdates",
   "app:checkForUpdates",
+  "app:betas",
+  "app:setBetas",
   "app:restart",
   "app:showSettings",
   "app:showMain",
@@ -451,6 +645,8 @@ export const CHANNELS = [
   "setup:move",
   "setup:keepOther",
   "setup:openSync",
+  ...GUIDE_CHANNELS,
+  ...FOLLOW_CHANNELS,
   "list:sidebar",
   "list:conversations",
   "list:detail",
@@ -466,7 +662,6 @@ export const CHANNELS = [
   "sync:setPaused",
   "sync:openLog",
   "sync:setUploadQuiet",
-  "cli:open",
   "cli:newChat",
   "chat:send",
   "chat:stop",
@@ -497,6 +692,24 @@ export const CHANNELS = [
   "project:rename",
   "project:remove",
   "project:show",
+  "rest:compare",
+  "rest:bring",
+  "rest:keepOff",
+  "rest:different",
+  "rest:choose",
+  "rest:undo",
+  "rest:share",
+  "rest:signIn",
+  "project:group",
+  "project:move",
+  "project:sortOpen",
+  "project:sortLook",
+  "project:tidyLook",
+  "project:tidyApply",
+  "project:split",
+  "project:renameGroup",
+  "project:sortApply",
+  "project:sortUndo",
   "server:list",
   "server:connect",
   "server:confirm",
@@ -515,6 +728,62 @@ export const CHANNELS = [
   "server:pickKey",
   "settings:get",
   "settings:set",
+  "pet:get",
+  "pet:set",
+  "pet:open",
+  "connections:list",
+  "connections:came",
+  "connections:asks",
+  "connections:notNow",
+  "connections:check",
+  "connections:again",
+  "connections:suggestions",
+  "connections:search",
+  "connections:logo",
+  "connections:ideas",
+  "connections:connect",
+  "connections:other",
+  "connections:signIn",
+  "connections:cancel",
+  "connections:remove",
+  "connections:tools",
+  "connections:setModel",
+  "connections:tryIt",
+  "percy:state",
+  "percy:brief",
+  "percy:set",
+  "percy:write",
+  "percy:image",
+  "percy:retry",
+  "percy:decide",
+  "percy:cancelJob",
+  "percy:startJob",
+  "percy:undo",
+  "percy:editPoint",
+  "percy:stopEye",
+  "percy:setBounds",
+  "percy:addOrder",
+  "percy:forgetOrder",
+  "percy:endAway",
+  "percy:plans",
+  "percy:apps",
+  "percy:browser",
+  "phone:asking",
+  "phone:answer",
+  "percy:phoneStart",
+  "percy:phoneYes",
+  "percy:phoneNo",
+  "percy:phoneRemove",
+  "percy:phoneTest",
+  "percy:setAwake",
+  "percy:checkApps",
+  "percy:againApp",
+  "percy:open",
+  "percy:snooze",
+  "percy:call",
+  "percy:callEnd",
+  "percy:callWords",
+  "percy:callKey",
   "workspace:list",
   "workspace:switch",
   "workspace:openWindow",
@@ -553,6 +822,11 @@ export const CHANNELS = [
   "browser:preferences",
   "browser:configure",
   "browser:passwords",
+  "browser:savePassword",
+  "devices:list",
+  "devices:removePc",
+  "devices:removePhone",
+  "devices:rejoin",
   "browser:forgetPassword",
   "browser:resetPasswords",
   "browser:passwordSync",
@@ -602,7 +876,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["mode-switched", "index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "team-changed", "settings-section", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut", "setup", "servers", "server-ask", "server-asked", "server-signed-in"] as const;
+export const EVENTS = ["phone-asking", "mode-switched", "index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "settings-section", "pet-changed", "percy", "percy-brief", "open-percy", "connections", "new-chat", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut", "setup", "servers", "server-ask", "server-asked", "server-signed-in", "sort-chats", "chats-sorted", "team-changed", "follow", "follow-said", "follow-open", "guide", "guide-accounts", "pairing"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;
@@ -635,6 +909,15 @@ export interface BrowserPreferences {
   sites: { origin: string; access: "allow" | "block" }[];
 }
 
+export interface DeviceList {
+  /** Another workspace's: its own window knows. */
+  elsewhere: boolean;
+  /** This PC was taken off, by which one and when. */
+  removed: { by: string | null; at: string | null } | null;
+  pcs: { slug: string; name: string; here: boolean; lastSeenAt: string | null; added: string | null; passwords: boolean; person: string | null }[];
+  phones: { id: string; name: string; allowedAt: string; online: boolean }[];
+}
+
 /** Where a workspace's saved passwords stand between its PCs (B13, B14). `elsewhere`: open that workspace's window to sync them. */
 export interface PasswordSyncStatus {
   elsewhere?: boolean;
@@ -642,7 +925,13 @@ export interface PasswordSyncStatus {
   othersHave: boolean;
   pcs: string[];
   /** A PC asking: its code once both PCs' numbers are in (null: this PC hasn't answered yet, or still waiting). */
-  requests: { pcId: string; name: string; code: string | null; answered: boolean; answeredElsewhere: boolean }[];
+  requests: { pcId: string; name: string; code: string | null; answered: boolean; answeredElsewhere: boolean; person?: string }[];
+  /** How many passwords and keys the repository holds (sealed). */
+  there?: { passwords: number; keys: number };
+  /** Requests left out for their time: old ones, or a clock is wrong. */
+  untimely?: number;
+  /** This PC's clock is this far off GitHub's, in ms (only said when it stands in the way). */
+  clockOff?: number | null;
   recovery: string | null;
   /** The recovery phrase in the repository was made by one of the workspace's PCs (false: someone else's; null: none, or this PC can't tell). */
   recoveryOk?: boolean | null;
@@ -650,7 +939,7 @@ export interface PasswordSyncStatus {
   /** The keys in the repository aren't the ones this PC has: someone changed them, and nothing syncs. */
   tampered?: boolean;
   /** This PC asking to be let in: the code once a PC answers, and whether you've said it matches. */
-  join?: { code: string | null; answeredBy: string | null; confirmed: boolean; expires: number } | null;
+  join?: { code: string | null; answeredBy: string | null; confirmed: boolean; expires: number; declined?: boolean } | null;
   offline: boolean;
   at: string | null;
   error?: string;
@@ -674,6 +963,8 @@ export interface KeyInfo {
   chats: boolean;
   hint: string;
   created: string;
+  /** Only the app uses it, for this: no chat can get it. */
+  use?: "calls";
 }
 
 /** Earlier chats on this PC, from one program (Claude Code or Codex). */
@@ -699,7 +990,7 @@ export type BrowserPreferenceChange =
 export interface BrowserState {
   open: boolean;
   shown: boolean;
-  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI" | "Google"; model: string; conversationId: string | null; state: "working" | "waiting" | "idle"; action: string | null } | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
+  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI" | "Google"; model: string; conversationId: string | null; state: "working" | "waiting" | "idle"; action: string | null; /** Who it is, when it isn't a chat's model (Percy). */ name?: string } | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
   activeId: number | null;
   canGoBack: boolean;
   canGoForward: boolean;

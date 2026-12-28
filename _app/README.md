@@ -1,7 +1,7 @@
 # Conversations (Windows app)
 
 Every Claude Code conversation from all your PCs, in one place and always in sync.
-You can carry any of them on inside the app, or hand it to the terminal with **Open in CLI**.
+You can carry any of them on inside the app.
 
 This folder is the app; `../_sync` is the sync engine it shares with Claude Code's hooks.
 See `../README.md` for how a PC is set up and how updates reach it.
@@ -46,8 +46,6 @@ Conversations ──reads──> local index (SQLite + full-text) <── worker
     and one Windows notification offers Review and Deny.
   - The app never writes while a terminal on this PC has the conversation open, and it
     fetches the newest copy before resuming.
-- **Open in CLI** (`src/main/cli.ts`): brings the newest copy into the project's folder,
-  ends the app's own session, then runs `wt -d <folder> claude --resume <id>`.
 - **Window** (`src/renderer/`): React. The design tokens in `styles/tokens.css` are
   transcribed from the Figma variables and text styles. Mica sits behind the sidebar; the
   native caption buttons and Snap layouts come from `titleBarOverlay`.

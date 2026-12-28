@@ -7,7 +7,7 @@ import { registerAgentHost, knownLabel, isStartedAgent, agentDetail, type AgentA
 import { AGENTS_SERVER, START_TOOL_NAME } from "../../shared/agent-call";
 import { projectsDir } from "../paths";
 import { encodeCwd } from "../resume-folder";
-import { hubServers } from "../mcp-hub";
+import { forClaude } from "../mcp-hub";
 import { chatKeys } from "../chat-keys";
 import type { BrowserApproval } from "../browser/pane";
 import fs from "node:fs";
@@ -19,6 +19,7 @@ import { query } from "./sdk";
 import { AgentTracker } from "./agents";
 import type { Attachment, ChatStatus, ClaudeQuestion, McpServerInfo, PermissionRequest } from "../../shared/types";
 import { toMcpInfo } from "./mcp";
+import { doingOfTool } from "./doing";
 import { log } from "../log";
 import { browserModeOf, claudeMode } from "../bypass";
 import { isDecision, type Decision, type EffortLevel, type PermissionMode } from "../validate";
@@ -152,7 +153,7 @@ export function describeActivity(name: string, input: Record<string, unknown>): 
 export const IN_APP_NOTE = [
   "You are running inside Pigeon, a desktop app for Claude Code chats. The user talks to you in the app's chat window, not a terminal.",
   "In this app, typing /mcp in the chat opens a panel for this session's MCP servers: Sign in (it opens the server's sign-in page in the user's browser; for a claude.ai connector, its page on claude.ai), Reconnect, Turn on or off, and each server's tools. What the user does there applies to this session straight away.",
-  "So when an MCP server needs a sign-in or has failed to connect, tell the user to type /mcp in this chat and use Sign in or Reconnect there; afterwards, search for its tools again. Never send them to a terminal or 'Open in CLI' for it: a terminal starts a separate copy of this chat, so a server connected there stays unavailable here.",
+  "So when an MCP server needs a sign-in or has failed to connect, tell the user to type /mcp in this chat and use Sign in or Reconnect there; afterwards, search for its tools again. Never send them to a terminal for it: a terminal starts a separate copy of this chat, so a server connected there stays unavailable here.",
   "If you are told this session is non-interactive and that a sign-in needs /mcp in an interactive session, that means the terminal. Here, the /mcp panel does it.",
   "To hand work to another model (Claude, OpenAI or Gemini), use the start_agent tool.",
   "Images you create or save as files in this chat are shown to the user in the chat: say where you saved them.",
@@ -329,6 +330,7 @@ export class ChatSession extends EventEmitter {
             conversationId: this.id,
             cwd: this.cwd,
             machine: this.machine,
+            by: "claude",
             callerName: "Claude",
             mode: this.status.permissionMode as PermissionMode,
             confirm: (request, signal) => this.confirmAgent(request, signal),
@@ -354,6 +356,7 @@ export class ChatSession extends EventEmitter {
   }
 
   private set(patch: Partial<ChatStatus>) {
+    if (patch.state && patch.doing === undefined) patch.doing = null;
     const was = this.busy;
     if (this.remote && patch.error?.kind === "auth") patch.error = { title: `Claude isn’t signed in on ${this.machine}`, body: "Sign in there, then press Retry. The conversation is saved up to here.", kind: "auth", server: this.remote.server.id };
     this.status = { ...this.status, ...patch, conversationId: this.id ?? "" };
@@ -506,6 +509,7 @@ export class ChatSession extends EventEmitter {
     const browserTools = this.browserLink.url;
     const agentTools = this.agentHost().url;
     const there = this.remote ? this.onServer(this.remote, browserTools, agentTools) : null;
+    const apps = forClaude(this.cwd);
     this.q = query({
       prompt: this.input,
       options: {
@@ -527,11 +531,13 @@ export class ChatSession extends EventEmitter {
         // Web servers shared with Codex go through the app's hub (one sign-in for both, Figma C9):
         // under their own names, so they replace the same servers from Claude's settings.
         mcpServers: {
-          ...Object.fromEntries(Object.entries(hubServers(this.cwd)).map(([name, url]) => [name, { type: "http" as const, url }])),
+          ...apps.mcpServers,
           ...(browserTools ? { [BROWSER_SERVER]: { type: "http" as const, url: browserTools } } : {}),
           // Pigeon's start_agent tool: another model, Claude's or OpenAI's, as an agent.
           ...(agentTools ? { [AGENTS_SERVER]: { type: "http" as const, url: agentTools } } : {}),
         },
+        // (An app you turned off for Claude, under Settings > Connections.)
+        ...(apps.disallowedTools.length ? { disallowedTools: apps.disallowedTools } : {}),
         ...(browserForModels().chromeForClaude && !there ? { extraArgs: { chrome: null } } : {}),
         env,
         ...there,
@@ -811,7 +817,7 @@ export class ChatSession extends EventEmitter {
           else if (t === "text") this.set({ state: "writing", activity: null });
           else if (t === "tool_use" && ev.content_block?.name) {
             this.toolNames.set(ev.content_block.id ?? "", ev.content_block.name);
-            this.set({ state: "running-tool", activity: describeActivity(ev.content_block.name, {}) });
+            this.set({ state: "running-tool", activity: describeActivity(ev.content_block.name, {}), doing: doingOfTool(ev.content_block.name) });
           }
         } else if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta" && ev.delta.text) {
           this.streamText += ev.delta.text;
@@ -849,7 +855,7 @@ export class ChatSession extends EventEmitter {
           });
         const blocks = (m.message?.content ?? []) as { type: string; name?: string; input?: Record<string, unknown> }[];
         const tool = [...blocks].reverse().find((b) => b.type === "tool_use");
-        if (tool?.name) this.set({ state: "running-tool", activity: describeActivity(tool.name, tool.input ?? {}) });
+        if (tool?.name) this.set({ state: "running-tool", activity: describeActivity(tool.name, tool.input ?? {}), doing: doingOfTool(tool.name) });
         return;
       }
       case "user":
@@ -1102,6 +1108,11 @@ export class ChatSession extends EventEmitter {
 
   pendingRequests(): PermissionRequest[] {
     return [...this.pending.values()].map((p) => p.request);
+  }
+  /** (Not for a page in the browser or an agent: what those would do isn't in their input.) */
+  pendingInput(requestId: string): Record<string, unknown> | null {
+    const p = this.pending.get(requestId);
+    return p?.tool && Object.keys(p.input).length ? p.input : null;
   }
 
   /**

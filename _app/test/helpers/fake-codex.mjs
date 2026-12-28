@@ -112,6 +112,7 @@ async function runTurn(threadId, turnId, text) {
     note("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
     return;
   }
+  if (text === "quota") return note("turn/completed", { threadId, turn: { id: turnId, status: "failed", error: { message: "You've hit your usage limit. Try again later." } } });
   if (text.startsWith("limit ")) {
     const full = `${settings.get(threadId)?.cwd ?? process.cwd()}/${text.split(/\s/)[1]}`;
     const changes = [{ path: full, kind: { type: "add", move_path: null }, diff: "half" }];

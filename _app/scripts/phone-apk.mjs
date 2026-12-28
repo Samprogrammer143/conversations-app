@@ -2,7 +2,8 @@
 // then Gradle's assembleDebug (or --release). Needs JDK 21 and the Android SDK:
 // JAVA_HOME and ANDROID_HOME, else %LOCALAPPDATA%\Programs\jdk-21* and %LOCALAPPDATA%\Android\Sdk.
 // The APK ends up in release/phone/.
-//   node scripts/phone-apk.mjs [--release]
+//   node scripts/phone-apk.mjs [--release | --test]
+// --test: Pigeon-test.apk, for test/e2e/phone-ring.e2e.mjs only (android/app/src/e2e: a relay on this PC, pushes by adb).
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -12,6 +13,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const win = process.platform === "win32";
 const local = process.env.LOCALAPPDATA ?? "";
 const release = process.argv.includes("--release");
+const test = process.argv.includes("--test");
+if (test) process.env.PIGEON_TEST_RELAY = "ws://127.0.0.1:8796";
 
 /** Windows' short form of a path (no spaces): Java's and the SDK's .bat scripts break on spaces. */
 function short(p) {
@@ -50,13 +53,13 @@ const android = path.join(root, "android");
 }
 fs.writeFileSync(path.join(android, "local.properties"), `sdk.dir=${sdk.replace(/\\/g, "\\\\")}\n`);
 const env = { ...process.env, JAVA_HOME: short(jdk), ANDROID_HOME: sdk };
-run(win ? path.join(short(android), "gradlew.bat") : "./gradlew", [release ? "assembleRelease" : "assembleDebug", "--no-daemon", "-q"], { cwd: android, env });
+run(win ? path.join(short(android), "gradlew.bat") : "./gradlew", [release ? "assembleRelease" : "assembleDebug", "--no-daemon", "-q", ...(test ? ["-PpigeonTest"] : [])], { cwd: android, env });
 
 const kind = release ? "release" : "debug";
 const outDir = path.join(android, "app", "build", "outputs", "apk", kind);
 const apk = fs.readdirSync(outDir).find((f) => f.endsWith(".apk"));
 const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
-const dest = path.join(root, "release", "phone", `Pigeon-${version}-${kind}.apk`);
+const dest = path.join(root, "release", "phone", test ? "Pigeon-test.apk" : `Pigeon-${version}-${kind}.apk`);
 fs.mkdirSync(path.dirname(dest), { recursive: true });
 fs.copyFileSync(path.join(outDir, apk), dest);
 console.log(`${dest} (${(fs.statSync(dest).size / 1024 / 1024).toFixed(1)} MB)`);

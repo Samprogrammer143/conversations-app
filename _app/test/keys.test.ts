@@ -43,7 +43,7 @@ describe("on Windows", () => {
 
   it("shows every label as written", () => {
     platform = "win32";
-    for (const s of ["Ctrl+K", "Ctrl+Shift+O", "Ctrl+Enter", "Alt+Left", "Ctrl+,", "Del", "Ctrl+1 2 3", "Ctrl", "F2"]) expect(keyLabel(s)).toBe(s);
+    for (const s of ["Ctrl+K", "Ctrl+Shift+C", "Ctrl+Enter", "Alt+Left", "Ctrl+,", "Del", "Ctrl+1 2 3", "Ctrl", "F2"]) expect(keyLabel(s)).toBe(s);
     expect(ctrlLabel("Ctrl+M")).toBe("Ctrl+M");
     expect(ctrlLabel("Ctrl+Shift+2")).toBe("Ctrl+Shift+2");
     expect(pcWord()).toBe("PC");
@@ -74,7 +74,7 @@ describe("on a Mac", () => {
   it("writes shortcuts with Apple's symbols, in Apple's order, without plus signs", () => {
     platform = "darwin";
     expect(keyLabel("Ctrl+K")).toBe("⌘K");
-    expect(keyLabel("Ctrl+Shift+O")).toBe("⇧⌘O");
+    expect(keyLabel("Ctrl+Shift+C")).toBe("⇧⌘C");
     expect(keyLabel("Ctrl+Enter")).toBe("⌘↩");
     expect(keyLabel("Ctrl+↵")).toBe("⌘↩");
     expect(keyLabel("Ctrl+,")).toBe("⌘,");

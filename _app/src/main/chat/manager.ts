@@ -106,6 +106,8 @@ export interface SessionLike extends EventEmitter {
   mcpSignOut?(name: string): Promise<void>;
   mcpToggle?(name: string, enabled: boolean): Promise<void>;
   pendingRequests(): PermissionRequest[];
+  /** What a waiting request would do, complete; null: this session can't show all of it. */
+  pendingInput?(requestId: string): Record<string, unknown> | null;
   respond(requestId: string, decision: Decision): boolean;
   answer?(requestId: string, answers: Record<string, string>): boolean;
   interrupt(): Promise<void>;
@@ -328,7 +330,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       : { conversationId: id ?? "", state: "idle", activity: null, model: null, permissionMode: args.permissionMode ?? "default", contextPercent: null, queued: [], error: null, permission: null, streamingText: "", turnTokens: null };
     const remote = remoteFor(cwd);
     const run = remote ? runShellOn(remote, args.command) : this.deps.runShell ? this.deps.runShell(args.command, cwd) : runShell(args.command, cwd);
-    const entry: ShellRun = { run, cwd: args.cwd, id, cancelled: null, status: { ...base, conversationId: id ?? "", state: "running-tool", activity: `Running ${label}`, error: null } };
+    const entry: ShellRun = { run, cwd: args.cwd, id, cancelled: null, status: { ...base, conversationId: id ?? "", state: "running-tool", activity: `Running ${label}`, doing: "run", error: null } };
     this.shells.set(key, entry);
     if (id) this.emit("status", entry.status);
     // The command counts as running until its record is written: a message sent
@@ -502,6 +504,12 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
 
   pendingPermissions(): PermissionRequest[] {
     return [...this.sessions.values(), ...[...this.drafts.values()].map((d) => d.session)].flatMap((s) => s.pendingRequests());
+  }
+
+  /** The complete input behind a permission request (its card shows only the part that matters to you). */
+  pendingInput(requestId: string): Record<string, unknown> | null {
+    for (const s of [...this.sessions.values(), ...[...this.drafts.values()].map((d) => d.session)]) if (s.pendingRequests().some((p) => p.requestId === requestId)) return s.pendingInput?.(requestId) ?? null;
+    return null;
   }
 
   /** Is a Claude Code terminal on this PC using it (not this app)? */
@@ -840,7 +848,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
       // While a "!" command runs, the window keeps showing it (with the session's other details).
       const sh = st.conversationId ? this.shells.get(st.conversationId) : undefined;
       if (sh) {
-        sh.status = { ...st, state: "running-tool", activity: sh.status.activity, error: null };
+        sh.status = { ...st, state: "running-tool", activity: sh.status.activity, doing: "run", error: null };
         this.emit("status", sh.status);
       } else this.emit("status", st);
     });
@@ -905,8 +913,7 @@ export class ChatManager extends EventEmitter implements ChatManagerLike {
   }
 
   /**
-   * Ends the app's session entirely (Open in CLI hands the conversation over;
-   * delete needs no writer). A start in flight is called off first, so when this
+   * Ends the app's session entirely (a delete needs no writer). A start in flight is called off first, so when this
    * returns the app has no session for it and won't start one.
    */
   async release(id: string, opts: { onlyIdle?: boolean } = {}) {

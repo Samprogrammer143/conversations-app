@@ -19,7 +19,7 @@ const { appBundle, findGh, launchAgentPlist, trayIconFile } = await import("../s
 const { launcherScript } = await import("../src/main/workspace-actions");
 const { flyoutBounds } = await import("../src/main/windows");
 const { profilePrefix } = await import("../src/main/index/indexer");
-const { macFocusCommand, macTerminalCommand, shQuote } = await import("../src/main/launch");
+const { macTerminalCommand, shQuote } = await import("../src/main/launch");
 const { processNameFromPs } = await import("../src/main/chat/terminals");
 
 describe("Open in Terminal on a Mac", () => {
@@ -35,11 +35,6 @@ describe("Open in Terminal on a Mac", () => {
   it("quotes for a POSIX shell", () => {
     expect(shQuote("plain")).toBe("'plain'");
     expect(shQuote("$HOME `x` \"y\"")).toBe(`'$HOME \`x\` "y"'`);
-  });
-  it("brings a Terminal tab forward only for a real terminal device", () => {
-    expect(macFocusCommand("ttys003")?.args.at(-1)).toBe("/dev/ttys003");
-    expect(macFocusCommand("??")).toBeNull();
-    expect(macFocusCommand("ttys003; rm -rf ~")).toBeNull();
   });
 });
 

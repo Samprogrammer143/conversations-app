@@ -48,7 +48,7 @@ export function chatKeys(): Record<string, string> {
 }
 
 /**
- * A .env file's NAME=value lines (Settings > Keys > Import a .env file): `export` before a name,
+ * A .env file's NAME=value lines (Settings > Passwords & keys > Import a .env file): `export` before a name,
  * quotes round a value and # comments are allowed; the last of a name wins.
  */
 export function parseEnvFile(text: string): [string, string][] {

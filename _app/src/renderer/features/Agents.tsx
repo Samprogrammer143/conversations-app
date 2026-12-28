@@ -9,6 +9,7 @@ import { Markdown } from "../components/Markdown";
 import { agentBarText, agentCounts, agentTime, endedWord, orderAgents } from "../lib/agents";
 import { api } from "../lib/api";
 import { SEP, modelLabel, plural } from "../lib/format";
+import { slots } from "../lib/slots";
 import { useStore } from "../lib/store";
 import { ENGINE_OF, ModelMark, StepRow, companyFor, type Company } from "./AgentCall";
 import { clock } from "../../shared/agent-call";
@@ -83,7 +84,7 @@ function StopButton({ conversationId, id, what }: { conversationId: string; id: 
   };
   return (
     <Button icon="circle-stop" disabled={stopping} onClick={() => void stop()}>
-      {stopping ? "Stopping…" : "Stop"}
+      {stopping ? "Stopping…" : slots.chatHeader ? `Stop the ${what}` : "Stop"}
     </Button>
   );
 }
@@ -282,7 +283,7 @@ function WorkflowView({ conversationId, a, w, onOpen }: { conversationId: string
           return (
             <div key={key} className="stage">
               <button type="button" className="stage-head" aria-expanded={open} disabled={!s.agents.length} onClick={() => setMine({ ...mine, [key]: !open })}>
-                <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
+                <Icon name={open ? "chevron-down" : "chevron-right"} size={12} className="chev" />
                 <span className="name ellipsis">{s.title}</span>
                 <span className="counts">{s.counts}</span>
               </button>
@@ -314,6 +315,8 @@ export function AgentPanel({ conversationId, agents, selected, onSelect, onClose
     root.current?.focus();
   }, []);
   return (
+    <>
+    {slots.chatHeader && <button type="button" className="agent-dim" aria-label="Close" onClick={onClose} />}
     <aside
       className="agent-panel"
       aria-label="Agents"
@@ -370,5 +373,6 @@ export function AgentPanel({ conversationId, agents, selected, onSelect, onClose
       {current && w && !inside && <WorkflowView key={current.id} conversationId={conversationId} a={current} w={w} onOpen={(index) => setOpened({ workflow: current.id, index })} />}
       {current && !w && <AgentView key={current.id} conversationId={conversationId} a={current} chat={chat} onClose={list.length > 1 ? undefined : onClose} />}
     </aside>
+    </>
   );
 }

@@ -8,7 +8,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { listRemoteSessions, normaliseRemote, projectIdForCwd, readDevices, readEdits } from "../src/main/sync/repo-read";
+import { listRemoteSessions, normaliseRemote, projectIdForCwd, readAllEdits, readDevices, readEdits } from "../src/main/sync/repo-read";
 
 const engineDir = path.resolve(__dirname, "..", "..", "_sync");
 const engine = path.join(engineDir, "sync.mjs");
@@ -30,7 +30,9 @@ function expectSameAsEngine(repo: string, out: { sessions: { sessionId: string; 
     expect(m!.key).toBe(s.key);
   }
   const edits = readEdits(repo);
-  expect(new Set(edits.keys())).toEqual(new Set(Object.keys(out.state)));
+  // (The projects' own records are read apart from the conversations'.)
+  const records = new Set([...readAllEdits(repo).projects.keys()].map((k) => k.slice(k.indexOf(" ") + 1)));
+  expect(new Set(edits.keys())).toEqual(new Set(Object.keys(out.state).filter((k) => !records.has(k))));
   for (const [id, e] of Object.entries(out.state)) {
     const m = (edits.get(id) ?? {}) as Record<string, unknown>;
     for (const f of ["pinned", "title", "archived", "deleted", "app"]) if (f in e) expect(m[f], `${id}.${f}`).toEqual(e[f]);

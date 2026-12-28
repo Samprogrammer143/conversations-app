@@ -9,7 +9,11 @@ const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 export default defineConfig({
   root: here("./src/phone"),
   base: "./",
-  plugins: [react()],
+  plugins: [
+    react(),
+    // The test build (phone-apk.mjs --test) may use a relay on the PC it is tested from; the app itself only its own.
+    ...(process.env.PIGEON_TEST_RELAY ? [{ name: "test-relay", transformIndexHtml: (html: string) => html.replace("connect-src 'self'", `connect-src 'self' ${process.env.PIGEON_TEST_RELAY}`) }] : []),
+  ],
   build: {
     outDir: here("./dist-phone"),
     emptyOutDir: true,

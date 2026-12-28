@@ -53,6 +53,8 @@ export interface AgentHost {
   machine: string;
   /** Who asks to start one: "Claude", "GPT-6 Sol". */
   callerName: string;
+  /** Whose model it is. */
+  by?: "claude" | "chatgpt" | "gemini";
   /** The chat's permission mode now. */
   mode: PermissionMode;
   /** Shows a card in the chat; resolves with the answer (a cancelled card is a Deny). */
@@ -129,6 +131,8 @@ export interface AgentsConfig {
   signedIn: (company: Company, cwd: string) => Promise<boolean>;
   /** An agent moved: said to the user. */
   moved: (text: string) => void;
+  /** A chat's model needs an app: a card in that chat. */
+  connect: (conversationId: string | null, by: "claude" | "chatgpt" | "gemini" | null, app: unknown) => Promise<ToolAnswer>;
 }
 
 const config: AgentsConfig = {
@@ -140,6 +144,7 @@ const config: AgentsConfig = {
   switchOnLimit: () => false,
   signedIn: async () => true,
   moved: () => {},
+  connect: async () => ({ text: "Apps can't be connected from here.", isError: true }),
 };
 
 export function configureAgents(patch: Partial<AgentsConfig>) {
@@ -403,6 +408,15 @@ function nameFor(given: unknown, prompt: string): string {
   if (typeof given === "string" && given.trim()) return given.trim().split("\n")[0].slice(0, 60);
   const first = prompt.trim().split("\n")[0].replace(/\s+/g, " ");
   return first.length > 60 ? `${first.slice(0, 59)}…` : first;
+}
+
+/** connect_app. */
+export async function connectApp(key: string, app: unknown): Promise<ToolAnswer> {
+  const link = links.get(key);
+  const host = link?.host() ?? null;
+  if (!link || !host) return refuse("There is no active chat for this request.");
+  if (link.depth > 0) return refuse("An agent can't ask the user for an app. Say in your answer that it isn't connected.");
+  return config.connect(host.conversationId, host.by ?? null, app);
 }
 
 /** start_agent. */

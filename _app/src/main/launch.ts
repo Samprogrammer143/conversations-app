@@ -29,59 +29,10 @@ export function macTerminalLine(line: string): { file: string; args: string[] } 
   return { file: "/usr/bin/osascript", args: [...script.flatMap((l) => ["-e", l]), line] };
 }
 
-/**
- * A Mac: the Terminal window and tab running on this terminal device (ps's tty, "ttys003")
- * comes to the front. Other terminal apps are left as they are.
- */
-export function macFocusCommand(tty: string): { file: string; args: string[] } | null {
-  if (!/^ttys\d+$/.test(tty)) return null;
-  const script = [
-    "on run argv",
-    'tell application "Terminal"',
-    "repeat with w in windows",
-    "repeat with t in tabs of w",
-    "if tty of t is (item 1 of argv) then",
-    "set selected of t to true",
-    "set index of w to 1",
-    "activate",
-    "return",
-    "end if",
-    "end repeat",
-    "end repeat",
-    "end tell",
-    "end run",
-  ];
-  return { file: "/usr/bin/osascript", args: [...script.flatMap((l) => ["-e", l]), `/dev/${tty}`] };
-}
-
 /** Windows Terminal when it is there; otherwise a plain console window through Start-Process. */
 export function terminalCommand(folder: string, exe: string, args: string[], useWt: boolean): { file: string; args: string[] } {
   // wt reads ";" as "new tab": use it only when nothing passed to it has one.
   if (useWt && ![folder, exe, ...args].some((a) => a.includes(";"))) return { file: "wt.exe", args: ["-d", folder, exe, ...args] };
   const script = `Start-Process -FilePath ${psQuote(exe)} -WorkingDirectory ${psQuote(folder)}${args.length ? ` -ArgumentList ${args.map(psQuote).join(",")}` : ""}`;
   return { file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePowerShell(script)] };
-}
-
-/**
- * A script that brings a running program's window to the front: the window of
- * the process or of the nearest parent that has one (a console window, or the
- * Windows Terminal window hosting it).
- */
-export function focusScript(pid: number): string {
-  if (!Number.isInteger(pid) || pid <= 0) throw new Error("not a process id");
-  return [
-    "$ErrorActionPreference = 'SilentlyContinue'",
-    "Add-Type -Namespace ConvFocus -Name W -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr h, int c); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr h);'",
-    `$id = ${pid}`,
-    "for ($i = 0; $i -lt 8 -and $id; $i++) {",
-    "  $p = Get-Process -Id $id",
-    "  if ($p -and $p.MainWindowHandle -ne 0) {",
-    "    $h = $p.MainWindowHandle",
-    "    if ([ConvFocus.W]::IsIconic($h)) { [void][ConvFocus.W]::ShowWindowAsync($h, 9) }",
-    "    [void][ConvFocus.W]::SetForegroundWindow($h)",
-    "    break",
-    "  }",
-    '  $id = (Get-CimInstance Win32_Process -Filter "ProcessId=$id").ParentProcessId',
-    "}",
-  ].join("\n");
 }

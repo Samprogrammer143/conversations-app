@@ -3,6 +3,16 @@
 // src/preload/preload.ts
 var import_electron = require("electron");
 
+// src/shared/follow.ts
+var NAMES = ["view", "count", "look", "add", "stop", "choose", "answer", "allowGone", "confirm", "mend", "sync", "bringList", "bringPick", "bring", "askOther", "kept", "putBack", "open"];
+var FOLLOW_CHANNELS = NAMES.map((n) => `follow:${n}`);
+var followApi = (invoke) => Object.fromEntries(NAMES.map((n) => [n, (...args) => invoke(`follow:${n}`, ...args)]));
+
+// src/shared/guide.ts
+var NAMES2 = ["state", "begin", "mark", "show", "putAway", "open", "accept", "close", "workspaces", "take", "takeAddress", "makeNew", "retry", "leaveDownload", "openWorkspace", "accounts", "signIn", "cancelSignIn", "signInCode", "openPage", "copyPage", "pairing", "ask", "stopAsking", "wordsMatch", "recovery", "answer", "approve", "decline"];
+var GUIDE_CHANNELS = NAMES2.map((n) => `guide:${n}`);
+var guideApi = (invoke) => Object.fromEntries(NAMES2.map((n) => [n, (...args) => invoke(`guide:${n}`, ...args)]));
+
 // src/shared/make-api.ts
 function makeApi({ invoke, send, on, windowKind, platform }) {
   return {
@@ -16,8 +26,12 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       autoUpdates: () => invoke("app:autoUpdates"),
       setAutoUpdates: (on2) => invoke("app:setAutoUpdates", on2),
       checkForUpdates: () => invoke("app:checkForUpdates"),
+      betas: () => invoke("app:betas"),
+      setBetas: (on2) => invoke("app:setBetas", on2),
       restart: () => invoke("app:restart"),
       showSettings: (section) => invoke("app:showSettings", section),
+      phoneAsking: () => invoke("phone:asking"),
+      phoneAnswer: (id, yes) => invoke("phone:answer", id, yes),
       showMain: (conversationId) => invoke("app:showMain", conversationId),
       toggleFlyout: () => invoke("app:toggleFlyout"),
       copyText: (text) => invoke("app:copyText", text),
@@ -41,6 +55,8 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       keepOther: () => invoke("setup:keepOther"),
       openSync: () => invoke("setup:openSync")
     },
+    guide: guideApi(invoke),
+    follow: followApi(invoke),
     window: {
       setWelcomeHeight: (height) => send("window:welcomeHeight", height),
       minimize: () => send("window:minimize"),
@@ -72,7 +88,6 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       setUploadQuiet: (seconds) => invoke("sync:setUploadQuiet", seconds)
     },
     cli: {
-      open: (id) => invoke("cli:open", id),
       newChat: (projectId) => invoke("cli:newChat", projectId)
     },
     chat: {
@@ -104,13 +119,93 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       get: () => invoke("settings:get"),
       set: (patch) => invoke("settings:set", patch)
     },
+    pet: {
+      get: () => invoke("pet:get"),
+      set: (patch) => invoke("pet:set", patch),
+      open: (id) => invoke("pet:open", id)
+    },
+    connections: {
+      list: () => invoke("connections:list"),
+      came: () => invoke("connections:came"),
+      asks: () => invoke("connections:asks"),
+      notNow: (chat) => invoke("connections:notNow", chat),
+      check: () => invoke("connections:check"),
+      again: (name) => invoke("connections:again", name),
+      suggestions: () => invoke("connections:suggestions"),
+      search: (text) => invoke("connections:search", text),
+      logo: (id) => invoke("connections:logo", id),
+      ideas: (id) => invoke("connections:ideas", id),
+      connect: (id, o) => invoke("connections:connect", id, o),
+      other: (what, title) => invoke("connections:other", what, title),
+      signIn: (name) => invoke("connections:signIn", name),
+      cancel: (name) => invoke("connections:cancel", name),
+      remove: (name) => invoke("connections:remove", name),
+      tools: (name) => invoke("connections:tools", name),
+      setModel: (names, company, on2) => invoke("connections:setModel", names, company, on2),
+      tryIt: (text) => invoke("connections:tryIt", text)
+    },
+    percy: {
+      state: () => invoke("percy:state"),
+      brief: () => invoke("percy:brief"),
+      set: (patch) => invoke("percy:set", patch),
+      write: (text, images) => images?.length ? invoke("percy:write", text, images) : invoke("percy:write", text),
+      image: (id, whole) => invoke("percy:image", id, whole === true),
+      retry: (id) => invoke("percy:retry", id),
+      decide: (id, yes) => invoke("percy:decide", id, yes),
+      cancelJob: (id) => invoke("percy:cancelJob", id),
+      startJob: (id) => invoke("percy:startJob", id),
+      undo: (id) => invoke("percy:undo", id),
+      editPoint: (id, change) => invoke("percy:editPoint", id, change),
+      stopEye: (id) => invoke("percy:stopEye", id),
+      setBounds: (change) => invoke("percy:setBounds", change),
+      addOrder: (text) => invoke("percy:addOrder", text),
+      forgetOrder: (id) => invoke("percy:forgetOrder", id),
+      endAway: (how) => invoke("percy:endAway", how),
+      plans: () => invoke("percy:plans"),
+      apps: () => invoke("percy:apps"),
+      browser: () => invoke("percy:browser"),
+      phoneStart: (token) => invoke("percy:phoneStart", token),
+      phoneYes: () => invoke("percy:phoneYes"),
+      phoneNo: () => invoke("percy:phoneNo"),
+      phoneRemove: () => invoke("percy:phoneRemove"),
+      phoneTest: () => invoke("percy:phoneTest"),
+      setAwake: (on2) => invoke("percy:setAwake", on2),
+      checkApps: () => invoke("percy:checkApps"),
+      againApp: (name) => invoke("percy:againApp", name),
+      open: (on2) => invoke("percy:open", on2),
+      snooze: (until) => invoke("percy:snooze", until),
+      call: (sdp) => invoke("percy:call", sdp),
+      callEnd: (id) => invoke("percy:callEnd", id),
+      callWords: (id) => invoke("percy:callWords", id),
+      callKey: (value) => invoke("percy:callKey", value)
+    },
+    rest: {
+      compare: () => invoke("rest:compare"),
+      bring: (ids) => invoke("rest:bring", ids),
+      keepOff: (ids, off) => invoke("rest:keepOff", ids, off !== false),
+      different: (id) => invoke("rest:different", id),
+      choose: (id, which) => invoke("rest:choose", id, which),
+      undo: () => invoke("rest:undo"),
+      share: (on2) => invoke("rest:share", on2),
+      signIn: (ids) => invoke("rest:signIn", ids)
+    },
     project: {
       place: (choose) => invoke("project:place", choose),
       create: (name, parent) => invoke("project:create", name, parent),
       open: () => invoke("project:open"),
       rename: (id, name) => invoke("project:rename", id, name),
       remove: (id) => invoke("project:remove", id),
-      show: (id) => invoke("project:show", id)
+      show: (id) => invoke("project:show", id),
+      group: (id, group) => invoke("project:group", id, group),
+      move: (id, delta) => invoke("project:move", id, delta),
+      sortOpen: () => invoke("project:sortOpen"),
+      sortLook: () => invoke("project:sortLook"),
+      tidyLook: () => invoke("project:tidyLook"),
+      tidyApply: (choice) => invoke("project:tidyApply", choice),
+      split: (id) => invoke("project:split", id),
+      renameGroup: (group, name) => invoke("project:renameGroup", group, name),
+      sortApply: (list) => invoke("project:sortApply", list),
+      sortUndo: (undo) => invoke("project:sortUndo", undo)
     },
     server: {
       list: () => invoke("server:list"),
@@ -187,6 +282,7 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       preferences: (workspaceId) => invoke("browser:preferences", workspaceId),
       configure: (workspaceId, change) => invoke("browser:configure", workspaceId, change),
       passwords: (workspaceId) => invoke("browser:passwords", workspaceId),
+      savePassword: (workspaceId, login) => invoke("browser:savePassword", workspaceId, login),
       forgetPassword: (workspaceId, id) => invoke("browser:forgetPassword", workspaceId, id),
       resetPasswords: (workspaceId) => invoke("browser:resetPasswords", workspaceId),
       passwordSync: (workspaceId) => invoke("browser:passwordSync", workspaceId),
@@ -218,6 +314,12 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       setShown: (shown) => invoke("browser:setShown", shown),
       stopAgent: (id) => invoke("browser:stopAgent", id),
       setBounds: (b) => send("browser:bounds", b)
+    },
+    devices: {
+      list: (workspaceId) => invoke("devices:list", workspaceId),
+      removePc: (workspaceId, slug) => invoke("devices:removePc", workspaceId, slug),
+      removePhone: (workspaceId, id) => invoke("devices:removePhone", workspaceId, id),
+      rejoin: (workspaceId) => invoke("devices:rejoin", workspaceId)
     },
     copy: {
       can: (projectId, folder) => invoke("copy:can", projectId, folder),

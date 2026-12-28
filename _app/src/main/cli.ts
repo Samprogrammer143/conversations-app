@@ -1,20 +1,17 @@
-// Open in CLI: carry a conversation on in Claude Code in Windows Terminal, with
-// exactly one writer and in the folder where --resume finds it. The rules are in
-// handover.ts; this file connects them to the PC.
+// Claude Code in a terminal window of its own, the folder a chat works in on this PC,
+// and the newest copy of a conversation brought into that folder.
 
 import fs from "node:fs";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import path from "node:path";
 import { app, dialog, type BrowserWindow } from "electron";
 import { hasWindowsTerminal, refreshClaude } from "./claude";
-import { encodePowerShell, focusScript, macFocusCommand, macTerminalCommand, terminalCommand } from "./launch";
+import { macTerminalCommand, terminalCommand } from "./launch";
 import { openTerminal } from "./mac";
 import { showPointer } from "./pointer";
-import { handOver, type PullOutcome } from "./handover";
-import { folderForTranscript, safeFolderName } from "./resume-folder";
-import { sessionProcesses } from "./chat/terminals";
+import type { PullOutcome } from "./handover";
+import { safeFolderName } from "./resume-folder";
 import { detectEngineVersion, runEngineSerial } from "./sync/engine-bridge";
-import { settings } from "./settings";
 import { log } from "./log";
 import { PC } from "./words";
 
@@ -80,43 +77,6 @@ export function launchInTerminal(folder: string, exe: string, args: string[]): v
   child.unref();
 }
 
-/** Best effort: the window of a running Claude Code comes to the front (Windows Terminal: its window, not the tab; a Mac's Terminal: its tab). */
-export function focusProcessWindow(pid: number) {
-  if (isMac) return focusOnMac(pid);
-  if (process.platform !== "win32") return;
-  let script: string;
-  try {
-    script = focusScript(pid);
-  } catch {
-    return;
-  }
-  const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePowerShell(script)], { windowsHide: true, stdio: "ignore" });
-  const timer = setTimeout(() => child.kill(), 15_000);
-  child.on("error", () => clearTimeout(timer));
-  child.on("close", () => clearTimeout(timer));
-}
-
-/** The Terminal tab Claude Code runs in, found by its terminal device. */
-function focusOnMac(pid: number) {
-  if (!Number.isInteger(pid) || pid <= 0) return;
-  execFile("ps", ["-o", "tty=", "-p", String(pid)], { timeout: 5000 }, (err, out) => {
-    const c = err ? null : macFocusCommand(String(out).trim());
-    if (!c) return;
-    const child = spawn(c.file, c.args, { stdio: "ignore" });
-    const timer = setTimeout(() => child.kill(), 15_000);
-    child.on("error", () => clearTimeout(timer));
-    child.on("close", () => clearTimeout(timer));
-  });
-}
-
-const isDir = (p: string | null | undefined): p is string => {
-  try {
-    return !!p && fs.statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-};
-
 /**
  * Brings the newest copy of a conversation into cwd's Claude Code folder.
  * null when this PC's sync engine can't (version 2).
@@ -129,68 +89,6 @@ export async function pullConversation(id: string, cwd: string, into = false): P
   const err = r.json?.err ?? r.stderr.split(/\r?\n/).find((l) => l.trim()) ?? null;
   log("cli", `pull of ${id.slice(0, 8)} failed: ${err ?? `exit ${r.code}`}`);
   return { ok: false, err };
-}
-
-export async function openInCli(args: {
-  id: string;
-  projectId: string;
-  projectLabel: string;
-  /** The project's folder on this PC, if known. */
-  folder: string | null;
-  /** The folder the conversation itself ran in. */
-  recordedCwd: string | null;
-  win: BrowserWindow | null;
-  stopAppSession: (id: string) => Promise<void>;
-  appLastWriteAt: (id: string) => number;
-  localTranscript: (id: string) => string | null;
-}): Promise<{ ok: boolean; message: string }> {
-  const claude = await refreshClaude();
-  if (!claude.own) return { ok: false, message: `Claude Code isn't installed on this ${PC}` };
-  // In a workspace other than the first, its own `claude-<id>` command (it carries the workspace's folders).
-  const exe = process.env.CONVERSATIONS_CLAUDE_LAUNCHER || claude.own.path;
-  let projectFolder = isDir(args.folder) ? args.folder : null;
-  const recordedCwd = isDir(args.recordedCwd) ? args.recordedCwd : null;
-  let picked: string | null = null;
-  // The chat's own file on this PC can say which folder it belongs to here.
-  if (!projectFolder && !recordedCwd) {
-    const local = args.localTranscript(args.id);
-    projectFolder = local ? folderForTranscript(local, []) : null;
-  }
-  if (!projectFolder && !recordedCwd) {
-    picked = projectFolder = await chooseFolder(args.win, args.projectLabel);
-    if (!projectFolder) return { ok: false, message: "Open in CLI needs the project's folder" };
-    if (!isGenericFolder(projectFolder)) settings.set({ folders: { ...settings.get().folders, [args.projectId]: projectFolder } });
-  }
-  try {
-    const r = await handOver(
-      args.id,
-      { projectFolder, recordedCwd },
-      {
-        terminals: (id) => sessionProcesses(id),
-        processes: (id) => sessionProcesses(id, { anyKind: true }),
-        stopAppSession: args.stopAppSession,
-        pull: pullConversation,
-        chooseFolder: async () => picked ?? chooseFolder(args.win, args.projectLabel),
-        pullInto: (id, cwd) => pullConversation(id, cwd, true),
-        localTranscript: args.localTranscript,
-        appLastWriteAt: args.appLastWriteAt,
-        mtimeOf: (f) => {
-          try {
-            return fs.statSync(f).mtimeMs;
-          } catch {
-            return null;
-          }
-        },
-        folderFor: (t, c) => folderForTranscript(t, c),
-        launch: (folder, id) => launchInTerminal(folder, exe, ["--resume", id]),
-        focus: focusProcessWindow,
-      },
-    );
-    if (!r.ok) log("cli", `Open in CLI for ${args.id.slice(0, 8)} refused: ${r.message}`);
-    return { ok: r.ok, message: r.message };
-  } catch (e) {
-    return { ok: false, message: `Couldn't start ${TERMINAL}: ${(e as Error).message}` };
-  }
 }
 
 export async function newChatInCli(folder: string): Promise<{ ok: boolean; message: string }> {

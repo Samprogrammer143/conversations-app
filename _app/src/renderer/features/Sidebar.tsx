@@ -1,12 +1,14 @@
+import { SetupCard } from "./setup/Card";
 import { useEffect, useRef, useState } from "react";
-import type { ListQuery, PlanUsage, SyncStatus } from "../../shared/types";
+import type { ListQuery, PlanUsage, ProjectSummary, SyncStatus } from "../../shared/types";
 import { Icon } from "../components/Icon";
 import { IconButton, Kbd, Spinner, Tile } from "../components/controls";
 import { useStore } from "../lib/store";
 import { api } from "../lib/api";
-import { keyLabel, mod } from "../lib/keys";
+import { keyLabel } from "../lib/keys";
 import { pcWord } from "../lib/platform";
-import { ProjectRenameInput } from "./Projects";
+import { ProjectRenameInput, groupsOf } from "./Projects";
+import { PercyItem } from "./Percy";
 import { WorkspaceSwitcher } from "./Workspaces";
 import { TagDot, TagRenameInput } from "./Tags";
 import { Avatar } from "./People";
@@ -213,6 +215,7 @@ function Item({
   onContextMenu,
   editor,
   title,
+  className,
 }: {
   scope: Scope;
   label: string;
@@ -224,25 +227,100 @@ function Item({
   editor?: React.ReactNode;
   /** Shown on pointing at it (a project's folder). */
   title?: string;
+  className?: string;
 }) {
-  const current = useStore((s) => !s.automations && sameScope(s.scope, scope));
+  const current = useStore((s) => !s.automations && !s.percy && sameScope(s.scope, scope));
   const setScope = useStore((s) => s.setScope);
   // Renaming: a text box, so not inside a button.
   if (editor)
     return (
-      <div className="sb-item" aria-current={current}>
+      <div className={`sb-item${className ? ` ${className}` : ""}`} aria-current={current}>
         {lead}
         {editor}
         {trail != null && <span className="sb-trail">{trail}</span>}
       </div>
     );
   return (
-    <button type="button" className="sb-item" title={title} aria-current={current} onClick={() => setScope(scope)} onContextMenu={onContextMenu}>
+    <button type="button" className={`sb-item${className ? ` ${className}` : ""}`} title={title} aria-current={current} onClick={() => setScope(scope)} onContextMenu={onContextMenu}>
       {lead}
       <span className="sb-label ellipsis">{label}</span>
       {status && <span className={`status-dot ${status}`} aria-label={status === "warning" ? "Needs attention" : undefined} />}
       {trail != null && <span className="sb-trail">{trail}</span>}
     </button>
+  );
+}
+
+// Groups you closed stay closed, on this PC.
+const CLOSED = "closed-groups";
+const closedGroups = (): string[] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(CLOSED) ?? "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+};
+
+function ProjectItem({ p }: { p: ProjectSummary }) {
+  const renaming = useStore((s) => s.renamingProject === p.id);
+  const home = p.kind === "home";
+  return (
+    <Item
+      scope={{ kind: "project", id: p.id }}
+      label={p.label}
+      className={[p.group && "in-group", p.away && "away"].filter(Boolean).join(" ") || undefined}
+      // (Where its folder is only on pointing at it: under every name it was clutter.)
+      title={p.where ?? undefined}
+      lead={home ? <Icon name="messages-square" className="lead-plain" /> : <Tile size={16} glyphSize={13} glyph={p.folder || p.onThisPc || p.away ? "folder" : "folder-git-2"} />}
+      trail={
+        p.away && p.canDownload ? (
+          <span className="sb-away">
+            <Icon name="cloud-download" size={14} />
+            {p.count || null}
+          </span>
+        ) : (
+          p.count || null
+        )
+      }
+      editor={renaming ? <ProjectRenameInput project={p} /> : undefined}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        useStore.setState({ projectMenu: { id: p.id, x: e.clientX, y: e.clientY } });
+      }}
+    />
+  );
+}
+
+/** The projects (Figma P1, P4): those in no group, then each group under its name, then the chats in none. */
+function ProjectList({ projects }: { projects: ProjectSummary[] }) {
+  const [closed, setClosed] = useState(closedGroups);
+  const toggle = (name: string) => {
+    const next = closed.includes(name) ? closed.filter((x) => x !== name) : [...closed, name];
+    setClosed(next);
+    try {
+      localStorage.setItem(CLOSED, JSON.stringify(next.slice(-200)));
+    } catch {}
+  };
+  return (
+    <>
+      {projects.filter((p) => !p.group && p.kind !== "home").map((p) => <ProjectItem key={p.id} p={p} />)}
+      {groupsOf(projects).map((g) => {
+        const open = !closed.includes(g.name);
+        return (
+          <div key={g.name} role="group" aria-label={g.name}>
+            <button type="button" className="sb-group" aria-expanded={open} onClick={() => toggle(g.name)} onContextMenu={(e) => {
+                e.preventDefault();
+                useStore.setState({ projectMenu: { id: null, group: g.name, x: e.clientX, y: e.clientY } });
+              }}>
+              <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
+              <span className="ellipsis">{g.name}</span>
+            </button>
+            {open && g.projects.map((p) => <ProjectItem key={p.id} p={p} />)}
+          </div>
+        );
+      })}
+      {projects.filter((p) => p.kind === "home").map((p) => <ProjectItem key={p.id} p={p} />)}
+    </>
   );
 }
 
@@ -288,7 +366,7 @@ export function SearchField() {
             ref.current?.blur();
           } else if (e.key === "Enter") {
             e.preventDefault();
-            window.dispatchEvent(new CustomEvent("app:search-enter", { detail: { ctrl: mod(e) } }));
+            window.dispatchEvent(new Event("app:search-enter"));
           }
         }}
       />
@@ -323,9 +401,8 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
   const setPopover = useStore((s) => s.setPopover);
   const machine = useStore((s) => s.info?.machine);
   const renamingTag = useStore((s) => s.renamingTag);
-  const renamingProject = useStore((s) => s.renamingProject);
   const servers = useStore((s) => s.servers);
-  const menuOpen = useStore((s) => !!s.projectMenu && !s.projectMenu.id);
+  const menuOpen = useStore((s) => !!s.projectMenu && !s.projectMenu.id && !s.projectMenu.group && !s.projectMenu.chat);
   const glyph = syncGlyph(sync);
 
   return (
@@ -337,6 +414,7 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
       </div>
       <div className="sb-content scroll">
         <SearchField />
+        <PercyItem />
         <div className="sb-header">Library</div>
         <Item scope={{ kind: "all" }} label="All Conversations" lead={<Icon name="message-square" className="lead-glyph" />} trail={sidebar?.total ?? ""} />
         <Item scope={{ kind: "pinned" }} label="Pinned" lead={<Icon name="pin" className="lead-glyph" />} trail={sidebar?.pinned || ""} />
@@ -371,23 +449,7 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
             }}
           />
         </div>
-        {sidebar?.projects.map((p) => (
-          <Item
-            key={p.id}
-            scope={{ kind: "project", id: p.id }}
-            label={p.label}
-            // (Where its folder is only on pointing at it: under every name it was clutter.)
-            title={p.where ?? undefined}
-            lead={<Tile size={16} glyphSize={13} glyph={p.kind === "home" ? "house" : p.folder || p.onThisPc ? "folder" : "folder-git-2"} />}
-            trail={p.count || null}
-            editor={renamingProject === p.id ? <ProjectRenameInput project={p} /> : undefined}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              useStore.setState({ projectMenu: { id: p.id, x: e.clientX, y: e.clientY } });
-            }}
-          />
-        ))}
-        {!!sidebar?.otherFolders.count && <Item scope={{ kind: "project", id: "folder:*" }} label="Other folders" lead={<Tile size={16} glyphSize={13} glyph="folder" />} trail={sidebar.otherFolders.count} />}
+        <ProjectList projects={sidebar?.projects ?? []} />
 
         {(!!servers || !!sidebar?.devices.length) && (
           <div className="sb-header with-action">
@@ -438,6 +500,7 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
         ))}
       </div>
       <UsageMeters usage={usage} />
+      <SetupCard />
       <div className="sb-footer">
         <button type="button" className="sync-status" aria-expanded={popover === "sync"} aria-haspopup="dialog" onClick={() => setPopover(popover === "sync" ? null : "sync")}>
           {glyph.node}

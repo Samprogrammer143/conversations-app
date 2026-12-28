@@ -21,6 +21,71 @@ export interface ProjectSummary {
   path: string | null;
   /** It is a folder on one of your servers. */
   server?: { id: string; name: string; gone: boolean };
+  /** The group it's under in the sidebar (null: none). The same on all your PCs. */
+  group?: string | null;
+  /** Its folder isn't on this PC, and whether there is a repository to download it from. */
+  away?: boolean;
+  canDownload?: boolean;
+  /** The projects that were combined with it. */
+  combined?: { id: string; label: string }[];
+}
+
+/** Chats that aren't in a project, sorted by Pigeon's best guess (Figma P3): why they're together, and where they'd go. */
+export interface SortGroup {
+  why: "files" | "like" | "theme" | "claude" | "unsure";
+  /** Why, in Claude's own words. */
+  reason?: string;
+  /** The project they'd go to (files, like). */
+  projectId: string | null;
+  /** What a theme is about, and the name of the project it would get. */
+  about?: string;
+  newName?: string;
+  /** `from`: the project it is in now, when that isn't where it belongs. */
+  chats: { id: string; title: string; from?: string }[];
+}
+/** Where one chat goes: a project's id, a new project's name, or neither (it stays). */
+export interface SortChoice {
+  chatId: string;
+  projectId?: string;
+  newName?: string;
+}
+
+/** Who made the suggestions: an AI (`who`: "Claude", "ChatGPT", "Gemini"), or Pigeon's own comparing of words and why no AI did. */
+export interface SuggestedBy {
+  by: "ai" | "words";
+  who?: string;
+  /** So many chats there was no room for: it never saw them. */
+  unread?: number;
+  problem?: string;
+}
+/** "Tidy up projects" (Figma T2): what could be done, a line each. Nothing is changed by it. */
+export interface TidyLook extends SuggestedBy {
+  /** Which look it was: given back with the choice. */
+  look?: number;
+  /** Projects that go into another (`to`), or into a new one. */
+  combine: { projects: { id: string; label: string; count: number }[]; to?: string; newName?: string; reason: string }[];
+  /** Chats that aren't in a project. */
+  chats: SortGroup[];
+  /** Projects you seem to have finished with: their chats would be archived. */
+  archive: { id: string; label: string; count: number; reason: string }[];
+  rename: { id: string; label: string; name: string; reason: string }[];
+  /** Projects with nothing in them. */
+  off: { id: string; label: string }[];
+  /** Projects that belong under one name in the sidebar: ids, and names of new ones. */
+  groups: { name: string; ids: string[]; news: string[] }[];
+}
+/** What was chosen of it. */
+export interface TidyChoice {
+  combine?: { id: string; to?: string; newName?: string }[];
+  chats?: SortChoice[];
+  /** Off the list; its chats, if it has any, are in no project then. */
+  off?: string[];
+  /** Off the list with their chats archived: still found by searching, and back when one is unarchived. */
+  archive?: string[];
+  rename?: { id: string; name: string }[];
+  /** The look (TidyLook) it was chosen from. */
+  look?: number;
+  groups?: { name: string; ids: string[]; news: string[] }[];
 }
 
 export interface DeviceSummary {
@@ -161,6 +226,7 @@ export interface SidebarData {
   pinned: number;
   archived: number;
   projects: ProjectSummary[];
+  /** Nothing is under it any more; phones with an older app still read it. */
   otherFolders: { count: number; ids: string[] };
   devices: DeviceSummary[];
   /** Every tag, by name. */
@@ -284,6 +350,8 @@ export interface Automation {
   paused: boolean;
   /** The PC it runs on. */
   machine: string;
+  /** It is on another PC of yours: only to look at here. */
+  away?: true;
   createdAt: string;
   /** The last time it was due (run or skipped). */
   lastAt: string | null;
@@ -334,6 +402,8 @@ export interface ConversationDetail {
   bytes: number;
   folder: string | null;
   canContinue: boolean;
+  /** The project of the folder it runs in; its own (row.projectId) can be another, when you moved it there. */
+  runsIn?: string;
   /** Another PC changed it in the last 2 minutes. */
   alsoOpenOn: { pc: string; at: string } | null;
   /** Someone else's chat, and nothing in it is from you yet (Figma T8). */
@@ -443,6 +513,8 @@ export interface Settings {
   switchOnLimit: boolean;
   /** When every plan is at its limit, the chat carries on by itself when the first one resets. */
   carryOnAtReset: boolean;
+  /** New and imported chats go to the project they are about by themselves (auto-sort.ts). */
+  sortNewChats: boolean;
   /** Switching to another company's model: it reads the whole chat, starts from a handoff brief the model you leave writes, or you choose each time. */
   switchHandover: "whole" | "handoff" | "ask";
   /** Persistent mode: the most tokens one goal may use before it stops (0: no limit). */
@@ -547,6 +619,9 @@ export interface ClaudeQuestion {
   options: { label: string; description: string; preview: string | null }[];
 }
 
+/** What kind of work the tool in use is (files, looking things up, commands, a browser). */
+export type Doing = "write" | "read" | "run" | "browse" | "other";
+
 export type ChatState = "idle" | "starting" | "thinking" | "running-tool" | "writing" | "waiting-approval" | "stopped" | "error";
 
 /** An agent Claude started in a chat, from what Claude Code reports while the app runs it. */
@@ -623,6 +698,8 @@ export interface ChatStatus {
   state: ChatState;
   /** "Reading lib/seasons.ts" */
   activity: string | null;
+  /** While a tool runs: its kind. */
+  doing?: Doing | null;
   model: string | null;
   permissionMode: string;
   contextPercent: number | null;
@@ -764,6 +841,8 @@ export interface AgyAccount {
   installed: boolean;
   version: string | null;
   signedIn: boolean;
+  /** It couldn't be asked: that isn't signed out. */
+  unknown?: boolean;
   email: string | null;
 }
 

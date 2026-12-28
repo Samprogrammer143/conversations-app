@@ -11,6 +11,8 @@
 //   "stream <n>"                      writes n paragraphs bit by bit, in bursts as Claude's arrive
 // FAKE_CLAUDE_START_MS: how long it takes to come up, before a chat has its id.
 //   anything else                     replies "echo: <text>"
+// FAKE_CLAUDE_TIDY: a file with the answer to "Tidy up projects", with names where the real one has keys
+// (P:web, C:Chat title); without it that question fails, as when Claude is signed out.
 // A query with a plain string prompt is an agent (start_agent's Claude agents): no transcript.
 import fs from "node:fs";
 import os from "node:os";
@@ -97,7 +99,22 @@ export function query({ prompt, options = {} }) {
     let answer = "";
     try {
       await sleep(30);
-      if (text.startsWith("start ")) {
+      if (String(options.systemPrompt ?? "").startsWith("You look after the list of projects")) {
+        const from = process.env.FAKE_CLAUDE_TIDY;
+        if (!from || !fs.existsSync(from)) throw new Error("not signed in");
+        const data = JSON.parse(text.slice(text.lastIndexOf("\n\n") + 2));
+        answer = fs.readFileSync(from, "utf8").replace(/"P:([^"]+)"/g, (_m, n) => JSON.stringify(data.projects.find((p) => p.name === n)?.key ?? "P0")).replace(/"C:([^"]+)"/g, (_m, t) => String([...data.notInAProject, ...data.projects.flatMap((p) => p.about)].find((c) => c.title === t)?.n ?? 0));
+        fs.writeFileSync(`${from}.asked`, text);
+      } else if (String(options.systemPrompt ?? "").startsWith("You keep the chats in someone's chat app")) {
+        // FAKE_CLAUDE_PLACE: {"what a chat says": "the project's name"}; any other chat is unsure.
+        const from = process.env.FAKE_CLAUDE_PLACE;
+        if (!from || !fs.existsSync(from)) throw new Error("not signed in");
+        const data = JSON.parse(text.slice(text.lastIndexOf("\n\n") + 2));
+        const to = Object.entries(JSON.parse(fs.readFileSync(from, "utf8")));
+        const move = data.newChats.flatMap((c) => to.filter(([says]) => c.wrote.some((w) => w.includes(says))).map(([, name]) => ({ chats: [c.n], to: data.projects.find((p) => p.name === name)?.key, why: "x" })));
+        answer = JSON.stringify({ move, stay: [], unsure: [] });
+        fs.appendFileSync(`${from}.asked`, `${text}\n`);
+      } else if (text.startsWith("start ")) {
         const [, m, how, ...task] = text.split(" ");
         const input = { model: m, prompt: task.join(" "), wait: how !== "bg", name: task.join(" ").split(" ").slice(0, 3).join(" ") };
         const id = `toolu_${randomUUID().replace(/-/g, "").slice(0, 20)}`;

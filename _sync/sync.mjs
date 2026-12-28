@@ -52,8 +52,11 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   ENGINE_VERSION,
-  writeDevicesFiles,
+  writeDevicesFiles, devicesStatus, rejoin,
   readBrowserFiles,
+  readPercyLease,
+  writePercyFile,
+  writePercyLease,
   writeBrowserFiles,
   readDevicesFile,
   readDevicesFileFresh,
@@ -237,7 +240,7 @@ function doPull(args) {
     if (!rf.ok) console.error(`Warning: could not reach GitHub, using the last downloaded copy (${rf.err}).`);
     const state = mergedState();
     let sessions = remoteSessions(project).filter((s) => s.sessionId !== current && state[s.sessionId]?.deleted !== true && !isPrivate(s.sessionId));
-    // A session id given in full can come from any project (the app's Open in CLI).
+    // A session id given in full can come from any project (the app's resume command).
     if (pick && !/^\d+$/.test(pick) && !sessions.some((s) => s.sessionId.startsWith(pick))) {
       sessions = sessions.concat(listRemoteSessions().filter((s) => s.sessionId === pick && state[s.sessionId]?.deleted !== true));
     }
@@ -331,7 +334,8 @@ function doList() {
 function doEdit(args) {
   let ops;
   try {
-    ops = JSON.parse(String(args.ops || "[]"));
+    // (--ops-file: many at once, a thousand chats sorted into projects, are longer than a command line can be.)
+    ops = JSON.parse(args["ops-file"] ? fs.readFileSync(String(args["ops-file"]), "utf8") : String(args.ops || "[]"));
   } catch {
     throw new SyncError("--ops must be a JSON array of {session, field, value}.", "usage");
   }
@@ -616,6 +620,8 @@ try {
   } else if (cmd === "share-workspace") printJson(shareWorkspace({ id: argText(args.id), name: argText(args.name), remote: argText(args.remote) }));
   else if (cmd === "version") console.log(ENGINE_VERSION);
   // The phone link: --changes is base64 JSON [{path, value|null}] (see writeDevicesFiles).
+  else if (cmd === "devices") printJson(devicesStatus());
+  else if (cmd === "rejoin") printJson(rejoin());
   else if (cmd === "devices-write") {
     let changes = null;
     try {
@@ -623,6 +629,14 @@ try {
     } catch {}
     printJson(changes ? writeDevicesFiles(changes, argText(args.message)) : { ok: false, err: "--changes isn't base64 JSON" });
   }
+  // Percy (the app's assistant): his file for this PC, and which PC he is on watch on.
+  else if (cmd === "percy-write" || cmd === "percy-lease-set") {
+    let value = null;
+    try {
+      value = JSON.parse(fs.readFileSync(argText(args.file) ?? "", "utf8"));
+    } catch {}
+    printJson(!value ? { ok: false, err: "--file isn't a JSON file" } : cmd === "percy-write" ? writePercyFile(argText(args.path), value) : writePercyLease(argText(args.who), value, argText(args.expect) ?? null));
+  } else if (cmd === "percy-lease") printJson(readPercyLease(argText(args.who)));
   // The built-in browser's saved passwords (sealed by the app): --file is a JSON file [{path, value|null}].
   else if (cmd === "browser-read") printJson(readBrowserFiles({ fresh: !args.cached }));
   else if (cmd === "browser-write") {

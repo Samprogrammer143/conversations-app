@@ -532,54 +532,61 @@ try {
     await win.evaluate(() => window.conversations.app.showSettings("browser"));
     const st = await opened;
     // Google accounts (B5b): none signed in to in this test profile, so Google isn't asked.
-    const google = st.locator(".s-group", { hasText: "Google accounts" });
+    const google = st.locator(".s-group", { hasText: "Signed in to Google in the browser" });
     await google.waitFor();
-    check("a workspace's browser settings offer to add a Google account (signed in to by you, on Google's page)", (await google.getByRole("button", { name: /Add Google account/ }).count()) === 1 && (await google.getByRole("button", { name: /Sign out/ }).count()) === 0);
-    await st.locator(".sb-item", { hasText: "PCs & security" }).click();
-    await st.getByText("PCs with this workspace's passwords and keys").waitFor({ timeout: 60_000 });
-    check("PCs & security lists the PCs that have this workspace's passwords and keys", (await st.locator(".s-group", { hasText: "PCs with this workspace's passwords and keys" }).locator(".s-row").count()) >= 1);
-    await st.getByRole("button", { name: /Recovery phrase/ }).click();
+    check("a workspace's browser settings offer to add a Google account (signed in to by you, on Google's page)", (await google.getByRole("button", { name: "Add account" }).count()) === 1 && (await google.getByRole("button", { name: /Sign out/ }).count()) === 0);
+    await st.locator(".sb-item", { hasText: "PCs & phones" }).click();
+    const phraseRow = st.getByRole("button", { name: /^Recovery phrase/ });
+    await phraseRow.waitFor({ timeout: 60_000 });
+    check("PCs & phones lists your PCs", (await st.locator(".s-group", { hasText: "To add one, install Pigeon there" }).locator(".s-row").count()) >= 1);
+    await phraseRow.click();
+    // (One is set from a run before this: it asks first.)
+    await st.getByRole("button", { name: "Make a new one" }).click({ timeout: 1500 }).catch(() => {});
     await st.locator("ol.s-words li").first().waitFor();
     check("a new recovery phrase is 12 words, shown once", (await st.locator("ol.s-words li").count()) === 12);
     await st.screenshot({ path: path.join(out, "browser-recovery-phrase.png") });
-    await st.getByRole("button", { name: "I've written them down" }).click();
-    await st.getByText("PCs with this workspace's passwords and keys").waitFor();
-    check("…kept once you say you've written it down", !!(await until(async () => ((await st.locator(".s-row", { hasText: "Recovery phrase" }).textContent()) ?? "").includes("Set") || null)));
+    await st.getByRole("button", { name: "I’ve written them down" }).click();
+    await st.getByRole("dialog").waitFor({ state: "detached", timeout: 60_000 });
+    check("…kept once you say you've written it down", !!(await until(async () => ((await phraseRow.textContent()) ?? "").includes("Set ") || null)));
     const files = engine(["browser-read"]).files ?? {};
     check("…and the repository has it sealed (no word of it in plain text)", !!files["recovery.json"] && !JSON.stringify(files).includes("harbour lantern"));
 
     const nosy = otherPc("Laptop");
     await win.waitForTimeout(500);
     await (await app.browserWindow(st)).evaluate((w) => w.reload());
-    await st.locator(".sb-item", { hasText: "PCs & security" }).click();
-    const card = st.locator(".s-group", { hasText: "Laptop wants this workspace's passwords" });
-    await card.waitFor({ timeout: 60_000 });
+    await st.locator(".sb-item", { hasText: "PCs & phones" }).click();
+    const asking = (name) => st.locator(".s-group", { hasText: "Asking to be let in" }).getByRole("button", { name: new RegExp(`^${name}`) });
+    const letIn = (name) => st.getByRole("dialog", { name: `Let ${name} in?` });
+    await asking("Laptop").waitFor({ timeout: 60_000 });
     await win.waitForTimeout(6000);
+    await asking("Laptop").click();
+    const card = letIn("Laptop");
     check(
-      "a PC asking to be let in isn't answered (no chance at a code) until you click Show the code",
-      (await card.getByRole("button", { name: "Approve Laptop" }).count()) === 0 && !engine(["browser-read"]).files?.[`answers/${nosy.id}.json`],
+      "a PC asking to be let in isn't answered (no chance at the words) until you click Show the words",
+      (await card.getByRole("button", { name: "They match" }).count()) === 0 && !engine(["browser-read"]).files?.[`answers/${nosy.id}.json`],
     );
-    await card.getByRole("button", { name: "Show the code" }).click();
+    await card.getByRole("button", { name: "Show the words" }).click();
     const nosyCode = await nosy.reveal();
     const shownCode = await until(async () => {
-      const t = await card.locator(".s-code").textContent();
-      return t && /^[a-z]+( [a-z]+){3}$/.test(t) ? t : null;
+      const t = (await card.locator(".s-words-four li").allTextContents()).join(" ");
+      return /^[a-z]+( [a-z]+){3}$/.test(t) ? t : null;
     }, 60_000);
-    check("…once it is answered and reveals its number, both PCs show the same code", nosy.ok && !!nosyCode && shownCode === nosyCode, `${shownCode} vs ${nosyCode}`);
+    check("…once it is answered and reveals its number, both PCs show the same words", nosy.ok && !!nosyCode && shownCode === nosyCode, `${shownCode} vs ${nosyCode}`);
     await st.screenshot({ path: path.join(out, "browser-pc-request.png") });
     await card.getByRole("button", { name: "Not me" }).click();
-    await card.waitFor({ state: "detached", timeout: 60_000 });
+    await asking("Laptop").waitFor({ state: "detached", timeout: 60_000 });
     check("…Not me sends it away", !engine(["browser-read"]).files?.[`requests/${nosy.id}.json`]);
     const friend = otherPc("Uni PC");
     await (await app.browserWindow(st)).evaluate((w) => w.reload());
-    await st.locator(".sb-item", { hasText: "PCs & security" }).click();
-    const card2 = st.locator(".s-group", { hasText: "Uni PC wants this workspace's passwords" });
-    await card2.waitFor({ timeout: 60_000 });
-    await card2.getByRole("button", { name: "Show the code" }).click();
+    await st.locator(".sb-item", { hasText: "PCs & phones" }).click();
+    await asking("Uni PC").waitFor({ timeout: 60_000 });
+    await asking("Uni PC").click();
+    const card2 = letIn("Uni PC");
+    await card2.getByRole("button", { name: "Show the words" }).click();
     await friend.reveal();
-    await card2.getByRole("button", { name: "Approve Uni PC" }).and(st.locator(":enabled")).waitFor({ timeout: 60_000 });
-    await card2.getByRole("button", { name: "Approve Uni PC" }).click();
-    await card2.waitFor({ state: "detached", timeout: 60_000 });
+    await card2.getByRole("button", { name: "They match" }).and(st.locator(":enabled")).waitFor({ timeout: 60_000 });
+    await card2.getByRole("button", { name: "They match" }).click();
+    await asking("Uni PC").waitFor({ state: "detached", timeout: 60_000 });
     const after = engine(["browser-read"]).files ?? {};
     // Import (B9a, B9b): a file Chrome exported; the window never gets a password.
     {
@@ -588,15 +595,18 @@ try {
       await app.evaluate(({ dialog }, file) => {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
       }, csv);
-      await st.locator(".sb-item", { hasText: "Passwords" }).click();
-      await st.getByRole("button", { name: /Import passwords/ }).click();
+      await st.locator(".sb-item", { hasText: "Passwords & keys" }).click();
+      await st.getByRole("button", { name: "Import, export and reset" }).click();
+      await st.getByRole("button", { name: /^Import passwords/ }).click();
       const dlg = st.getByRole("dialog", { name: "Import passwords" });
       await dlg.waitFor();
-      await dlg.getByRole("radio", { name: /Firefox/ }).check();
-      check("Import explains the chosen browser's own Export passwords", (await dlg.getByRole("radio").count()) === 4 && ((await dlg.textContent()) ?? "").includes("about:logins") && !((await dlg.textContent()) ?? "").includes("Google Password Manager"));
+      await dlg.getByRole("button", { name: "From" }).or(dlg.getByRole("combobox", { name: "From" })).first().click();
+      check("Import knows the browsers and other apps", (await st.getByRole("option").count()) === 4);
+      await st.getByRole("option", { name: "Firefox" }).click();
+      check("Import explains the chosen browser's own Export passwords", ((await dlg.textContent()) ?? "").includes("In Firefox: Passwords") && !((await dlg.textContent()) ?? "").includes("Google Password Manager"));
       await st.waitForTimeout(500);
       await st.screenshot({ path: path.join(out, "browser-import-pick.png") });
-      await dlg.getByRole("button", { name: "Choose the file…" }).click();
+      await dlg.getByRole("button", { name: "Choose file…" }).click();
       await dlg.getByRole("button", { name: "Import 2 passwords" }).waitFor({ timeout: 20_000 });
       const html = await st.content();
       check("…the chosen file is counted in the window without any of its passwords", ((await dlg.textContent()) ?? "").includes("2 passwords") && !html.includes("import-secret"));
@@ -605,6 +615,7 @@ try {
       await dlg.waitFor({ state: "detached", timeout: 20_000 });
       const done = await st.getByRole("status").filter({ hasText: "imported" }).textContent();
       check("…Import saves them and the file goes to the Recycle Bin", /2 passwords imported/.test(done ?? "") && !fs.existsSync(csv), done);
+      await st.getByRole("button", { name: /^Back/ }).click();
       check("…and they're listed", (await st.getByText("import-one.example").count()) > 0);
     }
     check("…Approve sends that PC the keys, sealed to what both PCs said", !!after[`grants/${friend.id}.json`] && !after[`requests/${friend.id}.json`] && !after[`answers/${friend.id}.json`], Object.keys(after).join(", "));
@@ -615,17 +626,21 @@ try {
   const nextWindow = app.waitForEvent("window");
   await win.evaluate(() => window.conversations.app.showSettings("browser"));
   const settings = await nextWindow;
-  await settings.getByRole("textbox", { name: "Site address" }).waitFor();
+  await settings.getByRole("button", { name: /^Sites/ }).waitFor();
   check("Browser settings open straight on this workspace (no list to pick from)", (await settings.locator(".s-browser-workspace").count()) === 0 && (await settings.getByRole("combobox", { name: "Workspace" }).count()) === 1);
-  await settings.getByRole("textbox", { name: "Site address" }).fill(base);
-  await settings.getByRole("button", { name: "Block", exact: true }).click();
-  await settings.locator(".s-row", { hasText: base }).getByText("Blocked: never opened", { exact: true }).waitFor();
+  await settings.getByRole("button", { name: /^Sites/ }).click();
+  await settings.getByRole("button", { name: "Add site" }).click();
+  await settings.getByRole("dialog").getByRole("textbox", { name: "Address" }).fill(base);
+  await settings.getByRole("dialog").getByRole("button", { name: "Block", exact: true }).click();
+  const siteRow = settings.getByRole("combobox", { name: base }).or(settings.getByRole("button", { name: base })).first();
+  await siteRow.getByText("Blocked", { exact: true }).waitFor();
   check("a workspace site block takes effect in a model's existing tab", (await call(claudeUrl, "read_page", { tabId: t1wc }))?.isError === true);
   check("the same workspace can still open that site manually", await win.evaluate((url) => window.conversations.browser.open(url), base + "/two"));
   const manualId = (await state()).activeId;
   await win.evaluate((id) => window.conversations.browser.close(id), manualId);
-  await settings.getByRole("button", { name: `Remove ${base}`, exact: true }).click();
-  await settings.locator(".s-row", { hasText: base }).getByText("Blocked: never opened", { exact: true }).waitFor({ state: "detached" });
+  await siteRow.click();
+  await settings.getByRole("option", { name: "Remove from the list" }).click();
+  await siteRow.waitFor({ state: "detached" });
   await (await app.browserWindow(settings)).evaluate((window) => window.close());
 
   // 13. Your tab stays yours: a model's new tab opens behind it

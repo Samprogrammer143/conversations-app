@@ -1,0 +1,736 @@
+/* A chat on the phone: the window's own transcript and message box, in the phone's look
+   (Figma B2 to B5, F1 to F9, I1 to I7). */
+
+.ph-tab.chats .detail {
+  flex: 1;
+  height: 100%;
+  animation: none;
+}
+.ph-tab .detail > .ph-header {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 12;
+  pointer-events: none;
+}
+.ph-tab .detail > .ph-header > * {
+  pointer-events: auto;
+}
+.ph-tab .detail > .ph-header::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 -28px;
+  background: linear-gradient(var(--bg-content) 59%, color-mix(in srgb, var(--bg-content) 92%, transparent) 66%, color-mix(in srgb, var(--bg-content) 74%, transparent) 74%, color-mix(in srgb, var(--bg-content) 46%, transparent) 83%, color-mix(in srgb, var(--bg-content) 18%, transparent) 92%, color-mix(in srgb, var(--bg-content) 5%, transparent) 97%, transparent);
+}
+.ph-header.chat {
+  grid-template-columns: 96px minmax(0, 1fr) 96px;
+}
+.ph-header button.mid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 44px;
+  justify-content: center;
+  padding: 0;
+}
+.ph-header .h1 {
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font: 600 15px/20px var(--font-ui);
+  letter-spacing: -0.009em;
+}
+.ph-header .h1 .icon {
+  flex: none;
+  color: var(--icon-secondary);
+}
+.ph-header .mid .sub {
+  max-width: 100%;
+}
+.ph-header .sub .icon {
+  display: inline-block;
+  vertical-align: -2px;
+}
+.ph-header .sub .live {
+  color: var(--status-success);
+}
+.ph-header .sub .bypass {
+  color: var(--status-danger);
+}
+.ph-joined {
+  display: flex;
+  height: 44px;
+  border-radius: 22px;
+  background: var(--fill-tertiary);
+}
+.ph-joined button {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.ph-joined button + button {
+  margin-left: -2px;
+}
+
+/* ---------- what's said */
+
+.ph-tab .transcript {
+  padding: calc(var(--toolbar) + 14px) 16px 0;
+  scrollbar-width: none;
+}
+.ph-tab .bubble {
+  max-width: 85%;
+  padding: 10px 16px;
+  border-radius: 20px;
+  font-size: 15px;
+  line-height: 22px;
+}
+.ph-tab .code-block,
+.ph-tab .prose pre {
+  border-radius: 14px;
+}
+/* (the header has its own fade: the window's begins at a line) */
+.ph-tab :is(.scroll-edge, .scroll-fade) {
+  display: none;
+}
+
+.ph-tab .tools-head {
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 15px;
+  background: var(--fill-quaternary);
+}
+
+/* ---------- above the message box */
+
+.ph-tab :is(.permission, .project-card, .notice, .banner) .btn {
+  border: 0;
+  box-shadow: none;
+  background: var(--fill-secondary);
+  color: var(--label-primary);
+}
+.ph-tab :is(.permission, .project-card, .notice, .banner) .btn.btn-primary {
+  background: var(--bg-accent);
+  color: var(--label-on-accent);
+}
+
+
+.ph-tab .composer-wrap {
+  padding: 24px 16px 8px;
+  gap: 10px;
+}
+.ph-tab .composer-wrap > * {
+  max-width: none;
+}
+.ph-tab .composer-wrap > :is(.notice, .banner, .project-card, .copy-bar) {
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 20px;
+  background-color: var(--bg-elevated);
+  box-shadow: var(--elevation-raised), 0 0 0 1px var(--separator-default);
+}
+.ph-tab .composer-wrap .btn {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 12px;
+  font: 600 15px/20px var(--font-ui);
+}
+.ph-tab .project-card {
+  margin: 0;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+}
+.ph-tab .project-card .t1 {
+  font: 400 15px/20px var(--font-ui);
+}
+.ph-tab .project-card .t2 {
+  font: 400 13px/18px var(--font-ui);
+}
+.ph-tab .project-card .text {
+  flex: 1 1 70%;
+}
+.ph-tab .project-card .btn {
+  flex: 1;
+  justify-content: center;
+}
+.ph-tab .composer-wrap > .activity {
+  padding: 0;
+}
+.ph-tab .new-pill {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  font: 500 13px/18px var(--font-ui);
+}
+
+/* The work that goes on beside the reply (I1, I4, I7). */
+.ph-tab .composer-wrap > .agent-bar,
+.ph-runbar {
+  width: 100%;
+  max-width: none;
+  height: 44px;
+  margin: 0;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--label-primary) 4%, var(--bg-content));
+}
+.ph-tab .agent-bar-open,
+.ph-runbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px;
+  text-align: left;
+}
+.ph-tab .agent-bar-open {
+  gap: 8px;
+  border-radius: 22px;
+}
+.ph-tab .agent-bar :is(.name, .line, .when),
+.ph-runbar :is(.t, .s, .v) {
+  font: 400 13px/18px var(--font-ui);
+  color: var(--label-secondary);
+}
+.ph-tab .agent-bar .name,
+.ph-runbar .t {
+  flex: none;
+  font-weight: 600;
+  color: var(--label-primary);
+}
+.ph-tab .agent-bar .line {
+  flex: 1;
+}
+.ph-tab .agent-bar-close {
+  width: 40px;
+  height: 40px;
+  margin-right: 8px;
+}
+.ph-tab .spinner {
+  color: var(--status-success-dot);
+}
+.ph-runbar {
+  gap: 8px;
+}
+.ph-runbar .text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+}
+
+/* What the agents do, in a sheet (I2, I3, I5). */
+.ph-tab .agent-panel {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 90;
+  width: auto;
+  height: auto;
+  max-height: 85vh;
+  box-sizing: border-box;
+  padding: 24px 20px calc(var(--bottom) + 16px);
+  border: 0;
+  border-radius: 28px 28px 0 0;
+  background: var(--bg-elevated);
+  box-shadow: none;
+  animation: ph-up 280ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+.agent-dim {
+  position: fixed;
+  inset: 0;
+  z-index: 89;
+  background: rgba(0, 0, 0, 0.2) !important;
+  animation: ph-fade 180ms ease-out;
+}
+/* (One workflow: its name is the title, and Stop is at the bottom.) */
+.ph-tab .agent-panel-head:not(.inside):has(+ .agent-head) {
+  display: none;
+}
+.ph-tab .agent-panel .agent-head .name {
+  font: 600 18px/24px var(--font-ui);
+  letter-spacing: -0.012em;
+}
+.ph-tab .agent-panel .stats {
+  font: 400 13px/18px var(--font-ui);
+}
+.ph-tab .agent-panel:has(> .agent-head > .btn) {
+  padding-bottom: calc(var(--bottom) + 80px);
+}
+.ph-tab .agent-panel > .agent-head > .btn {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: calc(var(--bottom) + 16px);
+  height: 48px;
+  justify-content: center;
+  border: 0;
+  border-radius: 14px;
+  background: var(--fill-secondary);
+  font: 600 15px/20px var(--font-ui);
+}
+.ph-tab .agent-panel > .agent-head > .btn .icon,
+.ph-tab .stage-head .chev {
+  display: none;
+}
+.ph-tab .agent-row {
+  padding-inline: 0;
+}
+.ph-tab .agent-panel::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--fill-secondary);
+}
+.ph-tab.chats:has(.agent-panel) {
+  z-index: 40;
+}
+.ph-tab .agent-panel .icon-btn {
+  width: 40px;
+  height: 40px;
+}
+.ph-tab .agent-row {
+  min-height: 56px;
+  border-radius: 14px;
+}
+.ph-tab .stage-head {
+  min-height: 44px;
+}
+.ph-tab :is(.agent-row .name, .stage-head .name, .agent-names .name) {
+  font-size: 15px;
+  line-height: 20px;
+}
+.ph-tab .agent-panel .btn {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 20px;
+}
+
+/* ---------- a question, an OK */
+
+.ph-tab .permission {
+  border-radius: 20px;
+}
+.ph-tab .permission .hint {
+  display: none;
+}
+.ph-tab .permission .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.ph-tab .permission .actions .btn {
+  flex: 1 1 auto;
+  height: 44px;
+  justify-content: center;
+  border-radius: 12px;
+  font: 600 15px/20px var(--font-ui);
+}
+.ph-tab .q-option {
+  min-height: 48px;
+  border-radius: 14px;
+}
+.ph-tab .q-text {
+  margin-bottom: 6px;
+}
+@media (hover: none) {
+  .ph-tab .permission :is(.btn, .q-option):focus-visible {
+    outline: none;
+  }
+}
+.ph-tab .q-other {
+  height: 48px;
+  border-radius: 24px;
+  padding: 0 16px;
+  font-size: 16px;
+}
+
+/* ---------- the message box: one line, until you write */
+
+.ph-tab .composer {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto auto;
+  align-items: center;
+  min-height: 56px;
+  box-sizing: border-box;
+  padding: 7px;
+  border-radius: 28px;
+  box-shadow: var(--elevation-raised);
+}
+.ph-tab .composer textarea {
+  grid-area: 1 / 2 / 2 / 3;
+  min-height: 40px;
+  max-height: 150px;
+  padding: 9px 8px;
+  font: 400 15px/22px var(--font-ui);
+}
+.ph-tab .composer-controls {
+  display: contents;
+  container-type: normal;
+}
+.ph-tab .composer-controls > * {
+  display: none;
+}
+.ph-tab .composer-controls > .icon-btn {
+  display: grid;
+  grid-area: 1 / 1;
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  color: var(--icon-primary);
+}
+.ph-tab .composer-controls > .chip[aria-label="Model"] {
+  display: grid;
+  place-items: center;
+  grid-area: 1 / 4;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 20px;
+  background: none;
+}
+.ph-tab .composer-controls > .chip.danger {
+  display: grid;
+  place-items: center;
+  grid-area: 1 / 3;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  background: none;
+}
+.ph-tab .composer-controls > .chip > .icon:first-child {
+  width: 20px;
+  height: 20px;
+}
+.ph-tab .composer-controls > .chip .chip-label.chip-label,
+.ph-tab .composer-controls > .chip > .icon:last-child {
+  display: none;
+}
+.ph-tab .composer-controls > .send.stop {
+  display: grid;
+  grid-area: 1 / 4;
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+}
+.ph-tab .composer-controls:has(> .send.stop) > .chip[aria-label="Model"] {
+  display: none;
+}
+.ph-tab .composer > .attachments {
+  grid-column: 1 / -1;
+  padding: 4px 6px 8px;
+}
+
+/* Open: what you write on top, everything about it in a row under it. Only the model says its
+   name (and gives way when it's long); the rest are circles, so the row fits the narrowest phone. */
+.ph-tab .composer:is(:has(textarea:focus), :has(.attachments), :has(textarea:not(:placeholder-shown)), :has(.menu), .shell-mode) {
+  display: block;
+  padding: 8px;
+  border-radius: 24px;
+}
+.ph-tab .composer:is(:has(textarea:focus), :has(.attachments), :has(textarea:not(:placeholder-shown)), :has(.menu), .shell-mode) textarea {
+  padding: 6px 10px 8px;
+}
+.ph-tab .composer:is(:has(textarea:focus), :has(.attachments), :has(textarea:not(:placeholder-shown)), :has(.menu), .shell-mode) .composer-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+}
+.ph-tab .composer:is(:has(textarea:focus), :has(.attachments), :has(textarea:not(:placeholder-shown)), :has(.menu), .shell-mode) .composer-controls > .icon-btn {
+  flex: none;
+  width: 36px;
+}
+.ph-tab .composer:is(:has(textarea:focus), :has(.attachments), :has(textarea:not(:placeholder-shown)), :has(.menu), .shell-mode) .composer-controls > .spacer {
+  display: block;
+  flex: 1;
+}
+.ph-tab .composer:is(:has(textarea:focus), :has(.attachments), :has(textarea:not(:placeholder-shown)), :has(.menu), .shell-mode) .composer-controls > .chip {
+  display: flex;
+  justify-content: center;
+  width: auto;
+  min-width: 36px;
+  height: 36px;
+  flex: none;
+  gap: 0;
+  padding: 0;
+  border-radius: 18px;
+  background: var(--fill-tertiary);
+}
+.ph-tab .composer:is(:has(textarea:focus), :has(.attachments), :has(textarea:not(:placeholder-shown)), :has(.menu), .shell-mode) .composer-controls > .chip > .icon:first-child {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.ph-tab .composer:is(:has(textarea:focus), :has(.attachments), :has(textarea:not(:placeholder-shown)), :has(.menu), .shell-mode) .composer-controls > .chip[aria-label="Model"] {
+  flex: 0 1 auto;
+  gap: 6px;
+  padding: 0 10px;
+}
+.ph-tab .composer:is(:has(textarea:focus), :has(.attachments), :has(textarea:not(:placeholder-shown)), :has(.menu), .shell-mode) .composer-controls > .chip .chip-label.always {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ph-tab .composer:is(:has(textarea:focus), :has(.attachments), :has(textarea:not(:placeholder-shown)), :has(.menu), .shell-mode) .composer-controls > .send {
+  display: grid;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+}
+.ph-tab .composer-controls > .send:not(.ready, .stop) {
+  background: var(--fill-tertiary);
+  color: var(--icon-tertiary);
+}
+.ph-tab .composer-controls > .send .icon {
+  width: 20px;
+  height: 20px;
+}
+.ph-tab .shell-hint {
+  display: flex !important;
+}
+.ph-tab .composer:not(:has(textarea:focus)):not(:has(textarea:not(:placeholder-shown))) .shell-hint {
+  display: none !important;
+}
+
+/* The pickers: sheets, with the chat dimmed behind. */
+.ph-tab .menu {
+  left: 0 !important;
+  right: 0 !important;
+  top: auto !important;
+  bottom: 0 !important;
+  width: auto !important;
+  min-width: 0;
+  max-height: 75vh !important;
+  overflow-y: auto;
+  scrollbar-width: none;
+  z-index: 95;
+  padding: 28px 8px calc(var(--bottom) + 16px);
+  border-radius: 28px 28px 0 0;
+  background: var(--bg-elevated);
+  backdrop-filter: none;
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.2);
+  animation: ph-up 280ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+.ph-tab .menu::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--fill-secondary);
+}
+.ph-tab .menu-title,
+.ph-tab .menu.model-menu[aria-label="Model"]::before {
+  display: block;
+  padding: 0 16px 10px;
+  font: 600 18px/24px var(--font-ui);
+  letter-spacing: -0.012em;
+  color: var(--label-primary);
+}
+.ph-tab .menu.model-menu[aria-label="Model"]::before {
+  content: "Model";
+}
+.ph-tab .menu-title span {
+  display: block;
+  padding-top: 2px;
+  font: 400 13px/18px var(--font-ui);
+  letter-spacing: 0;
+  color: var(--label-secondary);
+}
+.ph-tab .menu .menu-heading {
+  padding: 12px 16px 4px;
+  font: 400 12px/16px var(--font-ui);
+}
+.ph-tab .menu .menu-note {
+  max-width: none;
+  padding: 8px 16px 0;
+  font: 400 13px/18px var(--font-ui);
+}
+.ph-tab .menu-item,
+.ph-tab .menu.choice .menu-item.two-line {
+  height: auto;
+  min-height: 48px;
+  gap: 14px;
+  padding: 10px 16px;
+  border-radius: 16px;
+  font: 400 15px/20px var(--font-ui);
+}
+/* (A finger leaves its hover behind: only the press shows.) */
+.ph-tab .menu-item:hover:not(:active) {
+  background: none;
+  color: var(--label-primary);
+}
+.ph-tab .menu-item:hover:not(:active) :is(.icon, .hint) {
+  color: var(--label-secondary);
+}
+.ph-tab .menu-item:is(:active, :hover:active) {
+  background: var(--fill-tertiary);
+  color: var(--label-primary);
+}
+.ph-tab .menu-item .icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.ph-tab .menu.choice .menu-item + .menu-item {
+  box-shadow: inset 0 1px 0 var(--separator-default);
+  border-radius: 0;
+}
+.ph-tab .menu-item .picked {
+  align-self: center;
+}
+/* A tap beside a menu closes it, and does nothing else. */
+.ph-tab.chats:has(.menu)::before {
+  content: "";
+  position: absolute;
+  inset: -100px 0;
+  z-index: 39;
+}
+.ph-tab .menu-item[aria-checked="true"] .icon:is(:first-child, .picked) {
+  color: var(--icon-accent) !important;
+}
+.ph-tab .menu-item.danger:not(:disabled) :is(.text > span:first-child, .icon) {
+  color: var(--status-danger) !important;
+}
+.ph-tab .menu.choice .menu-item .hint {
+  font: 400 13px/18px var(--font-ui);
+}
+.ph-tab .menu-item .shortcut {
+  display: none;
+}
+.ph-tab.chats:has(.menu),
+.ph-tab .composer-wrap:has(.menu) {
+  z-index: 40;
+}
+
+/* The status line: one line, the step cut short; no keyboard hint or token count. */
+.ph-tab .activity {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  min-width: 0;
+  font-size: 13px;
+}
+.ph-tab .activity .label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ph-tab .activity:not(.link) > span:last-child,
+.ph-tab .activity .tokens {
+  display: none;
+}
+
+/* Toasts: over the bar. */
+body:has(.ph-app) .toasts {
+  bottom: calc(var(--bottom) + var(--bar) + 76px);
+}
+
+/* "Sure?" sheets of the window's own (Bypass permissions, sharing a chat): from the bottom too. */
+body:has(.ph-app) .scrim {
+  align-items: flex-end;
+  padding: 0;
+  z-index: 110;
+}
+body:has(.ph-app) .scrim > :is(.sheet, .s-dialog) {
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+  border-radius: 28px 28px 0 0;
+  padding-bottom: calc(var(--bottom) + 20px);
+}
+body:has(.ph-app) .scrim > :is(.sheet, .s-dialog) .btn {
+  min-height: 48px;
+  border-radius: 14px;
+  font: 600 15px/20px var(--font-ui);
+}
+
+/* (The question itself: windows.css has it on a PC.) */
+.s-dialog {
+  max-height: calc(100% - var(--top) - 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 28px 24px 0;
+  overflow-y: auto;
+  background: var(--bg-elevated);
+  font-family: var(--font-ui);
+  color: var(--label-primary);
+  animation: ph-up 280ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+.s-dialog h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font: 700 20px/26px var(--font-ui);
+}
+.s-dialog h2 .icon {
+  flex: none;
+  color: var(--status-danger);
+}
+.s-dialog p {
+  margin: 0;
+}
+.s-dialog .s-detail {
+  font: 400 14px/20px var(--font-ui);
+  color: var(--label-secondary);
+}
+.s-dialog .s-dialog-box {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--fill-quaternary);
+}
+.s-dialog .s-agree {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 4px 0;
+}
+.s-dialog .s-agree input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--accent-glyph);
+}
+.s-dialog .s-agree .s-detail {
+  color: var(--label-primary);
+}
+.s-dialog .s-actions-row {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+}
+.s-dialog .s-actions-row .btn {
+  width: 100%;
+  justify-content: center;
+}
+
+/* (What only works at a computer isn't offered; one line is enough for what an automation does.) */
+.ph-tab .composer-wrap .btn:has(.icon-square-terminal),
+.ph-tab .composer-wrap:has(> .ph-runbar) > .activity {
+  display: none;
+}
+.ph-tab .agent-panel .agent-body {
+  flex: 0 1 auto;
+}
+.ph-tab .menu.choice .menu-item .text {
+  flex: 1;
+}
+.ph-tab .agent-panel :is(.agent-body.workflow, .stage-head, .agent-row) {
+  margin-inline: 0;
+  padding-inline: 0;
+}
+.ph-tab .agent-panel .agent-row:hover:not(:active) {
+  background: none;
+}

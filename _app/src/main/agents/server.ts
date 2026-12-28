@@ -6,8 +6,8 @@
 
 import http from "node:http";
 import { randomBytes } from "node:crypto";
-import { START_TOOL, RESULT_TOOL } from "../../shared/agent-call";
-import { agentResult, hasKey, movesAtLimit, startAgent, startableModels, MAX_RUNNING, type ToolAnswer } from "./start";
+import { CONNECT_TOOL, START_TOOL, RESULT_TOOL } from "../../shared/agent-call";
+import { agentResult, connectApp, hasKey, movesAtLimit, startAgent, startableModels, MAX_RUNNING, type ToolAnswer } from "./start";
 
 export interface AgentToolServer {
   urlFor(key: string): string;
@@ -65,6 +65,15 @@ export async function agentTools() {
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
+    {
+      name: CONNECT_TOOL,
+      description:
+        `Ask the user to connect an app (Notion, Gmail, Linear, Figma and thousands more), or to sign in to one again. ` +
+        `Pigeon shows a card in this chat; they sign in once, on the app's own page, and every model can use it. ` +
+        `Use it when the task needs an app you have no tools for, or whose tools say it needs a sign-in, instead of explaining how to set it up. Not for apps nobody asked about.`,
+      inputSchema: { type: "object", properties: { app: { type: "string", description: "The app's name, such as \"Notion\"." } }, required: ["app"], additionalProperties: false },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
   ];
 }
 
@@ -73,6 +82,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 async function callTool(key: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolAnswer> {
   if (name === START_TOOL) return startAgent(key, args, signal);
   if (name === RESULT_TOOL) return agentResult(key, args, signal);
+  if (name === CONNECT_TOOL) return connectApp(key, args.app);
   return { text: `No tool called ${name}`, isError: true };
 }
 
@@ -135,7 +145,7 @@ export async function startAgentServer(version: string): Promise<AgentToolServer
               protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
               capabilities: { tools: {} },
               serverInfo: { name: "conversations-agents", version },
-              instructions: `Pigeon's tools for handing work to another model: ${START_TOOL} starts an agent on any model the app offers (Claude's through Claude Code, OpenAI's through Codex, Google's through Antigravity) in this chat's folder; ${RESULT_TOOL} gets the answer of one running in the background.`,
+              instructions: `Pigeon's tools for handing work to another model: ${START_TOOL} starts an agent on any model the app offers (Claude's through Claude Code, OpenAI's through Codex, Google's through Antigravity) in this chat's folder; ${RESULT_TOOL} gets the answer of one running in the background. ${CONNECT_TOOL} asks the user to connect an app (or to sign in to it again) with a card in this chat: when a task needs an app that isn't connected, or one that needs a sign-in, call it instead of explaining the steps.`,
             });
           case "ping":
             return ok({});

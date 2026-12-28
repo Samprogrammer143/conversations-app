@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Percy calls (RingActivity.java). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/ring"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/app_back"
+    android:gravity="center_horizontal"
+    android:orientation="vertical">
+
+    <Space android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="12" />
+
+    <ImageView
+        android:id="@+id/percy"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY" />
+
+    <TextView
+        style="@style/Ring.Text"
+        android:layout_marginTop="68dp"
+        android:fontFamily="@font/inter_bold"
+        android:letterSpacing="-0.01"
+        android:text="Percy"
+        android:textColor="@color/ring_text"
+        android:textSize="26sp" />
+
+    <TextView
+        android:id="@+id/says"
+        style="@style/Ring.Text"
+        android:layout_marginTop="6dp"
+        android:text="is calling you"
+        android:textColor="@color/ring_soft" />
+
+    <TextView
+        android:id="@+id/why"
+        style="@style/Ring.Text"
+        android:layout_marginTop="26dp"
+        android:ellipsize="end"
+        android:lineSpacingExtra="5dp"
+        android:maxLines="5"
+        android:maxWidth="290dp"
+        android:textColor="@color/ring_text" />
+
+    <Space android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="10" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="62dp"
+        android:baselineAligned="false"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:id="@+id/decline"
+            style="@style/Ring.Button"
+            android:layout_marginEnd="110dp">
+
+            <ImageView
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:background="@drawable/ring_no"
+                android:importantForAccessibility="no"
+                android:padding="22dp"
+                android:src="@drawable/ring_hang_up" />
+
+            <TextView style="@style/Ring.Label" android:text="Decline" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/answer"
+            style="@style/Ring.Button">
+
+            <ImageView
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:background="@drawable/ring_yes"
+                android:importantForAccessibility="no"
+                android:padding="22dp"
+                android:src="@drawable/ring_phone" />
+
+            <TextView style="@style/Ring.Label" android:text="Answer" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

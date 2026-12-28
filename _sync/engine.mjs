@@ -31,7 +31,8 @@ import { spawnSync } from "node:child_process";
 
 // 4: tags (STATE_FIELDS). The app saves tags only through an engine of 4 or later.
 // 5: people (who a PC belongs to, who sent what), private chats, and each person's own pins and follows.
-export const ENGINE_VERSION = 5;
+// 6: projects shared between the PCs (PROJECT_FIELDS).
+export const ENGINE_VERSION = 6;
 
 // A workspace's hooks name its sync folder with `--sync-home <folder>`: an argument
 // works in every shell Claude Code may run a hook in, an environment prefix does not.
@@ -265,7 +266,16 @@ export function ensureAppClone() {
 // the release branch (it didn't exist yet); a copy that has follows nothing while the branch
 // is gone (deleted by mistake, say) rather than main's untested commits. Null: wait.
 const FOLLOWS_RELEASE = "conversations.followsRelease";
+/** In the app's repository's .git: this PC gets beta versions (Settings > About). */
+export const BETA_UPDATES = "conversations-beta";
+const wantsBeta = (cwd = APP_DIR) => fs.existsSync(path.join(cwd, ".git", BETA_UPDATES));
+// The commit of the beta branch this copy was last put at (git config): only from exactly there is a
+// copy ever moved any way but forward (to a beta made anew, or back to the release branch), so
+// commits of someone's own are never left behind.
+const BETA_AT = "conversations.betaAt";
 export function appUpdateBranch(cwd = APP_DIR) {
+  // A PC that asked for betas follows the beta branch, until the release branch has all of it.
+  if (wantsBeta(cwd) && appGit(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/beta"], cwd).ok && !appGit(["merge-base", "--is-ancestor", "origin/beta", "origin/release"], cwd).ok) return "origin/beta";
   if (appGit(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/release"], cwd).ok) return "origin/release";
   return appGit(["config", "--get", FOLLOWS_RELEASE], cwd).out === "true" ? null : "origin/main";
 }
@@ -310,24 +320,35 @@ export function refreshApp({ force = false, background = false } = {}) {
   const dirty = appGit(["status", "--porcelain", "--untracked-files=no"]);
   if (!dirty.ok || dirty.out) return { ok: true, skipped: "changed" };
   const before = appGit(["rev-parse", "HEAD"]).out;
-  // Only main and the release branch (no other branch is ever downloaded), and the release
+  // Only main and the release branch (and the beta branch, where it was asked for), and the release
   // branch noticed as gone if it goes: a pattern matches nothing rather than failing.
-  const f = appGit(["fetch", "--quiet", "--prune", "origin", "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/release*:refs/remotes/origin/release*"]);
+  const f = appGit(["fetch", "--quiet", "--prune", "origin", "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/release*:refs/remotes/origin/release*", ...(wantsBeta() ? ["+refs/heads/beta*:refs/remotes/origin/beta*"] : [])]);
   if (!f.ok) return { ok: false, offline: true, err: f.err };
-  const target = appUpdateBranch();
+  let target = appUpdateBranch();
   if (!target) {
     log("the app's release branch is gone from GitHub: waiting for it before updating the app again");
     return { ok: true, skipped: "no-release" };
   }
   // A copy just made from main can be ahead of the release branch, on commits not tested yet:
   // it starts at the release branch instead. From then on it only ever moves forward.
-  const back = first && target === "origin/release" && appGit(["merge-base", "--is-ancestor", target, "HEAD"]).ok;
+  // The one exception: a copy that is at a beta, which goes back when betas are turned off.
+  const atBeta = appGit(["config", "--get", BETA_AT]).out === before;
+  let forward = appGit(["merge-base", "--is-ancestor", "HEAD", target]).ok;
+  // A beta that lacks something this copy already has (a fix released since, say) isn't taken: the
+  // release branch goes on being followed until there is one that has it.
+  if (target === "origin/beta" && !forward && !atBeta && appGit(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/release"]).ok) {
+    target = "origin/release";
+    forward = appGit(["merge-base", "--is-ancestor", "HEAD", target]).ok;
+  }
+  const back = (atBeta && !forward) || (first && target === "origin/release" && appGit(["merge-base", "--is-ancestor", target, "HEAD"]).ok);
   const m = back ? appGit(["reset", "--keep", "--quiet", target]) : appGit(["merge", "--ff-only", "--quiet", target]);
   if (!m.ok) return { ok: false, err: m.err };
   if (target === "origin/release" && appGit(["config", "--get", FOLLOWS_RELEASE]).out !== "true") appGit(["config", FOLLOWS_RELEASE, "true"]);
   if (first) stampNow();
   const after = appGit(["rev-parse", "HEAD"]).out;
-  if (before !== after) log(`the app's repository ${back ? "started at the release branch" : "updated to"} ${after.slice(0, 12)}`);
+  if (target === "origin/beta") appGit(["config", BETA_AT, after]);
+  else if (appGit(["config", "--get", BETA_AT]).ok) appGit(["config", "--unset-all", BETA_AT]);
+  if (before !== after) log(`the app's repository ${back ? `moved to ${target.slice("origin/".length)} at` : "updated to"} ${after.slice(0, 12)}`);
   const runtime = ensureRuntime();
   return { ok: true, updated: before !== after, from: before, to: after, branch: target.slice("origin/".length), runtime };
 }
@@ -1292,9 +1313,9 @@ function rootFolderOf(meta) {
   return null;
 }
 
-/** Display name for a project id: the repository name, "Home folder", or the folder name. */
+/** Display name for a project id: the repository name, "Not in a project", or the folder name. */
 export function projectLabel(projectId) {
-  if (projectId === "folder:_home") return "Home folder";
+  if (projectId === "folder:_home") return "Not in a project";
   if (projectId.startsWith("folder:")) return projectId.slice("folder:".length);
   return projectId.split("/").pop();
 }
@@ -1914,7 +1935,57 @@ function commitSharedEdits() {
   if (c.ok) log("shared rules edited on this PC: committed, going up with the next upload");
 }
 
+// A PC taken off the workspace on another one (Settings > PCs & phones): _devices/removed/<pc>.json,
+// with that PC's own id. From when it reads that, it neither downloads nor uploads, until it is
+// asked to join again (rejoin). It is a PC's own engine that keeps to it: only GitHub can keep one out.
+const REMOVED_MESSAGE = "This PC was removed from the workspace, so it no longer syncs. Settings > PCs & phones lets it sync again.";
+let joiningAgain = false;
+export function removedHere(config = loadConfig() || {}) {
+  if (joiningAgain || !config.pcId) return null;
+  const r = readJson(path.join(REPO_DIR, "_devices", "removed", `${pcSlug(config)}.json`), null);
+  return r && r.pcId === config.pcId ? { by: typeof r.by === "string" ? r.by.slice(0, 80) : null, at: typeof r.at === "string" ? r.at : null } : null;
+}
+function stopRemoved() {
+  if (!removedHere()) return null;
+  noteSyncResult({ ok: false, error: REMOVED_MESSAGE });
+  return { ok: false, code: "removed", err: REMOVED_MESSAGE };
+}
+
+/** This PC takes part again after it was removed: you said so on it. */
+export function rejoin() {
+  ensureRepo();
+  return withLock(() => {
+    const config = loadConfig() || {};
+    joiningAgain = true;
+    try {
+      const rf = refreshRepo();
+      if (!rf.ok) return rf;
+      const p = path.join(REPO_DIR, "_devices", "removed", `${pcSlug(config)}.json`);
+      const rels = [writeDevice(config)];
+      if (there(p)) {
+        fs.rmSync(p, { force: true });
+        rels.push(path.relative(REPO_DIR, p));
+      }
+      return commitAndPush(`Devices: ${machineName(config)} syncs again`, rels, { redo: true });
+    } finally {
+      joiningAgain = false;
+    }
+  });
+}
+
+/** What Settings shows: this PC's file name, whether it was removed, and when each PC joined or was last here. */
+export function devicesStatus() {
+  const config = loadConfig() || {};
+  return { ok: true, slug: pcSlug(config), removed: removedHere(config), devices: readDevices().map((d) => ({ slug: d.slug, name: d.name, pcId: d.pcId ?? null, lastSeenAt: d.lastSeenAt ?? null, person: d.person ?? null })) };
+}
+
 export function refreshRepo() {
+  const stopped = stopRemoved();
+  if (stopped) return stopped;
+  const r = refreshNow();
+  return (r.ok && stopRemoved()) || r;
+}
+function refreshNow() {
   sleep(Number(process.env.CLAUDE_SYNC_TEST_FETCH_DELAY_MS) || 0); // tests only: a slow download
   clearStaleGitLocks();
   git(["rebase", "--abort"], { quiet: true });
@@ -2163,6 +2234,8 @@ function pushHead({ redo = false } = {}) {
     noteSyncResult({ ok: false, error: PUBLIC_REPO_MESSAGE });
     return { ok: false, code: "public-repo", err: PUBLIC_REPO_MESSAGE };
   }
+  const stopped = stopRemoved();
+  if (stopped) return stopped;
   let lastErr = "";
   for (let attempt = 0; attempt < 4; attempt++) {
     const p = pushSteps();
@@ -2509,6 +2582,8 @@ export function setTeam({ team = null, me = null, name = null, rename = false } 
       // Offline, the commit waits for the next upload.
       if (!r.ok && !r.committed) return { ok: false, code: r.code, err: r.err };
       if (paths.includes(TEAM_PATH)) movePins(team);
+      // (Just begun, or its first person: what was there is theirs.)
+      if (isTeam() && (paths.includes(TEAM_PATH) || (person && !people.length))) ownProjects();
       return { ...teamStatus(), ...(r.ok ? {} : { queued: true }) };
     }
   });
@@ -2537,6 +2612,48 @@ function movePins(team) {
   if (!unique.length) return;
   const r = appendStateOps(unique);
   if (!r.ok) log(`the pins couldn't follow the change of who uses the workspace: ${r.err}`);
+}
+
+/**
+ * The workspace has just become a team's (again): what was written while the projects were one list,
+ * and names nobody, gets its person. With one person that's them, whichever PC wrote it. With more
+ * it's whoever's PC wrote it, and whoever has that project already goes by it too: what was changed
+ * or taken off the one list meanwhile doesn't come back. The time of each stays as it was, so an
+ * edit that arrives later still falls where it belongs. (One that was given to someone when it
+ * became a team's before is from before that: it stays theirs alone.)
+ */
+function ownProjects() {
+  const people = readPeople().map((p) => p.id);
+  if (!people.length) return;
+  const whose = peopleByPc();
+  const has = new Map(); // "<person> <record>" -> { field: the newest one's stamp }
+  const given = new Set();
+  const nobodys = [];
+  for (const op of stateOps()) {
+    if (!PROJECT_FIELDS.has(op.field)) continue;
+    if (op.person === undefined) {
+      nobodys.push(op);
+      continue;
+    }
+    const at = `${op.person} ${op.session}`;
+    const theirs = has.get(at) ?? {};
+    if (!theirs[op.field] || op.hlc > theirs[op.field]) theirs[op.field] = op.hlc;
+    has.set(at, theirs);
+    given.add(`${op.session} ${op.field} ${op.hlc}`);
+  }
+  const ops = [];
+  for (const op of nobodys) {
+    if (isPrivate(op.session) || given.has(`${op.session} ${op.field} ${op.hlc}`)) continue;
+    const owner = people.length === 1 ? people[0] : whose.get(nodeOf(op.hlc));
+    for (const person of people) {
+      const theirs = has.get(`${person} ${op.session}`);
+      if (person !== owner && !(theirs && !(theirs[op.field] >= op.hlc))) continue;
+      ops.push({ hlc: op.hlc, pc: op.pc, at: op.at, person, session: op.session, field: op.field, value: op.value ?? null });
+    }
+  }
+  if (!ops.length) return;
+  const r = appendStateOps(ops, { asWritten: true });
+  if (!r.ok) log(`the projects couldn't follow the change of who uses the workspace: ${r.err}`);
 }
 
 /**
@@ -2613,8 +2730,9 @@ export function announceDevice() {
 
 // Phones and the relay (the app's phone link): _devices/relay.json (the relay's address and
 // the workspace's room), _devices/keys/<pc>.json (each PC's public key) and
-// _devices/phones/<id>.json (each phone a PC has allowed). Only these names can be written.
-const DEVICES_FILE = /^(relay\.json|keys\/[a-z0-9-]{1,80}\.json|(phones|requests)\/[A-Za-z0-9_-]{6,64}\.json)$/;
+// _devices/phones/<id>.json (each phone a PC has allowed). Only these names can be written; and
+// for a PC taken off the workspace, removed/<pc>.json (its own file, <pc>.json, can only be removed).
+const DEVICES_FILE = /^(relay\.json|(keys|removed)\/[a-z0-9-]{1,80}\.json|(phones|requests)\/[A-Za-z0-9_-]{6,64}\.json)$/;
 
 /** Whether anything (a file, or a link even to nowhere) is at this path. */
 function there(p) {
@@ -2632,7 +2750,7 @@ function there(p) {
  */
 export function writeDevicesFiles(changes, message) {
   if (!Array.isArray(changes) || !changes.length) return { ok: false, err: "nothing to write" };
-  for (const c of changes) if (!c || typeof c.path !== "string" || !DEVICES_FILE.test(c.path)) return { ok: false, err: `can't write _devices/${c?.path}` };
+  for (const c of changes) if (!c || typeof c.path !== "string" || !(DEVICES_FILE.test(c.path) || (c.value === null && /^[a-z0-9-]{1,80}\.json$/.test(c.path)))) return { ok: false, err: `can't write _devices/${c?.path}` };
   ensureRepo();
   const write = () => {
     const rf = refreshRepo();
@@ -2662,12 +2780,86 @@ export function writeDevicesFiles(changes, message) {
   });
 }
 
+// Percy's own file on each PC (the app, src/main/percy/sync.ts): his chat, his notes and his plans.
+// Every PC writes only its own, so two of them never touch the same one. (Under _shared, which every
+// version of the engine knows isn't a project.)
+const PERCY_FILE = /^[a-z0-9][a-z0-9-]{0,63}\/[a-z0-9][a-z0-9-]{0,63}\.json$/;
+const PERCY_MAX = 6 * 1024 * 1024;
+
+export function writePercyFile(rel, value) {
+  if (typeof rel !== "string" || !PERCY_FILE.test(rel)) return { ok: false, err: `can't write _shared/percy/${rel}` };
+  if (!value || typeof value !== "object" || JSON.stringify(value).length > PERCY_MAX) return { ok: false, err: "not something to write, or too large" };
+  ensureRepo();
+  return withLock(() => {
+    const rf = refreshRepo();
+    if (!rf.ok) return { ok: false, offline: !rf.code, code: rf.code, err: rf.err };
+    let dir = REPO_DIR;
+    for (const part of ["_shared", "percy", ...rel.split("/")]) {
+      dir = path.join(dir, part);
+      try {
+        if (fs.lstatSync(dir).isSymbolicLink()) return { ok: false, err: `_shared/percy/${rel} goes through a link` };
+      } catch {}
+    }
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    // (Keys that turned up in a chat never go up, here as in the chats themselves.)
+    writeJson(dir, redactValue(value, newRedactionCtx(new Set()), null, null));
+    return commitAndPush(`Percy (${machineName(loadConfig() || {})})`, [path.relative(REPO_DIR, dir)]);
+  });
+}
+
+// Which PC Percy is on watch on, and the chats and jobs he has taken: one small ref of its own,
+// refs/percy/<person>, whose commit message is the JSON. It is replaced by compare-and-set (git's
+// --force-with-lease), so of two PCs exactly one gets it. It has no history, isn't on the branch,
+// and needs neither the working copy nor its lock.
+const PERCY_WHO = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const isRev = (v) => /^[0-9a-f]{40,64}$/.test(String(v ?? ""));
+
+export function readPercyLease(who) {
+  if (!PERCY_WHO.test(String(who ?? ""))) return { ok: false, err: "bad name" };
+  ensureRepo();
+  const ref = `refs/percy/${who}`;
+  const ls = git(["ls-remote", "origin", ref], { quiet: true, timeout: 30_000 });
+  if (!ls.ok) return { ok: false, offline: !isAuthError(ls.err), err: ls.err };
+  const rev = ls.out.split(/\s/)[0] || null;
+  if (!rev) return { ok: true, rev: null, value: null };
+  if (!git(["cat-file", "-e", `${rev}^{commit}`], { quiet: true }).ok) {
+    const f = git(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", `+${ref}:refs/percy-seen/${who}`], { quiet: true, timeout: 30_000 });
+    if (!f.ok) return { ok: false, offline: true, err: f.err };
+  }
+  const m = git(["log", "-1", "--format=%B", rev], { quiet: true });
+  let value = null;
+  try {
+    value = JSON.parse(m.out);
+  } catch {}
+  return m.ok ? { ok: true, rev, value } : { ok: false, offline: true, err: m.err };
+}
+
+/** `expect`: the rev it was read at (null: there was none). Someone else was quicker: { ok: false, code: "taken" }. */
+export function writePercyLease(who, value, expect) {
+  if (!PERCY_WHO.test(String(who ?? "")) || !value || typeof value !== "object" || JSON.stringify(value).length > 20_000) return { ok: false, err: "bad lease" };
+  if (expect !== null && !isRev(expect)) return { ok: false, err: "bad rev" };
+  ensureRepo();
+  if (fs.existsSync(path.join(SYNC_DIR, "repo-public.json"))) return { ok: false, code: "public-repo", err: PUBLIC_REPO_MESSAGE };
+  const ref = `refs/percy/${who}`;
+  const tree = git(["mktree"], { quiet: true });
+  if (!tree.ok) return { ok: false, err: tree.err };
+  const c = git(["-c", "user.name=Percy", "-c", "user.email=percy@localhost", "-c", "commit.gpgsign=false", "commit-tree", tree.out, "-m", JSON.stringify(value)], { quiet: true });
+  if (!c.ok) return { ok: false, err: c.err };
+  const p = git(["push", "--quiet", "--no-verify", `--force-with-lease=${ref}:${expect ?? ""}`, "origin", `${c.out}:${ref}`], { quiet: true, timeout: 30_000 });
+  if (p.ok) {
+    git(["update-ref", `refs/percy-seen/${who}`, c.out], { quiet: true });
+    return { ok: true, rev: c.out };
+  }
+  if (/stale info|rejected|failed to push|cannot lock ref|already exists/i.test(p.err) && !isAuthError(p.err) && !/could not resolve|unable to access|timed? ?out/i.test(p.err)) return { ok: false, code: "taken", err: p.err };
+  return { ok: false, offline: !isAuthError(p.err), err: p.err };
+}
+
 // The built-in browser's saved passwords, shared between a workspace's PCs (Conversations app,
 // browser/vault-sync.ts). Everything here is encrypted by the app before it arrives: the engine
 // only ever moves sealed files, and never sees a password or a key. One small file per saved
 // sign-in (and per removal), so two PCs saving different ones never touch the same file.
 const BROWSER_DIR = path.join(REPO_DIR, "_browser");
-const BROWSER_FILE = /^(keys|recovery)\.json$|^(logins|secrets|removed|never|pcs|requests|answers|reveals|grants)\/[A-Za-z0-9_-]{6,80}\.json$/;
+const BROWSER_FILE = /^(keys|recovery)\.json$|^(logins|secrets|removed|never|pcs|requests|answers|reveals|grants|dropped)\/[A-Za-z0-9_-]{6,80}\.json$/;
 const BROWSER_MAX = 64 * 1024;
 const BROWSER_MAX_FILES = 20_000;
 const BROWSER_MAX_TOTAL = 64 * 1024 * 1024;
@@ -2790,6 +2982,24 @@ export function readDevicesFile(rel) {
 export const STATE_FIELDS = new Set(["pinned", "title", "archived", "deleted", "app", "tags", "tagName", "tagColor", "tagDeleted"]);
 // Each person's own: the entry names the person, and only their PCs go by it.
 export const PERSONAL_FIELDS = new Set(["myPin", "follow"]);
+// Projects, the same on every PC. On a chat, "project": the project you chose for it (its id;
+// null: not in a project; "": the one worked out from its folder again, as when it was never
+// chosen). The rest are on a project's own record, whose id is made from the project's. In a
+// team's workspace these are each person's own, and the entry names them; one that names nobody is
+// theirs whose PC wrote it, unless it was given to someone when the team began (ownProjects).
+// Otherwise there is one list for every PC, whoever an entry names: the newest wins.
+export const PROJECT_FIELDS = new Set(["project", "projId", "projName", "projGroup", "projOrder", "projPlace", "projRepo", "projShown", "projInto"]);
+const lineOfText = (v, max) => typeof v === "string" && v.trim().length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v);
+/** Where a project's folder is, as names under your own folder: never a way out of it, or another PC's full path. */
+const validPlace = (v) => Array.isArray(v) && v.length > 0 && v.length <= 40 && v.join("/").length <= 1000
+  && v.every((n) => lineOfText(n, 255) && !/[<>:"/\\|?*]/.test(n) && !/[. ]$/.test(n) && !/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(n));
+/** A repository's address, and never a sign-in in it. */
+function validRepo(v) {
+  if (!lineOfText(v, 400) || /\s/.test(v)) return false;
+  const m = v.match(/^(https?|ssh|git):\/\/([^/?#]+)\/[^?#]+$/i);
+  if (m) return m[1].toLowerCase() === "ssh" ? /^([^@:]+@)?[^@]+$/.test(m[2]) : !m[2].includes("@");
+  return /^([A-Za-z0-9._-]+@)?[A-Za-z0-9.-]{2,}:[^\\:@?#]+$/.test(v) && !v.includes("//");
+}
 const TAG_COLORS = new Set(["red", "orange", "yellow", "green", "teal", "blue", "purple", "grey"]);
 const validValue = (field, v) => {
   if (v === null) return true;
@@ -2797,6 +3007,14 @@ const validValue = (field, v) => {
   if (field === "tags") return Array.isArray(v) && v.length <= 30 && v.every(isUuid);
   if (field === "tagName") return typeof v === "string" && v.trim().length > 0 && v.length <= 40;
   if (field === "tagColor") return TAG_COLORS.has(v);
+  if (field === "project") return v === "" || lineOfText(v, 400);
+  if (field === "projId") return lineOfText(v, 400);
+  if (field === "projName") return lineOfText(v, 80);
+  if (field === "projGroup") return lineOfText(v, 40);
+  if (field === "projOrder") return typeof v === "number" && Number.isFinite(v);
+  if (field === "projPlace") return validPlace(v);
+  if (field === "projRepo") return validRepo(v);
+  if (field === "projInto") return lineOfText(v, 400);
   return typeof v === "boolean";
 };
 const stateDir = () => path.join(REPO_DIR, "_state");
@@ -2807,30 +3025,48 @@ const parseHlc = (h) => {
   return { ms: Number(ms) || 0, count: Number(count) || 0 };
 };
 
-/** Hybrid logical clock stamp: sortable as a string, unique per PC, later than anything seen. */
+// A clock further ahead than this is a wrong one: it isn't what the next edits follow, or one PC
+// set to 2099 would put every PC's edits there.
+const CLOCK_AHEAD_MS = 24 * 60 * 60_000;
+const tooFarAhead = (h) => parseHlc(h).ms > Date.now() + CLOCK_AHEAD_MS;
+const hlcStamp = (ms, count, node) => (count > 9999 ? hlcStamp(ms + 1, 0, node) : `${String(ms).padStart(15, "0")}-${String(count).padStart(4, "0")}-${node}`);
+/** Just later than one entry: what an edit of that very field gets when a wrong clock made the one it replaces. */
+const stampAfter = (hlc, node) => hlcStamp(parseHlc(hlc).ms, parseHlc(hlc).count + 1, node);
+/** What a PC only fills in (its list from before projects were shared): any real edit is later, whenever it arrives. */
+const fillStamp = (node) => hlcStamp(0, 0, node);
+
+/** Hybrid logical clock stamp: sortable as a string, unique per PC, later than anything seen (but for a clock that's wrong). */
 export function nextHlc(config, seenMax = "") {
   const node = pcSlug(config);
   let stamp;
   updateState((s) => {
-    const last = parseHlc(s.hlc);
-    const seen = parseHlc(seenMax);
+    const last = parseHlc(tooFarAhead(s.hlc) ? "" : s.hlc);
+    const seen = parseHlc(tooFarAhead(seenMax) ? "" : seenMax);
     const prev = last.ms > seen.ms || (last.ms === seen.ms && last.count >= seen.count) ? last : seen;
     const ms = Math.max(Date.now(), prev.ms);
     const count = ms === prev.ms ? prev.count + 1 : 0;
-    stamp = `${String(ms).padStart(15, "0")}-${String(count).padStart(4, "0")}-${node}`;
+    stamp = hlcStamp(ms, count, node);
     s.hlc = stamp;
   });
   return stamp;
 }
 
-/**
- * Reads every PC's log. Returns { sessions: Map(id -> {field: {value, hlc, pc, at}}), personal,
- * maxHlc }; personal has each person's own fields, by "<person> <id>".
- */
-export function readStateLogs() {
-  const sessions = new Map();
-  const personal = new Map();
-  let maxHlc = "";
+/** The PC that wrote an entry, by its stamp. */
+const nodeOf = (hlc) => hlc.replace(/^\d+-\d+-/, "");
+/** Whose each PC is, by its slug, as the PCs' own files say. */
+function peopleByPc() {
+  const out = new Map();
+  let files = [];
+  try { files = fs.readdirSync(path.join(REPO_DIR, "_devices")).filter((f) => f.endsWith(".json")); } catch {}
+  for (const f of files) {
+    const who = readJson(path.join(REPO_DIR, "_devices", f), null)?.person;
+    if (isUuid(who)) out.set(f.slice(0, -5), who);
+  }
+  return out;
+}
+
+/** Every entry of every PC's log that this engine knows, as it was written. */
+function* stateOps() {
   let files = [];
   try { files = fs.readdirSync(stateDir()).filter((f) => f.endsWith(".jsonl")); } catch {}
   for (const f of files) {
@@ -2840,19 +3076,51 @@ export function readStateLogs() {
       if (!line.trim()) continue;
       let op;
       try { op = JSON.parse(line); } catch { continue; }
-      const own = PERSONAL_FIELDS.has(op?.field);
-      if (!isUuid(op?.session) || !(own || STATE_FIELDS.has(op.field)) || typeof op.hlc !== "string" || !validValue(op.field, op.value ?? null)) continue;
+      const own = PERSONAL_FIELDS.has(op?.field) || (PROJECT_FIELDS.has(op?.field) && op.person !== undefined);
+      if (!isUuid(op?.session) || !(own || STATE_FIELDS.has(op.field) || PROJECT_FIELDS.has(op.field)) || typeof op.hlc !== "string" || !validValue(op.field, op.value ?? null)) continue;
       if (own && !isUuid(op.person)) continue;
-      if (op.hlc > maxHlc) maxHlc = op.hlc;
-      const into = own ? personal : sessions;
-      const at = own ? `${op.person} ${op.session}` : op.session;
-      const cur = into.get(at) || {};
-      if (!cur[op.field] || op.hlc > cur[op.field].hlc) cur[op.field] = { value: op.value, hlc: op.hlc, pc: op.pc, at: op.at };
-      into.set(at, cur);
+      yield op;
     }
   }
+}
+
+/**
+ * Reads every PC's log. Returns { sessions: Map(id -> {field: {value, hlc, pc, at}}), personal,
+ * maxHlc }; personal has each person's own fields, by "<person> <id>": in a team's workspace the
+ * projects' too. (sessions then has those that are nobody's; in any other, all of them. The app
+ * reads them the same way: repo-read.ts readAllEdits.)
+ */
+export function readStateLogs() {
+  const sessions = new Map();
+  const personal = new Map();
+  let maxHlc = "";
+  const team = isTeam();
+  const nobodys = [];
+  const given = new Set();
+  const put = (op, who) => {
+    const into = who ? personal : sessions;
+    const at = who ? `${who} ${op.session}` : op.session;
+    const cur = into.get(at) || {};
+    if (!cur[op.field] || op.hlc > cur[op.field].hlc) cur[op.field] = { value: op.value, hlc: op.hlc, pc: op.pc, at: op.at };
+    into.set(at, cur);
+  };
+  for (const op of stateOps()) {
+    if (op.hlc > maxHlc && !tooFarAhead(op.hlc)) maxHlc = op.hlc;
+    if (!PROJECT_FIELDS.has(op.field)) put(op, PERSONAL_FIELDS.has(op.field) ? op.person : null);
+    else if (!team) put(op, null);
+    else if (op.person === undefined) nobodys.push(op);
+    else {
+      given.add(`${op.session} ${op.field} ${op.hlc}`);
+      put(op, op.person);
+    }
+  }
+  const whose = nobodys.length ? peopleByPc() : null;
+  for (const op of nobodys) put(op, given.has(`${op.session} ${op.field} ${op.hlc}`) ? null : whose.get(nodeOf(op.hlc)));
   return { sessions, personal, maxHlc };
 }
+
+/** What a chat or a project's record has in a project field: in a team's workspace, for whoever this PC belongs to. */
+const projectEntry = (logs, me, id, field) => (isTeam() ? logs.personal.get(`${me} ${id}`) : logs.sessions.get(id))?.[field];
 
 /**
  * Plain merged view: { [id]: { pinned, title, archived, deleted, <field>At, <field>By } }.
@@ -2860,16 +3128,27 @@ export function readStateLogs() {
  * was taken off GitHub when it was made private.
  */
 export function mergedState() {
-  const { sessions } = readStateLogs();
+  const { sessions, personal } = readStateLogs();
   const out = {};
-  for (const [id, fields] of sessions) {
-    const o = {};
-    for (const [field, e] of Object.entries(fields)) {
+  const put = (id, fields) => {
+    const o = (out[id] ??= {});
+    for (const [field, e] of fields) {
       o[field] = e.value;
       o[`${field}At`] = e.at;
       o[`${field}By`] = e.pc;
     }
-    out[id] = o;
+  };
+  // In a team's workspace, only your own projects.
+  const team = isTeam();
+  for (const [id, fields] of sessions) {
+    const shown = Object.entries(fields).filter(([f]) => !team || !PROJECT_FIELDS.has(f));
+    if (shown.length) put(id, shown);
+  }
+  const me = loadConfig()?.person;
+  if (me) for (const [at, fields] of personal) {
+    const [who, id] = at.split(" ");
+    const own = who === me ? Object.entries(fields).filter(([f]) => PROJECT_FIELDS.has(f)) : [];
+    if (own.length) put(id, own);
   }
   for (const [id, p] of Object.entries(privateChats() ?? {})) {
     if (!isUuid(id)) continue;
@@ -2884,10 +3163,14 @@ export const isDeleted = (state, id) => state?.[id]?.deleted === true;
 /**
  * Appends edits to this PC's log and uploads them. ops: [{ session, field, value }].
  * Edits are committed even when GitHub cannot be reached; they upload with the next sync.
+ * A project field with fill: true is only added where there is nothing, and any real edit wins
+ * over it, also one another PC made before that hasn't arrived here yet. With solo: true it isn't
+ * for others to read: it's refused where the workspace turns out to be a team's by now.
+ * asWritten: entries from the logs that get a person, with the time and PC they have.
  */
-export function appendStateOps(ops, { push = true, writtenBy = null, evenPrivate = false } = {}) {
+export function appendStateOps(ops, { push = true, writtenBy = null, evenPrivate = false, asWritten = false } = {}) {
   const config = ensureRepo();
-  const mayBe = (o) => STATE_FIELDS.has(o.field) || (PERSONAL_FIELDS.has(o.field) && isUuid(config.person));
+  const mayBe = (o) => STATE_FIELDS.has(o.field) || PROJECT_FIELDS.has(o.field) || (PERSONAL_FIELDS.has(o.field) && isUuid(config.person));
   let clean = (ops || []).filter((o) => o && isUuid(o.session) && mayBe(o) && validValue(o.field, o.value ?? null));
   // An edit this engine can't save is refused, not dropped quietly: the app would show it until a restart.
   if (clean.length !== (ops || []).length) return { ok: false, code: "invalid", err: "This PC's sync engine can't save that change. It needs its update." };
@@ -2927,10 +3210,42 @@ export function appendStateOps(ops, { push = true, writtenBy = null, evenPrivate
   return withLock(() => {
     const rf = refreshRepo();
     if (!rf.ok && rf.code === "git-busy") return { ok: false, code: "git-error", err: rf.err };
-    const { maxHlc } = readStateLogs();
+    const logs = readStateLogs();
+    const team = isTeam();
+    if (team && clean.some((o) => o.solo === true)) return { ok: false, code: "team-now", err: "This workspace is a team's now." };
+    // (Not a team's: one list for every PC, so nobody's name is on it.)
+    const me = team && isUuid(config.person) ? config.person : null;
+    // (Without a name on it, it would be nobody's: it waits until this PC says whose it is.)
+    if (!me && team && clean.some((o) => PROJECT_FIELDS.has(o.field))) return { ok: false, code: "no-person", err: "This PC has no name in this workspace yet." };
     const machine = machineName(config);
     const now = new Date().toISOString();
-    const lines = clean.map((o) => JSON.stringify({ hlc: nextHlc(config, maxHlc), pc: machine, at: now, ...(PERSONAL_FIELDS.has(o.field) ? { person: config.person } : {}), session: o.session, field: o.field, value: o.value ?? null }));
+    const lines = [];
+    const filled = new Set();
+    let last = null;
+    for (const o of clean) {
+      if (asWritten) {
+        lines.push(JSON.stringify({ hlc: o.hlc, pc: o.pc, at: o.at, person: o.person, session: o.session, field: o.field, value: o.value ?? null }));
+        continue;
+      }
+      const shared = PROJECT_FIELDS.has(o.field);
+      const person = PERSONAL_FIELDS.has(o.field) || (shared && me) ? { person: config.person } : {};
+      let hlc;
+      if (shared && o.fill === true) {
+        const at = `${o.session} ${o.field}`;
+        if (filled.has(at) || projectEntry(logs, me, o.session, o.field)) continue;
+        filled.add(at);
+        hlc = fillStamp(pcSlug(config));
+      } else {
+        // (Many at once: each just after the one before.)
+        hlc = last ? stampAfter(last, pcSlug(config)) : nextHlc(config, logs.maxHlc);
+        last = hlc;
+        const cur = (person.person ? logs.personal.get(`${config.person} ${o.session}`) : logs.sessions.get(o.session))?.[o.field]?.hlc;
+        if (cur && cur >= hlc) hlc = stampAfter(cur, pcSlug(config));
+      }
+      lines.push(JSON.stringify({ hlc, pc: machine, at: now, ...person, session: o.session, field: o.field, value: o.value ?? null }));
+    }
+    if (!lines.length) return { ok: true, nothing: true };
+    if (last) updateState((s) => { if (last > String(s.hlc || "")) s.hlc = last; });
     const p = statePath(config);
     fs.mkdirSync(path.dirname(p), { recursive: true });
     let cur = "";
@@ -3018,6 +3333,8 @@ export function setPrivate(id, on, { evenIfUploaded = false, isNew = false } = {
     const edits = {};
     for (const f of ["title", "pinned", "archived", "tags", "app"]) if (sessions.get(id)?.[f]) edits[f] = sessions.get(id)[f].value;
     for (const f of PERSONAL_FIELDS) if (personal.get(`${mine} ${id}`)?.[f]) edits[f] = personal.get(`${mine} ${id}`)[f].value;
+    const chosen = projectEntry({ sessions, personal }, mine, id, "project");
+    if (chosen) edits.project = chosen.value;
     let people = null;
     // What other PCs added goes into this PC's copy before GitHub's goes.
     if (key) {
@@ -3136,7 +3453,7 @@ export function setPrivate(id, on, { evenIfUploaded = false, isNew = false } = {
     // off GitHub would send this PC's only copy to the backup folder.
     // (Nothing where there was something, a name taken away say, is an edit as well.)
     const { sessions } = readStateLogs();
-    const ops = Object.entries(edits).filter(([f, v]) => f !== "deleted" && (v !== null || (sessions.get(id)?.[f]?.value ?? null) !== null) && (STATE_FIELDS.has(f) || (PERSONAL_FIELDS.has(f) && loadConfig()?.person))).map(([field, value]) => ({ session: id, field, value }));
+    const ops = Object.entries(edits).filter(([f, v]) => f !== "deleted" && (v !== null || f === "project" || (sessions.get(id)?.[f]?.value ?? null) !== null) && (STATE_FIELDS.has(f) || PROJECT_FIELDS.has(f) || (PERSONAL_FIELDS.has(f) && loadConfig()?.person))).map(([field, value]) => ({ session: id, field, value }));
     if (mergedState()[at]?.goneOnGitHub) ops.unshift({ session: id, field: "deleted", value: false });
     if (ops.length) {
       const r = appendStateOps(ops, { evenPrivate: true });

@@ -6,6 +6,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "./controls";
 import { Icon } from "./Icon";
+import { OverAll } from "./OverAll";
+import { giveBackFocus } from "../lib/focus";
 
 export interface Confirm {
   title: string;
@@ -20,6 +22,8 @@ export interface Confirm {
   keep: string;
   /** A warning sign and a red button (otherwise a plain question). */
   danger?: boolean;
+  /** Something harmless, asked only so it isn't a surprise: going ahead is the main button, on the right. */
+  plain?: boolean;
 }
 
 export function ConfirmSheet({ c, close }: { c: Confirm; close: (yes: boolean) => void }) {
@@ -35,7 +39,7 @@ export function ConfirmSheet({ c, close }: { c: Confirm; close: (yes: boolean) =
     return () => {
       window.removeEventListener("keydown", onKey);
       // The keyboard goes back to what it was on (the switch, the picker), once it's drawn again.
-      requestAnimationFrame(() => before?.isConnected && before.focus());
+      giveBackFocus(before);
     };
   }, []);
   // Tab stays inside (it's modal).
@@ -49,34 +53,43 @@ export function ConfirmSheet({ c, close }: { c: Confirm; close: (yes: boolean) =
   };
   const ready = !c.agree || agreed;
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close(false)}>
-      <div className="s-dialog" role="alertdialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={c.box ? `${id}-why ${id}-box` : `${id}-why`} onKeyDown={trap}>
-        <h2 id={`${id}-title`} className={c.danger ? "s-danger-title" : undefined}>
-          {c.danger && <Icon name="triangle-alert" size={18} />} {c.title}
-        </h2>
-        <p className="s-detail" id={`${id}-why`}>
-          {c.why}
-        </p>
-        {c.box && (
-          <p className="s-detail s-dialog-box" id={`${id}-box`}>
-            {c.box}
+    <OverAll>
+      <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close(false)}>
+        <div className="s-dialog" role="alertdialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={c.box ? `${id}-why ${id}-box` : `${id}-why`} onKeyDown={trap}>
+          <h2 id={`${id}-title`} className={c.danger ? "s-danger-title" : undefined}>
+            {c.danger && <Icon name="triangle-alert" size={18} />} {c.title}
+          </h2>
+          <p className="s-detail" id={`${id}-why`}>
+            {c.why}
           </p>
-        )}
-        {c.agree && (
-          <label className="s-agree">
-            <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
-            <span className="s-detail">{c.agree}</span>
-          </label>
-        )}
-        <div className="s-actions-row">
-          <Button kind={c.danger ? "danger" : "secondary"} disabled={!ready} onClick={() => ready && close(true)}>
-            {c.confirm}
-          </Button>
-          <Button kind="primary" autoFocus onClick={() => close(false)}>
-            {c.keep}
-          </Button>
+          {c.box && (
+            <p className="s-detail s-dialog-box" id={`${id}-box`}>
+              {c.box}
+            </p>
+          )}
+          {c.agree && (
+            <label className="s-agree">
+              <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
+              <span className="s-detail">{c.agree}</span>
+            </label>
+          )}
+          <div className="s-actions-row">
+            {!c.plain && (
+              <Button kind={c.danger ? "danger" : "secondary"} disabled={!ready} onClick={() => ready && close(true)}>
+                {c.confirm}
+              </Button>
+            )}
+            <Button kind={c.plain ? "secondary" : "primary"} autoFocus onClick={() => close(false)}>
+              {c.keep}
+            </Button>
+            {c.plain && (
+              <Button kind="primary" disabled={!ready} onClick={() => ready && close(true)}>
+                {c.confirm}
+              </Button>
+            )}
+          </div>
         </div>
       </div>
-    </div>
+    </OverAll>
   );
 }

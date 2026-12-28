@@ -1,8 +1,9 @@
+import { ProjectCard } from "./setup/Projects";
 import { AgentBar, AgentPanel } from "./Agents";
 import { agentKey, agentToOpen } from "../lib/agents";
 import { useEffect, useRef, useState } from "react";
 import { useLeaving } from "../lib/motion";
-import type { AgentRun, Attachment, ChatStatus, ClaudeQuestion, ComposerPrefs, Effort, ModelChoice, PermissionRequest, SlashCommandInfo } from "../../shared/types";
+import type { AgentRun, ChatStatus, ClaudeQuestion, ComposerPrefs, Effort, ModelChoice, PermissionRequest, SlashCommandInfo } from "../../shared/types";
 import { Icon } from "../components/Icon";
 import { Button, GlassCircle, IconButton, Spinner, Toggle, ToolbarButton } from "../components/controls";
 import { api } from "../lib/api";
@@ -10,10 +11,12 @@ import { openProjectFolder, showProjectFolder } from "./Projects";
 import { sentLabel, useStore } from "../lib/store";
 import { SEP, modelLabel } from "../lib/format";
 import { matchCommands, typedInFull } from "../lib/commands";
-import { fitImage, fromBase64, MAX_BASE64 } from "../lib/images";
+import { AttachChips } from "../components/AttachChips";
+import { fitPicked, readImage, type Pending } from "../lib/images";
 import { ctrlLabel, keyLabel, mod } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { SentBubble, Transcript } from "./Transcript";
+import { ChatAppCard } from "./AppCards";
 import { ResumeBanner, useResume } from "./Resume";
 import { GoalBar } from "./Goal";
 import { McpPanel } from "./McpPanel";
@@ -93,22 +96,12 @@ function SlashMenu({ items, active, onPick, onHover }: { items: SlashCommandInfo
   );
 }
 
-type Pending = { key: string; name: string; mediaType: Attachment["mediaType"]; data: string };
-
 /** Images attached and not sent yet, per chat, while the app runs (too big to keep on disk). */
 const pendingImages = new Map<string, Pending[]>();
 
 /** Where the composer keeps a chat's draft and choices: the conversation, or the new chat's folder or project. */
 export function composerKey(id: string | null, projectId: string | null, folder: string | null): string {
   return id ?? `new:${folder ?? projectId ?? "home"}`;
-}
-const IMAGE_MEDIA = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-
-/** Reads an image file from a paste, a drop or the picker into an attachment. */
-async function readImage(file: File): Promise<Pending | null> {
-  if (!IMAGE_MEDIA.has(file.type)) return null;
-  const fit = await fitImage(file, file.type);
-  return fit && { key: `${Date.now()}-${Math.random()}`, name: file.name || "Pasted image", mediaType: fit.mediaType as Attachment["mediaType"], data: fit.data };
 }
 
 // Shown before a session has reported the models this account can use.
@@ -437,7 +430,7 @@ function Activity({ s }: { s: ChatStatus }) {
 }
 
 /** A pick-one menu above a composer chip: the model, or the permission mode. */
-function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value: string; label: string; icon?: string; hint?: string; heading?: string; disabled?: boolean; danger?: boolean }[]; value: string | null; onPick: (v: string) => void; onClose: () => void; anchor: DOMRect }) {
+function ChoiceMenu({ items, value, onPick, onClose, anchor, title, sub }: { /** On a phone it is a sheet: what it asks. */ title?: string; sub?: string; items: { value: string; label: string; icon?: string; hint?: string; heading?: string; disabled?: boolean; danger?: boolean }[]; value: string | null; onPick: (v: string) => void; onClose: () => void; anchor: DOMRect }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose();
@@ -453,6 +446,12 @@ function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value:
   const maxH = Math.max(160, anchor.top - 16);
   return (
     <div className="menu choice scroll" role="menu" ref={ref} style={{ left: anchor.left, bottom: window.innerHeight - anchor.top + 8, maxHeight: maxH }}>
+      {title && ChatHeader && (
+        <div className="menu-title">
+          {title}
+          {sub && <span>{sub}</span>}
+        </div>
+      )}
       {items.map((m) => [
         m.heading ? (
           <div key={`h-${m.value}`} className="menu-heading">
@@ -472,11 +471,12 @@ function ChoiceMenu({ items, value, onPick, onClose, anchor }: { items: { value:
             onClose();
           }}
         >
-          <Icon name={m.value === value ? "check" : m.icon ?? "sparkle"} />
+          <Icon name={m.value === value && !ChatHeader ? "check" : m.icon ?? "sparkle"} />
           <span className="text">
             <span>{m.label}</span>
             {m.hint && <span className="hint">{m.hint}</span>}
           </span>
+          {ChatHeader && m.value === value && <Icon name="check" className="picked" />}
         </button>,
       ])}
     </div>
@@ -633,7 +633,7 @@ function ContextRing({ percent }: { percent: number }) {
 }
 
 /** The phone's "Sends to" chip (empty on the desktop). */
-const SendsTo = slots.composerTarget;
+const { chatHeader: ChatHeader, chatBar: ChatBar, draftHeader: DraftHeader, draftBody: DraftBody } = slots;
 
 function Composer({
   id,
@@ -792,11 +792,9 @@ function Composer({
   };
   const pick = async () => {
     const r = await api.app.pickFiles();
-    // A big one is made to fit, as a paste or a drop is.
-    const fitted = await Promise.all(r.images.map(async (a) => (a.data.length <= MAX_BASE64 ? a : { ...a, ...(await fitImage(fromBase64(a.data, a.mediaType), a.mediaType)) })));
-    const usable = fitted.filter((a) => a.data.length <= MAX_BASE64) as Attachment[];
-    if (usable.length < fitted.length) toast({ text: "An image couldn't be made small enough to attach", icon: "alert" });
-    if (usable.length) setPending((prev) => [...prev, ...usable.map((a) => ({ ...a, key: `${Date.now()}-${Math.random()}` }))].slice(0, 10));
+    const picked = await fitPicked(r.images);
+    if (picked.lost) toast({ text: "An image couldn't be made small enough to attach", icon: "alert" });
+    if (picked.images.length) setPending((prev) => [...prev, ...picked.images].slice(0, 10));
     // Other files are handed to Claude by path, which it can read in the project.
     if (r.paths.length) setText((t) => `${t.trimEnd()}${t.trim() ? "\n\n" : ""}${r.paths.map((p) => `Attached file: ${p}`).join("\n")}\n`);
     ref.current?.focus();
@@ -1024,14 +1022,20 @@ function Composer({
   // Named after whoever answers: Claude, or the OpenAI model chosen ("Reply to GPT-6 Luna…").
   const chosenModel = chosen ? models.find((m) => m.value === chosen) : null;
   const who = chosenModel && parseModel(chosenModel)?.company !== "Anthropic" ? chosenModel.label : "Claude";
-  const placeholder = replying ? "Write your next message…" : theirs ? `Reply in ${theirs}’s chat…` : first ? "What would you like to do?" : !id ? `Ask ${who}… (/ for commands and skills, ! for the shell)` : running ? `Message ${who} while it works…` : `Reply to ${who}…`;
+  const placeholder = ChatHeader && !text.trimStart().startsWith("!") && !replying && !theirs ? `${id ? "Reply to" : "Ask"} ${who}…` : replying ? "Write your next message…" : theirs ? `Reply in ${theirs}’s chat…` : first ? "What would you like to do?" : !id ? `Ask ${who}… (/ for commands and skills, ! for the shell)` : running ? `Message ${who} while it works…` : `Reply to ${who}…`;
   const contextPercent = status?.contextPercent ?? savedContextPercent;
+  // (On a phone a menu is a sheet: the keyboard makes room for it.)
+  useEffect(() => {
+    if (menu && ChatHeader) ref.current?.blur();
+  }, [menu]);
   // "!" at the start: the message is a shell command for this chat's folder.
   const shellMode = text.trimStart().startsWith("!");
   const canSend = (text.trim() || pending.length) && (!offline || shellMode) && !sending && !replying;
   return (
     <div
       className={`composer${dragging ? " dragging" : ""}${shellMode ? " shell-mode" : ""}`}
+      // (On a phone a tap on a button here leaves the keyboard, and the box, as they are.)
+      onMouseDown={ChatHeader ? (e) => (e.target as HTMLElement).closest("button") && !(e.target as HTMLElement).closest(".menu") && e.preventDefault() : undefined}
       onDragOver={(e) => {
         if ([...e.dataTransfer.items].some((i) => i.kind === "file")) {
           e.preventDefault();
@@ -1045,19 +1049,7 @@ function Composer({
         if (e.dataTransfer.files.length) void addFiles(e.dataTransfer.files);
       }}
     >
-      {pending.length > 0 && (
-        <div className="attachments" aria-label="Attached images">
-          {pending.map((p) => (
-            <span className="attach-chip" key={p.key}>
-              <img src={`data:${p.mediaType};base64,${p.data}`} alt="" />
-              <span className="ellipsis">{p.name}</span>
-              <button type="button" className="remove" aria-label={`Remove ${p.name}`} onClick={() => setPending((prev) => prev.filter((x) => x.key !== p.key))}>
-                <Icon name="x" size={10} strokeWidth={2.5} />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+      <AttachChips pending={pending} remove={(key) => setPending((prev) => prev.filter((x) => x.key !== key))} />
       <textarea
         ref={ref}
         rows={1}
@@ -1112,7 +1104,6 @@ function Composer({
       />
       <div className="composer-controls">
         <IconButton icon="plus" label="Attach an image or file" onClick={() => void pick()} />
-        {SendsTo && !shellMode && <SendsTo />}
         {shellMode ? (
           <span className="shell-hint" role="note">
             <Icon name="terminal" size={14} />
@@ -1123,9 +1114,9 @@ function Composer({
           <>
             <button type="button" className="chip" aria-label="Model" title={`${shownModel}. Switch model: Up and Down in the message box, or ${ctrlLabel("Ctrl+M")}`} aria-haspopup="menu" aria-expanded={menu?.kind === "model"} onClick={(e) => setMenu({ kind: "model", at: (e.currentTarget as HTMLElement).getBoundingClientRect() })}>
               {(() => {
-                // The company's mark for a model the menu knows; the plain sparkle before the list arrives.
+                // The company's mark (by its name, for one the menu doesn't list); the plain sparkle before the list arrives.
                 const known = chosen ? models.find((m) => m.value === chosen) : null;
-                const company = known ? (parseModel(known)?.company ?? null) : null;
+                const company = known ? (parseModel(known)?.company ?? null) : chosen && models.length ? companyFor(chosen) : null;
                 return company ? <Icon name={LOGO[company]} size={14} className={`logo ${LOGO[company]}`} /> : <Icon name="sparkle" size={14} />;
               })()}
               <span className="chip-label always">{shownModel}</span>
@@ -1217,6 +1208,8 @@ function Composer({
       {mcpFor === key && <McpPanel id={id} projectId={projectId ?? null} folder={folder} startWith={{ model, effort, permissionMode: mode ?? defaultMode }} onClose={() => setMcpFor(null)} />}
       {menu?.kind === "effort" && (
         <ChoiceMenu
+          title="How hard should it think?"
+          sub="For this chat only"
           items={effortChoices}
           value={effort}
           anchor={menu.at}
@@ -1242,6 +1235,8 @@ function Composer({
       )}
       {menu?.kind === "mode" && (
         <ChoiceMenu
+          title="When should it ask?"
+          sub="For this chat only"
           items={MODES}
           value={modeValue}
           anchor={menu.at}
@@ -1253,7 +1248,7 @@ function Composer({
           }}
         />
       )}
-      {askBypass === key && <ConfirmSheet c={bypassConfirm(onServer ? "that server" : `this ${pcWord()}`, onServer)} close={(yes) => (setAskBypass(null), yes && pickMode(BYPASS))} />}
+      {askBypass === key && <ConfirmSheet c={bypassConfirm(onServer ? "that server" : (slots.here?.() ?? `this ${pcWord()}`), onServer)} close={(yes) => (setAskBypass(null), yes && pickMode(BYPASS))} />}
     </div>
   );
 }
@@ -1280,12 +1275,14 @@ function SignInBanner() {
   // (Not for someone who only uses the other companies' models.)
   const claudeHere = useStore((s) => s.info?.claude.found !== false);
   if (!signedOut || !claudeHere) return null;
+  // (On a phone: the PC it runs on.)
+  const there = slots.here?.();
   return (
     <div className="banner accent">
       <Icon name="info" />
       <div className="text">
-        <span className="title">{signedOut.name} isn't signed in to Claude on this {pcWord()}</span>
-        <span className="sub">Claude can't answer until it is. The sign-in opens in your browser.</span>
+        <span className="title">{signedOut.name} isn't signed in to Claude on {there ?? `this ${pcWord()}`}</span>
+        <span className="sub">{there ? `Claude can't answer until it is. The sign-in opens in the browser on ${there}.` : "Claude can't answer until it is. The sign-in opens in your browser."}</span>
       </div>
       <Button kind="primary" icon="lock" onClick={() => signInWorkspace(signedOut)}>
         Sign in
@@ -1325,7 +1322,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
 
   return (
     <section className="detail" aria-label="New chat">
-      <div className={`detail-toolbar drag${onBack ? " with-back" : ""}`}>
+      {DraftHeader ? <DraftHeader /> : <div className={`detail-toolbar drag${onBack ? " with-back" : ""}`}>
         {onBack && <IconButton icon="arrow-left" label={`Back (${keyLabel("Alt+Left")})`} onClick={onBack} />}
         <div className="detail-title">
           <span className="t1 ellipsis">New chat</span>
@@ -1345,7 +1342,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
             {narrow ? "Folder" : "Change folder"}
           </ToolbarButton>
         )}
-      </div>
+      </div>}
       {sending !== null && (
         <div className="transcript scroll">
           <div className="column">
@@ -1353,7 +1350,8 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
           </div>
         </div>
       )}
-      <div className="empty" style={{ paddingBottom: 140, display: sending !== null ? "none" : undefined }}>
+      {DraftBody && sending === null && <DraftBody />}
+      <div className="empty" style={{ paddingBottom: 140, display: sending !== null || DraftBody ? "none" : undefined }}>
         {isNew ? (
           <>
             <Icon name="folder-open" size={24} className="glyph" />
@@ -1372,6 +1370,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
         )}
       </div>
       <div className="composer-wrap">
+        {ChatBar && <ChatBar chat={null} />}
         {waitingFor || sending !== null ? (
           <div className="activity" role="status">
             <Icon name="x-sparkle-fill" size={14} className="pulse" />
@@ -1379,6 +1378,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
           </div>
         ) : null}
         {project?.server ? <ServerBanner name={project.server.name} model={null} /> : <SignInBanner />}
+        <ProjectCard projectId={draft.folder ? null : draft.projectId} />
         <Composer id={null} first={isNew} projectId={draft.projectId} folder={draft.folder ?? null} status={null} onSent={(cid) => setWaitingFor(cid)} onSending={(text) => setFirst((f) => ({ ...f, [here]: text }))} lastModel={resolveAlias(info?.claude.defaultModel ?? null)} />
       </div>
     </section>
@@ -1470,10 +1470,6 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
     );
 
   const row = detail.row;
-  const openCli = async () => {
-    const r = await api.cli.open(row.id);
-    toast({ text: r.message, icon: r.ok ? "terminal" : "alert" });
-  };
 
   const running = !!status && BUSY.includes(status.state);
   // "Live on this PC · website · 6 prompts": the same words whether the
@@ -1492,7 +1488,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
 
   return (
     <section className={`detail${agentsOpen ? (browserShown ? " agents-chat" : roomBeside ? " agents-beside" : " agents-over") : ""}${browserShown ? " browser-beside" : ""}`} aria-label={row.title} ref={section}>
-      <div className={`detail-toolbar drag${onBack ? " with-back" : ""}`}>
+      {ChatHeader ? <ChatHeader detail={detail} status={status} running={running} /> : <div className={`detail-toolbar drag${onBack ? " with-back" : ""}`}>
         {onBack && <IconButton icon="arrow-left" label={`Back (${keyLabel("Alt+Left")})`} onClick={onBack} />}
         <div className="detail-title">
           <span className="t1 ellipsis">
@@ -1513,13 +1509,6 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
         </div>
         {browserState?.open && !browserShown && <BrowserChip state={browserState} />}
         <FollowButton detail={detail} narrow={narrow} />
-        {narrow ? (
-          <GlassCircle icon="terminal" label={`Open in CLI (${keyLabel("Ctrl+Shift+O")})`} onClick={openCli} />
-        ) : (
-          <ToolbarButton icon="square-terminal" onClick={openCli} title={`Open in CLI (${keyLabel("Ctrl+Shift+O")})`}>
-            Open in CLI
-          </ToolbarButton>
-        )}
         <GlassCircle
           icon="ellipsis"
           label="More"
@@ -1528,7 +1517,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
             openMenu(row.id, r.right - 260, r.bottom + 6);
           }}
         />
-      </div>
+      </div>}
       {pane.shown && <BrowserPane state={pane.shown} leaving={pane.leaving} />}
       <div className={`scroll-fade${scroll.scrolled ? " on" : ""}`} />
       <div className={`scroll-edge${scrollEdge ? " on" : ""}`} />
@@ -1574,6 +1563,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
           </div>
         )}
         <ResumeBanner id={row.id} wait={resumeWait} />
+        {!running && <ChatAppCard chat={row.id} who={ENGINE_OF[companyFor(status?.model ?? row.model)]} />}
         <GoalBar id={row.id} goal={status?.goal ?? null} />
         {status?.error && status.state === "error" && !resumeWait && (
           <div className="notice error">
@@ -1602,9 +1592,6 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
                 <Button kind={status.error.kind === "auth" ? "secondary" : "primary"} icon="refresh-cw" onClick={() => void api.chat.send(row.id, "Please continue where you stopped.", {})}>
                   Retry
                 </Button>
-                <Button icon="square-terminal" onClick={openCli}>
-                  Open in CLI
-                </Button>
               </div>
             </div>
           </div>
@@ -1620,6 +1607,8 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
           }}
           onDismiss={seeEnded}
         />
+        {ChatBar && <ChatBar chat={row.id} />}
+        <ProjectCard projectId={row.projectId} />
         <Composer
           id={row.id}
           projectId={row.projectId}

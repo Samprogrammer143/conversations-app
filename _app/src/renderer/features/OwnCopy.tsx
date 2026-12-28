@@ -5,6 +5,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { ChatStatus, OwnCopyState } from "../../shared/types";
 import { Icon } from "../components/Icon";
+import { OverAll } from "../components/OverAll";
 import { Button } from "../components/controls";
 import { api } from "../lib/api";
 import { plural, SEP, time24 } from "../lib/format";
@@ -60,7 +61,7 @@ export function OwnCopyBar({ id, copy, status, modelLabel, model, onChanged }: {
   // On the phone a tap can land by mistake: Merge asks once more there.
   const [confirmMerge, setConfirmMerge] = useState(false);
   // The phone app (any phone) fills this slot; the desktop never does.
-  const onPhone = !!slots.composerTarget;
+  const onPhone = !!slots.chatHeader;
   useEffect(() => {
     if (!confirmMerge) return;
     const t = window.setTimeout(() => setConfirmMerge(false), 5000);
@@ -181,36 +182,38 @@ function ReviewSheet({ id, copy, model, onClose }: { id: string; copy: OwnCopySt
     onClose();
   };
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="sheet copy-review" role="dialog" aria-modal="true" aria-label="Review changes">
-        <div className="sheet-head">
-          <div className="title">Review changes</div>
-          <div className="sub">{`${plural((copy.files ?? []).length, "file")} on ${copy.branch}, not in ${copy.base} yet`}</div>
-        </div>
-        <div className="copy-files scroll">
-          {(copy.files ?? []).map((f) => (
-            <div key={f.file} className="copy-file">
-              <button type="button" className="copy-file-row" aria-expanded={open === f.file} onClick={() => toggle(f.file)}>
-                <Icon name="file-code" size={16} />
-                <span className="name ellipsis">{f.file}</span>
-                {f.binary ? <span className="minus">binary</span> : <><span className="plus">+{f.added}</span><span className="minus">−{f.removed}</span></>}
-                <Icon name={open === f.file ? "chevron-down" : "chevron-right"} size={12} />
-              </button>
-              {open === f.file && <DiffText text={diffs[f.file]} />}
-            </div>
-          ))}
-        </div>
-        <textarea className="copy-note" placeholder="Anything to change? It goes to the chat as a message." value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
-        <div className="sheet-actions">
-          <Button kind="plain" onClick={onClose}>
-            Close
-          </Button>
-          <Button kind="primary" disabled={!note.trim()} onClick={send}>
-            Send to the chat
-          </Button>
+    <OverAll>
+      <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+        <div className="sheet copy-review" role="dialog" aria-modal="true" aria-label="Review changes">
+          <div className="sheet-head">
+            <div className="title">Review changes</div>
+            <div className="sub">{`${plural((copy.files ?? []).length, "file")} on ${copy.branch}, not in ${copy.base} yet`}</div>
+          </div>
+          <div className="copy-files scroll">
+            {(copy.files ?? []).map((f) => (
+              <div key={f.file} className="copy-file">
+                <button type="button" className="copy-file-row" aria-expanded={open === f.file} onClick={() => toggle(f.file)}>
+                  <Icon name="file-code" size={16} />
+                  <span className="name ellipsis">{f.file}</span>
+                  {f.binary ? <span className="minus">binary</span> : <><span className="plus">+{f.added}</span><span className="minus">−{f.removed}</span></>}
+                  <Icon name={open === f.file ? "chevron-down" : "chevron-right"} size={12} />
+                </button>
+                {open === f.file && <DiffText text={diffs[f.file]} />}
+              </div>
+            ))}
+          </div>
+          <textarea className="copy-note" placeholder="Anything to change? It goes to the chat as a message." value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
+          <div className="sheet-actions">
+            <Button kind="plain" onClick={onClose}>
+              Close
+            </Button>
+            <Button kind="primary" disabled={!note.trim()} onClick={send}>
+              Send to the chat
+            </Button>
+          </div>
         </div>
       </div>
-    </div>
+    </OverAll>
   );
 }
 

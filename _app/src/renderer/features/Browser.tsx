@@ -89,7 +89,7 @@ function AgentIndicator({ tabId, agent }: { tabId: number; agent: Agent }) {
       items[e.key === "Home" ? 0 : items.length - 1]?.focus();
     } else if (e.key === "Tab") close(false);
   };
-  const who = WHO[agent.company];
+  const who = agent.name ?? WHO[agent.company];
   return (
     <div className="agent-ind-wrap" ref={ref}>
       <button ref={button} type="button" className={`agent-ind ${agent.state} ${agent.company.toLowerCase().replace("anthropic", "claude")}`} aria-label={`${who} ${SAYS[agent.state]}`} title={`${who} ${SAYS[agent.state]}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -204,7 +204,7 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
               title={t.title}
             >
               {t.agent && !t.loading ? (
-                <span className={`agent-ind tiny ${t.agent.state} ${t.agent.company.toLowerCase().replace("anthropic", "claude")}`} role="img" aria-label={`${WHO[t.agent.company]} ${SAYS[t.agent.state]}`}>
+                <span className={`agent-ind tiny ${t.agent.state} ${t.agent.company.toLowerCase().replace("anthropic", "claude")}`} role="img" aria-label={`${t.agent.name ?? WHO[t.agent.company]} ${SAYS[t.agent.state]}`}>
                   <Icon name={LOGO[t.agent.company]} size={12} className={`logo ${LOGO[t.agent.company]}`} />
                 </span>
               ) : (
@@ -333,7 +333,7 @@ export function BrowserChip({ state }: { state: BrowserState }) {
     host = new URL(active.url).host;
   } catch {}
   return (
-    <button type="button" className="glass browser-chip no-drag" title="Show the browser (Ctrl+Shift+B)" aria-label={`Show the browser: ${host}${active.agent ? `, ${WHO[active.agent.company]} ${SAYS[active.agent.state]}` : ""}`} onClick={() => void api.browser.setShown(true)}>
+    <button type="button" className="glass browser-chip no-drag" title="Show the browser (Ctrl+Shift+B)" aria-label={`Show the browser: ${host}${active.agent ? `, ${active.agent.name ?? WHO[active.agent.company]} ${SAYS[active.agent.state]}` : ""}`} onClick={() => void api.browser.setShown(true)}>
       {active.agent ? (
         <span className={`agent-ind small ${active.agent.state} ${active.agent.company.toLowerCase().replace("anthropic", "claude")}`} aria-hidden>
           <Icon name={LOGO[active.agent.company]} size={14} className={`logo ${LOGO[active.agent.company]}`} />

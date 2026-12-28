@@ -152,7 +152,7 @@ export function agyEngine(): Engine {
         if (stopped) return end({ status: "stopped", answer: null });
         const agentsUrl = side.url(a.agentsUrl);
         const servers = toAcpServers({
-          ...(codexSharing.tools && !remote ? throughHub(sharedServers(a.cwd, undefined, undefined, { plugins: true }).servers, a.cwd) : {}),
+          ...(codexSharing.tools && !remote ? throughHub(sharedServers(a.cwd, undefined, undefined, { plugins: true }).servers, a.cwd, "gemini") : {}),
           ...(agentsUrl ? { [AGENTS_SERVER]: { url: agentsUrl } } : {}),
         });
         let r: { sessionId?: string };

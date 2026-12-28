@@ -1,7 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { ConversationRow } from "../../shared/types";
-import { slots } from "../lib/slots";
 import { Icon } from "../components/Icon";
 import { Button, GlassCircle, IconButton, Segmented } from "../components/controls";
 import { useStore, visibleRows } from "../lib/store";
@@ -22,7 +21,6 @@ function scopeTitle(scope: ReturnType<typeof useStore.getState>["scope"], sideba
   if (scope.kind === "device") return scope.name;
   if (scope.kind === "tag") return sidebar?.tags.find((t) => t.id === scope.id)?.name ?? "Tag";
   if (scope.kind === "person") return sidebar?.people?.find((p) => p.id === scope.id)?.name ?? "Person";
-  if (scope.id === "folder:*") return "Other folders";
   return sidebar?.projects.find((p) => p.id === scope.id)?.label ?? scope.id.split("/").pop() ?? "Project";
 }
 
@@ -103,7 +101,7 @@ function emptyTitle(filter: Filter, scope: Scope, title: string, team: boolean):
   if (scope.kind === "device") return `No conversations from ${scope.name} yet`;
   if (scope.kind === "tag") return `No conversations tagged ${title} yet`;
   if (scope.kind === "person") return `No conversations started by ${title} yet`;
-  return `No conversations${scope.kind === "project" ? ` in ${title}` : ""} yet`;
+  return `No conversations${scope.kind === "project" ? ` in ${title === "Not in a project" ? "your home folder" : title}` : ""} yet`;
 }
 
 function emptyLine(filter: Filter, scope: Scope, team: boolean): string {
@@ -178,9 +176,8 @@ export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarTog
   };
 
   const title = scopeTitle(scope, sidebar);
-  const PhoneHeader = slots.listHeader;
   const newChat = () => {
-    const projectId = scope.kind === "project" && scope.id !== "folder:*" ? scope.id : useStore.getState().detail?.row.projectId ?? null;
+    const projectId = scope.kind === "project" ? scope.id : useStore.getState().detail?.row.projectId ?? null;
     useStore.getState().startDraft(projectId);
   };
   const counts = list?.counts ?? { all: 0, updated: 0, live: 0 };
@@ -189,25 +186,21 @@ export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarTog
 
   return (
     <section className="list-col" aria-label="Conversations">
-      {PhoneHeader ? (
-        <PhoneHeader title={title} onNewChat={newChat} />
-      ) : (
-        <div className="list-toolbar drag">
-          {showSidebarToggle && <IconButton icon="panel-left" label={`Show sidebar (${keyLabel("Ctrl+B")})`} onClick={() => window.dispatchEvent(new Event("app:toggle-sidebar"))} />}
-          <div className="list-title">
-            <span className="t1 ellipsis">{title}</span>
-            <span className="t2 ellipsis">
-              {!counts.all && scope.kind === "project" ? "No chats yet" : plural(counts.all, "conversation")}
-              {pcCount > 1 && !sidebar?.people ? `${SEP}${pcCount} ${computerWord()}s` : ""}
-            </span>
-          </div>
-          <GlassCircle
-            icon="square-pen"
-            label={`New chat (${keyLabel("Ctrl+N")})`}
-            onClick={newChat}
-          />
+      <div className="list-toolbar drag">
+        {showSidebarToggle && <IconButton icon="panel-left" label={`Show sidebar (${keyLabel("Ctrl+B")})`} onClick={() => window.dispatchEvent(new Event("app:toggle-sidebar"))} />}
+        <div className="list-title">
+          <span className="t1 ellipsis">{title}</span>
+          <span className="t2 ellipsis">
+            {!counts.all && scope.kind === "project" ? "No chats yet" : plural(counts.all, "conversation")}
+            {pcCount > 1 && !sidebar?.people ? `${SEP}${pcCount} ${computerWord()}s` : ""}
+          </span>
         </div>
-      )}
+        <GlassCircle
+          icon="square-pen"
+          label={`New chat (${keyLabel("Ctrl+N")})`}
+          onClick={newChat}
+        />
+      </div>
       <div className="filters">
         <Segmented
           label="Filter"
@@ -253,6 +246,20 @@ export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarTog
               <span className="title">{noNetwork ? "You're offline" : "Can't reach GitHub right now"}</span>
               <span className="sub">{noNetwork ? `Everything on this ${pcWord()} still works. Changes upload when you reconnect.` : "Claude still works. Chats upload once GitHub answers."}</span>
             </div>
+          </div>
+        </div>
+      )}
+      {scope.kind === "project" && scope.id === "folder:_home" && counts.all > 1 && (
+        <div className="list-banner">
+          <div className="banner">
+            <Icon name="layers" />
+            <div className="text">
+              <span className="title">These chats aren’t in a project</span>
+              <span className="sub">AI can suggest where each one goes. You check it first.</span>
+            </div>
+            <Button kind="secondary" onClick={() => useStore.getState().openSort()}>
+              Sort…
+            </Button>
           </div>
         </div>
       )}
@@ -309,10 +316,10 @@ export function ConversationList({ showSidebarToggle, onOpen }: { showSidebarTog
                 Open a folder…
               </button>
             )}
-            {scope.kind === "project" && scope.id !== "folder:*" && filter === "all" && (
+            {scope.kind === "project" && filter === "all" && (
               <button type="button" className="btn btn-primary" onClick={() => useStore.getState().startDraft(scope.id)}>
                 <Icon name="plus" />
-                New chat in {title}
+                {scope.id === "folder:_home" ? "New chat" : `New chat in ${title}`}
               </button>
             )}
           </div>

@@ -14,6 +14,7 @@ import { finishHooks, moveFromOther, openOther, otherHere } from "./move";
 import { ensureParts, partsHere } from "./parts";
 import type { Earlier } from "./earlier";
 import { findTool, installTool, isChatTool, TOOLS } from "./tools";
+import type { MadeNote } from "../setup/guide";
 
 export interface FirstRunHost {
   isDone(): boolean;
@@ -31,12 +32,13 @@ export interface FirstRunHost {
   /** The chats already on this PC, to bring in or not. */
   earlier?: Earlier;
   github?: { api?: string; manager?: string };
+  /** The repository being made or just made, kept across a restart until it's connected. */
+  made?: MadeNote;
 }
 
 export class FirstRun {
   private s: SetupState;
   private stop: AbortController | null = null;
-  private made: string | null = null;
 
   constructor(private host: FirstRunHost) {
     this.s = { screen: "done", tools: [], chosen: [], earlier: null, busy: null, error: null, progress: null, later: false };
@@ -191,13 +193,10 @@ export class FirstRun {
   }
 
   makeRepo = () => this.work("make", {}, async () => {
-    // (Made already, but connecting to it didn't work: the same one again, not a second.)
-    if (!this.made) {
-      const r = await makeRepository(this.host.github);
-      if (!r.ok || !r.remote) return this.set({ busy: null, error: r.err ?? "GitHub couldn't make the repository." });
-      this.made = r.remote;
-    }
-    await this.connectTo(this.made);
+    // (Made already, but connecting to it didn't work, or the app closed first: the same one again, not a second.)
+    const r = await makeRepository({ ...this.host.github, note: this.host.made });
+    if (!r.ok || !r.remote) return this.set({ busy: null, error: r.err ?? "GitHub couldn't make the repository." });
+    await this.connectTo(r.remote);
   });
 
   async connect(remote: unknown) {
@@ -225,6 +224,7 @@ export class FirstRun {
       return this.set({ busy: null, error: setupError(r.out) });
     }
     log("setup", "sync is set up");
+    this.host.made?.clear();
     this.host.setDone();
     // From Settings, chats may be working: the restart waits for them.
     if (this.host.working()) this.set({ busy: "restart" });

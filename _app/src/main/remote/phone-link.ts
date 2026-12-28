@@ -15,10 +15,13 @@ import { appDataDir, repoDir, syncDir } from "../paths";
 import { log as appLog } from "../log";
 
 const log = (m: string) => appLog("phone", m);
+/** A ring nobody could hear any more isn't kept for a phone that was off. */
+const RING_TTL_S = 45;
 import { runEngineSerial } from "../sync/engine-bridge";
 import { RelayLink, type LinkState, type Peer } from "../../shared/relay-link";
 import { namesPrivate, withoutPrivate } from "./private-guard";
-import { b64u, idOf, loadIdentity, newIdentity, pairingCode, type Identity, type StoredIdentity } from "../../shared/relay-crypto";
+import type { PhoneMessage } from "../../shared/phone-news";
+import { b64u, idOf, loadIdentity, newIdentity, open, pairingCode, ReplayGuard, seal, unb64u, type Identity, type StoredIdentity } from "../../shared/relay-crypto";
 
 /** The relay a workspace's first PC sets up its room on (relay/, on Cloudflare). Empty: the phone link stays off. */
 export const DEFAULT_RELAY_URL = "wss://conversations-relay.conversations-relay.workers.dev";
@@ -74,6 +77,75 @@ export const REMOTE_CHANNELS = new Set([
   "composer:load",
   "workspace:list",
   "workspace:rename",
+  // Who is in the workspace, and the servers your chats run on (to look at).
+  "workspace:team",
+  "server:list",
+  // Percy, whole: his chat, his page and its settings (his Telegram is set up on the PC).
+  "percy:state",
+  "percy:brief",
+  "percy:set",
+  "percy:write",
+  "percy:retry",
+  "percy:decide",
+  "percy:cancelJob",
+  "percy:startJob",
+  "percy:undo",
+  "percy:editPoint",
+  "percy:stopEye",
+  "percy:setBounds",
+  "percy:forgetOrder",
+  "percy:endAway",
+  "percy:plans",
+  "percy:apps",
+  "percy:browser",
+  "percy:setAwake",
+  "percy:checkApps",
+  "percy:againApp",
+  "percy:snooze",
+  // (Not percy:callKey: the key is put in at the PC, and no phone hears it.)
+  "percy:call",
+  "percy:callEnd",
+  "percy:callWords",
+  "percy:telegram",
+  // Connections: your apps and who may use them. A sign-in opens on this PC. (Not connections:other,
+  // which can start a program here, nor signing in to a model.)
+  "connections:list",
+  "connections:asks",
+  "connections:notNow",
+  "connections:again",
+  "connections:suggestions",
+  "connections:search",
+  "connections:logo",
+  "connections:connect",
+  "connections:signIn",
+  "connections:remove",
+  "connections:tools",
+  "connections:setModel",
+  "guide:accounts",
+  // Automations: look, run now, pause (made and changed on the PC).
+  "auto:list",
+  "auto:update",
+  "auto:run",
+  "auto:reviewed",
+  // Which project a chat is in, and a project's files on this PC (where they go is picked on the PC).
+  "project:sortApply",
+  "project:sortUndo",
+  "follow:view",
+  "follow:count",
+  "follow:look",
+  "follow:add",
+  "follow:stop",
+  "follow:bring",
+  "follow:askOther",
+  "follow:sync",
+  // Another PC wants to join: you say so on the phone, with your fingerprint (Figma C1 to C5).
+  "guide:pairing",
+  "guide:answer",
+  "guide:approve",
+  "guide:decline",
+  // "Needs you": what finished, and that you've seen it.
+  "phone:news",
+  "phone:newsSeen",
 ]);
 
 /**
@@ -85,6 +157,11 @@ export function remoteRefusal(channel: string, args: unknown[]): string | null {
   if (channel === "chat:commands" && args[2]) return "Commands in another folder are listed on the PC";
   if (channel === "chat:mcp" && args[2]) return "Servers for another folder are listed on the PC";
   if (channel === "copy:can" && args[1]) return "A chat in a new folder starts on the PC";
+  if (channel === "auto:update") {
+    // When it runs, on which model and how freely; what it does and where is changed on the PC.
+    const patch = args[1];
+    if (!patch || typeof patch !== "object" || Object.keys(patch).some((k) => !["paused", "schedule", "model", "permissionMode"].includes(k))) return "Automations are changed on the PC";
+  }
   if (channel === "chat:send") {
     const opts = (args[2] ?? {}) as { shell?: unknown; folder?: unknown };
     if (opts.shell) return "Shell commands only run from the PC";
@@ -94,7 +171,7 @@ export function remoteRefusal(channel: string, args: unknown[]): string | null {
 }
 
 /** What a phone hears. */
-export const REMOTE_EVENTS = new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed", "codex-usage", "codex-account", "agy-account", "chat-resume", "model-switched", "mode-switched", "copy-changed"]);
+export const REMOTE_EVENTS = new Set(["index-changed", "sync-status", "chat-status", "chat-returned", "chat-pending", "usage", "alert", "settings-changed", "codex-usage", "codex-account", "agy-account", "chat-resume", "model-switched", "mode-switched", "copy-changed", "percy", "percy-brief", "automations-changed", "team-changed", "servers", "follow", "pairing", "phone-news", "connections"]);
 
 /** A channel's phone version, when it has one (the same call, but nothing opens on the PC). */
 export const phoneVersion = (channel: string) => `${channel}#phone`;
@@ -131,6 +208,8 @@ interface Options {
   shared?(): boolean;
   /** The relay's address when this workspace has none yet (a first PC): settings, else the built-in one. */
   relayUrl(): string | null;
+  /** (Tests) A relay on this PC instead of the workspace's own. */
+  localRelay?(): string | null;
   onStatus?(s: PhoneLinkStatus): void;
   /** "Keep this PC awake for my phone" (Figma M12, D2): on or off, kept by the phone link. */
   onKeepAwake?(on: boolean): void;
@@ -142,6 +221,19 @@ interface Options {
   power?(action: "sleep" | "shutdown"): Promise<{ ok: boolean; err?: string }>;
   /** The chats kept private on this PC (ids in lower case): a phone never hears of them. */
   privateChats?(): ReadonlySet<string>;
+  /** What a phone wants to be told about, and where a push reaches it (phone-news.ts). */
+  notify?(phone: string, v: Record<string, unknown>): void;
+  /** The phones allowed here now. */
+  allowed?(phones: string[]): void;
+  /** What came of a push. */
+  pushed?(phone: string, token: string, how: "ok" | "gone"): void;
+  /** The key a phone seals with; and what it says of a ring of Percy's. */
+  keyOf?(phone: string): string | null;
+  rang?(ring: unknown, what: unknown): void;
+  /** Percy's chat is on a phone's screen, or no longer on any. */
+  percyOpen?(on: boolean): void;
+  /** The link to the relay is open (again). */
+  opened?(): void;
   /** In a team's workspace, its PCs talk to each other too (turns.ts); null: they don't. */
   pcs?: {
     on(): boolean;
@@ -200,7 +292,7 @@ export function readPhones(): PhoneRecord[] {
   return out;
 }
 
-async function writeDevices(changes: { path: string; value: unknown; onlyIfAbsent?: boolean }[], message: string): Promise<{ ok: boolean; err?: string }> {
+export async function writeDevices(changes: { path: string; value: unknown; onlyIfAbsent?: boolean }[], message: string): Promise<{ ok: boolean; err?: string }> {
   const b64 = Buffer.from(JSON.stringify(changes), "utf8").toString("base64");
   const r = await runEngineSerial<{ ok: boolean; err?: string }>(["devices-write", "--json", "--changes", b64, "--message", message]);
   return r.json ?? { ok: false, err: r.stderr.split("\n")[0] || "the sync engine didn't answer" };
@@ -273,6 +365,20 @@ export class PhoneLink {
   private pcs = new Map<string, LinkedPc>();
 
   constructor(private o: Options) {}
+  /** Phones with Percy's chat on their screen now. */
+  private atPercy = new Set<string>();
+  private percySeen(phone: string, on: boolean) {
+    const before = this.atPercy.size > 0;
+    if (on) this.atPercy.add(phone);
+    else this.atPercy.delete(phone);
+    // (Said again while it's open: what he wrote meanwhile is read.)
+    if (on || before !== this.atPercy.size > 0) this.o.percyOpen?.(this.atPercy.size > 0);
+  }
+  /** A phone no longer listens. */
+  private gone(phone: string) {
+    this.listening.delete(phone);
+    if (this.atPercy.has(phone)) this.percySeen(phone, false);
+  }
   /** Phones said no to here since Pigeon started, in a team's workspace. */
   private refused = new Set<string>();
 
@@ -380,11 +486,12 @@ export class PhoneLink {
     void this.readPcs();
     const next = this.readTrusted();
     for (const id of this.phones.keys()) if (!next.has(id)) {
-      this.listening.delete(id);
+      this.gone(id);
       this.link?.forget(id);
     }
     this.phones = next;
-    const cfg = readRelayConfig();
+    this.o.allowed?.([...next.keys()]);
+    const cfg = this.where();
     if (this.link && cfg && (cfg.url !== this.config?.url || cfg.room !== this.config?.room)) {
       log("phone link: the relay's address or room changed; connecting again");
       this.stop();
@@ -405,12 +512,18 @@ export class PhoneLink {
     this.o.onKeepAwake?.(on);
   }
 
+  private where(): RelayConfig | null {
+    const c = readRelayConfig();
+    const local = c && this.o.localRelay?.();
+    return local ? { ...c, url: local } : c;
+  }
+
   async start() {
     this.o.onKeepAwake?.(this.settings.keepAwake);
     try {
       this.me = await identity();
       const pc = thisPc();
-      let cfg = readRelayConfig();
+      let cfg = this.where();
       const writes: { path: string; value: unknown; onlyIfAbsent?: boolean }[] = [];
       if (!cfg) {
         const url = this.o.relayUrl();
@@ -426,7 +539,7 @@ export class PhoneLink {
         const w = await writeDevices(writes, `Devices: phone link for ${pc.name}`);
         if (!w.ok) log(`couldn't save ${writes.map((x) => x.path).join(", ")} (${w.err}); trying again after a sync`);
         // Another PC may have made the room first: use the one GitHub has.
-        cfg = readRelayConfig() ?? cfg;
+        cfg = this.where() ?? cfg;
       }
       this.config = cfg;
       this.phones = this.readTrusted();
@@ -443,14 +556,22 @@ export class PhoneLink {
         onMessage: (from, body, introduced) => void this.message(from, body, introduced),
         onPeers: (peers) => {
           this.peers = peers;
-          for (const id of this.listening) if (!peers.some((p) => p.device === id)) this.listening.delete(id);
+          for (const id of this.listening) if (!peers.some((p) => p.device === id)) this.gone(id);
           this.emit();
           this.o.pcs?.changed();
         },
         onState: (s) => {
           this.emit(s);
           this.o.pcs?.changed();
+          if (s === "open") this.o.opened?.();
         },
+        onPushed: (ref, how) => {
+          const [phone, token] = this.pushes.get(ref) ?? [];
+          this.pushes.delete(ref);
+          if (phone && token && how !== "failed") this.o.pushed?.(phone, token, how);
+          else if (how === "failed") log("a push didn't go out");
+        },
+        onSaid: (from, data) => void this.said(from, data),
         log: (m) => log(`${m}`),
       });
       this.link.start();
@@ -464,8 +585,52 @@ export class PhoneLink {
   stop() {
     this.link?.stop();
     this.link = null;
-    this.listening.clear();
+    for (const id of [...this.listening]) this.gone(id);
     this.emit("off", "stopped");
+  }
+
+  /** Pushes on their way, by number: which phone and address each went to. */
+  private pushes = new Map<string, [phone: string, token: string]>();
+  private pushNo = 0;
+  /** Something for one phone's notifications: over the link when it's connected, and as a push (sealed for it alone) when it has an address. */
+  async tellPhone(phone: string, to: { token: string | null; key: string | null }, m: PhoneMessage, urgent: boolean) {
+    if (!this.link || !this.phones.has(phone)) return;
+    if (m.k === "ring") m = { ...m, device: this.me?.id, say: this.sayAt(phone) };
+    if (this.listening.has(phone)) void this.link.send(phone, { k: "push", m });
+    if (!to.token || !to.key) return;
+    try {
+      const key = await globalThis.crypto.subtle.importKey("raw", unb64u(to.key) as BufferSource, "AES-GCM", false, ["encrypt"]);
+      const ref = String(++this.pushNo);
+      const full = m.k === "show" ? { ...m, news: { ...m.news, device: this.me?.id } } : m;
+      const sealed = await seal(key, full);
+      if (!this.link?.push(ref, to.token, sealed, urgent, m.k === "ring" || m.k === "hush" ? RING_TTL_S : undefined)) return;
+      this.pushes.set(ref, [phone, to.token]);
+      if (this.pushes.size > 200) this.pushes.delete(this.pushes.keys().next().value!);
+    } catch (e) {
+      log(`a push couldn't be made (${(e as Error).message})`);
+    }
+  }
+
+  /** This phone's app is connected now. */
+  here(phone: string): boolean {
+    return this.listening.has(phone) && this.peers.some((p) => p.device === phone);
+  }
+  /** Where a phone's own code answers a ring while its app is closed. */
+  private sayAt(phone: string): string | undefined {
+    const c = this.config;
+    return c && this.me ? `${c.url.replace(/^ws/, "http").replace(/\/+$/, "")}/room/${c.room}/say?to=${this.me.id}&from=${phone}` : undefined;
+  }
+  private saidBefore = new ReplayGuard(500);
+  private async said(from: string, data: string) {
+    const k = this.phones.has(from) ? this.o.keyOf?.(from) : null;
+    if (!k) return;
+    try {
+      const key = await globalThis.crypto.subtle.importKey("raw", unb64u(k) as BufferSource, "AES-GCM", false, ["decrypt"]);
+      const m = (await open(key, data, this.saidBefore)) as { ring?: unknown; what?: unknown } | null;
+      this.o.rang?.(m?.ring, m?.what);
+    } catch (e) {
+      log(`what a phone said didn't open (${(e as Error).message})`);
+    }
   }
 
   /** Something the window hears: phones that are listening hear it too. */
@@ -512,7 +677,7 @@ export class PhoneLink {
       this.sessions.set(from, session);
       await link.send(from, { k: "welcome", pc: thisPc().name, session });
     } else if (m.k === "bye") {
-      this.listening.delete(from);
+      this.gone(from);
       this.sessions.delete(from);
     } else if (m.k === "pc" && typeof m.id === "string" && this.sessions.has(from) && (m as { s?: unknown }).s === this.sessions.get(from)) {
       // The phone's settings for this PC (M12): keep awake, and taking the phone off.
@@ -537,17 +702,30 @@ export class PhoneLink {
         const p = this.phones.get(from);
         this.trust = { trusted: this.trust.trusted.filter((x) => x !== from), removed: this.trust.removed };
         saveTrust(this.trust);
-        this.listening.delete(from);
+        this.gone(from);
         this.sessions.delete(from);
         await reply({ ok: true });
         if (p) await writeDevices([{ path: `phones/${from}.json`, value: null }], `Devices: ${p.name} took itself off`);
         this.refresh();
         return;
       }
+      if (op === "notify") {
+        this.o.notify?.(from, m as Record<string, unknown>);
+        return void reply({ ok: true });
+      }
+      if (op === "rang") {
+        // (The same comes through the relay from the phone's own code: the first to arrive counts.)
+        this.o.rang?.((m as { ring?: unknown }).ring, (m as { what?: unknown }).what);
+        return void reply({ ok: true });
+      }
       return void reply({ ok: false, err: "unknown" });
     } else if (m.k === "call" && typeof m.id === "string" && typeof m.ch === "string") {
       const reply = (r: { ok: boolean; value?: unknown; err?: string }) => link.send(from, { k: "ret", id: m.id, ...r });
       if (!this.sessions.has(from) || (m as { s?: unknown }).s !== this.sessions.get(from)) return void reply({ ok: false, err: "stale-session" });
+      if (m.ch === "phone:percyOpen") {
+        this.percySeen(from, (m.args as unknown[] | undefined)?.[0] === true);
+        return void reply({ ok: true, value: null });
+      }
       const fn = REMOTE_CHANNELS.has(m.ch) ? (this.o.handlers.get(phoneVersion(m.ch)) ?? this.o.handlers.get(m.ch)) : undefined;
       if (!fn) return void reply({ ok: false, err: `"${m.ch}" can't be used from a phone` });
       const args = Array.isArray(m.args) ? m.args : [];

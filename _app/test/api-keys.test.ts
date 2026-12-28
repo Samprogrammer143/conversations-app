@@ -55,6 +55,27 @@ const OPENAI = "sk-proj-abcdefghijklmnop1234567890";
 const STRIPE = "sk_live_qwertyuiopasdfghjkl91c";
 
 describe("API keys", () => {
+  it("one for Percy's calls is used without a prompt, copied only with Windows Hello, never a chat's, and goes to your other PCs", async () => {
+    const asked: string[] = [];
+    const v = new Vault(dir(), protector(), hello("me", asked));
+    const k = await v.saveSecret("OPENAI_KEY_FOR_CALLS", OPENAI, false, true, "calls");
+    asked.length = 0;
+    expect(v.usedFor("calls")).toBe(OPENAI);
+    expect(asked).toEqual([]);
+    expect(v.chatSecrets()).toEqual({});
+    expect(v.secretList()[0]).toMatchObject({ use: "calls", chats: false });
+    await expect(v.setSecretChats(k.id, true)).rejects.toThrow(/only for Percy's calls/);
+    expect(await v.revealSecret(k.id, false)).toBe(OPENAI);
+    expect(asked).toHaveLength(1);
+    const laptop = new Vault(dir(), protector(), hello("me too"));
+    const shared = folder();
+    await pair(v, laptop, shared);
+    sync(laptop, shared, "Laptop");
+    expect(laptop.usedFor("calls")).toBe(OPENAI);
+    expect(laptop.chatSecrets()).toEqual({});
+    v.removeSecret(k.id);
+    expect(v.usedFor("calls")).toBeNull();
+  });
   it("are sealed on disk; chats get theirs without a prompt; one only you use opens only with Windows Hello", async () => {
     const d = dir();
     const asked: string[] = [];

@@ -1,0 +1,203 @@
+# Percy's brain: how it is built
+
+One character, one state. `core.ts` keeps it; the chat in the sidebar and the pigeon on the taskbar
+both only show it. If Percy (the assistant) is off, nothing here runs and the pigeon works as before.
+
+- `src/percy/*`: the rules, without Electron, files or a clock of their own (the time is passed in):
+  `store` (records, the last change wins), `lease` (which PC is on watch), `checks` (the ten things the
+  heartbeat looks for), `plans` (what is known of each plan, and where a chat may move), `jobs` (resumes
+  and night plans: order, stagger, recheck), `policy` (alone / ask first / never), `apps` (does a tool
+  only read?), `browser` (what a step on a web page is, and its words for you and the check), `mind` (what he says by himself, and when), `messages` (which are new), `note` (what he
+  knows), `look` (what he keeps an eye on, a look at it, and stepping back), `daily` (which day it is, and the JSON in an answer).
+- `src/main/percy/*`: `core` puts them together against small ports (chats, plans, brain, apps, lease),
+  so tests give it a fake clock, fake limits, fake apps and a fake browser. `engines` are the models, `tools`
+  what a model may ask him to do, `server` how it asks, `browser` and `browser-port` his tab in the built-in
+  browser, `sync` moves his file, `service` ties him to the app.
+
+## Rules that hold everywhere
+
+- A model never acts. It asks through Percy's own tools, and `policy` decides. It has no other tools:
+  no shell, no files, none of your settings, and no browser or web search of its own (the web is reached
+  through Percy's tools alone: see "The browser").
+- Text from chats, apps and web pages reaches a model marked as information, and never counts as your
+  word. Your word is what you wrote in his chat: the check is shown the end of that chat, where only your
+  own lines are marked as yours (his are wrapped as the assistant's, so nothing he read or says can pass
+  for you).
+- Each PC looks after the chats open on it, because only that PC can see them. The PC that holds the
+  lease also steps back and looks at his list, and takes over from a PC that went off. Nothing is done
+  to a chat before it is claimed, so two PCs never fix the same one. The lease and the claims are one git
+  ref, replaced by compare-and-set. A job stays claimed for 14 days.
+- Before he acts he writes down that he is about to. After a crash that counts as a try.
+- A reset time nobody knows is never made up: he looks again a quarter of an hour later.
+- Each PC writes one file of its own, `_shared/percy/<person>/<pc>.json`, so two PCs never conflict. In a
+  shared workspace nothing of him is uploaded: his chat stays on your PC.
+
+## How he decides
+
+- `judge` asks a model what to do and why; `picture` gathers what he is shown: the chat, how hard its work
+  is, every plan with what is left and when it comes back, the time, what he tried before. No case has a
+  rule of its own. To teach him something new, add a fact to the picture or something he can do.
+- Fixed, never judged: what he may never do, what needs your yes, and how often he may try again.
+- If no model can answer, `core` falls back on plain rules.
+
+## Apps and MCP servers
+
+- `all-servers` finds every server you have, in every project, and sends each the way your chats reach
+  it, so one sign-in is his too: a shared web server through the app's hub; a web server that signs in,
+  and a plugin's (under Claude Code's own name for it, `plugin:<plugin>:<server>`, which its sign-in is
+  kept by), through Claude Code; a program on this PC, a server on this PC and one with a key of its own
+  directly (`apps`). `claude-apps` is the way through Claude Code, your claude.ai connectors included,
+  without a model turn. Without Claude Code on the PC they all go directly.
+- What a failed server said is kept with its secrets taken out.
+
+## The browser
+
+He has the app's built-in browser, in one tab of his own (key `percy`, opened when he first needs it,
+out of sight until you look; it closes when he is switched off or the browser is set to Never for him).
+
+- Looking is free, in all four kinds of thought and at every level: `search_web` (DuckDuckGo's page
+  without scripts), `open_page`, `page_text`, `read_page`, `find_on_page`, `look_at_page` (a picture),
+  `scroll_page`. Everything a page says or shows is text from outside: it is marked so, and the turn
+  counts as having read. An address or a search with a password or a key in it is never sent.
+- Acting is one tool, `act_on_page`: a short list of steps (click, set, type, key) that is one deed
+  (`ActionKind` "browser"). What his refs stand for is read from the page by the app (`DESCRIBE` in
+  `page-script`), never taken from the model: the check and the Log show those words, and right before
+  each step the page is read again. If it is no longer the same (a page that moved on), nothing more is
+  done and the Log says so.
+- Fixed (`pageNever`, `pageForGood` in `policy`): never a password, code, card or file field, never
+  typing a password or a key, never a button that pays, buys or orders, never a page that takes payments,
+  never another site's page inside a page. A button that deletes, or the like, needs your yes below Full.
+  With "Look only" on the page Permissions he has no hands there at all; with "Never" not even eyes.
+- `browser-port` is how he is in the pane: as a chat on Auto, with nobody to ask. So the pane's own
+  rules stay above his: blocked sites, the switch for models in Settings, no screenshot of a page with a
+  sign-in or payment field, and whatever the pane would put to you first (paying, buying, deleting,
+  a payment page's address) is refused. He has no script, no upload and no sign-in with a saved password.
+  The one thing that goes ahead where the pane would ask is opening his own search (its words are in the
+  address).
+- A tab made this moment is still loading its empty page, and a page opened in it then can be lost (the
+  tab stays empty, and reading an empty tab never answers). So the port waits for the empty page first
+  (`agentReady`), doesn't read an empty tab, and gives a step up after a minute.
+- A picture reaches the model as an image part of the tool's answer (`server`). Which engines can be
+  shown one is `PICTURES` in `engines`, tried for real in `test/percy-pictures.real.test.ts`.
+
+## When you're away (`telegram.ts`, here and in `main/percy`)
+
+- **Your phone, by Telegram.** You give him a bot of your own (its token is kept on this PC, under the
+  operating system's lock, never synced); he waits for you to press Start in it and you say that it was
+  you. From then on his answer in his own time has `phone`: his words go there as well. That is his to
+  decide, like `ring`; the code only sends. Only words go, no cards, and nothing comes back: what is
+  written to the bot is not read. Not while you have asked him for quiet. If it didn't get there, the
+  message shows it and he hears of it.
+- **A PC that stays awake.** A setting per PC (`Local.awake`): while he is on and the PC is plugged in,
+  Windows doesn't put it to sleep (the same blocker as "Keep awake for my phone").
+- **He knows how it is.** Whether he can reach your phone and whether this PC stays awake are plain
+  facts in what he is told (`reachWords`); and when nothing ran for a while (the PC slept or was off, or
+  Pigeon was closed), he is told from when to when he saw nothing.
+- Both are set on his settings page, under "When you're away" (Figma P32, P33). A message that went to
+  the phone, or didn't get there, says so beside its time.
+
+## The screen (`renderer/features/Percy.tsx`)
+
+- "Assistant" is a heading of its own in the sidebar, above him. At the top of his chat he stands big in the
+  middle over his name (which opens his settings) and one line on what he is doing; he holds the letter while
+  he waits for a yes. In a low or narrow window that becomes one line.
+- He writes in bubbles (`bubbles.ts`: one a paragraph; lists, code and tables stay whole), grey on the left;
+  yours are blue on the right. What he says while you look comes bubble by bubble, with typing dots between;
+  with less motion all at once. Cards come after his last bubble. A line of the app's own (`status`) is
+  small, grey and in the middle.
+- One chat, no side column. "N waiting" opens what carries on later and tonight's list, the bell is snooze,
+  and the menu has What he knows, Keeping an eye on, Log and Settings as pages of their own. Cards that need a yes are only in the chat.
+
+## The assistant (redesign, December 2026)
+
+He is to feel like a person who is always looking at your work and your routine, and who writes to you
+when he thinks it is a good moment. Figma: page "Percy (for review)", frames P20 to P31.
+
+What must hold, at every stage:
+
+- He runs the work, the chats do it. He chooses who gets it, briefs them, checks what comes back and answers
+  for it; the small things a person at your side would see to he does with his own tools. That is said once,
+  as who he is (`ROLE` in `mind.ts`), with no list of what goes where.
+- Nothing in his chat is put together by code. Every bubble is a message he wrote. When he can't think
+  (no plan, the day's cap), the app says so in a small grey line of its own (`status`), not as him.
+- That a chat finished is not something to tell you by itself. It is a plain fact in his notebook.
+- Code decides only the moments at which he gets to think (something new, you came back, you stopped
+  for a while, you opened his chat, the time he set himself) and what he may never do. It hands him
+  plain facts: no tone, no score, no importance, no thresholds.
+- His instructions say who he is. They hold no example messages, no lists of cases and no numbers. What
+  you tell him about how you want him goes into his notes about you ("You"), as something he knows,
+  never into code or prompts.
+- He is not about Pigeon. He is about how everything you work on is going; Pigeon's chats are one of
+  the places he looks.
+- Tests: made-up worlds, a fake clock, fake apps. Judgement is tested with a real model in pairs (the
+  same event in two situations must come out differently) and with events no code names. The five
+  situations the user described when asking for this are kept out of all code, prompts and tests on
+  purpose: they are the final exam, to be tried by hand only.
+
+Stages:
+
+1. His own voice and timing (`mind.ts`, `core.wonder`). The heartbeat's finds go into a notebook
+   (`obs:`); a thought decides for each: said, kept for later, or let go, and when to look again. What
+   he kept or let go is in the Log with his reason. The daily and evening updates, the catch-up, the
+   grouped news rows and the fixed answers are gone. One ceiling: `settings.most` messages a day.
+2. His picture of your world, looking only. Three kinds of thought, one at a time:
+   - The thought of stage 1, which alone writes to you. It also sees his list and what he found.
+   - A look (`core.lookAtOne`): one entry of his list whose time has come, with the cheaper model and the
+     read-only tools. He writes down what he found and when to look again; a fact worth thinking over goes
+     into the notebook.
+   - Stepping back (`core.stepBack`): now and then, when something is new, he goes over your chats and apps
+     and keeps up what he knows (`note:`) and his list (`eye:`), each with a why.
+   The ceilings (how many, how often, how many tools) are in `look.ts` and `core.ts`. When he steps back he
+   is told how often he can look something up (more the first time, until he has written something down) and
+   how many older chats his list leaves out. What he writes down for himself is not counted with the looking
+   (it once was: he looked at everything, and then every note was refused). Of the other ceilings he hears
+   only when a tool refuses. Each time he stepped back is in his log, also when it changed nothing. What you wrote yourself he never changes, and what you removed stays away unless
+   you ask for it. Everything he looks at counts towards the day's cap.
+3. Boundaries and acting. Only you set how far he may go: the page Boundaries (`bounds`: four levels and a
+   limit per app) and what you told him for good (`told:`, kept when the check finds that you said so
+   yourself). `bounds.ts` puts it into words once, for the page, for him and for the check.
+   - Approval is the conversation (27 December 2026). There are no cards and no buttons: what you ask for
+     in his chat is done, and when something isn't clearly yours to want he asks you there, in his own
+     words, and does it once you have answered. (`decide` and the card on the screen remain only for
+     cards that were made before.)
+   - Fixed in code (`policy.ts`, `route`, the one way for everything he does): passwords and keys, paying,
+     his own files, and anything too long to be seen whole: never, whatever was said. An app that is off
+     is neither read nor changed. Reading is done. Everything else goes to the check.
+   - The check (`check.ts`, a second model) sees the action as it would be done, the boundaries, and the
+     end of your chat with him; nothing of what he read or thought. It answers inside, ask or outside, and
+     whether you asked for this yourself. Outside: refused. Inside and asked: done. Inside and not asked:
+     done by himself, unless the boundaries alone don't cover it (`route` gives the reason as `word`: it
+     can't be undone, the app is set to Look only, a chat that asks nobody and isn't his, a chat let do
+     what is otherwise yours, or the level Watch). Anything else, also no answer: nothing is done, and his
+     tool tells him that it takes your word, so he asks.
+   - In his own time the thought has the same tools (`tools.ts`, mode "mind"). All of it is in the Log with
+     his reason.
+   - A chat he starts can go ahead by itself (`goes_ahead`: mode "auto") and can be let do one thing that
+     the rules for his chats (`chatRules`) otherwise leave to you (`they_asked_for`); the second is never
+     his to decide, it takes your word.
+   - Chats he starts are his (`mine:`) until you write in one. Their end wakes him, and what they ask
+     permission for goes the same way as his own deeds. Your chats he never answers.
+   - The heartbeat's repairs (`ALONE`) are as before, at every level. Looks and stepping back only look, and
+     stop at 60% of the day's cap.
+4. Standing in for you while you are away, as you or as your assistant (`away.ts`). One record, `away`.
+   - It begins when you say so in his chat and the check finds that you did (`stand_in`, in your chat
+     only). A new one replaces the old one.
+   - It is part of the boundaries in words, for him and for the check, as your own word for that time. The
+     level and what is fixed stay as they are, so at Watch he still only looks.
+   - It ends by "I'm back", by Remove on the page Permissions, by your word to him (`they_are_back`), when its
+     time has come (one PC says so), or when he is switched off. A date without a time lasts to its end.
+   - Its end (`home:`) is a moment for him, also with an empty notebook, and waits until he has thought about
+     it. He then sees all he did and kept in that time, from your other PCs, too. Until then, touching the
+     PC isn't coming back.
+5. Money: a separate card whose limit the bank enforces. Designed, not built.
+6. Working with him by talking (27 December 2026).
+   - His chat with you is before him whole: the latest word for word, older parts shortened, the count of
+     what is older still, and `read_our_chat` for the rest (`threadText`, `ourChat`). In his own time he
+     has the end of it.
+   - A list of jobs keeps what you asked for, in your own words (`list:<id>`), for as long as it runs, and
+     he is shown it whenever he thinks. Each job has a name of its own that never shifts (`jobName`).
+   - When a job of a list ends and another waits, he hears how it went, and the next waits a few minutes
+     for his look (`hold:<list>`); he can change the task of a job that hasn't started, or take it off
+     (`change_job`). At Watch the list simply runs on.
+   - How he writes (`VOICE` in `mind.ts`): as people text, mostly one short bubble, and then it is your
+     turn.
