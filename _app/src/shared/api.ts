@@ -63,6 +63,10 @@ export interface ConversationsApi {
     setAutoUpdates(on: boolean): Promise<{ on: boolean; available: boolean }>;
     /** Brings the app's code up to date now, whatever the setting: the version ready to load, if any, or why it couldn't check. */
     checkForUpdates(): Promise<{ ready: string | null; current: string; error?: string }>;
+    /** Beta versions on this PC. `running`: this copy is one. `normal`: the version turning them off goes back to. */
+    betas(): Promise<{ on: boolean; running: boolean; normal: string | null }>;
+    /** Turns them on or off, and gets what that brings (its answer is a check for updates'). */
+    setBetas(on: boolean): Promise<{ ready: string | null; current: string; error?: string }>;
     /** Restarts into the newer version. Chats running in the app end and can be carried on afterwards. */
     restart(): Promise<void>;
     showSettings(section?: string): Promise<void>;
@@ -374,7 +378,8 @@ export interface ConversationsApi {
     save(patch: { drafts?: Record<string, string>; prefs?: Record<string, ComposerPrefs | null> }): Promise<void>;
   };
   on(event: "index-changed", cb: (ids: string[] | null) => void): () => void;
-  on(event: "update-ready", cb: (version: string) => void): () => void;
+  /** Null: there is none any more (betas were turned off again before a restart). */
+  on(event: "update-ready", cb: (version: string | null) => void): () => void;
   on(event: "sync-status", cb: (s: SyncStatus) => void): () => void;
   on(event: "usage", cb: (u: PlanUsage | null) => void): () => void;
   on(event: "workspaces-changed", cb: () => void): () => void;
@@ -431,6 +436,8 @@ export const CHANNELS = [
   "app:autoUpdates",
   "app:setAutoUpdates",
   "app:checkForUpdates",
+  "app:betas",
+  "app:setBetas",
   "app:restart",
   "app:showSettings",
   "app:showMain",

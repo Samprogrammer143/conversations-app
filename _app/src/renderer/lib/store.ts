@@ -428,8 +428,13 @@ export const useStore = create<State>((set, get) => ({
     });
     // An update stays on screen until you act on it.
     const offerUpdate = (v: string | null) => {
-      if (!v || get().toasts.some((t) => t.text.startsWith("Pigeon "))) return;
-      get().toast({ text: `Pigeon ${v} is ready to install`, icon: "check", actionLabel: "Restart", onAction: () => void api.app.restart(), durationMs: 24 * 60 * 60 * 1000 });
+      const text = `Pigeon ${v} is ready to install`;
+      // One offer at a time, and none for a version that isn't coming any more.
+      const shown = get().toasts.filter((t) => /^Pigeon .* is ready to install$/.test(t.text));
+      if (v && shown.some((t) => t.text === text)) return;
+      for (const t of shown) get().dismissToast(t.id);
+      if (!v) return;
+      get().toast({ text, icon: "check", actionLabel: "Restart", onAction: () => void api.app.restart(), durationMs: 24 * 60 * 60 * 1000 });
     };
     api.on("update-ready", offerUpdate);
     void api.app.updateReady().then(offerUpdate);

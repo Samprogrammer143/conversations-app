@@ -1030,6 +1030,28 @@ var AlertWatcher = class {
 // src/main/main.ts
 import { app as app5, BrowserWindow as BrowserWindow3, clipboard, safeStorage, dialog as dialog4, ipcMain, Menu as Menu2, nativeImage, nativeTheme as nativeTheme2, Notification as Notification2, powerMonitor, powerSaveBlocker, screen as screen2, session as electronSession3, shell as shell3, Tray } from "electron";
 
+// src/shared/versions.ts
+function readVersion(json2) {
+  try {
+    const m = JSON.parse(json2);
+    if (typeof m?.version !== "string" || !m.version) return null;
+    return { version: m.version, ...Number.isInteger(m.beta) && m.beta > 0 ? { beta: m.beta } : {} };
+  } catch {
+    return null;
+  }
+}
+var versionLabel = (v) => v.beta ? `${v.version} beta ${v.beta}` : v.version;
+function compareVersions(a, b) {
+  const pa = a.version.split(".").map(Number);
+  const pb = b.version.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  return (a.beta ?? Infinity) === (b.beta ?? Infinity) ? 0 : (a.beta ?? Infinity) - (b.beta ?? Infinity);
+}
+function worthRestarting(found2, running2) {
+  const d = compareVersions(found2, running2);
+  return d > 0 || d < 0 && !!running2.beta && !found2.beta;
+}
+
 // src/main/index/service.ts
 import fs13 from "node:fs";
 import os7 from "node:os";
@@ -3879,10 +3901,10 @@ function agyInstall(fresh2 = false) {
     }
   }) ?? null;
   found = { path: p, version: found?.path === p ? found.version : null };
-  if (p && !found.version) void readVersion(p);
+  if (p && !found.version) void readVersion2(p);
   return found;
 }
-function readVersion(p) {
+function readVersion2(p) {
   return new Promise((done) => {
     try {
       execFile5(p, ["--version"], { windowsHide: true, timeout: 15e3 }, (err, out) => {
@@ -19318,7 +19340,7 @@ function phraseKey(words, salt) {
   );
 }
 
-// node_modules/@scure/bip39/wordlists/english.js
+// ../../conversations-app-phone/_app/node_modules/@scure/bip39/wordlists/english.js
 var wordlist = /* @__PURE__ */ Object.freeze(`abandon
 ability
 able
@@ -26941,13 +26963,14 @@ var iconFile = (name) => {
   return !DIST.includes("app.asar") && fs74.existsSync(own) ? own : path72.join(RESOURCES, name);
 };
 files.icon = iconFile("icon.ico");
-var APP_VERSION = (() => {
+var RUNNING = (() => {
   try {
-    return JSON.parse(fs74.readFileSync(path72.join(DIST, "app.json"), "utf8")).version || app5.getVersion();
+    return readVersion(fs74.readFileSync(path72.join(DIST, "app.json"), "utf8")) ?? { version: app5.getVersion() };
   } catch {
-    return app5.getVersion();
+    return { version: app5.getVersion() };
   }
 })();
+var APP_VERSION = versionLabel(RUNNING);
 if (process.env.CONVERSATIONS_DATA_DIR || isMac || isStore()) app5.setPath("userData", path72.join(appDataDir(), "electron"));
 if (!app5.requestSingleInstanceLock()) {
   app5.quit();
@@ -28106,16 +28129,12 @@ function openSettings(section) {
   settingsWin.on("closed", () => settingsWin = null);
 }
 var updateReady = null;
-var newer = (a, b) => {
-  const pa = a.split(".").map(Number);
-  const pb = b.split(".").map(Number);
-  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
-  return false;
-};
 var appRefreshAt = 0;
 var manualUpdatesFile = () => path72.join(appRepoDir(), ".git", "conversations-manual-updates");
 var autoUpdates = () => !fs74.existsSync(manualUpdatesFile());
 var updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs74.existsSync(path72.join(appRepoDir(), ".git"));
+var betaFile = () => path72.join(appRepoDir(), ".git", "conversations-beta");
+var betasOn = () => fs74.existsSync(betaFile());
 var updatesState = () => ({ on: autoUpdates(), available: updatesHere() });
 var toolsOff = (id) => !autoUpdates() || updatesOff(id, baseEnv());
 var offNow = /* @__PURE__ */ new Map();
@@ -28207,16 +28226,14 @@ function checkForUpdate() {
     (done) => execFile12("git", ["-C", source2, "show", "HEAD:_app/dist/app.json"], { windowsHide: true, timeout: 2e4 }, (err, stdout) => {
       done();
       if (err) return;
-      try {
-        const v = String(JSON.parse(stdout).version || "");
-        if (v && newer(v, APP_VERSION) && v !== updateReady) {
-          updateReady = v;
-          log("app", `version ${v} is ready; it loads at the next start`);
-          refreshTrayMenu();
-          broadcast("update-ready", v);
-        }
-      } catch {
-      }
+      const found2 = readVersion(stdout);
+      if (!found2) return;
+      const v = worthRestarting(found2, RUNNING) ? versionLabel(found2) : null;
+      if (v === updateReady) return;
+      updateReady = v;
+      if (v) log("app", `version ${v} is ready; it loads at the next start`);
+      refreshTrayMenu();
+      broadcast("update-ready", v);
     })
   );
 }
@@ -28547,6 +28564,26 @@ function registerIpc() {
     return updatesState();
   });
   handle("app:checkForUpdates", () => checkNow());
+  handle("app:betas", async () => {
+    const normal = await new Promise(
+      (done) => execFile12("git", ["-C", appRepoDir(), "show", "origin/release:_app/dist/app.json"], { windowsHide: true, timeout: 2e4 }, (err, out) => done(err ? null : readVersion(out)?.version ?? null))
+    );
+    return { on: betasOn(), running: !!RUNNING.beta, normal };
+  });
+  handle("app:setBetas", async (on) => {
+    if (typeof on !== "boolean" || !updatesHere()) return { ready: updateReady, current: APP_VERSION, error: "Updates aren't checked from this copy of Pigeon." };
+    await checking?.catch(() => {
+    });
+    try {
+      if (on) fs74.writeFileSync(betaFile(), (/* @__PURE__ */ new Date()).toISOString());
+      else fs74.rmSync(betaFile(), { force: true });
+    } catch (e) {
+      log("app", `could not change beta versions: ${e.message}`);
+      return { ready: updateReady, current: APP_VERSION, error: "That couldn't be saved." };
+    }
+    log("app", `beta versions ${on ? "on" : "off"}`);
+    return checkNow();
+  });
   handle("app:restart", () => restartForUpdate());
   handle("workspace:list", async () => {
     const r = workspacesForWindow();

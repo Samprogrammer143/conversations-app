@@ -20,6 +20,8 @@ export interface Confirm {
   keep: string;
   /** A warning sign and a red button (otherwise a plain question). */
   danger?: boolean;
+  /** Something harmless, asked only so it isn't a surprise: going ahead is the main button, on the right. */
+  plain?: boolean;
 }
 
 export function ConfirmSheet({ c, close }: { c: Confirm; close: (yes: boolean) => void }) {
@@ -69,12 +71,19 @@ export function ConfirmSheet({ c, close }: { c: Confirm; close: (yes: boolean) =
           </label>
         )}
         <div className="s-actions-row">
-          <Button kind={c.danger ? "danger" : "secondary"} disabled={!ready} onClick={() => ready && close(true)}>
-            {c.confirm}
-          </Button>
-          <Button kind="primary" autoFocus onClick={() => close(false)}>
+          {!c.plain && (
+            <Button kind={c.danger ? "danger" : "secondary"} disabled={!ready} onClick={() => ready && close(true)}>
+              {c.confirm}
+            </Button>
+          )}
+          <Button kind={c.plain ? "secondary" : "primary"} autoFocus onClick={() => close(false)}>
             {c.keep}
           </Button>
+          {c.plain && (
+            <Button kind="primary" disabled={!ready} onClick={() => ready && close(true)}>
+              {c.confirm}
+            </Button>
+          )}
         </div>
       </div>
     </div>

@@ -106,6 +106,7 @@
   text-align: left;
 }
 .s-row + .s-row::before,
+.s-live + .s-row::before,
 .s-row + .s-live > .s-row::before {
   content: "";
   position: absolute;

@@ -265,7 +265,16 @@ export function ensureAppClone() {
 // the release branch (it didn't exist yet); a copy that has follows nothing while the branch
 // is gone (deleted by mistake, say) rather than main's untested commits. Null: wait.
 const FOLLOWS_RELEASE = "conversations.followsRelease";
+/** In the app's repository's .git: this PC gets beta versions (Settings > About). */
+export const BETA_UPDATES = "conversations-beta";
+const wantsBeta = (cwd = APP_DIR) => fs.existsSync(path.join(cwd, ".git", BETA_UPDATES));
+// The commit of the beta branch this copy was last put at (git config): only from exactly there is a
+// copy ever moved any way but forward (to a beta made anew, or back to the release branch), so
+// commits of someone's own are never left behind.
+const BETA_AT = "conversations.betaAt";
 export function appUpdateBranch(cwd = APP_DIR) {
+  // A PC that asked for betas follows the beta branch, until the release branch has all of it.
+  if (wantsBeta(cwd) && appGit(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/beta"], cwd).ok && !appGit(["merge-base", "--is-ancestor", "origin/beta", "origin/release"], cwd).ok) return "origin/beta";
   if (appGit(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/release"], cwd).ok) return "origin/release";
   return appGit(["config", "--get", FOLLOWS_RELEASE], cwd).out === "true" ? null : "origin/main";
 }
@@ -310,24 +319,35 @@ export function refreshApp({ force = false, background = false } = {}) {
   const dirty = appGit(["status", "--porcelain", "--untracked-files=no"]);
   if (!dirty.ok || dirty.out) return { ok: true, skipped: "changed" };
   const before = appGit(["rev-parse", "HEAD"]).out;
-  // Only main and the release branch (no other branch is ever downloaded), and the release
+  // Only main and the release branch (and the beta branch, where it was asked for), and the release
   // branch noticed as gone if it goes: a pattern matches nothing rather than failing.
-  const f = appGit(["fetch", "--quiet", "--prune", "origin", "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/release*:refs/remotes/origin/release*"]);
+  const f = appGit(["fetch", "--quiet", "--prune", "origin", "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/release*:refs/remotes/origin/release*", ...(wantsBeta() ? ["+refs/heads/beta*:refs/remotes/origin/beta*"] : [])]);
   if (!f.ok) return { ok: false, offline: true, err: f.err };
-  const target = appUpdateBranch();
+  let target = appUpdateBranch();
   if (!target) {
     log("the app's release branch is gone from GitHub: waiting for it before updating the app again");
     return { ok: true, skipped: "no-release" };
   }
   // A copy just made from main can be ahead of the release branch, on commits not tested yet:
   // it starts at the release branch instead. From then on it only ever moves forward.
-  const back = first && target === "origin/release" && appGit(["merge-base", "--is-ancestor", target, "HEAD"]).ok;
+  // The one exception: a copy that is at a beta, which goes back when betas are turned off.
+  const atBeta = appGit(["config", "--get", BETA_AT]).out === before;
+  let forward = appGit(["merge-base", "--is-ancestor", "HEAD", target]).ok;
+  // A beta that lacks something this copy already has (a fix released since, say) isn't taken: the
+  // release branch goes on being followed until there is one that has it.
+  if (target === "origin/beta" && !forward && !atBeta && appGit(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/release"]).ok) {
+    target = "origin/release";
+    forward = appGit(["merge-base", "--is-ancestor", "HEAD", target]).ok;
+  }
+  const back = (atBeta && !forward) || (first && target === "origin/release" && appGit(["merge-base", "--is-ancestor", target, "HEAD"]).ok);
   const m = back ? appGit(["reset", "--keep", "--quiet", target]) : appGit(["merge", "--ff-only", "--quiet", target]);
   if (!m.ok) return { ok: false, err: m.err };
   if (target === "origin/release" && appGit(["config", "--get", FOLLOWS_RELEASE]).out !== "true") appGit(["config", FOLLOWS_RELEASE, "true"]);
   if (first) stampNow();
   const after = appGit(["rev-parse", "HEAD"]).out;
-  if (before !== after) log(`the app's repository ${back ? "started at the release branch" : "updated to"} ${after.slice(0, 12)}`);
+  if (target === "origin/beta") appGit(["config", BETA_AT, after]);
+  else if (appGit(["config", "--get", BETA_AT]).ok) appGit(["config", "--unset-all", BETA_AT]);
+  if (before !== after) log(`the app's repository ${back ? `moved to ${target.slice("origin/".length)} at` : "updated to"} ${after.slice(0, 12)}`);
   const runtime = ensureRuntime();
   return { ok: true, updated: before !== after, from: before, to: after, branch: target.slice("origin/".length), runtime };
 }

@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { AlertWatcher, type AlertWhy } from "./alert";
 import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, screen, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import type { EditField, EditValue } from "../shared/api";
+import { readVersion, versionLabel, worthRestarting, type Version } from "../shared/versions";
 import type { AppInfo, Attachment, Automation, ChatTurn, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings, SetupToolId } from "../shared/types";
 import { IndexService } from "./index/service";
 import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, search, sharedWithOthers, sidebarData, teamPeople, type PendingEdits, type QueryContext } from "./index/queries";
@@ -135,13 +136,14 @@ const iconFile = (name: string) => {
 };
 files.icon = iconFile("icon.ico");
 // The app code's own version (it can be newer than the installer, via the repository).
-const APP_VERSION: string = (() => {
+const RUNNING: Version = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(DIST, "app.json"), "utf8")).version || app.getVersion();
+    return readVersion(fs.readFileSync(path.join(DIST, "app.json"), "utf8")) ?? { version: app.getVersion() };
   } catch {
-    return app.getVersion();
+    return { version: app.getVersion() };
   }
 })();
+const APP_VERSION = versionLabel(RUNNING);
 
 // A sandbox (development, tests) keeps its own Electron profile too, so its
 // single-instance lock never collides with the installed app's. On a Mac the profile always
@@ -1493,12 +1495,6 @@ function openSettings(section?: string) {
 // the next start. The app says so, in the window and the tray, instead of
 // leaving it to a restart nobody knows they need.
 let updateReady: string | null = null;
-const newer = (a: string, b: string) => {
-  const pa = a.split(".").map(Number);
-  const pb = b.split(".").map(Number);
-  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
-  return false;
-};
 // This PC's copy of the app's repository is brought up to date (and set up, the first
 // time) by the engine's `app` command, every ten minutes; not while developing or testing,
 // unless the test names its own copy.
@@ -1510,6 +1506,9 @@ const autoUpdates = () => !fs.existsSync(manualUpdatesFile());
 // The setting means something only where this app updates from its own copy of the repository
 // (not while developing or testing, nor on a PC still on the old layout).
 const updatesHere = () => !(engineOverridden() && !process.env.CONVERSATIONS_APP_HOME) && fs.existsSync(path.join(appRepoDir(), ".git"));
+// Beta versions on this PC: a file beside it, which the engine reads (it follows the beta branch then).
+const betaFile = () => path.join(appRepoDir(), ".git", "conversations-beta");
+const betasOn = () => fs.existsSync(betaFile());
 const updatesState = () => ({ on: autoUpdates(), available: updatesHere() });
 /** Claude Code, Codex and Antigravity: their newest models come only with their newest versions. */
 const toolsOff = (id: ToolId) => !autoUpdates() || updatesOff(id, baseEnv() as NodeJS.ProcessEnv);
@@ -1611,15 +1610,15 @@ function checkForUpdate(): Promise<void> {
     execFile("git", ["-C", source, "show", "HEAD:_app/dist/app.json"], { windowsHide: true, timeout: 20_000 }, (err, stdout) => {
       done();
       if (err) return;
-      try {
-        const v = String(JSON.parse(stdout).version || "");
-        if (v && newer(v, APP_VERSION) && v !== updateReady) {
-          updateReady = v;
-          log("app", `version ${v} is ready; it loads at the next start`);
-          refreshTrayMenu();
-          broadcast("update-ready", v);
-        }
-      } catch {}
+      const found = readVersion(stdout);
+      if (!found) return;
+      // (None any more: betas were turned off again before a restart.)
+      const v = worthRestarting(found, RUNNING) ? versionLabel(found) : null;
+      if (v === updateReady) return;
+      updateReady = v;
+      if (v) log("app", `version ${v} is ready; it loads at the next start`);
+      refreshTrayMenu();
+      broadcast("update-ready", v);
     }),
   );
 }
@@ -2033,6 +2032,27 @@ function registerIpc() {
     return updatesState();
   });
   handle("app:checkForUpdates", () => checkNow());
+  handle("app:betas", async () => {
+    // What turning them off goes back to: the release branch as this PC last saw it.
+    const normal = await new Promise<string | null>((done) =>
+      execFile("git", ["-C", appRepoDir(), "show", "origin/release:_app/dist/app.json"], { windowsHide: true, timeout: 20_000 }, (err, out) => done(err ? null : (readVersion(out)?.version ?? null))),
+    );
+    return { on: betasOn(), running: !!RUNNING.beta, normal };
+  });
+  handle("app:setBetas", async (on: unknown) => {
+    if (typeof on !== "boolean" || !updatesHere()) return { ready: updateReady, current: APP_VERSION, error: "Updates aren't checked from this copy of Pigeon." };
+    // (A check under way was for the other setting: this one's comes after it.)
+    await checking?.catch(() => {});
+    try {
+      if (on) fs.writeFileSync(betaFile(), new Date().toISOString());
+      else fs.rmSync(betaFile(), { force: true });
+    } catch (e) {
+      log("app", `could not change beta versions: ${(e as Error).message}`);
+      return { ready: updateReady, current: APP_VERSION, error: "That couldn't be saved." };
+    }
+    log("app", `beta versions ${on ? "on" : "off"}`);
+    return checkNow();
+  });
   handle("app:restart", () => restartForUpdate());
   // Workspaces: one Claude account each; switching restarts the app into the other one.
   // Each workspace's Claude account as Claude Code reports it (cached for a minute).

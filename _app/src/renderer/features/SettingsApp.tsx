@@ -45,33 +45,50 @@ function Group({ title, children }: { title?: string; children: ReactNode }) {
   );
 }
 
-/** Updates: automatic (the default) or only when you check; and a check now. */
+const BETA_CONFIRM = () => ({
+  title: `Get beta versions on this ${pcWord()}?`,
+  why: "Betas are test versions. New things arrive here first, and some may not work properly yet. Your other PCs aren’t changed, and turning this off goes back to the normal version.",
+  confirm: "Get beta versions",
+  keep: "Cancel",
+  plain: true,
+});
+
+/** Updates: automatic (the default) or only when you check; a check now; and beta versions, on this PC only. */
 function Updates() {
   const [state, setState] = useState<{ on: boolean; available: boolean } | null>(null);
+  const [betas, setBetas] = useState<{ on: boolean; running: boolean; normal: string | null } | null>(null);
+  const [asking, setAsking] = useState(false);
   const [ready, setReady] = useState<string | null>(null);
   const [check, setCheck] = useState<{ kind: "idle" | "checking" | "latest" | "error"; text?: string }>({ kind: "idle" });
   useEffect(() => {
     // Read again whenever the window comes back: another workspace's window may have changed it.
     const read = () => {
       void api.app.autoUpdates().then(setState);
-      void api.app.updateReady().then((v) => v && setReady(v));
+      void api.app.betas().then(setBetas);
+      void api.app.updateReady().then(setReady);
     };
     read();
     window.addEventListener("focus", read);
-    const off = api.on("update-ready", (v) => setReady(v));
+    const off = api.on("update-ready", setReady);
     return () => {
       window.removeEventListener("focus", read);
       off();
     };
   }, []);
-  const checkNow = async () => {
+  const checkWith = async (ask: () => Promise<{ ready: string | null; error?: string }>) => {
     setCheck({ kind: "checking" });
-    const r = await api.app.checkForUpdates().catch(() => null);
-    if (r?.ready) setReady(r.ready);
-    setCheck(r?.ready ? { kind: "idle" } : r && !r.error ? { kind: "latest" } : { kind: "error", text: r?.error ?? "Couldn't check for updates." });
+    const r = await ask().catch(() => null);
+    if (r) setReady(r.ready);
+    setCheck(r?.error ? { kind: "error", text: r.error } : r?.ready ? { kind: "idle" } : r ? { kind: "latest" } : { kind: "error", text: "Couldn't check for updates." });
+  };
+  const turnBetas = async (on: boolean) => {
+    setBetas((b) => b && { ...b, on });
+    await checkWith(() => api.app.setBetas(on));
+    void api.app.betas().then(setBetas);
   };
   if (state && !state.available) return null;
-  const detail = ready ? `Version ${ready} is ready.` : check.kind === "checking" ? "Checking…" : check.kind === "latest" ? "You have the latest version." : check.kind === "error" ? check.text : undefined;
+  const checking = check.kind === "checking";
+  const detail = checking ? "Checking…" : check.kind === "error" ? check.text : ready ? `Version ${ready} is ready.` : check.kind === "latest" ? "You have the latest version." : undefined;
   return (
     <>
       <Row label="Update automatically" detail={state?.on === false ? "Pigeon stays on this version until you check for updates." : "New versions download in the background and load when Pigeon restarts."}>
@@ -79,17 +96,34 @@ function Updates() {
       </Row>
       <div className="s-live" aria-live="polite" style={{ display: "contents" }}>
         <Row label="Check for updates" detail={detail}>
-          {ready ? (
+          {ready && !checking ? (
             <button type="button" className="btn btn-primary btn-small" onClick={() => void api.app.restart()}>
               Restart
             </button>
           ) : (
-            <button type="button" className="btn btn-secondary btn-small" disabled={check.kind === "checking"} onClick={() => void checkNow()}>
+            <button type="button" className="btn btn-secondary btn-small" disabled={checking} onClick={() => void checkWith(() => api.app.checkForUpdates())}>
               Check now
             </button>
           )}
         </Row>
       </div>
+      {betas && (
+        <Row
+          label="Beta versions"
+          detail={betas.on ? `On for this ${pcWord()}. Betas are test versions and may have problems. Turn off to go back to ${betas.normal ?? "the normal version"}.` : "Test versions with new things early. They may have problems. Turning this off goes back to the normal version."}
+        >
+          <Toggle label="Beta versions" checked={betas.on} disabled={checking} onChange={(v) => (v ? setAsking(true) : void turnBetas(false))} />
+        </Row>
+      )}
+      {asking && (
+        <ConfirmSheet
+          c={BETA_CONFIRM()}
+          close={(yes) => {
+            setAsking(false);
+            if (yes) void turnBetas(true);
+          }}
+        />
+      )}
     </>
   );
 }

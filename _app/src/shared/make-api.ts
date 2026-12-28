@@ -23,6 +23,8 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       autoUpdates: () => invoke("app:autoUpdates"),
       setAutoUpdates: (on) => invoke("app:setAutoUpdates", on),
       checkForUpdates: () => invoke("app:checkForUpdates"),
+      betas: () => invoke("app:betas"),
+      setBetas: (on) => invoke("app:setBetas", on),
       restart: () => invoke("app:restart"),
       showSettings: (section) => invoke("app:showSettings", section),
       showMain: (conversationId) => invoke("app:showMain", conversationId),

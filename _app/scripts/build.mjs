@@ -96,7 +96,7 @@ for (const f of ["icon.ico", "icon.png", "icon-mac.png", "tray.ico", "tray-badge
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 // The shell compares this with the copy it was installed with (see src/shell/choose.ts).
-fs.writeFileSync(path.join(dist, "app.json"), `${JSON.stringify({ version: pkg.version, minShell: "1.0.0", builtAt: new Date().toISOString() }, null, 2)}\n`);
+fs.writeFileSync(path.join(dist, "app.json"), `${JSON.stringify({ version: pkg.version, ...(pkg.beta ? { beta: pkg.beta } : {}), minShell: "1.0.0", builtAt: new Date().toISOString() }, null, 2)}\n`);
 fs.writeFileSync(path.join(root, "dist-forwarder", "app.json"), `${JSON.stringify({ version: pkg.version, minShell: "1.0.0", forwarder: true, builtAt: new Date().toISOString() }, null, 2)}\n`);
 
 console.log(`built in ${Date.now() - t0} ms`);

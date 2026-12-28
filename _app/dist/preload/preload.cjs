@@ -16,6 +16,8 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       autoUpdates: () => invoke("app:autoUpdates"),
       setAutoUpdates: (on2) => invoke("app:setAutoUpdates", on2),
       checkForUpdates: () => invoke("app:checkForUpdates"),
+      betas: () => invoke("app:betas"),
+      setBetas: (on2) => invoke("app:setBetas", on2),
       restart: () => invoke("app:restart"),
       showSettings: (section) => invoke("app:showSettings", section),
       showMain: (conversationId) => invoke("app:showMain", conversationId),
