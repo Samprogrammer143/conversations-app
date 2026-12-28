@@ -36,6 +36,8 @@ export interface ClaudeSide {
   stop(): void;
 }
 export interface ClaudeApp {
+  /** What it is called where it is reached: two can have the same name. */
+  id?: string;
   name: string;
   from: AppView["from"];
   state: "on" | "sign-in" | "unavailable";
@@ -230,7 +232,11 @@ export function appsPort(hub: Hub, off: () => string[]): AppPort {
     for (const [name, s] of Object.entries(hub.servers())) out.set(name, { from: "server", via: "hub", ...s });
     for (const [name, server] of Object.entries(hub.own?.() ?? {})) if (!out.has(name)) out.set(name, { from: "server", via: "own", server });
     const theirs = (await hub.claude?.list(fresh).catch(() => [])) ?? [];
-    for (const app of theirs) out.set(out.has(app.name) ? `${app.name} (Claude)` : app.name, { from: app.from, via: "claude", app });
+    for (const app of theirs) {
+      let name = app.name;
+      for (let i = 1; out.has(name); i++) name = `${app.name} (Claude${i > 1 ? ` ${i}` : ""})`;
+      out.set(name, { from: app.from, via: "claude", app });
+    }
     // A server that has gone from your settings is closed.
     const used = new Set([...out.values()].map(keyOf));
     for (const [k, x] of clients) if (!used.has(k)) (x.c.stop(), clients.delete(k), kept.delete(k));
@@ -291,7 +297,7 @@ export function appsPort(hub: Hub, off: () => string[]): AppPort {
     tools: async (name) => toolsOf(name, await at(name)),
     async call(name, tool, args) {
       const f = await at(name);
-      const r = f.via === "claude" ? await hub.claude!.call(f.app.name, tool, args) : await clientOf(name, f).ask("tools/call", { name: tool, arguments: args }, CALL_MS);
+      const r = f.via === "claude" ? await hub.claude!.call(f.app.id ?? f.app.name, tool, args) : await clientOf(name, f).ask("tools/call", { name: tool, arguments: args }, CALL_MS);
       const parts = Array.isArray(r.content) ? (r.content as { type?: string; text?: string }[]) : [];
       const text = parts.map((p) => (p.type === "text" ? (p.text ?? "") : `[${p.type ?? "something"}]`)).join("\n") || (r.structuredContent ? JSON.stringify(r.structuredContent) : "");
       return { text: text || "(no answer)", isError: r.isError === true };
@@ -303,7 +309,7 @@ export function appsPort(hub: Hub, off: () => string[]): AppPort {
     },
     async again(name) {
       const f = (await all()).get(name);
-      if (f?.via === "claude") await hub.claude!.reconnect(f.app.name).catch(() => {});
+      if (f?.via === "claude") await hub.claude!.reconnect(f.app.id ?? f.app.name).catch(() => {});
       else if (f) {
         clients.get(keyOf(f))?.c.stop();
         clients.delete(keyOf(f));
@@ -314,7 +320,7 @@ export function appsPort(hub: Hub, off: () => string[]): AppPort {
     },
     async signIn(name) {
       const f = (await all()).get(name);
-      if (f?.via === "claude") return hub.claude!.signIn(f.app.name);
+      if (f?.via === "claude") return hub.claude!.signIn(f.app.id ?? f.app.name);
       if (f?.via === "hub" && hub.signIn) return hub.signIn(name);
       throw new Error("It has no sign-in here.");
     },

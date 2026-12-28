@@ -53,7 +53,7 @@ const place = (to: string): { section: Section; sub: string | null } | null => {
 
 const BETA_CONFIRM = () => ({
   title: `Get beta versions on this ${pcWord()}?`,
-  why: "New things arrive here first, and some may not work yet. Your other PCs aren't changed, and you can go back at any time.",
+  why: "Betas are test versions. New things arrive here first, and some may not work properly yet. Your other PCs aren’t changed, and turning this off goes back to the normal version.",
   confirm: "Get beta versions",
   keep: "Cancel",
   plain: true,
@@ -119,7 +119,7 @@ function Updates() {
         <Group note={betas.on ? "Something wrong? Report it below, and say it’s the beta." : `For this ${pcWord()} only. Your other PCs stay on the normal version.`}>
           <Row
             label="Beta versions"
-            detail={betas.on ? `This ${pcWord()} gets new things early. Turn off to go back to ${betas.normal ?? "the normal version"}.` : "Get new things early, before they’re finished."}
+            detail={betas.on ? `Betas are test versions and may have problems. Turn off to go back to ${betas.normal ?? "the normal version"}.` : "Test versions with new things early. They may have problems. Turning this off goes back to the normal version."}
           >
             <Toggle label="Beta versions" checked={betas.on} disabled={checking} onChange={(v) => (v ? setAsking(true) : void turnBetas(false))} />
           </Row>

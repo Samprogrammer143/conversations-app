@@ -46,6 +46,19 @@ describe("the app code a start runs", () => {
     expect(choose([repo({ version: "0.5.0" })])).toBe(bundled);
     expect(choose([repo({ version: "0.4.9" })])).toBe(bundled);
   });
+  it("an installer made from a beta: the later ones, and the normal version once betas are off", () => {
+    const beta = repo({ version: "0.5.0", beta: 2 });
+    // The version itself is newer than its betas.
+    expect(choose([beta])).toBe(bundled);
+    const own = path.join(T, "bundled-beta");
+    fs.mkdirSync(own, { recursive: true });
+    fs.writeFileSync(path.join(own, "app.json"), JSON.stringify({ version: "0.5.0", beta: 1 }));
+    const from = (r: string) => chooseApp({ repos: [r], bundled: own, shellVersion: "2.0.0", stageRoot: path.join(T, "stages"), log: () => {} });
+    expect(from(beta)).not.toBe(own);
+    expect(from(repo({ version: "0.5.0" }))).not.toBe(own);
+    expect(from(path.join(T, "nowhere"))).toBe(own);
+  });
+
   it("never the forwarder: the next repository instead", () => {
     const fwd = repo({ version: "0.9.0", forwarder: true });
     const old = repo({ version: "0.7.0" });

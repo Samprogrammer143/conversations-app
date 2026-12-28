@@ -11,6 +11,8 @@ import { VERIFIED_MARK, verifyAgainstTree } from "./verify";
 
 export interface Manifest {
   version: string;
+  /** Which beta of that version it is; none: the version itself. */
+  beta?: number;
   minShell?: string;
   builtAt?: string;
   /** The forwarder older shells find in a conversations repository: never run as the app. */
@@ -65,7 +67,9 @@ export function chooseApp(o: ChooseOptions): string {
     const repoDist = path.join(repo, "_app", "dist");
     const repoM = readManifest(repoDist);
     if (!repoM || repoM.forwarder) continue;
-    if (bundledM && cmp(repoM.version, bundledM.version) <= 0) return o.bundled;
+    // An installer's copy that is a beta is only there for a start without the repository, which has
+    // the later betas under the same number, and the normal version once betas are turned off.
+    if (bundledM && !bundledM.beta && cmp(repoM.version, bundledM.version) <= 0) return o.bundled;
     if (repoM.minShell && cmp(o.shellVersion, repoM.minShell) < 0) {
       o.log(`repository app ${repoM.version} needs shell ${repoM.minShell}; this is ${o.shellVersion}. Reinstall to update.`);
       return o.bundled;

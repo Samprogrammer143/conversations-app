@@ -118,11 +118,19 @@ if ($reg -and $reg.extra) { $own = @($reg.extra) | Where-Object { Test-Path (Joi
 $activeClaude = $claudeDir
 $launcher = $null
 $workspace = $null
+# With no chats here yet there is nothing to ask in this window: Pigeon does it when it opens
+# (which chats, the GitHub sign-in, the accounts). Earlier chats are asked about below.
+$earlier = @(Get-ChildItem (Join-Path $claudeDir "projects") -Recurse -Filter *.jsonl -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\subagents\\' }).Count
+$inApp = $false
 if ($machine -and (Test-Path (Join-Path $RepoDir ".git"))) { Done "Already set up as `"$machine`", with $remote" }
 elseif ($own) {
   $activeClaude = "$claudeDir-$($own.id)"
   $launcher = "claude-$($own.id)"
   Done "Already set up: $($own.name), with its own Claude folder ($activeClaude)"
+}
+elseif (-not $machine -and -not $reg -and -not $earlier) {
+  $inApp = $true
+  Done "Pigeon asks about these when it opens"
 }
 elseif ($Check) {
   $n = @(Get-ChildItem (Join-Path $claudeDir "projects") -Recurse -Filter *.jsonl -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\subagents\\' }).Count
@@ -263,6 +271,7 @@ if (-not $signedIn) {
   try { $signedIn = [bool](Get-Content $record -Raw | ConvertFrom-Json).oauthAccount } catch {}
 }
 if ($signedIn) { Done "Claude Code is signed in" }
+elseif ($inApp) { Done "You sign in in Pigeon, to Claude, ChatGPT or Gemini" }
 elseif ($Check) { Todo "Claude Code would open so you can sign in" }
 else {
   $run = if ($launcher) { $launcher } else { "claude" }

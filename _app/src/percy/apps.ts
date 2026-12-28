@@ -2,6 +2,26 @@
 // otherwise. Anything else changes things, as far as Percy is concerned.
 
 import { hideSecrets } from "./policy.ts";
+import type { AppView } from "./types.ts";
+
+/** The name without what only tells two ways to the same app apart: "Gmail (Claude)" and "gmail" are both gmail. */
+const sameName = (name: string) => name.replace(/ \(Claude( \d+)?\)$/, "").trim().toLowerCase();
+/**
+ * The app he means by a name. One app can be there twice (set up in Pigeon, and in the account of a
+ * model): the very name first; when that one can't be used, the other way to the same app that works.
+ * One you switched off is never gone round, nor a limit you set (`limit`).
+ */
+export function appNamed(list: AppView[], want: string, limit: (name: string) => string | null = () => null): AppView | null {
+  const name = want.trim();
+  const all = list.filter((x) => sameName(x.name) === sameName(name));
+  const asked = all.find((x) => x.name === name) ?? all.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  const off = all.find((x) => x.state === "off");
+  if (asked?.state === "on" || (asked && off)) return off && asked.state !== "on" ? off : asked;
+  const works = off ? undefined : all.find((x) => x.state === "on" && all.every((y) => !limit(y.name) || limit(y.name) === limit(x.name)));
+  return works ?? off ?? asked ?? all[0] ?? null;
+}
+/** The list without a second way to an app that doesn't work while another does: it is nothing you need to see to. */
+export const withoutDoubles = (list: AppView[]) => list.filter((x) => x.state === "on" || x.state === "off" || x.from !== "account" || !list.some((y) => y !== x && y.state === "on" && sameName(y.name) === sameName(x.name)));
 
 export interface AppTool {
   name: string;

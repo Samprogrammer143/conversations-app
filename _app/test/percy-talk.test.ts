@@ -181,7 +181,7 @@ describe("how a chat of his works", () => {
     expect(w.started.map((s) => s.context.includes("exception"))).toEqual([false]);
   });
 
-  it("only a chat of his own can be sent on to go ahead by itself", async () => {
+  it("his chat and yours can both be sent on to go ahead by themselves, when you ask for it", async () => {
     const { w, pc, does } = world();
     const yours = w.chat(1);
     pc.check = youAsked();
@@ -190,7 +190,7 @@ describe("how a chat of his works", () => {
     const got = await does("Tell both to carry on without asking.", [["message_chat", { chat: his, text: "Carry on.", goes_ahead: true }], ["message_chat", { chat: yours, text: "Carry on.", goes_ahead: true }]]);
     expect(got[0].isError).toBeUndefined();
     expect(w.sent.find((s) => s.id === his)).toMatchObject({ text: "Carry on.", mode: "auto" });
-    expect(w.sent.find((s) => s.id === yours)?.mode).toBeUndefined();
+    expect(w.sent.find((s) => s.id === yours)?.mode).toBe("auto");
   });
 });
 

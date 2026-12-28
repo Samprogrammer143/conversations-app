@@ -174,7 +174,8 @@ Stages:
      his reason.
    - A chat he starts can go ahead by itself (`goes_ahead`: mode "auto") and can be let do one thing that
      the rules for his chats (`chatRules`) otherwise leave to you (`they_asked_for`); the second is never
-     his to decide, it takes your word.
+     his to decide, it takes your word. A message to a chat can carry both, too (`message_chat`): in a chat
+     you started, each takes your word, at every level but Full for the second.
    - Chats he starts are his (`mine:`) until you write in one. Their end wakes him, and what they ask
      permission for goes the same way as his own deeds. Your chats he never answers.
    - The heartbeat's repairs (`ALONE`) are as before, at every level. Looks and stepping back only look, and

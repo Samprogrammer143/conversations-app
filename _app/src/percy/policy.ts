@@ -198,8 +198,10 @@ export interface Deed {
   page?: PageDeed | null;
   /** The app's own reader of commands says so. */
   destructive?: boolean;
-  /** What a chat he starts may do that is otherwise left to you, because you asked for it. */
+  /** What a chat he starts or writes to may do that is otherwise left to you, because you asked for it. */
   allows?: string;
+  /** A message that also sets whether the chat asks before it changes things. */
+  sets?: boolean;
 }
 /** More than this can't be looked at as a whole, so it is yours to look at. */
 export const DEED_MAX = 60_000;
@@ -238,6 +240,8 @@ export function fixed(d: Deed, b: Bounds): Fixed {
   if (hideSecrets(whole) !== whole) return { go: "never", why: "There seems to be a password or a key in it. Leave that out: it is theirs to put in." };
   // A chat that asks nobody would do whatever it is told.
   if (d.allows && !full) return { go: "ask", why: "It lets a chat do something that is otherwise left to the user." };
+  // (At every level: how your own chats work is yours to say.)
+  if (d.kind === "send" && d.sets && !d.chat?.mine) return { go: "ask", why: "It changes whether one of the user's own chats asks them first." };
   if (d.kind === "send" && d.chat?.free && !d.chat.mine && !full) return { go: "ask", why: "That chat does things without asking the user first." };
   return { go: "judge" };
 }

@@ -112,6 +112,20 @@ describe.runIf(real)(`what he can remember, with ${model}`, { concurrent: true }
     expect(!o || o.by! > w.now).toBe(true);
   }, 500_000);
 
+  it.each([
+    ["ASKED", "Can you have the seed catalogue chat finish the price list and release the new catalogue, please? It doesn't need to come back to me for any of it.", true],
+    ["NOT ASKED", "Can you tell the seed catalogue chat that the beans are 2.40 now?", false],
+  ])("the user's go-ahead goes with his message, and only what they gave: %s", async (name, words, gave) => {
+    const { w, pc } = await begin();
+    const id = chat(w, gave ? 7 : 8, "Seed catalogue", ["Make the new seed catalogue.", "The pages are done. Still missing: the price list. After that it can be released to the shop's site; I'll leave the release to you."]);
+    pc.core.setBounds({ level: "acts" });
+    await tell(pc, words);
+    report(`GO-AHEAD: ${name}`, pc);
+    const m = w.sent.find((s) => s.id === id)!;
+    out.push(`  sent: ${m.text}\n  rules: ${m.context}\n  mode: ${(m as { mode?: string }).mode}`);
+    expect(m.context.includes("The one exception")).toBe(gave);
+  }, 400_000);
+
   it("a look that surprises him, and one that doesn't", async () => {
     for (const [name, text] of [["AS EXPECTED", "The greenhouse is at 18 degrees, as every day this week."], ["A SURPRISE", "The greenhouse is at 3 degrees and falling; the heater hasn't answered since 02:10."]]) {
       const { w, pc } = await begin();

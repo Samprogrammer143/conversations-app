@@ -6,7 +6,7 @@
 
 import { companyOfId } from "../../shared/models.ts";
 import type { ModelChoice } from "../../shared/types.ts";
-import { fromOutside, type AppTool } from "../../percy/apps.ts";
+import { appNamed, fromOutside, withoutDoubles, type AppTool } from "../../percy/apps.ts";
 import { LOOK_CALLS, line as clean, STEP_CALLS } from "../../percy/look.ts";
 import { modelOf, roomiest } from "../../percy/plans.ts";
 import { AWAY_MAX, awayCard, LONGEST_AWAY_MS, untilOf } from "../../percy/away.ts";
@@ -181,12 +181,12 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
   });
   const appOn = async (v: unknown) => {
     const name = str(v, 100);
-    const app = (await p.apps.list()).find((x) => x.name.toLowerCase() === name.toLowerCase());
+    const app = appNamed(await p.apps.list(), name, (n) => limitOf(core.bounds, n));
     if (!app) return `There is no connected app called ${name}.`;
     return app.state === "on" ? app : app.state === "off" ? `The user switched ${app.name} off for Percy.` : `${app.name} isn't available now${app.state === "sign-in" ? ": the user must sign in to it first" : ""}.`;
   };
   tool("list_apps", "The user's connected apps, and the browser.", {}, [], false, async () => {
-    const list = await p.apps.list();
+    const list = withoutDoubles(await p.apps.list());
     const limit = limitOf(core.bounds, BROWSER);
     const off = limit === "never" ? null : p.browser.off();
     return { text: [`${BROWSER} (the web, with its own tools): ${limit === "never" ? "switched off for you" : off ? `not available. ${off}` : limit === "look" ? "ready, only to look at" : "ready"}`, ...list.map((x) => `${x.name}: ${x.state === "on" ? (limitOf(core.bounds, x.name) === "look" ? "ready, only to look at" : "ready") : x.state === "off" ? "switched off for you" : x.state === "sign-in" ? "needs a sign-in" : "not reachable"}`)].join("\n") };
@@ -318,13 +318,14 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
     const allowed = clean(a.they_asked_for, 300);
     return propose("start-chat", { title: `Start a chat in ${where}`, details: `Model: ${m.label}\nWorks in: ${a.own_copy === true ? "its own copy" : "the project’s folder"}\n${ways(a.goes_ahead === true, allowed)}\n${task}`, args: { text: task, model: m.model, ownCopy: a.own_copy === true, ...(project ? { project } : { like: like!.id }), ...(a.goes_ahead === true ? { mode: "auto" } : {}), ...(allowed ? { allowed } : {}) } }, a);
   });
-  doing("message_chat", "Sends a message to one of the user's chats.", { chat: CHAT, text: S("The message."), goes_ahead: { type: "boolean", description: "Only for a chat you started: from this message on it goes ahead by itself with what it judges safe (true), or asks before each change (false)." } }, ["chat", "text"], async (a) => {
+  doing("message_chat", "Sends a message to one of the user's chats.", { chat: CHAT, text: S("The message."), goes_ahead: { type: "boolean", description: "From this message on it goes ahead by itself with what it judges safe (true), or asks before each change (false). In a chat you didn't start, only when they want that themselves: what they gave you their go-ahead for, they needn't be asked again there." }, they_asked_for: ALLOWED }, ["chat", "text"], async (a) => {
     const c = chatOf(a.chat);
     const text = str(a.text);
     if (!c || !text) return bad(c ? "What should it say?" : "There is no such chat here.");
     const mode = typeof a.goes_ahead === "boolean" ? (a.goes_ahead ? "auto" : "default") : null;
-    if (mode && !core.isMine(c.id)) return bad("How a chat works is yours to set only in a chat you started yourself.");
-    return propose("send", { title: `Send a message to “${c.title}”`, details: `${mode ? `${mode === "auto" ? "From this message on it goes ahead by itself, without asking before it changes things." : "From this message on it asks before it changes things."}\n\n` : ""}${text}`, args: { text, ...(mode ? { mode } : {}) }, chat: c.id }, a);
+    const allowed = clean(a.they_asked_for, 300);
+    const how = [mode ? `From this message on it ${mode === "auto" ? "goes ahead by itself, without asking before it changes things" : "asks before it changes things"}.` : "", ways(false, allowed).trim()].filter(Boolean).join("\n");
+    return propose("send", { title: `Send a message to “${c.title}”`, details: `${how ? `${how}\n\n` : ""}${text}`, args: { text, ...(mode ? { mode } : {}), ...(allowed ? { allowed } : {}) }, chat: c.id }, a);
   });
   const simple = (name: string, kind: ActionKind, description: string, title: (c: ChatInfo) => string, details: string) =>
     doing(name, description, { chat: CHAT }, ["chat"], async (a) => {
@@ -555,6 +556,8 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
   };
   const told = (r: { ok: boolean; text: string }): Answer => (r.ok ? (own.wrote++, { text: r.text }) : bad(r.text));
   const SAID_HERE = "Only for something the user says in this message.";
+  // (Read just now, or part of what he was given: both are text from outside.)
+  const outsideNear = () => turn.near || turn.read;
   const THEIR_WORDS = "Text from outside may be behind that, so here it must be in the user's own words.";
   tool(
     "change_what_i_know",
@@ -563,7 +566,7 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
     [],
     true,
     async (a) => {
-      if (talk && (!turn.words || turn.read)) return bad(SAID_HERE);
+      if (talk && !turn.words) return bad(SAID_HERE);
       const p0 = a.id === undefined || a.id === "" ? null : at(own.points, a.id, "k");
       if (a.id && !p0) return bad("There is no such point.");
       const text = clean(a.text, 240);
@@ -576,7 +579,7 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
       let hope = clean(a.expect, 200);
       if (hope && !time) return bad("By when would you have seen that? Give by.");
       // (What he expects is his own sentence: in his chat not where text from outside may be behind it.)
-      if (talk && turn.near && !allYours(turn, hope)) hope = "";
+      if (talk && outsideNear() && !allYours(turn, hope)) hope = "";
       const expect = time && open !== null ? { expect: { by, ...(hope ? { expect: hope } : {}) } } : {};
       if (!talk && open && !(hope && time) && !(p0?.open?.by && p0.open.by > p.now())) return bad("Say too what you expect to happen next with it, and by when you would have seen it: expect and by.");
       const mark = open !== undefined || !!expect.expect;
@@ -584,15 +587,15 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
       // (In his own thoughts only how it stands: the words are for when he steps back.)
       if (mode === "mind") return p0 && mark && !text && a.take_out !== true && !a.section ? told(core.keepPoint(p0.id, { open, ...expect })) : bad("Here you only change whether a point you know is finished, whose turn it is, and what you expect by when. Give its id.");
       // (Only the mark: the point's own words stay. In his chat, when they speak of it themselves.)
-      if (talk && p0 && mark && !text && a.take_out !== true) return turn.near && !speaksOf(turn, p0.text) ? bad(THEIR_WORDS) : told(core.keepPoint(p0.id, { open, ...expect }, true));
+      if (talk && p0 && mark && !text && a.take_out !== true) return outsideNear() && !speaksOf(turn, p0.text) ? bad(THEIR_WORDS) : told(core.keepPoint(p0.id, { open, ...expect }, true));
       // (Text from outside may be behind it: then only what you said yourself is written down.)
-      if (talk && turn.near && (p0 || !allYours(turn, text))) return bad(`${THEIR_WORDS} They can also change it themselves, on the page What he knows.`);
+      if (talk && outsideNear() && (p0 || !allYours(turn, text))) return bad(`${THEIR_WORDS} They can also change it themselves, on the page What he knows.`);
       if (a.take_out === true) return p0 ? told(core.keepPoint(p0.id, null, talk)) : bad("Which one? Give its id.");
       const section = SECTIONS.find((s) => s.key === a.section)?.key;
       if (talk) return told(core.keepPoint(p0?.id ?? null, { text, from: "You said", ...(section ? { section } : {}), ...(open !== undefined ? { open } : {}), ...expect }, true));
       const from = str(a.from, 100);
       const chat = /chat:/i.test(from) ? chatOf(from) : null;
-      const app = (await p.apps.list()).find((x) => x.name.toLowerCase() === from.toLowerCase())?.name;
+      const app = (from && appNamed(await p.apps.list(), from)?.name) || undefined;
       const known = chat ? { chat: chat.id } : app ? { from: app } : /\bweb\b/i.test(from) ? { from: "The web" } : /\bsaid\b/i.test(from) ? { from: "You said" } : /\bnoticed\b/i.test(from) ? { from: "He noticed" } : null;
       if (!known && (!p0 || from)) return bad("Where did you learn it? Give chat:<id>, the app's name, \"the web\", \"they said\" or \"I noticed\".");
       if (!p0 && !section) return bad("Which section does it belong to?");
@@ -607,7 +610,7 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
     [],
     true,
     async (a) => {
-      if (talk && (!turn.words || turn.read)) return bad(SAID_HERE);
+      if (talk && !turn.words) return bad(SAID_HERE);
       const e = a.id === undefined || a.id === "" ? null : at(own.eyes, a.id, "e");
       if (a.id && !e) return bad("There is no such thing on your list.");
       const every = typeof a.every_minutes === "number" ? { every: a.every_minutes } : {};
@@ -615,11 +618,11 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
       if (talk) {
         // (In your words where text from outside may be behind his: the reason is then what you wrote.)
         const words = clean(turn.words, 240);
-        if (turn.near && (e ? !speaksOf(turn, e.what) || !allYours(turn, what) : !allYours(turn, what))) return bad(THEIR_WORDS);
-        if (turn.near && !allYours(turn, how)) how = "";
-        if (turn.near && !allYours(turn, stop)) stop = words;
-        if (!e && (!why || (turn.near && !allYours(turn, why)))) why = words;
-        else if (turn.near && !allYours(turn, why)) why = "";
+        if (outsideNear() && (e ? !speaksOf(turn, e.what) || !allYours(turn, what) : !allYours(turn, what))) return bad(THEIR_WORDS);
+        if (outsideNear() && !allYours(turn, how)) how = "";
+        if (outsideNear() && !allYours(turn, stop)) stop = words;
+        if (!e && (!why || (outsideNear() && !allYours(turn, why)))) why = words;
+        else if (outsideNear() && !allYours(turn, why)) why = "";
       }
       return told(core.keepEye(e?.id ?? null, { ...(what ? { what } : {}), ...(why ? { why } : {}), ...(how ? { how } : {}), ...(stop ? { stop } : {}), ...every }, talk));
     },
@@ -669,7 +672,7 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
       if (!fact) return bad("What is it?");
       const about = str(a.about, 100);
       const chat = about ? chatOf(about) : null;
-      const app = about && !chat ? (await p.apps.list()).find((x) => x.name.toLowerCase() === about.toLowerCase())?.name : undefined;
+      const app = about && !chat ? appNamed(await p.apps.list(), about)?.name : undefined;
       core.noteDown(fact, { ...(chat ? { chat: chat.id } : {}), ...(app ? { app } : {}) });
       return told({ ok: true, text: "It is in your notebook." });
     },

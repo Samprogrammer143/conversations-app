@@ -49,7 +49,7 @@ try {
   // (The sandbox's copy of Pigeon doesn't update itself: what the About page would hear of one that does.)
   await app.evaluate(({ ipcMain }) => {
     const b = (globalThis.betas = { on: false, running: false, normal: "0.5.99" });
-    for (const [k, f] of Object.entries({ "app:autoUpdates": () => ({ on: true, available: true }), "app:betas": () => ({ ...b }), "app:setBetas": (_e, on) => ((b.on = on), { ready: on ? "0.5.101 beta 1" : null }) })) (ipcMain.removeHandler(k), ipcMain.handle(k, f));
+    for (const [k, f] of Object.entries({ "app:autoUpdates": () => ({ on: true, available: true }), "app:betas": () => ({ ...b }), "app:setBetas": (_e, on) => ((b.on = on), { ready: on ? "0.6.0 beta 3" : null }) })) (ipcMain.removeHandler(k), ipcMain.handle(k, f));
   });
   const opened = app.waitForEvent("window");
   await win.evaluate(() => window.conversations.app.showSettings("percy/permissions"));
@@ -279,7 +279,7 @@ try {
   check("beta versions ask first", !(await on(sw("Beta versions"))));
   await sw("Beta versions").click();
   await st.getByRole("button", { name: "Get beta versions" }).click();
-  await st.getByText("Version 0.5.101 beta 1 is ready.").waitFor();
+  await st.getByText("Version 0.6.0 beta 3 is ready.").waitFor();
   await shot("J3-beta-on");
   check("then the beta is ready to load", (await on(sw("Beta versions"))) && (await st.getByRole("button", { name: "Restart" }).count()) === 1);
   await sw("Beta versions").click();

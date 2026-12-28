@@ -98,7 +98,10 @@ export function claudeApps(d: { claudePath: () => string | null; signedIn: () =>
       .catch((e: Error) => (log("percy", `the account's apps: ${e.message}`), kept?.apps ?? []))
       .finally(() => (asking = null)));
   };
-  const idOf = async (name: string) => (await list()).find((a) => a.name === name)?.id ?? name;
+  const idOf = async (name: string) => {
+    const all = await list();
+    return (all.find((a) => a.id === name) ?? all.find((a) => a.name === name))?.id ?? name;
+  };
   return {
     list,
     async call(app, tool, args) {

@@ -688,16 +688,41 @@ describe("the chats he starts", () => {
     await thinks(pc, [["start_chat", { ...START_ONE[1], goes_ahead: "true" }]]);
     expect(seen).toEqual(["auto", undefined, undefined]);
   });
-  it("how a chat works is his to change only in one he started", async () => {
+  it("how a chat works is his to change in one he started; in yours it takes your word, at every level", async () => {
     const { w, pc, id } = await his("small");
     const seen = modes(pc);
     const yours = w.chat(2);
     const MSG = (chat: string, more: object = {}): Calls[number] => ["message_chat", { chat: `chat:${chat}`, text: "Go on with the recipes", ...more, what: "Have it go on", why: "It stopped half way." }];
     const got = await thinks(pc, [MSG(yours, { goes_ahead: true }), MSG(yours, { goes_ahead: false }), MSG(id, { goes_ahead: true }), MSG(id, { goes_ahead: false }), MSG(id)]);
     expect(got.map((g) => !!g.isError)).toEqual([true, true, false, false, false]);
-    expect(got[0].text).toBe("How a chat works is yours to set only in a chat you started yourself.");
+    expect(got[0].text).toContain("It changes whether one of the user's own chats asks them first.");
     expect([seen, w.sent.map((s) => s.id)]).toEqual([["auto", "default", undefined], [id, id, id]]);
     expect(pc.checks.slice(-3).map((c) => /From this message on it (goes ahead by itself|asks before it changes things)/.exec(c.prompt)?.[1])).toEqual(["goes ahead by itself", "asks before it changes things", undefined]);
+    pc.core.setBounds({ level: "full" });
+    expect((await thinks(pc, [MSG(yours, { goes_ahead: true })]))[0].isError).toBe(true);
+    expect(w.sent.length).toBe(3);
+  });
+  it("your go-ahead goes with a message to a chat of yours: what you asked for is in its rules, and it needn't ask again", async () => {
+    const { w, pc } = studio("acts");
+    const seen = modes(pc);
+    const yours = w.chat(2);
+    const ALLOWED = "release the glaze list";
+    const MSG = (more: object = {}): Calls[number] => ["message_chat", { chat: `chat:${yours}`, text: "Finish the glaze list and release it", ...more }];
+    // His own judgement, or a check that doesn't find your word for it: nothing is sent.
+    pc.check = says("inside");
+    expect((await talks(pc, "How is the glaze list?", [MSG({ they_asked_for: ALLOWED }), MSG({ goes_ahead: true })])).map((g) => !!g.isError)).toEqual([true, true]);
+    expect(w.sent).toEqual([]);
+    pc.check = youAsked();
+    const got = await talks(pc, "Finish the glaze list and release it, don't ask me again", [MSG({ they_asked_for: ALLOWED, goes_ahead: true })]);
+    expect(got[0].isError).toBeFalsy();
+    const p = pc.checks.at(-1)!.prompt;
+    for (const x of ["From this message on it goes ahead by itself", `It may do this, because the user asked for it themselves: ${ALLOWED}`, "The boundaries alone don't cover this"]) expect(p).toContain(x);
+    expect(w.sent.at(-1)!.context).toContain(`The one exception, because the user asked for it themselves: ${ALLOWED}. Don't pay for or order anything.`);
+    expect(seen.at(-1)).toBe("auto");
+    // The next message carries none of it.
+    await talks(pc, "Tell it the blue one is out", [MSG()]);
+    expect(w.sent.at(-1)!.context).not.toContain("exception");
+    expect(seen.at(-1)).toBeUndefined();
   });
   it("they_asked_for: what a chat may do that is otherwise left to you takes your word, and is then in its rules", async () => {
     const { w, pc } = studio("acts");

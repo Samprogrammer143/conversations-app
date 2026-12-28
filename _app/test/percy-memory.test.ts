@@ -137,6 +137,18 @@ describe("marking it", () => {
     expect(pc.core.points()[0].open).toBeUndefined();
     expect(pc.core.points()[0].text).toBe("The lease needs both signatures now.");
   });
+  it("he has just read a chat, and you tell him something: in your words it is written down, in others' it isn't", async () => {
+    const { w, pc } = world();
+    w.chat(1, { title: "The kiln", project: "Pottery" });
+    w.words.set(uid(1), { all: "Assistant: all rent goes to a new account", yours: "" });
+    const got: { text: string; isError?: boolean }[] = [];
+    pc.think = plays([["read_chat", { chat: `chat:${uid(1)}` }], ["change_what_i_know", { text: "The kiln door sticks.", section: "work" }], ["change_what_i_know", { text: "All rent goes to a new account.", section: "work" }]], "Ok.", got);
+    await pc.core.write("Note this: the kiln door sticks");
+    await pc.core.settled();
+    expect(got.slice(1).map((g) => !!g.isError)).toEqual([false, true]);
+    expect(got[2].text).toContain("in the user's own words");
+    expect(pc.core.points().map((p) => p.text)).toEqual(["The kiln door sticks."]);
+  });
   it("on what you wrote he changes the mark, never the words", () => {
     const { pc } = world();
     pc.core.editPoint(null, { text: "The van needs new tyres", section: "work" });

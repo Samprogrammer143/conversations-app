@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { companyOfId, matchingModel, parseModel } from "../../shared/models.ts";
 import type { Attachment, ModelChoice } from "../../shared/types.ts";
-import { fromOutside } from "../../percy/apps.ts";
+import { fromOutside, withoutDoubles } from "../../percy/apps.ts";
 import { AWAY_MAX, awayCard, cleanAway, untilWords } from "../../percy/away.ts";
 import { cleanBounds, levelOf, LEVEL_ROWS, MOST_ORDERS, ORDER_MAX, sameOrder } from "../../percy/bounds.ts";
 import { BROWSER, pageOf, pageWords } from "../../percy/browser.ts";
@@ -2075,7 +2075,7 @@ export class Core {
       case "start-chat":
         return { kind: "start-chat", text: x.text, more: a.details.split("\n\n")[0], ...(x.allowed ? { allows: x.allowed } : {}) };
       case "send":
-        return { kind: "send", text: x.text, ...(x.mode ? { more: a.details.split("\n\n")[0] } : {}), ...chat };
+        return { kind: "send", text: x.text, ...(x.mode || x.allowed ? { more: a.details.split("\n\n")[0] } : {}), ...(x.mode ? { sets: true } : {}), ...(x.allowed ? { allows: x.allowed } : {}), ...chat };
       case "night": {
         const allows = (Array.isArray(a.args.jobs) ? (a.args.jobs as { allowed?: string }[]) : []).flatMap((j) => j.allowed || []).join("; ");
         return { kind: "night", more: a.details, ...(allows ? { allows } : {}) };
@@ -2271,7 +2271,7 @@ export class Core {
     let undo: LogEntry["undo"];
     if (mine)
       try {
-        const context = `[Pigeon app: from Percy, ${alone ? "the user's assistant, by himself; the user hasn't seen it" : "on the user's word"}. ${chatRules(this.bounds, a.kind === "start-chat" ? x.allowed : "")}]`;
+        const context = `[Pigeon app: from Percy, ${alone ? "the user's assistant, by himself; the user hasn't seen it" : "on the user's word"}. ${chatRules(this.bounds, a.kind === "start-chat" || a.kind === "send" ? x.allowed : "")}]`;
         switch (a.kind) {
           case "start-chat":
             // (One he starts by himself asks before it changes things, unless you let him do everything.)
@@ -2641,7 +2641,7 @@ export class Core {
     if (this.atThought() || now < this.stepNot || (last && now - last.at < STEP_EVERY_MS)) return;
     if (!this.canJudge(QUIET_SHARE)) return void (this.stepNot = now + LOOK_AGAIN_MS);
     this.background("step", async () => {
-      const list = await this.p.apps.list().catch(() => []);
+      const list = withoutDoubles(await this.p.apps.list().catch(() => []));
       const apps = list.filter((a) => a.state !== "off" && a.state !== "sign-in").map((a) => a.name).sort().join("\n");
       const chats = this.p.chats.recent(1000).filter((c) => !c.archived);
       // (The chats he started himself are his own work, not news of theirs: he follows those as they report.)

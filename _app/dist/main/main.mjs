@@ -4487,6 +4487,7 @@ ${d.more ?? ""}`)) return { go: "never", why: NO_OWN };
   if (tooDeep(d.input) || whole3.length > DEED_MAX) return { go: "never", why: "It is too long to be looked at as a whole. Make it shorter, or split it up." };
   if (hideSecrets(whole3) !== whole3) return { go: "never", why: "There seems to be a password or a key in it. Leave that out: it is theirs to put in." };
   if (d.allows && !full) return { go: "ask", why: "It lets a chat do something that is otherwise left to the user." };
+  if (d.kind === "send" && d.sets && !d.chat?.mine) return { go: "ask", why: "It changes whether one of the user's own chats asks them first." };
   if (d.kind === "send" && d.chat?.free && !d.chat.mine && !full) return { go: "ask", why: "That chat does things without asking the user first." };
   return { go: "judge" };
 }
@@ -4529,6 +4530,17 @@ function chatRules(b, allowed4 = "") {
 var CHAT_RULES = chatRules({ level: "watch", apps: {} });
 
 // src/percy/apps.ts
+var sameName = (name) => name.replace(/ \(Claude( \d+)?\)$/, "").trim().toLowerCase();
+function appNamed(list2, want, limit = () => null) {
+  const name = want.trim();
+  const all = list2.filter((x) => sameName(x.name) === sameName(name));
+  const asked = all.find((x) => x.name === name) ?? all.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  const off = all.find((x) => x.state === "off");
+  if (asked?.state === "on" || asked && off) return off && asked.state !== "on" ? off : asked;
+  const works = off ? void 0 : all.find((x) => x.state === "on" && all.every((y) => !limit(y.name) || limit(y.name) === limit(x.name)));
+  return works ?? off ?? asked ?? all[0] ?? null;
+}
+var withoutDoubles = (list2) => list2.filter((x) => x.state === "on" || x.state === "off" || x.from !== "account" || !list2.some((y) => y !== x && y.state === "on" && sameName(y.name) === sameName(x.name)));
 var CHANGES = /(^|[^a-z])(send|post|create|add|new|insert|update|edit|modify|change|set|put|patch|write|save|delete|remove|trash|purge|drop|move|rename|archive|publish|deploy|release|merge|approve|reject|close|reopen|assign|invite|share|upload|import|reply|forward|comment|book|schedule|cancel|pay|buy|order|run|exec|execute|apply|start|stop|enable|disable|mark|label|unlabel|submit|sync|reset|restore|revoke|grant)([^a-z]|$)/i;
 function onlyReads(name, annotations) {
   const a = annotations && typeof annotations === "object" ? annotations : {};
@@ -4736,7 +4748,11 @@ function appsPort(hub2, off) {
     for (const [name, s] of Object.entries(hub2.servers())) out.set(name, { from: "server", via: "hub", ...s });
     for (const [name, server] of Object.entries(hub2.own?.() ?? {})) if (!out.has(name)) out.set(name, { from: "server", via: "own", server });
     const theirs = await hub2.claude?.list(fresh2).catch(() => []) ?? [];
-    for (const app8 of theirs) out.set(out.has(app8.name) ? `${app8.name} (Claude)` : app8.name, { from: app8.from, via: "claude", app: app8 });
+    for (const app8 of theirs) {
+      let name = app8.name;
+      for (let i = 1; out.has(name); i++) name = `${app8.name} (Claude${i > 1 ? ` ${i}` : ""})`;
+      out.set(name, { from: app8.from, via: "claude", app: app8 });
+    }
     const used = new Set([...out.values()].map(keyOf2));
     for (const [k, x] of clients) if (!used.has(k)) x.c.stop(), clients.delete(k), kept2.delete(k);
     return out;
@@ -4794,7 +4810,7 @@ function appsPort(hub2, off) {
     tools: async (name) => toolsOf(name, await at2(name)),
     async call(name, tool, args) {
       const f = await at2(name);
-      const r = f.via === "claude" ? await hub2.claude.call(f.app.name, tool, args) : await clientOf(name, f).ask("tools/call", { name: tool, arguments: args }, CALL_MS);
+      const r = f.via === "claude" ? await hub2.claude.call(f.app.id ?? f.app.name, tool, args) : await clientOf(name, f).ask("tools/call", { name: tool, arguments: args }, CALL_MS);
       const parts3 = Array.isArray(r.content) ? r.content : [];
       const text4 = parts3.map((p) => p.type === "text" ? p.text ?? "" : `[${p.type ?? "something"}]`).join("\n") || (r.structuredContent ? JSON.stringify(r.structuredContent) : "");
       return { text: text4 || "(no answer)", isError: r.isError === true };
@@ -4807,7 +4823,7 @@ function appsPort(hub2, off) {
     },
     async again(name) {
       const f = (await all()).get(name);
-      if (f?.via === "claude") await hub2.claude.reconnect(f.app.name).catch(() => {
+      if (f?.via === "claude") await hub2.claude.reconnect(f.app.id ?? f.app.name).catch(() => {
       });
       else if (f) {
         clients.get(keyOf2(f))?.c.stop();
@@ -4820,7 +4836,7 @@ function appsPort(hub2, off) {
     },
     async signIn(name) {
       const f = (await all()).get(name);
-      if (f?.via === "claude") return hub2.claude.signIn(f.app.name);
+      if (f?.via === "claude") return hub2.claude.signIn(f.app.id ?? f.app.name);
       if (f?.via === "hub" && hub2.signIn) return hub2.signIn(name);
       throw new Error("It has no sign-in here.");
     },
@@ -7103,12 +7119,12 @@ ${fromOutside(`chat:${c.id}`, wants)}` : ""}` };
   });
   const appOn = async (v) => {
     const name = str(v, 100);
-    const app8 = (await p.apps.list()).find((x) => x.name.toLowerCase() === name.toLowerCase());
+    const app8 = appNamed(await p.apps.list(), name, (n) => limitOf(core.bounds, n));
     if (!app8) return `There is no connected app called ${name}.`;
     return app8.state === "on" ? app8 : app8.state === "off" ? `The user switched ${app8.name} off for Percy.` : `${app8.name} isn't available now${app8.state === "sign-in" ? ": the user must sign in to it first" : ""}.`;
   };
   tool("list_apps", "The user's connected apps, and the browser.", {}, [], false, async () => {
-    const list2 = await p.apps.list();
+    const list2 = withoutDoubles(await p.apps.list());
     const limit = limitOf(core.bounds, BROWSER);
     const off = limit === "never" ? null : p.browser.off();
     return { text: [`${BROWSER} (the web, with its own tools): ${limit === "never" ? "switched off for you" : off ? `not available. ${off}` : limit === "look" ? "ready, only to look at" : "ready"}`, ...list2.map((x) => `${x.name}: ${x.state === "on" ? limitOf(core.bounds, x.name) === "look" ? "ready, only to look at" : "ready" : x.state === "off" ? "switched off for you" : x.state === "sign-in" ? "needs a sign-in" : "not reachable"}`)].join("\n") };
@@ -7240,15 +7256,16 @@ Works in: ${a.own_copy === true ? "its own copy" : "the project\u2019s folder"}
 ${ways(a.goes_ahead === true, allowed4)}
 ${task}`, args: { text: task, model: m.model, ownCopy: a.own_copy === true, ...project ? { project } : { like: like2.id }, ...a.goes_ahead === true ? { mode: "auto" } : {}, ...allowed4 ? { allowed: allowed4 } : {} } }, a);
   });
-  doing2("message_chat", "Sends a message to one of the user's chats.", { chat: CHAT, text: S("The message."), goes_ahead: { type: "boolean", description: "Only for a chat you started: from this message on it goes ahead by itself with what it judges safe (true), or asks before each change (false)." } }, ["chat", "text"], async (a) => {
+  doing2("message_chat", "Sends a message to one of the user's chats.", { chat: CHAT, text: S("The message."), goes_ahead: { type: "boolean", description: "From this message on it goes ahead by itself with what it judges safe (true), or asks before each change (false). In a chat you didn't start, only when they want that themselves: what they gave you their go-ahead for, they needn't be asked again there." }, they_asked_for: ALLOWED }, ["chat", "text"], async (a) => {
     const c = chatOf(a.chat);
     const text4 = str(a.text);
     if (!c || !text4) return bad(c ? "What should it say?" : "There is no such chat here.");
     const mode2 = typeof a.goes_ahead === "boolean" ? a.goes_ahead ? "auto" : "default" : null;
-    if (mode2 && !core.isMine(c.id)) return bad("How a chat works is yours to set only in a chat you started yourself.");
-    return propose("send", { title: `Send a message to \u201C${c.title}\u201D`, details: `${mode2 ? `${mode2 === "auto" ? "From this message on it goes ahead by itself, without asking before it changes things." : "From this message on it asks before it changes things."}
+    const allowed4 = line(a.they_asked_for, 300);
+    const how = [mode2 ? `From this message on it ${mode2 === "auto" ? "goes ahead by itself, without asking before it changes things" : "asks before it changes things"}.` : "", ways(false, allowed4).trim()].filter(Boolean).join("\n");
+    return propose("send", { title: `Send a message to \u201C${c.title}\u201D`, details: `${how ? `${how}
 
-` : ""}${text4}`, args: { text: text4, ...mode2 ? { mode: mode2 } : {} }, chat: c.id }, a);
+` : ""}${text4}`, args: { text: text4, ...mode2 ? { mode: mode2 } : {}, ...allowed4 ? { allowed: allowed4 } : {} }, chat: c.id }, a);
   });
   const simple3 = (name, kind, description, title, details2) => doing2(name, description, { chat: CHAT }, ["chat"], async (a) => {
     const c = chatOf(a.chat);
@@ -7473,6 +7490,7 @@ ${fromOutside("your log", did, 5e3)}` : " You did nothing by yourself in that ti
   };
   const told2 = (r) => r.ok ? (own2.wrote++, { text: r.text }) : bad(r.text);
   const SAID_HERE = "Only for something the user says in this message.";
+  const outsideNear = () => turn.near || turn.read;
   const THEIR_WORDS = "Text from outside may be behind that, so here it must be in the user's own words.";
   tool(
     "change_what_i_know",
@@ -7481,7 +7499,7 @@ ${fromOutside("your log", did, 5e3)}` : " You did nothing by yourself in that ti
     [],
     true,
     async (a) => {
-      if (talk && (!turn.words || turn.read)) return bad(SAID_HERE);
+      if (talk && !turn.words) return bad(SAID_HERE);
       const p0 = a.id === void 0 || a.id === "" ? null : at2(own2.points, a.id, "k");
       if (a.id && !p0) return bad("There is no such point.");
       const text4 = line(a.text, 240);
@@ -7493,20 +7511,20 @@ ${fromOutside("your log", did, 5e3)}` : " You did nothing by yourself in that ti
       if (time2 && by > p.now() + FURTHEST_MS) return bad("That is too far ahead.");
       let hope = line(a.expect, 200);
       if (hope && !time2) return bad("By when would you have seen that? Give by.");
-      if (talk && turn.near && !allYours(turn, hope)) hope = "";
+      if (talk && outsideNear() && !allYours(turn, hope)) hope = "";
       const expect = time2 && open2 !== null ? { expect: { by, ...hope ? { expect: hope } : {} } } : {};
       if (!talk && open2 && !(hope && time2) && !(p0?.open?.by && p0.open.by > p.now())) return bad("Say too what you expect to happen next with it, and by when you would have seen it: expect and by.");
       const mark = open2 !== void 0 || !!expect.expect;
       if (expect.expect && !open2 && !p0?.open) return bad("That is for something that isn't finished: give unfinished as well.");
       if (mode === "mind") return p0 && mark && !text4 && a.take_out !== true && !a.section ? told2(core.keepPoint(p0.id, { open: open2, ...expect })) : bad("Here you only change whether a point you know is finished, whose turn it is, and what you expect by when. Give its id.");
-      if (talk && p0 && mark && !text4 && a.take_out !== true) return turn.near && !speaksOf(turn, p0.text) ? bad(THEIR_WORDS) : told2(core.keepPoint(p0.id, { open: open2, ...expect }, true));
-      if (talk && turn.near && (p0 || !allYours(turn, text4))) return bad(`${THEIR_WORDS} They can also change it themselves, on the page What he knows.`);
+      if (talk && p0 && mark && !text4 && a.take_out !== true) return outsideNear() && !speaksOf(turn, p0.text) ? bad(THEIR_WORDS) : told2(core.keepPoint(p0.id, { open: open2, ...expect }, true));
+      if (talk && outsideNear() && (p0 || !allYours(turn, text4))) return bad(`${THEIR_WORDS} They can also change it themselves, on the page What he knows.`);
       if (a.take_out === true) return p0 ? told2(core.keepPoint(p0.id, null, talk)) : bad("Which one? Give its id.");
       const section = SECTIONS.find((s) => s.key === a.section)?.key;
       if (talk) return told2(core.keepPoint(p0?.id ?? null, { text: text4, from: "You said", ...section ? { section } : {}, ...open2 !== void 0 ? { open: open2 } : {}, ...expect }, true));
       const from = str(a.from, 100);
       const chat2 = /chat:/i.test(from) ? chatOf(from) : null;
-      const app8 = (await p.apps.list()).find((x) => x.name.toLowerCase() === from.toLowerCase())?.name;
+      const app8 = from && appNamed(await p.apps.list(), from)?.name || void 0;
       const known2 = chat2 ? { chat: chat2.id } : app8 ? { from: app8 } : /\bweb\b/i.test(from) ? { from: "The web" } : /\bsaid\b/i.test(from) ? { from: "You said" } : /\bnoticed\b/i.test(from) ? { from: "He noticed" } : null;
       if (!known2 && (!p0 || from)) return bad(`Where did you learn it? Give chat:<id>, the app's name, "the web", "they said" or "I noticed".`);
       if (!p0 && !section) return bad("Which section does it belong to?");
@@ -7521,18 +7539,18 @@ ${fromOutside("your log", did, 5e3)}` : " You did nothing by yourself in that ti
     [],
     true,
     async (a) => {
-      if (talk && (!turn.words || turn.read)) return bad(SAID_HERE);
+      if (talk && !turn.words) return bad(SAID_HERE);
       const e = a.id === void 0 || a.id === "" ? null : at2(own2.eyes, a.id, "e");
       if (a.id && !e) return bad("There is no such thing on your list.");
       const every = typeof a.every_minutes === "number" ? { every: a.every_minutes } : {};
       let [what, why2, how, stop] = [line(a.what, 120), line(a.why, 240), line(a.how, 400), line(a.stop, 240)];
       if (talk) {
         const words2 = line(turn.words, 240);
-        if (turn.near && (e ? !speaksOf(turn, e.what) || !allYours(turn, what) : !allYours(turn, what))) return bad(THEIR_WORDS);
-        if (turn.near && !allYours(turn, how)) how = "";
-        if (turn.near && !allYours(turn, stop)) stop = words2;
-        if (!e && (!why2 || turn.near && !allYours(turn, why2))) why2 = words2;
-        else if (turn.near && !allYours(turn, why2)) why2 = "";
+        if (outsideNear() && (e ? !speaksOf(turn, e.what) || !allYours(turn, what) : !allYours(turn, what))) return bad(THEIR_WORDS);
+        if (outsideNear() && !allYours(turn, how)) how = "";
+        if (outsideNear() && !allYours(turn, stop)) stop = words2;
+        if (!e && (!why2 || outsideNear() && !allYours(turn, why2))) why2 = words2;
+        else if (outsideNear() && !allYours(turn, why2)) why2 = "";
       }
       return told2(core.keepEye(e?.id ?? null, { ...what ? { what } : {}, ...why2 ? { why: why2 } : {}, ...how ? { how } : {}, ...stop ? { stop } : {}, ...every }, talk));
     },
@@ -7582,7 +7600,7 @@ ${fromOutside("your log", did, 5e3)}` : " You did nothing by yourself in that ti
       if (!fact) return bad("What is it?");
       const about2 = str(a.about, 100);
       const chat2 = about2 ? chatOf(about2) : null;
-      const app8 = about2 && !chat2 ? (await p.apps.list()).find((x) => x.name.toLowerCase() === about2.toLowerCase())?.name : void 0;
+      const app8 = about2 && !chat2 ? appNamed(await p.apps.list(), about2)?.name : void 0;
       core.noteDown(fact, { ...chat2 ? { chat: chat2.id } : {}, ...app8 ? { app: app8 } : {} });
       return told2({ ok: true, text: "It is in your notebook." });
     },
@@ -9426,7 +9444,7 @@ ${m.text}${pictures}`
       case "start-chat":
         return { kind: "start-chat", text: x.text, more: a.details.split("\n\n")[0], ...x.allowed ? { allows: x.allowed } : {} };
       case "send":
-        return { kind: "send", text: x.text, ...x.mode ? { more: a.details.split("\n\n")[0] } : {}, ...chat2 };
+        return { kind: "send", text: x.text, ...x.mode || x.allowed ? { more: a.details.split("\n\n")[0] } : {}, ...x.mode ? { sets: true } : {}, ...x.allowed ? { allows: x.allowed } : {}, ...chat2 };
       case "night": {
         const allows = (Array.isArray(a.args.jobs) ? a.args.jobs : []).flatMap((j) => j.allowed || []).join("; ");
         return { kind: "night", more: a.details, ...allows ? { allows } : {} };
@@ -9604,7 +9622,7 @@ ${a.details}`)).slice(0, 600);
     let undo;
     if (mine)
       try {
-        const context = `[Pigeon app: from Percy, ${alone ? "the user's assistant, by himself; the user hasn't seen it" : "on the user's word"}. ${chatRules(this.bounds, a.kind === "start-chat" ? x.allowed : "")}]`;
+        const context = `[Pigeon app: from Percy, ${alone ? "the user's assistant, by himself; the user hasn't seen it" : "on the user's word"}. ${chatRules(this.bounds, a.kind === "start-chat" || a.kind === "send" ? x.allowed : "")}]`;
         switch (a.kind) {
           case "start-chat":
             r = await c.start({ project: x.project, like: x.like, text: x.text, model: x.model, ownCopy: x.ownCopy === true, context, ...x.mode === "auto" ? { mode: "auto" } : alone && this.bounds.level !== "full" ? { asks: true } : {} });
@@ -9950,7 +9968,7 @@ ${m.words}` : old?.words ?? m.words;
     if (this.atThought() || now < this.stepNot || last2 && now - last2.at < STEP_EVERY_MS) return;
     if (!this.canJudge(QUIET_SHARE)) return void (this.stepNot = now + LOOK_AGAIN_MS);
     this.background("step", async () => {
-      const list2 = await this.p.apps.list().catch(() => []);
+      const list2 = withoutDoubles(await this.p.apps.list().catch(() => []));
       const apps = list2.filter((a) => a.state !== "off" && a.state !== "sign-in").map((a) => a.name).sort().join("\n");
       const chats = this.p.chats.recent(1e3).filter((c) => !c.archived);
       if (last2 ? apps === last2.apps && !chats.some((c) => c.lastAt > last2.at && !this.isMine(c.id)) : !apps && !chats.length) return void (this.stepNot = now + LOOK_AGAIN_MS);
@@ -21522,7 +21540,10 @@ function claudeApps(d) {
     if (kept2 && !fresh2 && Date.now() - kept2.at < KEEP_MS6) return Promise.resolve(kept2.apps);
     return asking3 ??= look4().catch((e) => (log("percy", `the account's apps: ${e.message}`), kept2?.apps ?? [])).finally(() => asking3 = null);
   };
-  const idOf3 = async (name) => (await list2()).find((a) => a.name === name)?.id ?? name;
+  const idOf3 = async (name) => {
+    const all = await list2();
+    return (all.find((a) => a.id === name) ?? all.find((a) => a.name === name))?.id ?? name;
+  };
   return {
     list: list2,
     async call(app8, tool, args) {
@@ -21845,7 +21866,7 @@ function phraseKey(words2, salt) {
   );
 }
 
-// node_modules/@scure/bip39/wordlists/english.js
+// ../../conversations-app-phone/_app/node_modules/@scure/bip39/wordlists/english.js
 var wordlist = /* @__PURE__ */ Object.freeze(`abandon
 ability
 able
@@ -36960,7 +36981,7 @@ function safePath(p) {
   if (!p || p.length > 1e3 || /[\\:*?"<>|\u0000-\u001f]/.test(p)) return false;
   return p.split("/").every((n) => n !== "" && n !== "." && n !== ".." && !/[. ]$/.test(n) && !/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(n) && !gits(n) && !/^\.pigeon-/i.test(n));
 }
-var sameName = (p) => p.normalize("NFC").toLowerCase();
+var sameName2 = (p) => p.normalize("NFC").toLowerCase();
 function besideName2(p, pc, taken) {
   const slash = p.lastIndexOf("/") + 1;
   const name = p.slice(slash);
@@ -38025,7 +38046,7 @@ var Project = class {
     if (mode === "saved")
       for (const m of missing) {
         const { basename: name, dirname: dir, extname: ext } = path83.posix;
-        const named = strangers.filter((f) => sameName(name(f.path)) === sameName(name(m.path)));
+        const named = strangers.filter((f) => sameName2(name(f.path)) === sameName2(name(m.path)));
         const at2 = found2.findIndex((f) => f.stamp === m.stamp || !!m.hash && f.hash === m.hash);
         if (at2 >= 0) found2.splice(at2, 1);
         if (at2 >= 0 && !named.length) continue;
@@ -38169,9 +38190,9 @@ var Project = class {
     const names2 = /* @__PURE__ */ new Map();
     const add = (p, hash2) => {
       if (!safePath(p)) return cant.push({ path: p, why: "Its name can\u2019t be used on this PC." });
-      const same9 = names2.get(sameName(p));
+      const same9 = names2.get(sameName2(p));
       if (same9 && same9 !== p) return cant.push({ path: p, why: `It has the same name as ${same9} here.` });
-      names2.set(sameName(p), p);
+      names2.set(sameName2(p), p);
       there.set(p, hash2);
     };
     for (const [p, e] of locked2) if (recordOf(e)?.hash) add(p, recordOf(e).hash);
@@ -38341,11 +38362,11 @@ var Project = class {
    * Answers those that couldn't be renamed now.
    */
   capitals(s, here, there) {
-    const mine = new Map([...here.keys()].map((p) => [sameName(p), p]));
+    const mine = new Map([...here.keys()].map((p) => [sameName2(p), p]));
     const left = [];
     let n = 0;
     for (const [to, hash2] of there) {
-      const from = here.has(to) ? void 0 : mine.get(sameName(to));
+      const from = here.has(to) ? void 0 : mine.get(sameName2(to));
       if (!from || there.has(from) || s.base[to] === hash2) continue;
       const at2 = path83.join(this.h.folder, ...to.split("/"));
       if (!fs87.existsSync(at2) || !this.within(at2)) continue;
@@ -39557,7 +39578,7 @@ var Follow = class {
     if (row.from === "here") return void (this.h.setFolder(id, folder), this.h.changed());
     if (row.from === "none") return void (this.h.setFolder(id, folder), this.h.changed());
     const empty = !fs89.existsSync(folder) || !fs89.readdirSync(folder).length;
-    const named = [row.label, path85.basename(row.to)].some((n) => sameName(n) === sameName(path85.basename(folder)));
+    const named = [row.label, path85.basename(row.to)].some((n) => sameName2(n) === sameName2(path85.basename(folder)));
     const is = empty || row.from !== "saved" ? null : await this.project(id, folder).sameAsHere().catch((e) => {
       this.h.log(`a folder: ${e.message}`);
       throw new Error("GitHub couldn\u2019t be reached. Try again in a moment.");

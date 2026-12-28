@@ -8,6 +8,11 @@ import { appsPort, type ClaudeApp, type ClaudeSide, type OwnServer } from "../sr
 import { claudeApps, toApps, toolId } from "../src/main/percy/claude-apps.ts";
 import { loadSdk } from "../src/main/chat/sdk.ts";
 import type { AppPort } from "../src/main/percy/ports.ts";
+import { toolsFor } from "../src/main/percy/tools.ts";
+import { appNamed, toTools, withoutDoubles } from "../src/percy/apps.ts";
+import { newTurn } from "../src/percy/policy.ts";
+import type { AppView } from "../src/percy/types.ts";
+import { Pc, World } from "./percy-fakes.ts";
 
 const FAKE = path.join(import.meta.dirname, "fake-mcp.mjs");
 const program = (env: Record<string, string> = {}): OwnServer => ({ command: process.execPath, args: [FAKE], env });
@@ -109,7 +114,17 @@ describe("what comes through Claude Code", () => {
     expect(await p.signIn!("Drive")).toBe("https://example.com/in");
     expect((await p.again!("figma")).find((a) => a.name === "figma")!.state).toBe("on");
     p.stop!();
-    expect(did).toEqual([["Gmail", "search_mail", { q: 1 }], ["sign-in", "Drive"], ["again", "figma"], "stopped"]);
+    expect(did).toEqual([["claude.ai Gmail", "search_mail", { q: 1 }], ["sign-in", "claude.ai Drive"], ["again", "figma"], "stopped"]);
+  });
+  it("two of the account's with one name: each is reached as itself", async () => {
+    const did: unknown[] = [];
+    const list = toApps([{ name: "claude.ai Notes", status: "needs-auth" }, { name: "Notes", status: "connected" }, { name: "plugin:pad:Notes", status: "connected" }] as never);
+    const claude = { list: async () => list, call: async (a: string) => (did.push(a), { content: [] }), signIn: async () => null, reconnect: async () => {}, stop: () => {} } as ClaudeSide;
+    const p = appsPort({ servers: () => ({}), claude }, () => []);
+    expect((await p.list()).map((a) => a.name).sort()).toEqual(["Notes", "Notes (Claude 2)", "Notes (Claude)"]);
+    await p.call("Notes (Claude)", "x", {});
+    await p.call("Notes (Claude 2)", "x", {});
+    expect(did).toEqual(["Notes", "plugin:pad:Notes"]);
   });
   it.runIf(process.env.PERCY_CLAUDE)("with the real Claude Code and a made-up server: no message, no model", async () => {
     expect((await loadSdk(path.join(import.meta.dirname, ".."))).ok).toBe(true);
@@ -164,4 +179,34 @@ it("a server goes the way your chats reach it, so their sign-in is his", () => {
   expect([Object.keys(alone.hub), Object.keys(alone.own), Object.keys(alone.claude)]).toEqual([["shared", "figma"], ["db", "keyed", "here", "tool"], []]);
   // He sees a plugin's server by its own name.
   expect(toApps([{ name: "plugin:figma:figma", status: "connected", tools: [] }] as unknown as Parameters<typeof toApps>[0])).toMatchObject([{ id: "plugin:figma:figma", name: "figma", from: "server", state: "on" }]);
+});
+
+describe("an app that is there twice", () => {
+  const A = (name: string, state: AppView["state"], from: AppView["from"] = "server"): AppView => ({ name, state, from });
+  const LIST = [A("Tasks", "sign-in", "account"), A("tasks", "on")];
+  it("whichever way he writes it, he gets the one that works", () => {
+    for (const list of [LIST, [...LIST].reverse()]) for (const n of ["Tasks", "tasks", "TASKS"]) expect(appNamed(list, n)?.name).toBe("tasks");
+    expect(appNamed([A("Mail", "sign-in"), A("Mail (Claude)", "on", "account")], "mail")?.name).toBe("Mail (Claude)");
+    expect(withoutDoubles(LIST).map((x) => x.name)).toEqual(["tasks"]);
+  });
+  it("both work: the one he named; none works: it says so; another project's server is another app", () => {
+    const both = [A("Tasks", "on", "account"), A("tasks", "on")];
+    expect([appNamed(both, "Tasks")?.name, appNamed(both, "tasks")?.name, withoutDoubles(both).length]).toEqual(["Tasks", "tasks", 2]);
+    const none = [A("Tasks", "sign-in", "account"), A("tasks", "unavailable")];
+    expect([appNamed(none, "Tasks")?.state, appNamed(none, "tasks")?.state, withoutDoubles(none).length]).toEqual(["sign-in", "unavailable", 2]);
+    expect(appNamed([A("tasks", "sign-in"), A("tasks (Bakery)", "on")], "tasks")?.state).toBe("sign-in");
+    expect(appNamed(LIST, "task")).toBeNull();
+  });
+  it("one you switched off isn't gone round, nor a limit you set", () => {
+    expect(appNamed([A("Mail", "off"), A("Mail (Claude)", "on", "account")], "Mail")?.state).toBe("off");
+    expect(appNamed([A("Mail", "sign-in"), A("Mail (Claude)", "on", "account")], "Mail", (n) => (n === "Mail" ? "look" : null))?.state).toBe("sign-in");
+  });
+  it("he reads from it, and is shown it once", async () => {
+    const pc = new Pc(new World()).start();
+    pc.apps = [{ view: A("Tasks", "sign-in", "account"), tools: [] }, { view: A("tasks", "on"), tools: toTools([{ name: "find_tasks", annotations: { readOnlyHint: true } }]) }];
+    pc.appSays = "Water the plants";
+    const t = toolsFor(pc.core, newTurn("What do I have to do?"));
+    expect((await t.call("list_apps", {})).text).not.toContain("sign-in");
+    expect((await t.call("read_app", { app: "Tasks", tool: "find_tasks" })).text).toContain("Water the plants");
+  });
 });
