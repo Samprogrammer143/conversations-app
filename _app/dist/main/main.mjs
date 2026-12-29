@@ -4418,6 +4418,8 @@ function forGood(name, args, app8 = "") {
   }
   return maybe ? { why: "It looks like something that can\u2019t be undone.", sure: false } : null;
 }
+var BY_ITSELF = /^(send|sends|reply|replies|forward|forwards|post|posts|tweet|publish|invite|invites|share|shares|notify|comment|comments|submit|book|schedule|call|run|exec|execute|invoke|sql|query|command|shell|script|eval)$/;
+var inOneGo = (name, input, app8 = "") => !nameWords(name).some((w) => BY_ITSELF.test(w)) && !forGood(name, input, app8);
 var PAY_PAGE = /(checkout|billing|payment|\/pay\b|purchase|\/cart\b|\/order|subscription|invoice)/i;
 var PAY_LABEL = /\b(order now|check ?out|subscribe|donate|(complete|confirm|submit|place|finish|make) (an? |your |the |my )?(order|purchase|payment|donation))\b/i;
 var GONE_WORD = /^(delet\w*|remov\w*|eras\w*|purg\w*|destroy\w*|wipe\w*|trash|unlink|truncate|shred|expunge)$/;
@@ -6269,7 +6271,8 @@ function checkAsk(d, b, orders, away = null, talk = "", word = "") {
     d.tool ? `Tool: ${d.tool}` : "",
     d.about ? `What the app says about this tool: ${plain(d.about, 600)}` : "",
     c ? `Chat: ${JSON.stringify(c.title)}, ${c.mine ? "which the assistant started itself" : "which is the user's own"}. ${c.free ? "It does things without asking anyone first." : "It asks before it changes things."}${c.folder ? ` It works in ${c.folder}.` : ""}` : "",
-    d.input !== void 0 ? `Its complete input:
+    d.times ? `It is used ${d.times} times, once with each of these inputs:
+${JSON.stringify(d.input, null, 2)}` : d.input !== void 0 ? `Its complete input:
 ${JSON.stringify(d.input, null, 2)}` : "",
     d.more ? `Exactly this:
 ${d.more}` : "",
@@ -6482,6 +6485,12 @@ var LONGEST_KEPT_MS = 16 * 60 * 6e4;
 var MIND_MS = 6 * 6e4;
 var MIND_CALLS = 30;
 var MOST_DEEDS = 6;
+var TALK_CALLS = 60;
+var CALLS_A_DEED = 2;
+var MOST_ASKED = 200;
+var MOST_AT_ONCE = 50;
+var AT_ONCE_MS = 45e3;
+var FAILS_IN_A_ROW = 3;
 var DEEDS_A_DAY = 40;
 var NOTICED_DAYS = 3;
 var slotOf = (now) => {
@@ -6904,11 +6913,14 @@ async function actOn(web, p) {
   if (typeof first === "string") return { ok: false, text: first };
   if (first.url !== p.url || p.steps.some((s, i) => s.do !== "key" && !same4(first.targets[i], s.on))) return { ok: false, text: PAGE_CHANGED };
   let done = 0;
+  const tab = () => ((t) => typeof t === "string" ? void 0 : t.find((x) => x.current)?.id)(web.tabs());
+  const from = tab();
+  let held = "";
   const stopped = (why2) => ({ ok: false, text: done ? `Step ${done + 1} of ${p.steps.length} didn\u2019t work, and the ones after it weren\u2019t done: ${why2}` : why2 });
   for (const s of p.steps) {
-    const now = await web.targets([s.do === "key" ? null : s.ref]);
-    if (typeof now === "string") return stopped(now);
-    if (!same4(now.targets[0], s.on)) return stopped(s.do === "key" ? "The keyboard isn\u2019t where it was expected to be, so no key was pressed." : PAGE_CHANGED);
+    const now2 = await web.targets([s.do === "key" ? null : s.ref]);
+    if (typeof now2 === "string") return stopped(now2);
+    if (!same4(now2.targets[0], s.on)) return stopped(s.do === "key" ? "The keyboard isn\u2019t where it was expected to be, so no key was pressed." : PAGE_CHANGED);
     let r = s.do === "set" ? await web.call("form_input", { ref: s.ref, value: s.value }) : s.do === "key" ? await web.call("computer", { action: "key", text: s.keys }) : await web.call("computer", { action: "left_click", ref: s.ref });
     if (s.do === "type" && !r.isError) {
       const at2 = await web.targets([null]);
@@ -6916,10 +6928,16 @@ async function actOn(web, p) {
       r = await web.call("computer", { action: "type", text: s.text });
     }
     if (r.isError) return stopped(r.text);
+    try {
+      held = String(JSON.parse(r.text).stopped ?? "") || held;
+    } catch {
+    }
     done++;
   }
   const end = await web.targets([]);
-  return { ok: true, text: typeof end === "string" ? "" : `The tab now shows \u201C${end.title.replace(/\s+/g, " ").trim().slice(0, 160)}\u201D, ${end.url.slice(0, 300)}` };
+  const now = tab();
+  const where = now !== void 0 && now !== from ? "It opened in a new tab, which is the one you are in now. It" : "The tab now";
+  return { ok: true, text: (held ? `${held} ` : "") + (typeof end === "string" ? "" : `${where} shows \u201C${end.title.replace(/\s+/g, " ").trim().slice(0, 160)}\u201D, ${end.url.slice(0, 300)}`) };
 }
 
 // src/main/percy/ports.ts
@@ -7066,7 +7084,7 @@ var RECORDS = /* @__PURE__ */ new Set(["change_what_i_know", "change_my_list", "
 var MOST_RECORDS = 120;
 var SOONEST_MS = 60 * 6e4;
 var FURTHEST_MS = 400 * 24 * 60 * 6e4;
-var newHands = () => ({ did: [], tried: 0, over: false });
+var newHands = () => ({ did: [], tried: 0, over: false, asked: /* @__PURE__ */ new Set(), moved: 0 });
 function toolsFor(core, turn, mode = "talk", own2 = { points: [], eyes: [], wrote: 0 }, hands = newHands()) {
   const p = core.ports;
   const talk = mode === "talk";
@@ -7117,7 +7135,13 @@ ${fromOutside(a.title, r.result, 3e3)}` : ""}` };
     const v = await core.check(deed, way.word);
     if (hands.over || !core.on) return bad(LATE2);
     if (v.verdict === "outside") return bad(`Nothing was done: that is outside of what they let you do. ${v.why}`.trim());
-    if (v.verdict === "inside" && v.asked) return done(await core.doNow(act, "You asked for it"));
+    if (v.verdict === "inside" && v.asked) {
+      const r = await core.doNow(act, "You asked for it", false, () => hands.over);
+      const key3 = JSON.stringify([kind, a.chat, a.args]);
+      if (r.state === "done" && !hands.asked.has(key3)) hands.asked.add(key3), hands.moved = p.now();
+      return done(r);
+    }
+    if (Array.isArray(a.args.inputs)) return bad(`Nothing was done. Several at once is only for what they asked for themselves. ${v.why}`.trim());
     if (v.verdict === "inside" && !way.word) {
       if (core.doneAlone() >= DEEDS_A_DAY) return bad("Nothing was done: that is as much as you may do by yourself in one day. If it matters, ask them.");
       const r = await core.doNow(act, why2 || "It is inside the boundaries you set.", true);
@@ -7247,7 +7271,7 @@ ${fromOutside(`chat:${c.id}`, wants)}` : ""}` };
     const went = await onPage("Searching the web", "navigate", { url: searchUrl(query2) });
     return went.isError ? went : onPage("Searching the web", "get_page_text", { max_chars: 12e3 });
   });
-  look4("open_page", 'Opens a web address in your own tab of the browser, and gives what the page says. "back" goes to the page before.', { url: S('The address, or "back".') }, ["url"], async (a) => {
+  look4("open_page", `Opens a web address in your own tab of the browser, and gives what the page says. It is the browser built into Pigeon: a site the user has signed in to there, in any of its tabs, is signed in for you, too, and one they haven't isn't, whatever other browser they use. "back" goes to the page before.`, { url: S('The address, or "back".') }, ["url"], async (a) => {
     const url = str(a.url, 10).toLowerCase() === "back" ? "back" : addressOf(a.url);
     if (typeof url !== "string") return bad(url.no);
     if (hideSecrets(url) !== url) return bad(NO_SECRET_OUT);
@@ -7280,6 +7304,15 @@ ${fromOutside(`chat:${c.id}`, wants)}` : ""}` };
     [],
     async (a) => str(a.to, 20) ? onPage("Looking at a page", "computer", { action: "scroll_to", ref: str(a.to, 20) }, 1e3) : onPage("Looking at a page", "computer", { action: "scroll", scroll_direction: a.direction === "up" ? "up" : "down", scroll_amount: 5 }, 1e3)
   );
+  look4("your_tabs", "The tabs you have in the browser: your own, and those your clicks opened. The other tools work in the one you are in. Turns to another of them, or closes one, if you say so.", { show: { type: "number", description: "Go to this tab." }, close: { type: "number", description: "Close this one." } }, [], async (a) => {
+    const no = noWeb();
+    if (no) return bad(no);
+    const n = (v) => typeof v === "number" ? v : void 0;
+    const t = web.tabs({ show: n(a.show), close: n(a.close) });
+    if (typeof t === "string") return bad(t);
+    turn.read = true;
+    return { text: t.length ? fromOutside("the tabs' titles", t.map((x) => `- ${x.id}${x.current ? " (you are here)" : ""}: ${JSON.stringify(x.title.slice(0, 160))}, ${x.url.slice(0, 300)}`).join("\n")) : "You have none open." };
+  });
   tool("read_our_chat", "Your own chat with the user, in full: what was said further back than you are shown, or where certain words came up.", { find: S("Optional: words that must be in a message."), before: S("Optional: only what was said before then, as YYYY-MM-DD or YYYY-MM-DDTHH:MM.") }, [], false, async (a) => {
     const before = a.before ? Date.parse(str(a.before, 40)) : null;
     if (before !== null && !Number.isFinite(before)) return bad("Give the time as YYYY-MM-DD or YYYY-MM-DDTHH:MM.");
@@ -7423,15 +7456,19 @@ ${ways(x.goes_ahead === true, allowed4).replace(/^(?=.)/gm, "   ")}   ${task}`);
     if (!changes.length) return bad(`Nothing to change. Tags there are: ${tags.map((t) => t.name).join(", ") || "none"}.`);
     return propose("tidy", { title: `Tidy up ${changes.length === 1 ? "a chat" : `${changes.length} chats`}`, details: lines.join("\n"), args: { changes } }, a);
   });
-  doing2("change_app", "Uses a tool of a connected app that sends, posts, creates, changes or removes something.", { app: S("Its name."), tool: S("The tool."), input: { type: "object", description: "Its input, complete." } }, ["app", "tool", "input"], async (a) => {
+  doing2("change_app", "Uses a tool of a connected app that sends, posts, creates, changes or removes something.", { app: S("Its name."), tool: S("The tool."), input: { type: "object", description: "Its input, complete." }, ...talk ? { inputs: { type: "array", maxItems: MOST_AT_ONCE, items: { type: "object" }, description: "Or, when they asked for the same step on several things: the complete input for each of them. They are looked at and done as one, which is much quicker than one by one. Not for what reaches somebody or can't be put back." } } : {} }, ["app", "tool", ...talk ? [] : ["input"]], async (a) => {
     const app8 = await appOn(a.app);
     if (typeof app8 === "string") return bad(app8);
     const t = (await p.apps.tools(app8.name)).find((x) => x.name === a.tool);
     if (!t) return bad("That app has no such tool. Look with app_tools.");
     const input = a.input && typeof a.input === "object" ? a.input : {};
-    if (!t.reads && !refused3.has(app8.name) && useOf(app8.name, t, input)) return bad("That only reads: use read_app for it. It takes nobody's word.");
+    const many = talk && Array.isArray(a.inputs) && a.inputs.length ? a.inputs : null;
+    if (many && (a.input !== void 0 || many.length > MOST_AT_ONCE || many.some((x) => !x || typeof x !== "object" || Array.isArray(x)))) return bad(a.input !== void 0 ? "Either input or inputs, not both." : `Give at most ${MOST_AT_ONCE} inputs at a time, each complete.`);
+    if (many && !inOneGo(t.name, many, app8.name)) return bad("That one is done one at a time: it reaches somebody, or may not be put back. Give a single input.");
+    if (!t.reads && !refused3.has(app8.name) && (many ?? [input]).some((x) => useOf(app8.name, t, x))) return bad("That only reads: use read_app for it. It takes nobody's word.");
     const said = (v) => v && typeof v === "object" ? Object.values(v).map(said).join(" ") : v === null || v === void 0 || typeof v === "boolean" ? "" : String(v);
     const what = t.name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").toLowerCase();
+    if (many) return propose("app", { title: `${app8.name}: ${what} (${many.length} times)`, details: many.map((x, i) => `${i + 1}. ${JSON.stringify(x)}`).join("\n"), args: { app: app8.name, tool: t.name, inputs: many } }, a);
     return propose("app", { title: `${app8.name}: ${what}`, details: Object.entries(input).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v, null, 2)}`).join("\n") || "No further input.", args: { app: app8.name, tool: t.name, input } }, a);
   });
   if (!webLimit)
@@ -7685,17 +7722,22 @@ ${fromOutside("your log", did, 5e3)}` : " You did nothing by yourself in that ti
   const usable = defs.filter((d) => d.modes.includes(mode) && (acts || mode !== "mind" || d.spec.readOnly || RECORDS.has(d.spec.name)));
   let calls = 0;
   let records = 0;
+  let wrote = talk ? core.youWrote() : 0;
   return {
     list: usable.map((d) => d.spec),
     async call(name, args) {
       const d = usable.find((x) => x.spec.name === name);
       if (!d) return bad(`There is no tool called ${name}.`);
       const record = RECORDS.has(name);
-      if (record ? ++records > MOST_RECORDS : ++calls > { talk: 60, mind: MIND_CALLS, look: LOOK_CALLS, step: own2.looks ?? STEP_CALLS }[mode])
+      if (record ? ++records > MOST_RECORDS : ++calls > { talk: TALK_CALLS + CALLS_A_DEED * Math.min(hands.asked.size, MOST_ASKED), mind: MIND_CALLS, look: LOOK_CALLS, step: own2.looks ?? STEP_CALLS }[mode])
         return bad(mode === "step" && !record ? "You have looked things up as often as you can this time. What you write down for yourself still goes through." : "That is enough: answer now.");
       if (!core.on) return bad("Percy was switched off.");
       try {
         const r = await d.run(args);
+        if (turn.message && core.youWrote() !== wrote) {
+          wrote = core.youWrote();
+          r.text += "\n(They have just written to you again. You see it as soon as you end this answer, and can go on with this then.)";
+        }
         if (d.spec.readOnly && (talk || mode === "mind") && !r.isError && !r.images?.length) core.sawThere(name, args, r.text);
         return r;
       } catch (e) {
@@ -9159,7 +9201,7 @@ var Core = class {
     }
     return null;
   }
-  async think(role, system, prompt, tools2, ms, skip, share = 1, images = []) {
+  async think(role, system, prompt, tools2, ms, skip, share = 1, images = [], moved2) {
     const cap = Math.floor(this.settings.cap * share);
     if (cap && this.used().today >= cap) return { kind: "cap" };
     const m = await this.pickModel(role, skip);
@@ -9177,7 +9219,7 @@ var Core = class {
           return a;
         }
       };
-      r = await this.p.brain.think({ model: m.model, system, prompt, tools: counted, signal: ms ? AbortSignal.any([this.abort.signal, AbortSignal.timeout(ms)]) : this.abort.signal, ...most !== void 0 ? { most } : {}, ...images.length ? { images } : {} });
+      r = await this.p.brain.think({ model: m.model, system, prompt, tools: counted, signal: ms ? AbortSignal.any([this.abort.signal, AbortSignal.timeout(ms)]) : this.abort.signal, ...most !== void 0 ? { most } : {}, ...images.length ? { images } : {}, ...moved2 ? { moved: moved2 } : {} });
     } catch (e) {
       r = { text: null, tokens: 0, error: { kind: "other", message: e.message } };
     }
@@ -9280,7 +9322,7 @@ var Core = class {
       turn.message = m.id;
       const sent = m.images ?? [];
       const pictures = sent.flatMap((i) => this.p.pictures.load(i) ?? []);
-      const r = await this.think("write", SYSTEM, await this.promptFor(m, own2, void 0, pictures.length), toolsFor(this, turn, "talk", own2, hands), void 0, void 0, 1, pictures);
+      const r = await this.think("write", SYSTEM, await this.promptFor(m, own2, void 0, pictures.length), toolsFor(this, turn, "talk", own2, hands), void 0, void 0, 1, pictures, () => hands.moved);
       if (turn.enough && !turn.offers.length && pictures.length === sent.length && (r.kind === "failed" || r.kind === "ok" && !r.unseen)) return;
       if (r.kind === "ok") {
         const a = this.post({ kind: "answer", text: hideSecrets(r.text), ...turn.read || turn.near ? { outside: true } : {}, ...turn.offers.length ? { offers: turn.offers } : {} });
@@ -9544,7 +9586,8 @@ ${m.text}${pictures}`
     switch (a.kind) {
       case "app": {
         const t = (await this.p.apps.tools(x.app).catch(() => [])).find((y) => y.name === x.tool);
-        return { kind: "app", app: x.app, tool: x.tool, input: a.args.input ?? {}, ...t?.description ? { about: t.description } : {} };
+        const many = Array.isArray(a.args.inputs) ? a.args.inputs : null;
+        return { kind: "app", app: x.app, tool: x.tool, input: many ?? a.args.input ?? {}, ...many ? { times: many.length } : {}, ...t?.description ? { about: t.description } : {} };
       }
       case "browser": {
         const page = pageOf(a.args);
@@ -9633,10 +9676,38 @@ ${a.details}`)).slice(0, 600);
     return a.kind === "away" ? this.keepAway(act) : this.keepOrder(act);
   }
   /** You asked for this, or (`alone`) it is inside your boundaries: done now, and written down. */
-  async doNow(a, why2, alone = false) {
+  async doNow(a, why2, alone = false, over) {
     const act = { ...a, key: this.keyOf(a), pc: this.p.pc.id, id: this.p.id(), at: this.p.now(), state: "doing", ...alone ? { own: true } : {} };
     this.store.set(`act:${act.id}`, act);
-    return this.perform(act, why2, alone ? "alone" : "you");
+    return this.perform(act, why2, alone ? "alone" : "you", over);
+  }
+  /** How often you have written to him: what you write while he works may be a "stop". */
+  youWrote() {
+    return this.talk().filter((m) => m.kind === "you").length;
+  }
+  /** One tool on several things, one after the other. What isn't done he is told, by its number in the list. */
+  async each(app8, tool, inputs, over) {
+    const start = this.p.now();
+    const as2 = () => JSON.stringify([this.youWrote(), this.bounds, this.orders()]);
+    const before = as2();
+    const wrong = [];
+    let row = 0;
+    let i = 0;
+    let why2 = "";
+    for (; i < inputs.length; i++) {
+      why2 = over() || !this.on ? "It was stopped" : as2() !== before ? "They have just written to you, or changed what you may do" : row >= FAILS_IN_A_ROW ? "It kept going wrong" : i && this.p.now() - start > AT_ONCE_MS ? "That is as many as fit in one go: do the rest now, the same way" : "";
+      if (why2) break;
+      let t;
+      try {
+        t = await this.p.apps.call(app8, tool, inputs[i]);
+      } catch (e) {
+        t = { text: e.message, isError: true };
+      }
+      row = t.isError ? row + 1 : 0;
+      if (t.isError) wrong.push(`Number ${i + 1} didn't work: ${plain(t.text, 200)}`);
+    }
+    const done = i - wrong.length;
+    return { ok: done > 0, done, text: [`${done} of ${inputs.length} done.`, ...wrong.slice(0, 10), wrong.length > 10 ? `And ${wrong.length - 10} more that didn't work.` : "", i < inputs.length ? `Not begun: number ${i + 1} to ${inputs.length}. ${why2}.` : ""].filter(Boolean).join("\n") };
   }
   /** Your answer on a card. Only your click brings it here (or your own "yes" right below it, see `answerNow`). */
   async decide(id, yes) {
@@ -9710,7 +9781,7 @@ ${a.details}`)).slice(0, 600);
     return this.store.patch(`act:${a.id}`, { state: failed3 ? "failed" : "done", ...failed3 ? { result: failed3 } : {} });
   }
   /** `by`: on your word ("you": you asked for it, or said yes), or on his own judgement, inside your boundaries ("alone"). */
-  async perform(a, why2, by) {
+  async perform(a, why2, by, over = () => false) {
     const c = this.p.chats;
     const id = a.chat;
     const x = a.args;
@@ -9730,6 +9801,7 @@ ${a.details}`)).slice(0, 600);
     if (a.log) this.store.patch(`log:${a.log}`, { ...entry, outcome: "started" }), this.p.save();
     let r = { ok: false, err: alone ? "It couldn\u2019t be made sure that no other PC of theirs is at it." : ELSEWHERE };
     let undo;
+    let part2 = "";
     if (mine)
       try {
         const context = `[Pigeon app: from Percy, ${alone ? "the user's assistant, by himself; the user hasn't seen it" : "on the user's word"}. ${chatRules(this.bounds, a.kind === "start-chat" || a.kind === "send" ? x.allowed : "")}]`;
@@ -9767,6 +9839,13 @@ ${a.details}`)).slice(0, 600);
             break;
           }
           case "app": {
+            if (Array.isArray(a.args.inputs)) {
+              const all = a.args.inputs;
+              const t2 = await this.each(x.app, x.tool, all, over);
+              if (t2.done < all.length) part2 = `${t2.done} of ${all.length} done.`;
+              r = { ok: t2.ok, text: t2.text, ...t2.ok ? {} : { err: t2.text } };
+              break;
+            }
             const t = await this.p.apps.call(x.app, x.tool, a.args.input);
             r = { ok: !t.isError, text: t.text, ...t.isError ? { err: plain(t.text, 300) } : {} };
             break;
@@ -9782,7 +9861,7 @@ ${a.details}`)).slice(0, 600);
         r = { ok: false, err: e.message };
       }
     if (r.ok && id && ["send", "move", "restart", "stop"].includes(a.kind)) this.wentOn(id, !alone);
-    this.end(log3, r.ok, { ...r.chat ? { chat: r.chat } : {}, ...undo ? { undo } : {} });
+    this.end(log3, r.ok, { ...r.chat ? { chat: r.chat } : {}, ...undo ? { undo } : {}, ...part2 ? { why: `${entry.why}. ${part2}` } : {} });
     this.p.dirty(true);
     return this.store.patch(`act:${a.id}`, { state: r.ok ? "done" : "failed", result: r.ok ? r.text ? hideSecrets(r.text.slice(0, 3e3)).slice(0, 2e3) : void 0 : r.err && hideSecrets(r.err.slice(0, 2e3)) || "It didn\u2019t work", ...r.chat ? { chat: r.chat } : {} });
   }
@@ -20695,6 +20774,18 @@ data: ${JSON.stringify(body)}
 
 // src/main/percy/engines.ts
 var LONGEST_MS = 10 * 6e4;
+var LONGEST_EVER_MS = 60 * 6e4;
+function tooLong(stop, moved2) {
+  const start = Date.now();
+  let t;
+  const look4 = () => {
+    const left = Math.min(Math.max(start, moved2?.() ?? 0) + LONGEST_MS, start + LONGEST_EVER_MS) - Date.now();
+    if (left <= 0) return stop();
+    t = setTimeout(look4, left);
+  };
+  look4();
+  return () => clearTimeout(t);
+}
 var tokensOf = (input, cached3, output) => Math.round(input + cached3 / 10 + output);
 var claudeTokens = (u) => tokensOf((u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), u.cache_read_input_tokens ?? 0, u.output_tokens ?? 0);
 var CAP = { kind: "cap", message: "The day's cap is used up." };
@@ -20737,14 +20828,14 @@ async function claude(a, claudePath) {
       systemPrompt: a.system,
       mcpServers: a.url ? { [PERCY_SERVER]: { type: "http", url: a.url } } : {},
       // (His tools have their own limits: this only ends a turn that goes round and round.)
-      maxTurns: 120,
+      maxTurns: a.moved ? 500 : 120,
       abortController: abort,
       canUseTool: async (name, input) => mine(name) ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "You don't have that tool." },
       env,
       stderr: (d) => log("percy", d.trim().slice(0, 300))
     }
   });
-  const timer = setTimeout(stop, LONGEST_MS);
+  const inTime = tooLong(stop, a.moved);
   try {
     for await (const m of q) {
       if (m.type === "system" && m.subtype === "init") {
@@ -20777,7 +20868,7 @@ async function claude(a, claudePath) {
     const msg = e.message;
     return { text: null, tokens, error: a.signal.aborted ? { kind: "other", message: "Stopped." } : isLimitError(msg) ? { kind: "limit", message: msg } : isAuthError2(msg) ? { kind: "missing", message: "Claude is signed out." } : { kind: "other", message: msg } };
   } finally {
-    clearTimeout(timer);
+    inTime();
     over();
     a.signal.removeEventListener("abort", stop);
     try {
@@ -20805,7 +20896,7 @@ async function codex(a) {
   const stop = (message) => (interrupt(), settle2({ text: null, tokens, error: { kind: "other", message } }));
   const own2 = Object.fromEntries([...codexOwnServers(codexHub.env.CODEX_HOME ?? path39.join(os21.homedir(), ".codex"))].map((n) => [n, { enabled: false }]));
   const onStop = () => stop("Stopped.");
-  const timer = setTimeout(() => stop("It took too long."), LONGEST_MS);
+  const inTime = tooLong(() => stop("It took too long."), a.moved);
   try {
     const r = await s.request("thread/start", {
       model: a.model,
@@ -20862,7 +20953,7 @@ async function codex(a) {
     const msg = e.message;
     return { text: null, tokens, error: limitError(msg) ? { kind: "limit", message: msg } : { kind: "other", message: msg } };
   } finally {
-    clearTimeout(timer);
+    inTime();
     a.signal.removeEventListener("abort", onStop);
     if (threadId) {
       codexHub.detach(threadId);
@@ -20921,7 +21012,7 @@ ${a.prompt}`;
   p.on("exit", () => settle2({ text: null, tokens: about2(), error: { kind: "other", message: "Antigravity stopped." } }));
   const onStop = () => stop("Stopped.");
   a.signal.addEventListener("abort", onStop, { once: true });
-  const timer = setTimeout(() => stop("It took too long."), LONGEST_MS);
+  const inTime = tooLong(() => stop("It took too long."), a.moved);
   try {
     await p.ready;
     const r = await p.request("session/new", { cwd: a.cwd, mcpServers: toAcpServers(a.url ? { [PERCY_SERVER]: { url: a.url } } : {}) }, 6e4);
@@ -20939,7 +21030,7 @@ ${a.prompt}`;
     const msg = e.message;
     return { text: null, tokens: 0, error: { kind: /auth/i.test(msg) ? "missing" : "other", message: /auth/i.test(msg) ? "Google is signed out." : msg } };
   } finally {
-    clearTimeout(timer);
+    inTime();
     a.signal.removeEventListener("abort", onStop);
     p.close();
   }
@@ -25225,6 +25316,21 @@ var SECRET_FIELD = String.raw`
       /(?:^|\s)(?:password|passwd|pwd|pass|passcode|pin|otp|totp|mfa|2fa|cvc|cvv|csc|card ?(?:number|num|no)|cc ?(?:number|num|no)|security ?code|verification ?code)(?:\s|$)/i.test(name);
   }
 `;
+var DRAWN = String.raw`
+  function drawn(read) {
+    let sheet = null;
+    try {
+      sheet = new CSSStyleSheet();
+      sheet.replaceSync("*:not([hidden]) { content-visibility: visible !important; }");
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    } catch {}
+    try {
+      return read();
+    } finally {
+      if (sheet) document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => s !== sheet);
+    }
+  }
+`;
 var REF_OF = String.raw`
   function refOf(el) {
     const refs = window.__cvRefs || (window.__cvRefs = []);
@@ -25238,6 +25344,7 @@ var REF_OF = String.raw`
   }
 `;
 var TREE = String.raw`
+  ${DRAWN}
   ${SECRET_FIELD}
   ${REF_OF}
   const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
@@ -25294,7 +25401,7 @@ var TREE = String.raw`
   function attrs(el, role) {
     const out = [];
     const secret = (el.tagName === "INPUT" || el.tagName === "TEXTAREA") && secretField(el);
-    if (el.tagName === "A" && el.href) out.push('href="' + el.href.slice(0, 300) + '"');
+    if (el.tagName === "A" && el.href) out.push('href="' + el.href.slice(0, 300) + (el.href.length > 300 ? '…" (cut off: click it instead)' : '"'));
     if (el.tagName === "INPUT" && el.type && el.type !== "text") out.push('type="' + el.type + '"');
     if (el.getAttribute("placeholder") && clean(el.getAttribute("placeholder")) !== nameOf(el, role)) out.push('placeholder="' + clean(el.getAttribute("placeholder")).slice(0, 100) + '"');
     if (secret) out.push("(password or code field: its value is never read)");
@@ -25353,7 +25460,7 @@ var READ_TREE = (opts) => String.raw`(() => {
   const o = ${JSON.stringify(opts)};
   const root = rootFor(o.ref);
   if (!root) return { error: 'No element found with reference: "ref_' + o.ref + '". The element may no longer be on the page, or the reference may be from an earlier page or another tab. Read the page again (read_page or find) for current references.' };
-  const nodes = tree(root, o.filter, o.depth, 20000);
+  const nodes = drawn(() => tree(root, o.filter, o.depth, 20000));
   const text = nodes.map((n) => "  ".repeat(n.level) + n.role + (n.name ? ' "' + n.name.replace(/"/g, "'") + '"' : "") + " [ref_" + n.ref + "]" + (n.attrs ? " " + n.attrs : "")).join("\n");
   return { title: document.title, url: location.href, viewport: innerWidth + "x" + innerHeight, text };
 })()`;
@@ -25364,7 +25471,7 @@ var FIND = (query2) => String.raw`(() => {
   const words = ${JSON.stringify(query2)}.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !STOP.has(w));
   if (!words.length) return { total: 0, matches: [] };
   const scored = [];
-  for (const n of tree(document.body || document.documentElement, "all", 1000, 20000)) {
+  for (const n of drawn(() => tree(document.body || document.documentElement, "all", 1000, 20000))) {
     const hay = (n.role + " " + (ALSO[n.role] || "") + " " + n.name + " " + n.attrs).toLowerCase();
     const hit = words.filter((w) => hay.includes(w));
     if (!hit.length) continue;
@@ -25376,14 +25483,17 @@ var FIND = (query2) => String.raw`(() => {
   const best = scored.length ? scored[0].score : 0;
   // Only those close to the best match (a query of three words isn't met by one of them).
   const kept = scored.filter((s) => s.score >= Math.min(best, Math.max(2, best - 2)));
-  return { total: kept.length, matches: kept.slice(0, 20).map((s) => ({ ref: s.n.ref, role: s.n.role, name: s.n.name.slice(0, 100), attrs: s.n.attrs.slice(0, 120), why: "matches " + s.hit.join(", ") })) };
+  return { total: kept.length, matches: kept.slice(0, 20).map((s) => ({ ref: s.n.ref, role: s.n.role, name: s.n.name.slice(0, 100), attrs: s.n.attrs.slice(0, 400), why: "matches " + s.hit.join(", ") })) };
 })()`;
 var PAGE_TEXT = String.raw`(() => {
+  ${DRAWN}
+  return drawn(() => {
   const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
   const body = document.body || document.documentElement;
   const main = document.querySelector("main, article, [role=main]");
   const src = main && clean(main.innerText).length >= 200 ? main : body;
   return { title: document.title, url: location.href, source: src.tagName.toLowerCase(), fellBack: !!main && src === body, text: (src.innerText || "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim() };
+  });
 })()`;
 var POINT_TARGET = (x, y) => String.raw`(() => {
   ${REF_OF}
@@ -25420,6 +25530,7 @@ var SHOW_ACTION = (box, label, color) => String.raw`(() => {
   return true;
 })()`;
 var TARGET_STATE = String.raw`
+  ${DRAWN}
   ${SECRET_FIELD}
   function activeTarget() {
     let el = document.activeElement;
@@ -25429,7 +25540,8 @@ var TARGET_STATE = String.raw`
   function target(ref) {
     return ref === null ? activeTarget() : (window.__cvRefs || [])[ref - 1];
   }
-  function describe(el) {
+  const describe = (el) => drawn(() => described(el));
+  function described(el) {
     const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
     const button = el.tagName === "INPUT" && ["submit", "button", "reset", "image"].includes(el.type);
     const text = clean(el.innerText) || (button ? clean(el.value || el.alt) : ""), label = clean(el.getAttribute("aria-label"));
@@ -25488,7 +25600,7 @@ var DESCRIBE = (refs) => String.raw`(() => {
     const words = form ? [...form.querySelectorAll("button,input[type=submit],input[type=image]")].map((b) => clean(b.innerText || b.value || b.getAttribute("aria-label") || b.alt)).join(" ").slice(0, 300) : "";
     return { name: name.slice(0, 300), role, secret: !!d.secret, goes: d.destination, form: words, frame: el.matches("iframe,frame") };
   };
-  return { url: location.href, title: document.title, targets: ${JSON.stringify(refs)}.map(one) };
+  return { url: location.href, title: document.title, targets: drawn(() => ${JSON.stringify(refs)}.map(one)) };
 })()`;
 var HIT_TEST = (ref, x, y) => String.raw`(() => {
   ${TARGET_STATE}
@@ -26179,7 +26291,11 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     wc.on("unresponsive", () => log("browser", "a tab's page isn't responding"));
     wc.setWindowOpenHandler(({ url, disposition }) => {
       const owner = this.owners.get(wc.id);
-      if (!isPageUrl(url) || owner && !this.yoursNow(wc.id)) return { action: "deny" };
+      if (owner && !this.yoursNow(wc.id)) {
+        this.opensForModel(wc.id, url);
+        return { action: "deny" };
+      }
+      if (!isPageUrl(url)) return { action: "deny" };
       const now = Date.now();
       if (disposition === "new-window" && !this.scripted.has(wc.id) && this.popups < MAX_POPUPS && now - this.lastPopup > 1e3) {
         this.popups++;
@@ -26214,6 +26330,48 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     });
     this.guardNavigation(wc);
   }
+  /** Each key's tab at work, when it has more than one. */
+  current = /* @__PURE__ */ new Map();
+  /** When a model last pressed something in a tab: the one new tab that may come of it is its own. */
+  pressedAt = /* @__PURE__ */ new Map();
+  /**
+   * A page in a model's tab wants a new one. If a press of the model's led to it, and it may have more
+   * than one, that is a tab of its own, with the same rules, and the one it works in from then on.
+   */
+  opensForModel(from, url) {
+    const o = this.owners.get(from);
+    if (!o?.owner.tabs || Date.now() - (this.pressedAt.get(from) ?? 0) > 5e3) return;
+    this.pressedAt.delete(from);
+    if (!isWebUrl(url)) return;
+    if (!this.allowedForModel(url)) return void this.blockedNav.set(from, url);
+    const { key: key3 } = o;
+    setImmediate(() => {
+      if (this.owners.get(from)?.key !== key3) return;
+      const mine = this.ownTabs(key3);
+      if (mine.length >= o.owner.tabs) this.close(mine.find((id2) => id2 !== from));
+      const id = this.open(url, { show: false, background: true, agent: { key: key3, owner: o.owner } });
+      if (id == null) return;
+      this.current.set(key3, id);
+      this.agentState(id, "idle");
+    });
+  }
+  ownTabs(key3) {
+    return this.order.filter((id) => this.owners.get(id)?.key === key3);
+  }
+  /** Every tab a key has, and which it works in. */
+  agentTabs(key3, owner) {
+    const now = this.ownTab(key3, owner);
+    return this.ownTabs(key3).map((id) => ({ ...this.tabInfo(id), current: id === now }));
+  }
+  /** Works in another of its own tabs from now on, or closes one (never the last). */
+  agentTurnTo(key3, owner, id, shut) {
+    if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+    const mine = this.ownTabs(key3);
+    if (!mine.includes(id)) throw new AgentRefused("That is none of your own tabs.");
+    if (!shut) return void this.current.set(key3, id);
+    if (mine.length === 1) throw new AgentRefused("It is your only tab: it stays.");
+    this.close(id);
+  }
   /** Pages stay on the web: no file://, no app protocols, no other apps. */
   guardNavigation(wc) {
     wc.on("will-navigate", (e, url) => {
@@ -26242,7 +26400,9 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     this.tabs.delete(id);
     this.scripted.delete(id);
     this.popupsOf.delete(id);
+    this.pressedAt.delete(id);
     const o = this.owners.get(id);
+    if (o && this.current.get(o.key) === id) this.current.delete(o.key);
     o?.control.abort();
     if (o?.idle) clearTimeout(o.idle);
     this.owners.delete(id);
@@ -26385,6 +26545,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   /** Which tab is whose (a chat's key). */
   owners = /* @__PURE__ */ new Map();
   ownTab(key3, owner) {
+    const current2 = this.current.get(key3);
+    if (current2 != null && this.tabs.has(current2) && this.owners.get(current2)?.key === key3) return current2;
     let found2 = null;
     for (const [id, o] of this.owners) if (o.key === key3 && this.tabs.has(id)) found2 = id;
     const before = owner?.conversationId ? this.lastTab.get(owner.conversationId) : void 0;
@@ -26604,6 +26766,7 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
   ownPresses = /* @__PURE__ */ new Map();
   press(id, wc, event) {
     this.youActed.delete(id);
+    this.pressedAt.set(id, Date.now());
     const own2 = this.ownPresses.get(id);
     this.ownPresses.set(id, { count: (own2 && own2.until > Date.now() ? own2.count : 0) + 1, until: Date.now() + 500 });
     wc.sendInputEvent(event);
@@ -27040,7 +27203,15 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
     await this.pause(400);
     await this.settled(wc);
     this.stillUsable(key3, id, signal);
-    return this.result(id, wc);
+    return this.cameTo(key3, id, wc);
+  }
+  /** What a press ended on: this tab, or the new one it opened. */
+  async cameTo(key3, id, wc) {
+    const now = this.ownTab(key3);
+    if (now === id || now == null) return this.result(id, wc);
+    const next = this.tabs.get(now).view.webContents;
+    await this.settled(next);
+    return { ...this.result(now, next), newTab: true };
   }
   /** hover: the pointer over an element or a point (menus and tooltips that open on hover). */
   async agentHover(key3, owner, how) {
@@ -27186,7 +27357,7 @@ ${text4}` }, { url });
     await this.pause(300);
     await this.settled(wc);
     this.stillUsable(key3, id, signal);
-    return this.result(id, wc);
+    return this.cameTo(key3, id, wc);
   }
   /**
    * Keys a model sends, so they aren't taken for yours (what's yours isn't held to a model's rules).
@@ -27213,6 +27384,7 @@ ${text4}` }, { url });
   }
   sendKey(id, wc, c) {
     this.youActed.delete(id);
+    this.pressedAt.set(id, Date.now());
     const own2 = this.ownKeys.get(id);
     const dom = { Up: "arrowup", Down: "arrowdown", Left: "arrowleft", Right: "arrowright", Space: " " };
     const names2 = [...new Set([c.char && c.char !== "\r" ? c.char : "", dom[c.code] ?? c.code, c.code].filter(Boolean).map((n) => n.toLowerCase()))];
@@ -27601,10 +27773,9 @@ ${url}`,
     const id = this.ownTab(key3);
     if (id != null) this.agentState(id, waiting3 ? "waiting" : "idle");
   }
-  /** Closes the tab a key has (Percy's, when he is switched off). */
+  /** Closes the tabs a key has (Percy's, when he is switched off). */
   closeOwn(key3) {
-    const id = this.ownTab(key3);
-    if (id != null) this.close(id);
+    for (const id of this.ownTabs(key3)) this.close(id);
     this.plans.delete(key3);
     this.seenMode.delete(key3);
   }
@@ -28053,6 +28224,7 @@ var PERCY_TAB = "percy";
 var TOOLS3 = /* @__PURE__ */ new Set(["navigate", "read_page", "find", "get_page_text", "form_input", "computer"]);
 var ACTIONS = /* @__PURE__ */ new Set(["screenshot", "scroll", "scroll_to", "left_click", "type", "key"]);
 var STEP_MS2 = 6e4;
+var TABS = 4;
 var NO_PAGE = "No page is open in your tab of the browser yet.";
 function browserPort(d) {
   let stop = new AbortController();
@@ -28063,6 +28235,7 @@ function browserPort(d) {
     mode: "auto",
     name: "Percy",
     quiet: true,
+    tabs: TABS,
     signal: stop.signal,
     confirm: async (request) => {
       if (!search2) held.why = (request.why ?? request.title).replace(/^Asks even on Auto: /, "").replace(/[.?]$/, "");
@@ -28106,6 +28279,19 @@ function browserPort(d) {
         if (!pane.agentTabsContext(PERCY_TAB, o, false).availableTabs.length) return NO_PAGE;
         const r = await pane.agentDescribe(PERCY_TAB, o, refs.map((x) => x === null ? null : Number(/^ref_(\d{1,6})$/.exec(x)?.[1] ?? 0)));
         return { url: r.url, title: r.title, targets: r.targets };
+      } catch (e) {
+        return words2(e);
+      }
+    },
+    tabs(to = {}) {
+      const no = off();
+      if (no) return no;
+      try {
+        const pane = d.pane();
+        const o = owner(false, {});
+        if (to.close !== void 0) pane.agentTurnTo(PERCY_TAB, o, to.close, true);
+        if (to.show !== void 0) pane.agentTurnTo(PERCY_TAB, o, to.show, false);
+        return pane.agentTabs(PERCY_TAB, o).map((t) => ({ id: t.tabId, title: t.title, url: t.url, current: t.current }));
       } catch (e) {
         return words2(e);
       }

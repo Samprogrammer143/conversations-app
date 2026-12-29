@@ -129,6 +129,11 @@ export function forGood(name: string, args: unknown, app = ""): { why: string; s
   return maybe ? { why: "It looks like something that can’t be undone.", sure: false } : null;
 }
 
+/** Words for what reaches somebody, or can do anything at all: each of those is looked at by itself. */
+const BY_ITSELF = /^(send|sends|reply|replies|forward|forwards|post|posts|tweet|publish|invite|invites|share|shares|notify|comment|comments|submit|book|schedule|call|run|exec|execute|invoke|sql|query|command|shell|script|eval)$/;
+/** May this be done to several things as one deed? Not what can't be taken back, or reaches somebody. */
+export const inOneGo = (name: string, input: unknown, app = ""): boolean => !nameWords(name).some((w) => BY_ITSELF.test(w)) && !forGood(name, input, app);
+
 // ------------------------------------------------------------ a page in the browser
 
 /** A page that takes payments, by its address (as the browser itself reads one). */
@@ -193,6 +198,8 @@ export interface Deed {
   /** What the app says the tool does. */
   about?: string;
   input?: unknown;
+  /** The same tool, once with each of these (`input` is their list). */
+  times?: number;
   /** What he sends, or starts a chat with. */
   text?: string;
   /** The rest of it, in plain words (which changes a tidy-up makes, say). */

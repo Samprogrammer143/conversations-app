@@ -1,4 +1,4 @@
-// Percy in the built-in browser: one tab of his own, and a few of the browser's own tools in it. He is
+// Percy in the built-in browser: a tab of his own, those his clicks open, and a few of the browser's own tools in it. He is
 // there as a chat on Auto is, but with nobody to ask: whatever the browser itself would put to you first
 // (paying, buying, deleting, another site's page inside a page) is refused. What he may do at all is
 // decided before, by his own boundaries (tools.ts, policy.ts). Blocked sites stay blocked, and there is
@@ -16,6 +16,8 @@ const TOOLS = new Set(["navigate", "read_page", "find", "get_page_text", "form_i
 const ACTIONS = new Set(["screenshot", "scroll", "scroll_to", "left_click", "type", "key"]);
 /** The longest one step in the browser may take: after that he is told that it didn't answer, and thinks on. */
 const STEP_MS = 60_000;
+/** His own tab and those his clicks opened, at most. */
+const TABS = 4;
 const NO_PAGE = "No page is open in your tab of the browser yet.";
 
 /** `existing`: the browser if it has been made already (his tab is closed without making one). */
@@ -29,6 +31,7 @@ export function browserPort(d: { pane: () => BrowserPane; existing: () => Browse
     mode: "auto",
     name: "Percy",
     quiet: true,
+    tabs: TABS,
     signal: stop.signal,
     confirm: async (request) => {
       if (!search) held.why = (request.why ?? request.title).replace(/^Asks even on Auto: /, "").replace(/[.?]$/, "");
@@ -47,7 +50,7 @@ export function browserPort(d: { pane: () => BrowserPane; existing: () => Browse
       const o = owner(tool === "navigate" && typeof args.url === "string" && args.url.startsWith(SEARCH), held);
       try {
         const pane = d.pane();
-        // (His one tab, opened when he first needs it, and the same one from then on.)
+        // (His own tab is opened when he first needs it. A click may have opened another: then he is in that one.)
         const tab = pane.agentTabsContext(PERCY_TAB, o, true).availableTabs[0];
         if (!tab) return fail("The browser couldn’t open a tab.");
         // (A tab made this moment: a page opened now could be lost to its empty one.)
@@ -75,6 +78,19 @@ export function browserPort(d: { pane: () => BrowserPane; existing: () => Browse
         if (!pane.agentTabsContext(PERCY_TAB, o, false).availableTabs.length) return NO_PAGE;
         const r = await pane.agentDescribe(PERCY_TAB, o, refs.map((x) => (x === null ? null : Number(/^ref_(\d{1,6})$/.exec(x)?.[1] ?? 0))));
         return { url: r.url, title: r.title, targets: r.targets };
+      } catch (e) {
+        return words(e);
+      }
+    },
+    tabs(to = {}) {
+      const no = off();
+      if (no) return no;
+      try {
+        const pane = d.pane();
+        const o = owner(false, {});
+        if (to.close !== undefined) pane.agentTurnTo(PERCY_TAB, o, to.close, true);
+        if (to.show !== undefined) pane.agentTurnTo(PERCY_TAB, o, to.show, false);
+        return pane.agentTabs(PERCY_TAB, o).map((t) => ({ id: t.tabId, title: t.title, url: t.url, current: t.current }));
       } catch (e) {
         return words(e);
       }

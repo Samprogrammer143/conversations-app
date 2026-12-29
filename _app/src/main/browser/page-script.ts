@@ -14,6 +14,26 @@ const SECRET_FIELD = String.raw`
   }
 `;
 
+// A page may leave what isn't on screen undrawn (content-visibility: auto; Gmail's list does), and in
+// a tab out of sight that is all of it: it then says nothing at all. While the page is read, nothing
+// is left out. (Put on and taken off within one script: nothing is drawn in between, and the page
+// can't tell. What a page hides until it is found stays hidden.)
+const DRAWN = String.raw`
+  function drawn(read) {
+    let sheet = null;
+    try {
+      sheet = new CSSStyleSheet();
+      sheet.replaceSync("*:not([hidden]) { content-visibility: visible !important; }");
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    } catch {}
+    try {
+      return read();
+    } finally {
+      if (sheet) document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => s !== sheet);
+    }
+  }
+`;
+
 // Each element a model is told about keeps its number for the page's life (ref_12 stays ref_12
 // across reads), as Claude in Chrome's refs do.
 const REF_OF = String.raw`
@@ -32,6 +52,7 @@ const REF_OF = String.raw`
 // The page as an accessibility tree: each element's role and name, a ref to act on it, and
 // what it holds (never a password field's value).
 const TREE = String.raw`
+  ${DRAWN}
   ${SECRET_FIELD}
   ${REF_OF}
   const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
@@ -88,7 +109,7 @@ const TREE = String.raw`
   function attrs(el, role) {
     const out = [];
     const secret = (el.tagName === "INPUT" || el.tagName === "TEXTAREA") && secretField(el);
-    if (el.tagName === "A" && el.href) out.push('href="' + el.href.slice(0, 300) + '"');
+    if (el.tagName === "A" && el.href) out.push('href="' + el.href.slice(0, 300) + (el.href.length > 300 ? '…" (cut off: click it instead)' : '"'));
     if (el.tagName === "INPUT" && el.type && el.type !== "text") out.push('type="' + el.type + '"');
     if (el.getAttribute("placeholder") && clean(el.getAttribute("placeholder")) !== nameOf(el, role)) out.push('placeholder="' + clean(el.getAttribute("placeholder")).slice(0, 100) + '"');
     if (secret) out.push("(password or code field: its value is never read)");
@@ -149,7 +170,7 @@ export const READ_TREE = (opts: { filter: "interactive" | "all"; depth: number; 
   const o = ${JSON.stringify(opts)};
   const root = rootFor(o.ref);
   if (!root) return { error: 'No element found with reference: "ref_' + o.ref + '". The element may no longer be on the page, or the reference may be from an earlier page or another tab. Read the page again (read_page or find) for current references.' };
-  const nodes = tree(root, o.filter, o.depth, 20000);
+  const nodes = drawn(() => tree(root, o.filter, o.depth, 20000));
   const text = nodes.map((n) => "  ".repeat(n.level) + n.role + (n.name ? ' "' + n.name.replace(/"/g, "'") + '"' : "") + " [ref_" + n.ref + "]" + (n.attrs ? " " + n.attrs : "")).join("\n");
   return { title: document.title, url: location.href, viewport: innerWidth + "x" + innerHeight, text };
 })()`;
@@ -162,7 +183,7 @@ export const FIND = (query: string) => String.raw`(() => {
   const words = ${JSON.stringify(query)}.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !STOP.has(w));
   if (!words.length) return { total: 0, matches: [] };
   const scored = [];
-  for (const n of tree(document.body || document.documentElement, "all", 1000, 20000)) {
+  for (const n of drawn(() => tree(document.body || document.documentElement, "all", 1000, 20000))) {
     const hay = (n.role + " " + (ALSO[n.role] || "") + " " + n.name + " " + n.attrs).toLowerCase();
     const hit = words.filter((w) => hay.includes(w));
     if (!hit.length) continue;
@@ -174,16 +195,19 @@ export const FIND = (query: string) => String.raw`(() => {
   const best = scored.length ? scored[0].score : 0;
   // Only those close to the best match (a query of three words isn't met by one of them).
   const kept = scored.filter((s) => s.score >= Math.min(best, Math.max(2, best - 2)));
-  return { total: kept.length, matches: kept.slice(0, 20).map((s) => ({ ref: s.n.ref, role: s.n.role, name: s.n.name.slice(0, 100), attrs: s.n.attrs.slice(0, 120), why: "matches " + s.hit.join(", ") })) };
+  return { total: kept.length, matches: kept.slice(0, 20).map((s) => ({ ref: s.n.ref, role: s.n.role, name: s.n.name.slice(0, 100), attrs: s.n.attrs.slice(0, 400), why: "matches " + s.hit.join(", ") })) };
 })()`;
 
 /** get_page_text: the page's text, its main or article part first (never a field's value). */
 export const PAGE_TEXT = String.raw`(() => {
+  ${DRAWN}
+  return drawn(() => {
   const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
   const body = document.body || document.documentElement;
   const main = document.querySelector("main, article, [role=main]");
   const src = main && clean(main.innerText).length >= 200 ? main : body;
   return { title: document.title, url: location.href, source: src.tagName.toLowerCase(), fellBack: !!main && src === body, text: (src.innerText || "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim() };
+  });
 })()`;
 
 /**
@@ -232,6 +256,7 @@ export const SHOW_ACTION = (box: { left: number; top: number; width: number; hei
 
 // The selected element and document are kept in the isolated world while the card is open.
 const TARGET_STATE = String.raw`
+  ${DRAWN}
   ${SECRET_FIELD}
   function activeTarget() {
     let el = document.activeElement;
@@ -241,7 +266,8 @@ const TARGET_STATE = String.raw`
   function target(ref) {
     return ref === null ? activeTarget() : (window.__cvRefs || [])[ref - 1];
   }
-  function describe(el) {
+  const describe = (el) => drawn(() => described(el));
+  function described(el) {
     const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
     const button = el.tagName === "INPUT" && ["submit", "button", "reset", "image"].includes(el.type);
     const text = clean(el.innerText) || (button ? clean(el.value || el.alt) : ""), label = clean(el.getAttribute("aria-label"));
@@ -308,7 +334,7 @@ export const DESCRIBE = (refs: (number | null)[]) => String.raw`(() => {
     const words = form ? [...form.querySelectorAll("button,input[type=submit],input[type=image]")].map((b) => clean(b.innerText || b.value || b.getAttribute("aria-label") || b.alt)).join(" ").slice(0, 300) : "";
     return { name: name.slice(0, 300), role, secret: !!d.secret, goes: d.destination, form: words, frame: el.matches("iframe,frame") };
   };
-  return { url: location.href, title: document.title, targets: ${JSON.stringify(refs)}.map(one) };
+  return { url: location.href, title: document.title, targets: drawn(() => ${JSON.stringify(refs)}.map(one)) };
 })()`;
 
 /**

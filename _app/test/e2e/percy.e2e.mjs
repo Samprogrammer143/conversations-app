@@ -928,7 +928,12 @@ try {
   } else check("Cancel: it no longer waits", false, "no waiting job");
 
   // His own tab in the built-in browser, for real, on a page of the test's own.
-  const site = http.createServer((_req, res) => (res.writeHead(200, { "content-type": "text/html" }), res.end(`<!doctype html><title>Hours</title><label>Closing time <input name="closing"></label><button onclick="document.title = 'Saved ' + document.querySelector('input').value">Save</button><button onclick="document.title = 'Paid'">Pay now</button>`)));
+  const letterRow = (n) => `<div style="content-visibility:auto;contain-intrinsic-size:40px"><div role="link" tabindex="0">Letter ${n} about a bowl</div></div>`;
+  const letterPages = {
+    "/letters": `<!doctype html><title>Letters</title><a href="/off" target="_blank">Stop these letters</a><a href="/long?${"x".repeat(500)}">A long way</a><button onclick="window.open('/off?by-script')">By script</button><button onclick="for (let i = 0; i < 9; i++) window.open('/off?' + i)">Many</button><div style="height:3000px"></div><main>${[1, 2, 3].map(letterRow).join("")}</main>`,
+    "/off": `<!doctype html><title>Stopped</title><p>No more letters.</p>`,
+  };
+  const site = http.createServer((req, res) => (res.writeHead(200, { "content-type": "text/html" }), res.end(letterPages[req.url.split("?")[0]] ?? `<!doctype html><title>Hours</title><label>Closing time <input name="closing"></label><button onclick="document.title = 'Saved ' + document.querySelector('input').value">Save</button><button onclick="document.title = 'Paid'">Pay now</button>`)));
   await new Promise((r) => site.listen(0, "127.0.0.1", r));
   const hours = `http://127.0.0.1:${site.address().port}/hours`;
   const web = (code, arg) => app.evaluate(async (_, [code, arg]) => (0, eval)(`(${code})`)(globalThis.percyTest.service(), arg), [code.toString(), arg]);
@@ -967,6 +972,48 @@ try {
     return { state: r.state, result: r.result, title: (await b.targets([])).title };
   }, [hours, save]);
   check("a yes that comes after the page has changed does nothing, and says so", late.state === "failed" && /no longer as it was/.test(late.result) && late.title === "Hours", late);
+
+  {
+  // A list that is drawn only once it is on the screen (as Gmail's is): read out of sight, with its words.
+  const letters = await web(async (s, url) => {
+    const b = s.core.ports.browser;
+    await b.call("navigate", { url });
+    return { parts: (await b.call("read_page", { filter: "interactive" })).text, found: (await b.call("find", { query: "letter bowl" })).text, text: (await b.call("get_page_text", {})).text };
+  }, hours.replace("/hours", "/letters"));
+  const bare = await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((w) => w.getURL().endsWith("/letters")).executeJavaScript(`[document.querySelector("[role=link]").innerText, document.adoptedStyleSheets.length].join("|")`));
+  check("(the page itself has no words for its rows yet, and nothing was left behind in it)", bare === "|0", bare);
+  check("rows that aren't drawn yet have their words all the same", [1, 2, 3].every((n) => letters.parts.includes(`link "Letter ${n} about a bowl"`)) && letters.found.includes('"Letter 1 about a bowl"') && letters.text.includes("Letter 3 about a bowl"), letters);
+  check("an address too long to show says that it is cut off", /A long way" \[ref_\d+\] href="[^"]*…" \(cut off: click it instead\)/.test(letters.parts), letters.parts);
+  const at = (name) => new RegExp(`"${name}" \\[(ref_\\d+)\\]`).exec(letters.parts)?.[1];
+  const mine = () => web((s) => s.core.ports.browser.tabs());
+  const first = (await mine())[0].id;
+  const link = await yes([{ do: "click", ref: at("Stop these letters") }]);
+  const two = await mine();
+  check("a link that opens a new tab: he is in it, and told so", link.state === "done" && link.title === "Stopped" && link.result.includes("It opened in a new tab") && two.length === 2 && two[1].current && two[1].url.endsWith("/off"), { link, two });
+  check("the browser still stays out of the way, and both tabs are his by name", (await tabs()).length === 2 && !(await win.evaluate(() => window.conversations.browser.state())).shown);
+  const back = await web((s, id) => s.core.ports.browser.tabs({ show: id }), first);
+  check("he can go back to the one before", back.find((t) => t.current)?.id === first, back);
+  const script = await yes([{ do: "click", ref: at("By script") }]);
+  check("one that the page's script opens on his click, too", script.title === "Stopped" && (await mine()).find((t) => t.current).url.endsWith("?by-script"), script);
+  await web((s, id) => s.core.ports.browser.tabs({ show: id }), first);
+  await yes([{ do: "click", ref: at("Many") }]);
+  await sleep(1500);
+  const after = await mine();
+  check("a page that opens many gets one", after.length === 4 && after.filter((t) => t.url.includes("/off")).length === 3, after);
+  await web((s, id) => s.core.ports.browser.tabs({ show: id }), first);
+  await yes([{ do: "click", ref: at("Stop these letters") }]);
+  const full = await mine();
+  check("and he never has more than four: the oldest he isn't using goes", full.length === 4 && full.some((t) => t.id === first) && !full.some((t) => t.id === two[1].id), full);
+  // (Without a click of his, a page opens nothing.)
+  await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`window.open("/off?alone"); null`, true), first);
+  await sleep(800);
+  check("a page opens none by itself", !(await mine()).some((t) => t.url.includes("alone")));
+  const yours = await win.evaluate((u) => window.conversations.browser.open(u), `${hours}?yours`);
+  const all = (await win.evaluate(() => window.conversations.browser.state())).tabs;
+  const other = all.find((t) => t.url.endsWith("?yours"));
+  check("your own tabs aren't his to see or turn to", !!other && !(await mine()).some((t) => t.id === other.id) && (await web((s, id) => s.core.ports.browser.tabs({ show: id }), other.id)) === "That is none of your own tabs.", { yours, all });
+  await win.evaluate((id) => window.conversations.browser.close(id), other?.id);
+  }
   site.close();
   site.closeAllConnections?.();
 

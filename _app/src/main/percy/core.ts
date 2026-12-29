@@ -23,7 +23,7 @@ import { NOTIFY_GAP_MS, unread } from "../../percy/messages.ts";
 import { cleanReaction, placesOf, reactedText, reactionKey, reactionName, type Reaction } from "../../percy/reactions.ts";
 import { phoneText, reachWords } from "../../percy/telegram.ts";
 import { eyesText, FIRST_CALLS, LEAST_EVERY, line, LONGEST_EVERY, LOOK, LOOK_MS, lookAsk, lookIn, MOST_EYES, STEP, STEP_CALLS, STEP_MS, stepAsk, YOU_REMOVED } from "../../percy/look.ts";
-import { BACK_MS, DID_MAX, JUST_BACK_MS, LONG_BACK_MS, LONGEST_KEPT_MS, mayDo, MIND, MIND_MS, mindAsk, mindIn, NOTICED_DAYS, PAUSE_MS, rhythm, ringText, slotOf, WHO, type AwayEnd, type Mind, type Noticed, type Stood, type Wake } from "../../percy/mind.ts";
+import { BACK_MS, DID_MAX, JUST_BACK_MS, LONG_BACK_MS, LONGEST_KEPT_MS, mayDo, MIND, MIND_MS, mindAsk, mindIn, NOTICED_DAYS, PAUSE_MS, rhythm, AT_ONCE_MS, FAILS_IN_A_ROW, ringText, slotOf, WHO, type AwayEnd, type Mind, type Noticed, type Stood, type Wake } from "../../percy/mind.ts";
 import { recallText, remember, type Looked } from "../../percy/recall.ts";
 import { ABOUT_YOU, EYES_MAX, inOrder, like, MOST_POINTS, NOTE_MAX, noteText, quiet, same } from "../../percy/note.ts";
 import { limitOptions, modelName, picture } from "../../percy/picture.ts";
@@ -1709,7 +1709,7 @@ export class Core {
     return null;
   }
 
-  private async think(role: "write" | "read" | "judge" | "mind", system: string, prompt: string, tools: Tools | null, ms?: number, skip?: Company, share = 1, images: Attachment[] = []): Promise<Answered> {
+  private async think(role: "write" | "read" | "judge" | "mind", system: string, prompt: string, tools: Tools | null, ms?: number, skip?: Company, share = 1, images: Attachment[] = [], moved?: () => number): Promise<Answered> {
     const cap = Math.floor(this.settings.cap * share);
     if (cap && this.used().today >= cap) return { kind: "cap" };
     const m = await this.pickModel(role, skip);
@@ -1728,7 +1728,7 @@ export class Core {
           return a;
         },
       };
-      r = await this.p.brain.think({ model: m.model, system, prompt, tools: counted, signal: ms ? AbortSignal.any([this.abort.signal, AbortSignal.timeout(ms)]) : this.abort.signal, ...(most !== undefined ? { most } : {}), ...(images.length ? { images } : {}) });
+      r = await this.p.brain.think({ model: m.model, system, prompt, tools: counted, signal: ms ? AbortSignal.any([this.abort.signal, AbortSignal.timeout(ms)]) : this.abort.signal, ...(most !== undefined ? { most } : {}), ...(images.length ? { images } : {}), ...(moved ? { moved } : {}) });
     } catch (e) {
       r = { text: null, tokens: 0, error: { kind: "other", message: (e as Error).message } };
     }
@@ -1841,7 +1841,7 @@ export class Core {
       // (Only this message's pictures go with it: of earlier ones he is told that there were some.)
       const sent = m.images ?? [];
       const pictures = sent.flatMap((i) => this.p.pictures.load(i) ?? []);
-      const r = await this.think("write", SYSTEM, await this.promptFor(m, own, undefined, pictures.length), toolsFor(this, turn, "talk", own, hands), undefined, undefined, 1, pictures);
+      const r = await this.think("write", SYSTEM, await this.promptFor(m, own, undefined, pictures.length), toolsFor(this, turn, "talk", own, hands), undefined, undefined, 1, pictures, () => hands.moved);
       // He put a reaction on it and has nothing to add. (An app to connect needs its card, and a picture he didn't get to see needs saying: then his words come, too.)
       if (turn.enough && !turn.offers.length && pictures.length === sent.length && (r.kind === "failed" || (r.kind === "ok" && !r.unseen))) return;
       if (r.kind === "ok") {
@@ -2101,7 +2101,8 @@ export class Core {
     switch (a.kind) {
       case "app": {
         const t = (await this.p.apps.tools(x.app).catch(() => [])).find((y) => y.name === x.tool);
-        return { kind: "app", app: x.app, tool: x.tool, input: a.args.input ?? {}, ...(t?.description ? { about: t.description } : {}) };
+        const many = Array.isArray(a.args.inputs) ? a.args.inputs : null;
+        return { kind: "app", app: x.app, tool: x.tool, input: many ?? a.args.input ?? {}, ...(many ? { times: many.length } : {}), ...(t?.description ? { about: t.description } : {}) };
       }
       case "browser": {
         // (The steps as they were read from the page then, not as the card words them.)
@@ -2199,10 +2200,38 @@ export class Core {
     return a.kind === "away" ? this.keepAway(act) : this.keepOrder(act);
   }
   /** You asked for this, or (`alone`) it is inside your boundaries: done now, and written down. */
-  async doNow(a: NewAction, why: string, alone = false): Promise<Action> {
+  async doNow(a: NewAction, why: string, alone = false, over?: () => boolean): Promise<Action> {
     const act: Action = { ...a, key: this.keyOf(a), pc: this.p.pc.id, id: this.p.id(), at: this.p.now(), state: "doing", ...(alone ? { own: true } : {}) };
     this.store.set(`act:${act.id}`, act);
-    return this.perform(act, why, alone ? "alone" : "you");
+    return this.perform(act, why, alone ? "alone" : "you", over);
+  }
+  /** How often you have written to him: what you write while he works may be a "stop". */
+  youWrote(): number {
+    return this.talk().filter((m) => m.kind === "you").length;
+  }
+  /** One tool on several things, one after the other. What isn't done he is told, by its number in the list. */
+  private async each(app: string, tool: string, inputs: Record<string, unknown>[], over: () => boolean): Promise<{ ok: boolean; text: string; done: number }> {
+    const start = this.p.now();
+    const as = () => JSON.stringify([this.youWrote(), this.bounds, this.orders()]);
+    const before = as();
+    const wrong: string[] = [];
+    let row = 0;
+    let i = 0;
+    let why = "";
+    for (; i < inputs.length; i++) {
+      why = over() || !this.on ? "It was stopped" : as() !== before ? "They have just written to you, or changed what you may do" : row >= FAILS_IN_A_ROW ? "It kept going wrong" : i && this.p.now() - start > AT_ONCE_MS ? "That is as many as fit in one go: do the rest now, the same way" : "";
+      if (why) break;
+      let t: { text: string; isError: boolean };
+      try {
+        t = await this.p.apps.call(app, tool, inputs[i]);
+      } catch (e) {
+        t = { text: (e as Error).message, isError: true };
+      }
+      row = t.isError ? row + 1 : 0;
+      if (t.isError) wrong.push(`Number ${i + 1} didn't work: ${plain(t.text, 200)}`);
+    }
+    const done = i - wrong.length;
+    return { ok: done > 0, done, text: [`${done} of ${inputs.length} done.`, ...wrong.slice(0, 10), wrong.length > 10 ? `And ${wrong.length - 10} more that didn't work.` : "", i < inputs.length ? `Not begun: number ${i + 1} to ${inputs.length}. ${why}.` : ""].filter(Boolean).join("\n") };
   }
   /** Your answer on a card. Only your click brings it here (or your own "yes" right below it, see `answerNow`). */
   async decide(id: string, yes: boolean): Promise<Action | null> {
@@ -2281,7 +2310,7 @@ export class Core {
   }
 
   /** `by`: on your word ("you": you asked for it, or said yes), or on his own judgement, inside your boundaries ("alone"). */
-  private async perform(a: Action, why: string, by: "you" | "alone"): Promise<Action> {
+  private async perform(a: Action, why: string, by: "you" | "alone", over: () => boolean = () => false): Promise<Action> {
     const c = this.p.chats;
     const id = a.chat;
     const x = a.args as Record<string, string & string[] & boolean & number>;
@@ -2306,6 +2335,7 @@ export class Core {
     if (a.log) (this.store.patch<LogEntry>(`log:${a.log}`, { ...entry, outcome: "started" }), this.p.save());
     let r: { ok: boolean; err?: string; chat?: string; text?: string } = { ok: false, err: alone ? "It couldn’t be made sure that no other PC of theirs is at it." : ELSEWHERE };
     let undo: LogEntry["undo"];
+    let part = "";
     if (mine)
       try {
         const context = `[Pigeon app: from Percy, ${alone ? "the user's assistant, by himself; the user hasn't seen it" : "on the user's word"}. ${chatRules(this.bounds, a.kind === "start-chat" || a.kind === "send" ? x.allowed : "")}]`;
@@ -2346,6 +2376,13 @@ export class Core {
             break;
           }
           case "app": {
+            if (Array.isArray(a.args.inputs)) {
+              const all = a.args.inputs as Record<string, unknown>[];
+              const t = await this.each(x.app, x.tool, all, over);
+              if (t.done < all.length) part = `${t.done} of ${all.length} done.`;
+              r = { ok: t.ok, text: t.text, ...(t.ok ? {} : { err: t.text }) };
+              break;
+            }
             const t = await this.p.apps.call(x.app, x.tool, a.args.input as Record<string, unknown>);
             r = { ok: !t.isError, text: t.text, ...(t.isError ? { err: plain(t.text, 300) } : {}) };
             break;
@@ -2362,7 +2399,7 @@ export class Core {
         r = { ok: false, err: (e as Error).message };
       }
     if (r.ok && id && ["send", "move", "restart", "stop"].includes(a.kind)) this.wentOn(id, !alone);
-    this.end(log, r.ok, { ...(r.chat ? { chat: r.chat } : {}), ...(undo ? { undo } : {}) });
+    this.end(log, r.ok, { ...(r.chat ? { chat: r.chat } : {}), ...(undo ? { undo } : {}), ...(part ? { why: `${entry.why}. ${part}` } : {}) });
     this.p.dirty(true);
     return this.store.patch<Action>(`act:${a.id}`, { state: r.ok ? "done" : "failed", result: r.ok ? (r.text ? hideSecrets(r.text.slice(0, 3000)).slice(0, 2000) : undefined) : (r.err && hideSecrets(r.err.slice(0, 2000))) || ( "It didn’t work"), ...(r.chat ? { chat: r.chat } : {}) })!;
   }

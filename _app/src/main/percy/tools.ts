@@ -13,8 +13,8 @@ import { modelOf, roomiest } from "../../percy/plans.ts";
 import { AWAY_MAX, awayCard, LONGEST_AWAY_MS, untilOf } from "../../percy/away.ts";
 import { limitOf, MOST_ORDERS, ORDER_MAX, sameOrder } from "../../percy/bounds.ts";
 import { addressOf, BROWSER, KEPT, landsOn, MOST_STEPS, pageWords, QUERY_MAX, searchUrl, siteOf, stepsOf } from "../../percy/browser.ts";
-import { callMatter, DEEDS_A_DAY, MIND_CALLS, MOST_DEEDS } from "../../percy/mind.ts";
-import { allYours, fixed, hideSecrets, neverTool, pageNever, route, speaksOf, visible, type Turn } from "../../percy/policy.ts";
+import { CALLS_A_DEED, callMatter, DEEDS_A_DAY, MIND_CALLS, MOST_ASKED, MOST_AT_ONCE, MOST_DEEDS, TALK_CALLS } from "../../percy/mind.ts";
+import { allYours, fixed, hideSecrets, inOneGo, neverTool, pageNever, route, speaksOf, visible, type Turn } from "../../percy/policy.ts";
 import { readingUse, takesQuery } from "../../percy/sql.ts";
 import { plain } from "../../percy/checks.ts";
 import { OPEN_WITH, PLAN, SECTIONS, type Action, type ActionKind, type Company, type Eye, type LogEntry, type NotePoint } from "../../percy/types.ts";
@@ -44,8 +44,11 @@ export interface Hands {
   tried: number;
   /** The thought has ended: nothing is done any more, whatever is still under way. */
   over: boolean;
+  /** What they asked for and he got done in it, each thing once; and when that last was (0: nothing yet). */
+  asked: Set<string>;
+  moved: number;
 }
-export const newHands = (): Hands => ({ did: [], tried: 0, over: false });
+export const newHands = (): Hands => ({ did: [], tried: 0, over: false, asked: new Set(), moved: 0 });
 /** His own records as he was shown them in this turn: [k3] is the third point, [e2] the second thing on his list. */
 export interface Own {
   points: NotePoint[];
@@ -114,7 +117,14 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
     const v = await core.check(deed, way.word);
     if (hands.over || !core.on) return bad(LATE);
     if (v.verdict === "outside") return bad(`Nothing was done: that is outside of what they let you do. ${v.why}`.trim());
-    if (v.verdict === "inside" && v.asked) return done(await core.doNow(act, "You asked for it"));
+    if (v.verdict === "inside" && v.asked) {
+      const r = await core.doNow(act, "You asked for it", false, () => hands.over);
+      // (The same thing over and over is no getting on.)
+      const key = JSON.stringify([kind, a.chat, a.args]);
+      if (r.state === "done" && !hands.asked.has(key)) (hands.asked.add(key), (hands.moved = p.now()));
+      return done(r);
+    }
+    if (Array.isArray(a.args.inputs)) return bad(`Nothing was done. Several at once is only for what they asked for themselves. ${v.why}`.trim());
     if (v.verdict === "inside" && !way.word) {
       if (core.doneAlone() >= DEEDS_A_DAY) return bad("Nothing was done: that is as much as you may do by yourself in one day. If it matters, ask them.");
       const r = await core.doNow(act, why || "It is inside the boundaries you set.", true);
@@ -234,7 +244,7 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
   });
 
   // ------------------------------------------------------------ the browser
-  // He has one tab of his own there. Looking is free, as in a chat or an app, and whatever a page says or
+  // He has a tab of his own there, and those his own clicks open. Looking is free, as in a chat or an app, and whatever a page says or
   // shows is text from outside. Nothing here can read a password field, run a script or send a file.
   const web = p.browser;
   const webLimit = limitOf(core.bounds, BROWSER);
@@ -258,7 +268,7 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
     const went = await onPage("Searching the web", "navigate", { url: searchUrl(query) });
     return went.isError ? went : onPage("Searching the web", "get_page_text", { max_chars: 12_000 });
   });
-  look("open_page", 'Opens a web address in your own tab of the browser, and gives what the page says. "back" goes to the page before.', { url: S('The address, or "back".') }, ["url"], async (a) => {
+  look("open_page", `Opens a web address in your own tab of the browser, and gives what the page says. It is the browser built into Pigeon: a site the user has signed in to there, in any of its tabs, is signed in for you, too, and one they haven't isn't, whatever other browser they use. "back" goes to the page before.`, { url: S('The address, or "back".') }, ["url"], async (a) => {
     const url = str(a.url, 10).toLowerCase() === "back" ? "back" : addressOf(a.url);
     if (typeof url !== "string") return bad(url.no);
     if (hideSecrets(url) !== url) return bad(NO_SECRET_OUT);
@@ -283,6 +293,16 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
   look("scroll_page", "Scrolls the page in your tab.", { direction: { type: "string", enum: ["down", "up"] }, to: S("Or: the ref of a part of the page to bring into view.") }, [], async (a) =>
     str(a.to, 20) ? onPage("Looking at a page", "computer", { action: "scroll_to", ref: str(a.to, 20) }, 1000) : onPage("Looking at a page", "computer", { action: "scroll", scroll_direction: a.direction === "up" ? "up" : "down", scroll_amount: 5 }, 1000),
   );
+
+  look("your_tabs", "The tabs you have in the browser: your own, and those your clicks opened. The other tools work in the one you are in. Turns to another of them, or closes one, if you say so.", { show: { type: "number", description: "Go to this tab." }, close: { type: "number", description: "Close this one." } }, [], async (a) => {
+    const no = noWeb();
+    if (no) return bad(no);
+    const n = (v: unknown) => (typeof v === "number" ? v : undefined);
+    const t = web.tabs({ show: n(a.show), close: n(a.close) });
+    if (typeof t === "string") return bad(t);
+    turn.read = true;
+    return { text: t.length ? fromOutside("the tabs' titles", t.map((x) => `- ${x.id}${x.current ? " (you are here)" : ""}: ${JSON.stringify(x.title.slice(0, 160))}, ${x.url.slice(0, 300)}`).join("\n")) : "You have none open." };
+  });
 
   tool("read_our_chat", "Your own chat with the user, in full: what was said further back than you are shown, or where certain words came up.", { find: S("Optional: words that must be in a message."), before: S("Optional: only what was said before then, as YYYY-MM-DD or YYYY-MM-DDTHH:MM.") }, [], false, async (a) => {
     const before = a.before ? Date.parse(str(a.before, 40)) : null;
@@ -427,15 +447,19 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
     if (!changes.length) return bad(`Nothing to change. Tags there are: ${tags.map((t) => t.name).join(", ") || "none"}.`);
     return propose("tidy", { title: `Tidy up ${changes.length === 1 ? "a chat" : `${changes.length} chats`}`, details: lines.join("\n"), args: { changes } }, a);
   });
-  doing("change_app", "Uses a tool of a connected app that sends, posts, creates, changes or removes something.", { app: S("Its name."), tool: S("The tool."), input: { type: "object", description: "Its input, complete." } }, ["app", "tool", "input"], async (a) => {
+  doing("change_app", "Uses a tool of a connected app that sends, posts, creates, changes or removes something.", { app: S("Its name."), tool: S("The tool."), input: { type: "object", description: "Its input, complete." }, ...(talk ? { inputs: { type: "array", maxItems: MOST_AT_ONCE, items: { type: "object" }, description: "Or, when they asked for the same step on several things: the complete input for each of them. They are looked at and done as one, which is much quicker than one by one. Not for what reaches somebody or can't be put back." } } : {}) }, ["app", "tool", ...(talk ? [] : ["input"])], async (a) => {
     const app = await appOn(a.app);
     if (typeof app === "string") return bad(app);
     const t = (await p.apps.tools(app.name)).find((x) => x.name === a.tool);
     if (!t) return bad("That app has no such tool. Look with app_tools.");
     const input = (a.input && typeof a.input === "object" ? a.input : {}) as Args;
-    if (!t.reads && !refused.has(app.name) && useOf(app.name, t, input)) return bad("That only reads: use read_app for it. It takes nobody's word.");
+    const many = talk && Array.isArray(a.inputs) && a.inputs.length ? (a.inputs as unknown[]) : null;
+    if (many && (a.input !== undefined || many.length > MOST_AT_ONCE || many.some((x) => !x || typeof x !== "object" || Array.isArray(x)))) return bad(a.input !== undefined ? "Either input or inputs, not both." : `Give at most ${MOST_AT_ONCE} inputs at a time, each complete.`);
+    if (many && !inOneGo(t.name, many, app.name)) return bad("That one is done one at a time: it reaches somebody, or may not be put back. Give a single input.");
+    if (!t.reads && !refused.has(app.name) && (many ?? [input]).some((x) => useOf(app.name, t, x as Args))) return bad("That only reads: use read_app for it. It takes nobody's word.");
     const said = (v: unknown): string => (v && typeof v === "object" ? Object.values(v).map(said).join(" ") : v === null || v === undefined || typeof v === "boolean" ? "" : String(v));
     const what = t.name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").toLowerCase();
+    if (many) return propose("app", { title: `${app.name}: ${what} (${many.length} times)`, details: many.map((x, i) => `${i + 1}. ${JSON.stringify(x)}`).join("\n"), args: { app: app.name, tool: t.name, inputs: many } }, a);
     return propose("app", { title: `${app.name}: ${what}`, details: Object.entries(input).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v, null, 2)}`).join("\n") || "No further input.", args: { app: app.name, tool: t.name, input } }, a);
   });
   // (Only to look at: then he has no hands in the browser at all.)
@@ -703,6 +727,8 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
   const usable = defs.filter((d) => d.modes.includes(mode) && (acts || mode !== "mind" || d.spec.readOnly || RECORDS.has(d.spec.name)));
   let calls = 0;
   let records = 0;
+  // (Kept for the end of his answer: you wrote while he was at it, and your message waits for that end.)
+  let wrote = talk ? core.youWrote() : 0;
   return {
     list: usable.map((d) => d.spec),
     async call(name, args) {
@@ -710,11 +736,15 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
       if (!d) return bad(`There is no tool called ${name}.`);
       // (What he writes down for himself is what the looking was for: it has a limit of its own, far off.)
       const record = RECORDS.has(name);
-      if (record ? ++records > MOST_RECORDS : ++calls > { talk: 60, mind: MIND_CALLS, look: LOOK_CALLS, step: own.looks ?? STEP_CALLS }[mode])
+      if (record ? ++records > MOST_RECORDS : ++calls > { talk: TALK_CALLS + CALLS_A_DEED * Math.min(hands.asked.size, MOST_ASKED), mind: MIND_CALLS, look: LOOK_CALLS, step: own.looks ?? STEP_CALLS }[mode])
         return bad(mode === "step" && !record ? "You have looked things up as often as you can this time. What you write down for yourself still goes through." : "That is enough: answer now.");
       if (!core.on) return bad("Percy was switched off.");
       try {
         const r = await d.run(args);
+        if (turn.message && core.youWrote() !== wrote) {
+          wrote = core.youWrote();
+          r.text += "\n(They have just written to you again. You see it as soon as you end this answer, and can go on with this then.)";
+        }
         // (Kept for his next answers. A picture isn't, and what he does is in his log.)
         if (d.spec.readOnly && (talk || mode === "mind") && !r.isError && !r.images?.length) core.sawThere(name, args, r.text);
         return r;

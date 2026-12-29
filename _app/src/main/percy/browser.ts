@@ -39,6 +39,10 @@ export async function actOn(web: BrowserPort, p: PageDeed): Promise<{ ok: boolea
   // Everything it names must still be there, and be what it was: otherwise not even the first step is done.
   if (first.url !== p.url || p.steps.some((s, i) => s.do !== "key" && !same(first.targets[i], s.on))) return { ok: false, text: PAGE_CHANGED };
   let done = 0;
+  const tab = () => ((t) => (typeof t === "string" ? undefined : t.find((x) => x.current)?.id))(web.tabs());
+  const from = tab();
+  // (What the browser stopped on the way: a step can work and still lead nowhere.)
+  let held = "";
   const stopped = (why: string) => ({ ok: false, text: done ? `Step ${done + 1} of ${p.steps.length} didn’t work, and the ones after it weren’t done: ${why}` : why });
   for (const s of p.steps) {
     // (An earlier step may have changed the page under the later ones.)
@@ -53,8 +57,13 @@ export async function actOn(web: BrowserPort, p: PageDeed): Promise<{ ok: boolea
       r = await web.call("computer", { action: "type", text: s.text });
     }
     if (r.isError) return stopped(r.text);
+    try {
+      held = String((JSON.parse(r.text) as { stopped?: unknown }).stopped ?? "") || held;
+    } catch {}
     done++;
   }
   const end = await web.targets([]);
-  return { ok: true, text: typeof end === "string" ? "" : `The tab now shows “${end.title.replace(/\s+/g, " ").trim().slice(0, 160)}”, ${end.url.slice(0, 300)}` };
+  const now = tab();
+  const where = now !== undefined && now !== from ? "It opened in a new tab, which is the one you are in now. It" : "The tab now";
+  return { ok: true, text: (held ? `${held} ` : "") + (typeof end === "string" ? "" : `${where} shows “${end.title.replace(/\s+/g, " ").trim().slice(0, 160)}”, ${end.url.slice(0, 300)}`) };
 }

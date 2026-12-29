@@ -71,6 +71,8 @@ export interface AgentOwner {
   name?: string;
   /** Its tab never opens the browser beside the chat by itself (it works out of sight). */
   quiet?: boolean;
+  /** So many tabs at most, its own and those its clicks open. (Not said: a page that wants a new tab is refused.) */
+  tabs?: number;
   signal: AbortSignal;
   confirm: (request: BrowserApproval, signal: AbortSignal) => Promise<boolean>;
 }
@@ -548,7 +550,11 @@ export class BrowserPane extends EventEmitter {
     wc.on("unresponsive", () => log("browser", "a tab's page isn't responding"));
     wc.setWindowOpenHandler(({ url, disposition }) => {
       const owner = this.owners.get(wc.id);
-      if (!isPageUrl(url) || (owner && !this.yoursNow(wc.id))) return { action: "deny" };
+      if (owner && !this.yoursNow(wc.id)) {
+        this.opensForModel(wc.id, url);
+        return { action: "deny" };
+      }
+      if (!isPageUrl(url)) return { action: "deny" };
       // A real popup (a sign-in window that reports back to the page): a small window of its
       // own, same profile, nothing of the app; a few at most.
       const now = Date.now();
@@ -590,6 +596,50 @@ export class BrowserPane extends EventEmitter {
     this.guardNavigation(wc);
   }
 
+  /** Each key's tab at work, when it has more than one. */
+  private current = new Map<string, number>();
+  /** When a model last pressed something in a tab: the one new tab that may come of it is its own. */
+  private pressedAt = new Map<number, number>();
+  /**
+   * A page in a model's tab wants a new one. If a press of the model's led to it, and it may have more
+   * than one, that is a tab of its own, with the same rules, and the one it works in from then on.
+   */
+  private opensForModel(from: number, url: string) {
+    const o = this.owners.get(from);
+    if (!o?.owner.tabs || Date.now() - (this.pressedAt.get(from) ?? 0) > 5000) return;
+    this.pressedAt.delete(from);
+    if (!isWebUrl(url)) return;
+    if (!this.allowedForModel(url)) return void this.blockedNav.set(from, url);
+    const { key } = o;
+    setImmediate(() => {
+      if (this.owners.get(from)?.key !== key) return;
+      // (The oldest it isn't using goes.)
+      const mine = this.ownTabs(key);
+      if (mine.length >= o.owner.tabs!) this.close(mine.find((id) => id !== from)!);
+      const id = this.open(url, { show: false, background: true, agent: { key, owner: o.owner } });
+      if (id == null) return;
+      this.current.set(key, id);
+      this.agentState(id, "idle");
+    });
+  }
+  private ownTabs(key: string): number[] {
+    return this.order.filter((id) => this.owners.get(id)?.key === key);
+  }
+  /** Every tab a key has, and which it works in. */
+  agentTabs(key: string, owner: AgentOwner) {
+    const now = this.ownTab(key, owner);
+    return this.ownTabs(key).map((id) => ({ ...this.tabInfo(id), current: id === now }));
+  }
+  /** Works in another of its own tabs from now on, or closes one (never the last). */
+  agentTurnTo(key: string, owner: AgentOwner, id: number, shut: boolean) {
+    if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
+    const mine = this.ownTabs(key);
+    if (!mine.includes(id)) throw new AgentRefused("That is none of your own tabs.");
+    if (!shut) return void this.current.set(key, id);
+    if (mine.length === 1) throw new AgentRefused("It is your only tab: it stays.");
+    this.close(id);
+  }
+
   /** Pages stay on the web: no file://, no app protocols, no other apps. */
   private guardNavigation(wc: WebContents) {
     wc.on("will-navigate", (e, url) => {
@@ -622,7 +672,9 @@ export class BrowserPane extends EventEmitter {
     this.tabs.delete(id);
     this.scripted.delete(id);
     this.popupsOf.delete(id);
+    this.pressedAt.delete(id);
     const o = this.owners.get(id);
+    if (o && this.current.get(o.key) === id) this.current.delete(o.key);
     o?.control.abort();
     if (o?.idle) clearTimeout(o.idle);
     this.owners.delete(id);
@@ -784,6 +836,8 @@ export class BrowserPane extends EventEmitter {
   /** Which tab is whose (a chat's key). */
   private owners = new Map<number, { key: string; owner: AgentOwner; idle: NodeJS.Timeout | null; control: AbortController }>();
   private ownTab(key: string, owner?: AgentOwner): number | null {
+    const current = this.current.get(key);
+    if (current != null && this.tabs.has(current) && this.owners.get(current)?.key === key) return current;
     let found: number | null = null;
     for (const [id, o] of this.owners) if (o.key === key && this.tabs.has(id)) found = id;
     // The same conversation in a new session (resumed, the app restarted): its old tab again,
@@ -1026,6 +1080,7 @@ export class BrowserPane extends EventEmitter {
   private ownPresses = new Map<number, { count: number; until: number }>();
   private press(id: number, wc: WebContents, event: Electron.MouseInputEvent) {
     this.youActed.delete(id);
+    this.pressedAt.set(id, Date.now());
     const own = this.ownPresses.get(id);
     this.ownPresses.set(id, { count: (own && own.until > Date.now() ? own.count : 0) + 1, until: Date.now() + 500 });
     wc.sendInputEvent(event);
@@ -1506,7 +1561,16 @@ export class BrowserPane extends EventEmitter {
     await this.pause(400);
     await this.settled(wc);
     this.stillUsable(key, id, signal);
-    return this.result(id, wc);
+    return this.cameTo(key, id, wc);
+  }
+
+  /** What a press ended on: this tab, or the new one it opened. */
+  private async cameTo(key: string, id: number, wc: WebContents) {
+    const now = this.ownTab(key);
+    if (now === id || now == null) return this.result(id, wc);
+    const next = this.tabs.get(now)!.view.webContents;
+    await this.settled(next);
+    return { ...this.result(now, next), newTab: true };
   }
 
   /** hover: the pointer over an element or a point (menus and tooltips that open on hover). */
@@ -1660,7 +1724,7 @@ export class BrowserPane extends EventEmitter {
     await this.pause(300);
     await this.settled(wc);
     this.stillUsable(key, id, signal);
-    return this.result(id, wc);
+    return this.cameTo(key, id, wc);
   }
 
   /**
@@ -1689,6 +1753,7 @@ export class BrowserPane extends EventEmitter {
   }
   private sendKey(id: number, wc: WebContents, c: KeyPress) {
     this.youActed.delete(id);
+    this.pressedAt.set(id, Date.now());
     const own = this.ownKeys.get(id);
     const dom: Record<string, string> = { Up: "arrowup", Down: "arrowdown", Left: "arrowleft", Right: "arrowright", Space: " " };
     const names = [...new Set([c.char && c.char !== "\r" ? c.char : "", dom[c.code] ?? c.code, c.code].filter(Boolean).map((n) => n.toLowerCase()))];
@@ -2103,10 +2168,9 @@ export class BrowserPane extends EventEmitter {
     if (id != null) this.agentState(id, waiting ? "waiting" : "idle");
   }
 
-  /** Closes the tab a key has (Percy's, when he is switched off). */
+  /** Closes the tabs a key has (Percy's, when he is switched off). */
   closeOwn(key: string) {
-    const id = this.ownTab(key);
-    if (id != null) this.close(id);
+    for (const id of this.ownTabs(key)) this.close(id);
     this.plans.delete(key);
     this.seenMode.delete(key);
   }

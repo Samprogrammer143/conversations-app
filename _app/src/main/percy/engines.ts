@@ -23,6 +23,20 @@ import { PERCY_SERVER, type ToolHost } from "./server";
 
 type Ask = Parameters<Brain["think"]>[0] & { url: string | null; cwd: string };
 const LONGEST_MS = 10 * 60_000;
+/** However well it goes. */
+const LONGEST_EVER_MS = 60 * 60_000;
+/** Calls `stop` once it has taken too long: from the start, or from when something you asked for was last got done. */
+export function tooLong(stop: () => void, moved?: () => number): () => void {
+  const start = Date.now();
+  let t: ReturnType<typeof setTimeout>;
+  const look = () => {
+    const left = Math.min(Math.max(start, moved?.() ?? 0) + LONGEST_MS, start + LONGEST_EVER_MS) - Date.now();
+    if (left <= 0) return stop();
+    t = setTimeout(look, left);
+  };
+  look();
+  return () => clearTimeout(t);
+}
 /** Reading what a model has kept ready costs about a tenth. */
 const tokensOf = (input: number, cached: number, output: number) => Math.round(input + cached / 10 + output);
 interface Used {
@@ -86,14 +100,14 @@ async function claude(a: Ask, claudePath: string | null): Promise<Thought> {
       systemPrompt: a.system,
       mcpServers: a.url ? { [PERCY_SERVER]: { type: "http" as const, url: a.url } } : {},
       // (His tools have their own limits: this only ends a turn that goes round and round.)
-      maxTurns: 120,
+      maxTurns: a.moved ? 500 : 120,
       abortController: abort,
       canUseTool: async (name, input) => (mine(name) ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "You don't have that tool." }),
       env,
       stderr: (d: string) => log("percy", d.trim().slice(0, 300)),
     },
   });
-  const timer = setTimeout(stop, LONGEST_MS);
+  const inTime = tooLong(stop, a.moved);
   try {
     for await (const m of q as AsyncIterable<SDKMessage>) {
       if (m.type === "system" && m.subtype === "init") {
@@ -127,7 +141,7 @@ async function claude(a: Ask, claudePath: string | null): Promise<Thought> {
     const msg = (e as Error).message;
     return { text: null, tokens, error: a.signal.aborted ? { kind: "other", message: "Stopped." } : isLimitError(msg) ? { kind: "limit", message: msg } : isAuthError(msg) ? { kind: "missing", message: "Claude is signed out." } : { kind: "other", message: msg } };
   } finally {
-    clearTimeout(timer);
+    inTime();
     over();
     a.signal.removeEventListener("abort", stop);
     try {
@@ -155,7 +169,7 @@ async function codex(a: Ask): Promise<Thought> {
   const stop = (message: string) => (interrupt(), settle({ text: null, tokens, error: { kind: "other", message } }));
   const own = Object.fromEntries([...codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))].map((n) => [n, { enabled: false }]));
   const onStop = () => stop("Stopped.");
-  const timer = setTimeout(() => stop("It took too long."), LONGEST_MS);
+  const inTime = tooLong(() => stop("It took too long."), a.moved);
   try {
     const r = await s.request<{ thread?: { id?: string } }>("thread/start", {
       model: a.model,
@@ -212,7 +226,7 @@ async function codex(a: Ask): Promise<Thought> {
     const msg = (e as Error).message;
     return { text: null, tokens, error: limitError(msg) ? { kind: "limit", message: msg } : { kind: "other", message: msg } };
   } finally {
-    clearTimeout(timer);
+    inTime();
     a.signal.removeEventListener("abort", onStop);
     if (threadId) {
       codexHub.detach(threadId);
@@ -267,7 +281,7 @@ async function gemini(a: Ask): Promise<Thought> {
   p.on("exit", () => settle({ text: null, tokens: about(), error: { kind: "other", message: "Antigravity stopped." } }));
   const onStop = () => stop("Stopped.");
   a.signal.addEventListener("abort", onStop, { once: true });
-  const timer = setTimeout(() => stop("It took too long."), LONGEST_MS);
+  const inTime = tooLong(() => stop("It took too long."), a.moved);
   try {
     await p.ready;
     const r = await p.request<{ sessionId?: string }>("session/new", { cwd: a.cwd, mcpServers: toAcpServers(a.url ? { [PERCY_SERVER]: { url: a.url } } : {}) }, 60_000);
@@ -284,7 +298,7 @@ async function gemini(a: Ask): Promise<Thought> {
     const msg = (e as Error).message;
     return { text: null, tokens: 0, error: { kind: /auth/i.test(msg) ? "missing" : "other", message: /auth/i.test(msg) ? "Google is signed out." : msg } };
   } finally {
-    clearTimeout(timer);
+    inTime();
     a.signal.removeEventListener("abort", onStop);
     p.close();
   }

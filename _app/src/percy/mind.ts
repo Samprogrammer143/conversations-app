@@ -62,6 +62,18 @@ export const MIND_MS = 6 * 60_000;
 /** He may use his tools so many times in one thought, and so many of those to do something. */
 export const MIND_CALLS = 30;
 export const MOST_DEEDS = 6;
+/**
+ * An answer in his chat: this many uses of his tools. What he gets done of what they asked for makes room
+ * for a little more, so that a long job of small steps comes to its end; going round in circles doesn't.
+ */
+export const TALK_CALLS = 60;
+export const CALLS_A_DEED = 2;
+export const MOST_ASKED = 200;
+/** One step on so many things at most, as one deed; and it hands back after this long, to go on with the rest. */
+export const MOST_AT_ONCE = 50;
+export const AT_ONCE_MS = 45_000;
+/** So many in a row that don't work: the rest is left. */
+export const FAILS_IN_A_ROW = 3;
 /** Nor more than this by himself in one day. */
 export const DEEDS_A_DAY = 40;
 /** What was noticed is forgotten after this, said or not. */

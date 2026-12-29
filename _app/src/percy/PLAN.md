@@ -52,8 +52,16 @@ both only show it. If Percy (the assistant) is off, nothing here runs and the pi
 
 ## The browser
 
-He has the app's built-in browser, in one tab of his own (key `percy`, opened when he first needs it,
-out of sight until you look; it closes when he is switched off or the browser is set to Never for him).
+He has the app's built-in browser, in tabs of his own (key `percy`, opened when he first needs it,
+out of sight until you look; they close when he is switched off or the browser is set to Never for him).
+It is the workspace's own browser profile, the one your tabs in Pigeon's browser use: where you have
+signed in there, he is signed in too. He is not in Chrome or any other browser.
+
+- What his own click opens in a new tab opens as his (`opensForModel` in `pane`): one for a press, within
+  5 seconds of it, at most 4 in all, by the same rules as any page. A page opens none by itself. He is
+  told, and `your_tabs` lists, shows and closes his; yours are never among them.
+- A page leaves out what is off screen while its tab is out of sight. So reading has it drawn for that
+  moment (`drawn` in `page-script`), and an address too long to show whole says that it was cut.
 
 - Looking is free, in all four kinds of thought and at every level: `search_web` (DuckDuckGo's page
   without scripts), `open_page`, `page_text`, `read_page`, `find_on_page`, `look_at_page` (a picture),
@@ -212,3 +220,14 @@ Stages:
      is written.
    - The PC: a smile beside the bubble you are on (`features/Reactions.tsx`). The phone: hold a bubble
      (`phone/app/Reacting.tsx`).
+8. Long jobs (29 December 2026).
+   - One answer had 60 uses of tools, whatever they were for. It still has, and each different thing done
+     that the check found you asked for adds two, to 200 at most. So a job goes on while it gets on, and a
+     loop that gets nowhere stops where it did. Time likewise: 10 minutes since the last such thing, an
+     hour in all.
+   - `change_app` takes `inputs`: one tool with up to 50 inputs is one deed, checked once with every input
+     in view, and only when you asked for it. Never for what goes out to people, what runs a command, or
+     what can't be undone (`inOneGo` in `policy`): those are one by one, as before.
+   - It stops when you write, change his boundaries or switch him off, and after 3 failures in a row; he is
+     told what was done and what wasn't, and so is the Log.
+   - What he does of his own accord has the limits it had.

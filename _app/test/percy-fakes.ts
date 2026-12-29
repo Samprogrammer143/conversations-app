@@ -35,7 +35,9 @@ export interface FakePage {
   url: string;
   title: string;
   text: string;
-  refs: Record<string, Partial<PageTarget> & { name: string; /** What a click on it does to the tab. */ click?: () => void }>;
+  refs: Record<string, Partial<PageTarget> & { name: string; /** What a click on it does to the tab. */ click?: () => void; /** It opens this in a new tab. */ opens?: string; /** What the browser stopped when it was clicked. */ stops?: string }>;
+  /** Its tab's number. */
+  tab?: number;
   /** The ref that has the keyboard. */
   focus?: string | null;
 }
@@ -189,8 +191,11 @@ export class Pc {
   appFails = false;
   /** The browser: the pages there are, by address; what his tab shows; and what was done there. */
   web: Record<string, FakePage> = {};
+  /** The tabs behind the one he is in (a click in here can open another: "opens"). */
+  behind: FakePage[] = [];
   page: FakePage | null = null;
   webOff: string | null = null;
+  tabsMade = 0;
   webCalls: { tool: string; args: Record<string, unknown> }[] = [];
   /** What the browser itself would keep for you. */
   webHolds: (at: { url: string; label: string; goes: string }) => string | null = () => null;
@@ -319,7 +324,11 @@ export class Pc {
             if (!t) return no(`No element found with reference: "${String(args.ref)}".`);
             page.focus = String(args.ref);
             t.click?.();
-            return say("Clicked.");
+            if (t.opens) {
+              this.behind.push(page);
+              this.page = this.web[t.opens] ?? { url: t.opens, title: "A page", text: `What ${t.opens} says.`, refs: {} };
+            }
+            return say(JSON.stringify({ url: this.page!.url, title: this.page!.title, ...(t.stops ? { stopped: t.stops } : {}) }));
           }
           return say("Done.");
         },
@@ -329,14 +338,25 @@ export class Pc {
           const one = (ref: string | null | undefined): PageTarget | null => {
             const t = ref ? page.refs[ref] : null;
             if (!t) return null;
-            const { click: _click, ...rest } = t;
+            const { click: _click, opens: _opens, stops: _stops, ...rest } = t;
             return { role: "button", secret: false, goes: "", form: "", frame: false, ...rest };
           };
           return { url: page.url, title: page.title, targets: refs.map((r) => one(r === null ? page.focus : r)) };
         },
+        tabs: (to = {}) => {
+          // (A tab's number is its place in the order they were opened.)
+          const all = [...this.behind, ...(this.page ? [this.page] : [])];
+          const id = (p: FakePage) => (p.tab ??= ++this.tabsMade);
+          all.forEach(id);
+          const want = all.find((x) => x.tab === (to.show ?? to.close));
+          if ((to.show ?? to.close) !== undefined && !want) return "That is none of your own tabs.";
+          if (to.show !== undefined) (this.behind = all.filter((x) => x !== want)), (this.page = want!);
+          return (to.show !== undefined ? [...this.behind, this.page!] : all).map((x) => ({ id: id(x), title: x.title, url: x.url, current: x === this.page })).sort((a, b) => a.id - b.id);
+        },
         holds: (at) => this.webHolds(at),
         close: () => {
           this.webClosed++;
+          this.behind = [];
           this.page = null;
         },
       },

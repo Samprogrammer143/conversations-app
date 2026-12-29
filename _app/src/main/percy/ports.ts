@@ -105,7 +105,7 @@ export interface Picture {
   data: string;
   mimeType: string;
 }
-/** The built-in browser, with one tab of his own that is opened when he first needs it. */
+/** The built-in browser, with a tab of his own that is opened when he first needs it. */
 export interface BrowserPort {
   /** Why it can't be used now (switched off in the app's settings, no window), or null. */
   off(): string | null;
@@ -115,7 +115,9 @@ export interface BrowserPort {
   targets(refs: (string | null)[]): Promise<{ url: string; title: string; targets: (PageTarget | null)[] } | string>;
   /** Why the browser itself keeps something for you to do (it pays, buys or deletes), or null. */
   holds(at: { url: string; label: string; goes: string }): string | null;
-  /** Closes his tab. */
+  /** His tabs (his own, and those his clicks opened), first turning to one of them or closing one. A sentence: it can't be. */
+  tabs(to?: { show?: number; close?: number }): { id: number; title: string; url: string; current: boolean }[] | string;
+  /** Closes them all. */
   close(): void;
 }
 
@@ -137,7 +139,7 @@ export interface Thought {
   error?: { kind: "limit" | "missing" | "cap" | "other"; message: string };
 }
 export interface Brain {
-  think(a: { model: string; system: string; prompt: string; tools: Tools | null; signal: AbortSignal; /** It ends once it has used this much. */ most?: number; /** The pictures you sent with what you now write. */ images?: Attachment[] }): Promise<Thought>;
+  think(a: { model: string; system: string; prompt: string; tools: Tools | null; signal: AbortSignal; /** It ends once it has used this much. */ most?: number; /** The pictures you sent with what you now write. */ images?: Attachment[]; /** When something they asked for was last got done (ms): it may go on for as long as that keeps happening. */ moved?: () => number }): Promise<Thought>;
 }
 
 /** About what a picture of yours costs him, where nothing says (it counts towards the day's cap before he is asked). */

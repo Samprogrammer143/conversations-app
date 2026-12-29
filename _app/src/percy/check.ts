@@ -50,7 +50,7 @@ export function checkAsk(d: Deed, b: Bounds, orders: Order[], away: Away | null 
     d.tool ? `Tool: ${d.tool}` : "",
     d.about ? `What the app says about this tool: ${plain(d.about, 600)}` : "",
     c ? `Chat: ${JSON.stringify(c.title)}, ${c.mine ? "which the assistant started itself" : "which is the user's own"}. ${c.free ? "It does things without asking anyone first." : "It asks before it changes things."}${c.folder ? ` It works in ${c.folder}.` : ""}` : "",
-    d.input !== undefined ? `Its complete input:\n${JSON.stringify(d.input, null, 2)}` : "",
+    d.times ? `It is used ${d.times} times, once with each of these inputs:\n${JSON.stringify(d.input, null, 2)}` : d.input !== undefined ? `Its complete input:\n${JSON.stringify(d.input, null, 2)}` : "",
     d.more ? `Exactly this:\n${d.more}` : "",
     d.text ? `The complete text:\n${d.text}` : "",
   ].filter(Boolean);
