@@ -1800,48 +1800,75 @@ export class Core {
   }
   retry(id: string): Promise<void> {
     const m = this.store.get<Message>(`msg:${id}`);
-    return m?.kind === "you" ? this.answer(m) : Promise.resolve();
+    if (m?.kind !== "you") return Promise.resolve();
+    // (What failed together is tried again together.)
+    const all = this.store.all<Message>("msg").filter((x) => x.kind === "you" || x.kind === "answer").sort((a, b) => a.at - b.at);
+    const failed = (i: number) => all[i]?.kind === "you" && !!all[i].failed;
+    let from = all.findIndex((x) => x.id === id);
+    let to = from + 1;
+    if (failed(from)) {
+      while (failed(from - 1)) from--;
+      while (failed(to)) to++;
+    }
+    return all.slice(from, to).map((x) => this.answer(x)).at(-1)!;
   }
+  /** What you wrote that he hasn't begun to answer, in order. */
+  private unanswered: Message[] = [];
   private answer(m: Message, again = false): Promise<void> {
+    if (this.unanswered.some((x) => x.id === m.id)) return this.speaking;
+    this.unanswered.push(m);
     this.speaking = this.speaking.then(() => this.answerNow(m, again)).catch((e: Error) => {
       this.p.log(`answer: ${e.stack ?? e}`);
       this.setBusy(null);
     });
     return this.speaking;
   }
-
-  /** `again`: his own next try at a question that waited for a plan. */
-  private async answerNow(m: Message, again: boolean) {
-    if (!this.on) return;
+  /** The cards this message answers with a plain yes or no, if it does. */
+  private cardWord(m: Message): { cards: string[]; yes: boolean } | null {
+    if (m.images?.length) return null;
+    const word = m.text.toLowerCase().replace(/[^a-z ]/g, "").trim();
+    const yes = /^(yes|yes please|yep|ok|okay|sure|do it|go ahead|yes do it|please do)$/.test(word);
+    if (!yes && !/^(no|no thanks|nope|dont|stop|cancel)$/.test(word)) return null;
     const now = this.p.now();
-    // "Yes" after a card is that card's yes (his answer comes below the card).
     const before = this.store.all<Message>("msg").filter((x) => x.id !== m.id && x.at <= m.at).sort((a, b) => a.at - b.at);
     const since = before.slice(before.findLastIndex((x) => x.kind === "you") + 1);
     // (A card from his own time only while nothing stands after it: a "yes" there may be meant for something else.)
     const cards = since.flatMap((x) => (x.action && (!x.own || x === before.at(-1)) && now - x.at < 60 * MIN && this.store.get<Action>(`act:${x.action}`)?.state === "waiting" ? [x.action] : []));
-    if (cards.length && !m.images?.length) {
-      const word = m.text.toLowerCase().replace(/[^a-z ]/g, "").trim();
-      const yes = /^(yes|yes please|yep|ok|okay|sure|do it|go ahead|yes do it|please do)$/.test(word);
-      if (yes || /^(no|no thanks|nope|dont|stop|cancel)$/.test(word)) {
-        if (cards.length === 1) return void (await this.decide(cards[0], yes));
-        return void this.post({ kind: "status", text: `There are ${cards.length} cards above. Use the buttons on each, so Percy does the right ones.` });
-      }
+    return cards.length ? { cards, yes } : null;
+  }
+
+  /** `again`: his own next try at a question that waited for a plan. */
+  private async answerNow(m: Message, again: boolean) {
+    const at = this.unanswered.findIndex((x) => x.id === m.id);
+    // (He answered it together with the one before it.)
+    if (at < 0) return;
+    this.unanswered.splice(at, 1);
+    if (!this.on) return;
+    // "Yes" after a card is that card's yes (his answer comes below the card).
+    const word = this.cardWord(m);
+    if (word) {
+      if (word.cards.length === 1) return void (await this.decide(word.cards[0], word.yes));
+      return void this.post({ kind: "status", text: `There are ${word.cards.length} cards above. Use the buttons on each, so Percy does the right ones.` });
     }
+    // What you wrote after it, while he was busy, he reads and answers with it, in one go.
+    const all = [m];
+    for (let next = this.unanswered[0]; next && !this.cardWord(next) && [...all, next].reduce((n, x) => n + (x.images?.length ?? 0), 0) <= MOST_IMAGES; next = this.unanswered[0]) all.push(this.unanswered.shift()!);
+    const patch = (p: Partial<Message>) => all.forEach((x) => this.store.patch<Message>(`msg:${x.id}`, p));
     const late = again && !!m.waits;
-    this.store.patch<Message>(`msg:${m.id}`, { waits: null, failed: false });
+    patch({ waits: null, failed: false });
     this.setBusy("Thinking");
     const hands = newHands();
     try {
       const own = this.own();
       // (What he saw in an app is in what he is given, too: in what he knows, and on his list.)
       const fromApp = (p: NotePoint) => !!p.from && p.from !== "You said" && p.from !== "He noticed";
-      const turn = newTurn(m.text, this.threadOf(m).some(fromElsewhere) || this.lookedUp.length > 0 || own.eyes.some((e) => e.found) || own.points.some(fromApp));
+      const turn = newTurn(all.map((x) => x.text).join("\n\n"), this.threadOf(all).some(fromElsewhere) || this.lookedUp.length > 0 || own.eyes.some((e) => e.found) || own.points.some(fromApp));
       turn.offers = [];
-      turn.message = m.id;
-      // (Only this message's pictures go with it: of earlier ones he is told that there were some.)
-      const sent = m.images ?? [];
+      turn.message = all.at(-1)!.id;
+      // (Only the pictures of what he answers now go with it: of earlier ones he is told that there were some.)
+      const sent = all.flatMap((x) => x.images ?? []);
       const pictures = sent.flatMap((i) => this.p.pictures.load(i) ?? []);
-      const r = await this.think("write", SYSTEM, await this.promptFor(m, own, undefined, pictures.length), toolsFor(this, turn, "talk", own, hands), undefined, undefined, 1, pictures, () => hands.moved);
+      const r = await this.think("write", SYSTEM, await this.promptFor(all, own, undefined, pictures.length), toolsFor(this, turn, "talk", own, hands), undefined, undefined, 1, pictures, () => hands.moved);
       // He put a reaction on it and has nothing to add. (An app to connect needs its card, and a picture he didn't get to see needs saying: then his words come, too.)
       if (turn.enough && !turn.offers.length && pictures.length === sent.length && (r.kind === "failed" || (r.kind === "ok" && !r.unseen))) return;
       if (r.kind === "ok") {
@@ -1853,12 +1880,12 @@ export class Core {
         else if (away) this.post({ kind: "status", text: `Percy answered without seeing ${away === sent.length ? `your ${away === 1 ? "picture" : "pictures"}` : `${away} of your pictures`}: ${away === 1 ? "it isn’t" : "they aren’t"} on this PC.`, failed: true });
       } else if (r.kind === "cap") this.post({ kind: "status", text: "Percy has used what you allow him for today. You can raise that in his settings; tomorrow he starts afresh.", failed: true });
       else if (r.kind === "limit") {
-        this.store.patch<Message>(`msg:${m.id}`, { waits: { until: r.until ? r.until + AFTER_RESET_MS : null, checkAt: r.until ? r.until + AFTER_RESET_MS : this.p.now() + LOOK_AGAIN_MS, pc: this.p.pc.id } });
+        patch({ waits: { until: r.until ? r.until + AFTER_RESET_MS : null, checkAt: r.until ? r.until + AFTER_RESET_MS : this.p.now() + LOOK_AGAIN_MS, pc: this.p.pc.id } });
         this.p.dirty(true);
         // (Said once: his own next tries are silent.)
         if (!late) this.post({ kind: "status", text: r.until ? `Every plan Percy may use is at its limit. He’ll answer ${this.clock(r.until + AFTER_RESET_MS)}.` : "Every plan Percy may use is at its limit, and nobody knows when it resets. He’ll keep looking and answer then." });
       } else if (this.on) {
-        this.store.patch<Message>(`msg:${m.id}`, { failed: true });
+        patch({ failed: true });
         this.post({ kind: "status", text: `Percy couldn’t answer: ${plain(r.message, 200)}`, failed: true });
       }
     } finally {
@@ -1903,7 +1930,7 @@ export class Core {
       const m: Message = { id: `${call.id}:now`, at: this.p.now(), kind: "you", text: words, read: true };
       // (On the phone he is always near what he has read: his own lines there aren't told apart.)
       const turn = newTurn(words, true);
-      const r = await this.think("write", `${SYSTEM}\n\n${ON_THE_PHONE}`, await this.promptFor(m, own, call), toolsFor(this, turn, "talk", own, hands));
+      const r = await this.think("write", `${SYSTEM}\n\n${ON_THE_PHONE}`, await this.promptFor([m], own, call), toolsFor(this, turn, "talk", own, hands));
       if (r.kind === "ok") {
         const text = hideSecrets(r.text);
         // (You hung up meanwhile: he finished what you asked for, and writes what came of it.)
@@ -1933,17 +1960,20 @@ export class Core {
   /** Your questions that wait for a plan: answered by the PC you asked on, or, if that is off, by the one on watch. */
   private answerWaiting() {
     const now = this.p.now();
-    for (const m of this.store.all<Message>("msg")) {
+    const due = this.store.all<Message>("msg").filter((m) => {
       const w = m.waits;
-      if (!w || this.answering.has(m.id)) continue;
+      if (!w || this.answering.has(m.id)) return false;
       const at = w.checkAt ?? w.until ?? 0;
       const mine = !w.pc || w.pc === this.p.pc.id;
-      if (now < (mine ? at : at + TAKE_OVER_MS) || (!mine && !this.watch.here)) continue;
-      this.answering.add(m.id);
-      void (async () => {
-        if (await this.watch.claim(`msg:${m.id}`)) await this.answer(this.store.get<Message>(`msg:${m.id}`) ?? m, true);
-      })().finally(() => this.answering.delete(m.id));
-    }
+      return now >= (mine ? at : at + TAKE_OVER_MS) && (mine || this.watch.here);
+    }).sort((a, b) => a.at - b.at);
+    if (!due.length) return;
+    for (const m of due) this.answering.add(m.id);
+    // (All of them first, so that he answers them together.)
+    void (async () => {
+      const got = await Promise.all(due.map((m) => this.watch.claim(`msg:${m.id}`).catch(() => false)));
+      await Promise.all(due.filter((_, i) => got[i]).map((m) => this.answer(this.store.get<Message>(`msg:${m.id}`) ?? m, true)));
+    })().finally(() => due.forEach((m) => this.answering.delete(m.id)));
   }
   private answering = new Set<string>();
 
@@ -1954,8 +1984,10 @@ export class Core {
     return [...here.map((f) => `${f.text}${f.chats[0] ? ` (chat:${f.chats[0]})` : ""}`), ...there];
   }
 
-  private threadOf(m: Message) {
-    return this.talk().filter((x) => x.id !== m.id && x.at <= m.at && x.kind !== "status" && !OLD_KINDS.includes(x.kind)).sort((a, b) => a.at - b.at);
+  /** Your chat up to now without what he answers now (nor what he comes to after it): with what he said since you wrote that. */
+  private threadOf(now: Message[]) {
+    const later = new Set([...now, ...this.unanswered].map((x) => x.id));
+    return this.talk().filter((x) => !later.has(x.id) && x.kind !== "status" && !OLD_KINDS.includes(x.kind)).sort((a, b) => a.at - b.at);
   }
   /** His chat with you, with what was said on the phone where it was said. */
   private talk() {
@@ -2048,13 +2080,16 @@ export class Core {
     return { lines: lines.join("\n"), asked: asked.join("\n\n") };
   }
   /** What he knows, for a model that starts from nothing each time. */
-  private async promptFor(m: Message, own: Own, call?: LiveCall, /** How many of its pictures he is given with it. */ shown = 0): Promise<string> {
-    const sent = m.images?.length ?? 0;
-    const pictures = !sent ? "" : shown === sent ? `\n(With it they sent ${sent === 1 ? "a picture, which you are" : `${sent} pictures, which you are`} given here: ${m.images!.map((i) => JSON.stringify(i.name)).join(", ")}.)` : `\n(With it they sent ${imagesLabel(sent)}. ${shown ? `You are given ${shown} here; the rest` : sent === 1 ? "It" : "They"} can’t be had on this PC, so you can’t see ${sent - shown === 1 ? "it" : "them"}: say so.)`;
+  private async promptFor(all: Message[], own: Own, call?: LiveCall, /** How many of its pictures he is given with it. */ shown = 0): Promise<string> {
+    const images = all.flatMap((m) => m.images ?? []);
+    const sent = images.length;
+    const pictures = !sent ? "" : shown === sent ? `\n(With it they sent ${sent === 1 ? "a picture, which you are" : `${sent} pictures, which you are`} given here: ${images.map((i) => JSON.stringify(i.name)).join(", ")}.)` : `\n(With it they sent ${imagesLabel(sent)}. ${shown ? `You are given ${shown} here; the rest` : sent === 1 ? "It" : "They"} can’t be had on this PC, so you can’t see ${sent - shown === 1 ? "it" : "them"}: say so.)`;
     const now = this.p.now();
     const plans = await this.readPlans(false);
     const live = this.live();
-    const thread = this.threadOf(m).filter((x) => !call || !x.id.startsWith(`${call.id}:`));
+    const thread = this.threadOf(all).filter((x) => !call || !x.id.startsWith(`${call.id}:`));
+    // (He wrote while they were writing: they hadn't seen that yet.)
+    const crossed = !call && thread.some((x) => x.kind !== "you" && !x.heard && !x.rang && x.at > all[0].at);
     const planned = this.planned(now);
     const needs = this.needsYou();
     const kept = this.noticed();
@@ -2077,7 +2112,8 @@ export class Core {
       call?.calledAbout ? `You are the one who called. What you wanted to tell them, as you gave it to your voice (they may not have heard all of it):\n${fromOutside("what you wanted to tell them", call.calledAbout, 4200)}` : "",
       call ? `The call so far, word for word:\n${callText(call.lines).slice(-40_000)}` : "",
       call?.thoughts.length ? `What you worked out during this call and gave to your voice (they may not have heard all of it):\n${fromOutside("what you worked out", call.thoughts.join("\n\n"), 12_000)}` : "",
-      `The user now ${call ? "says" : "writes"}:\n${m.text}${pictures}`,
+      crossed ? `What you wrote last came after they had sent what follows (${this.when(all[0].at)}): they hadn't seen it, so nothing in what follows is an answer to it. What you have said or done already you don't say or do again. Where what follows only corrects a slip in their writing, or adds nothing, a reaction or a few words are enough.` : "",
+      `The user now ${call ? "says" : all.length > 1 ? `writes, in ${all.length} messages one after the other (one answer to all of them)` : "writes"}:\n${all.map((m) => m.text).filter(Boolean).join("\n\n")}${pictures}`,
     ]
       .filter(Boolean)
       .join("\n\n");

@@ -54,6 +54,21 @@ describe.runIf(real)(`reactions, with ${model}`, { concurrent: true }, () => {
     expect(thanks.on || thanks.said).toBeTruthy();
   }, 240_000);
 
+  it("slips put right while he answers don't get the whole answer again", async () => {
+    const { w, pc, report } = await begin();
+    pc.core.post({ kind: "answer", read: true, text: "The choir's week: Monday new scores, Tuesday the hall was booked, Wednesday two altos joined, Friday the programme went to print." });
+    w.now += MIN;
+    const all = [pc.core.write("Thanks, now write me an update on every single thing the choir did last month or os, as a list")];
+    // (The three are sent once he is at work on the first.)
+    while (!pc.thoughts.length) await new Promise((r) => setTimeout(r, 20));
+    for (const t of ["sp", "so", "typing is hard today"]) (w.now += 1000), all.push(pc.core.write(t));
+    await Promise.all(all);
+    await pc.core.settled();
+    report("SLIPS");
+    const his = pc.messages.filter((m) => m.kind === "answer").slice(1).map((m) => m.text);
+    expect(his.filter((t) => /altos/i.test(t)).length).toBe(1);
+  }, 240_000);
+
   it("a thumbs up on his question is no yes", async () => {
     const { w, pc, used, tell, report } = await begin();
     w.chat(1, { title: "Choir programme" });
