@@ -3,11 +3,13 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import type { AppOffer, ChatAsk } from "../../shared/connections";
-import { AppTile } from "../components/AppTile";
+import type { SiteOffer } from "../../percy/browser";
+import { AppTile, SiteTile } from "../components/AppTile";
 import { Icon } from "../components/Icon";
 import { Button } from "../components/controls";
 import { api } from "../lib/api";
 import { slots } from "../lib/slots";
+import { useStore } from "../lib/store";
 import { ConnectApp, useApps } from "./settings/Apps";
 
 /** Opens its sign-in, or the sheet that connects it. */
@@ -80,6 +82,27 @@ function ChatCard({ chat, who, app }: { chat: string; who: string; app: AppOffer
       <Button kind="plain" onClick={() => void api.connections.notNow(chat).catch(() => {})}>Not now</Button>
       <Button kind="primary" disabled={busy} onClick={go}>{app.signIn ? "Sign in" : "Connect"}</Button>
       {sheet}
+    </div>
+  );
+}
+
+/** A website he isn't signed in to: you do it yourself, in Pigeon's browser beside his chat (Figma "Percy: sign in to a website"). */
+export function PercySiteCard({ message, n, site }: { message: string; n: number; site: SiteOffer }) {
+  const [err, setErr] = useState<string | null>(null);
+  // (From another device there is no browser to open: it says where it is done.)
+  const away = !!slots.here;
+  const open = () => {
+    setErr(null);
+    void api.percy.signIn(message, n).then((r) => (r.ok ? useStore.setState({ percyBrowser: true }) : setErr(r.err ?? "It couldn’t be opened.")), () => setErr("It couldn’t be opened. Try again."));
+  };
+  return (
+    <div className="percy-app percy-site" role="group" aria-label={site.site}>
+      <SiteTile site={site.site} />
+      <div className="text">
+        <span className="title">{site.site}</span>
+        <span className={err ? "sub wrong" : "sub"} role={err || site.opened ? "status" : undefined}>{err ?? (away ? `Sign in on ${site.pc.name}` : site.opened ? "Opened in Pigeon’s browser" : "Not signed in in Pigeon’s browser")}</span>
+      </div>
+      {!away && <Button className="btn-small" kind={site.opened ? "secondary" : "primary"} aria-label={site.opened ? `Open ${site.site} again` : `Sign in to ${site.site}`} onClick={open}>{site.opened ? "Open again" : "Sign in"}</Button>}
     </div>
   );
 }

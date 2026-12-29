@@ -1,6 +1,7 @@
 // What Percy keeps, and what the window shows of it.
 
 import type { AppOffer } from "../shared/connections.ts";
+import type { SiteOffer } from "./browser.ts";
 import type { Company } from "../shared/models.ts";
 import { VOICES, type Call } from "./calls.ts";
 import type { Reaction } from "./reactions.ts";
@@ -126,6 +127,8 @@ export interface Message {
   items?: Item[];
   /** Apps to connect, or to sign in to again: a card each. */
   offers?: AppOffer[];
+  /** Websites to sign in to, in Pigeon's browser: a card each. */
+  sites?: SiteOffer[];
   /** The action it asks about. */
   action?: string;
   read: boolean;

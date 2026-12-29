@@ -60,6 +60,11 @@ signed in there, he is signed in too. He is not in Chrome or any other browser.
 - What his own click opens in a new tab opens as his (`opensForModel` in `pane`): one for a press, within
   5 seconds of it, at most 4 in all, by the same rules as any page. A page opens none by itself. He is
   told, and `your_tabs` lists, shows and closes his; yours are never among them.
+- A site he isn't signed in to: `offer_sign_in` puts a card under his answer (`Message.sites`). It opens the
+  page in a tab of yours, beside his chat (`Core.signIn`, `pane.bringUp`); you sign in there, and he has no
+  way into that tab: not to read it, not for a picture, not to turn to it. The card shows the address's own
+  name, only https, and nothing that stood behind the page in it. It opens on the PC he runs on only; in
+  the phone app the card says which that is.
 - A page leaves out what is off screen while its tab is out of sight. So reading has it drawn for that
   moment (`drawn` in `page-script`), and an address too long to show whole says that it was cut.
 

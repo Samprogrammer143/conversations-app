@@ -337,6 +337,8 @@ export interface ConversationsApi {
     image(id: string, whole?: boolean): Promise<string | null>;
     /** Your reaction on one bubble of a message of his (null: taken off). False: it can't go there. */
     react(messageId: string, bubble: number, emoji: string | null): Promise<boolean>;
+    /** Opens the page of his card number `n` (a website to sign in to) in the browser beside his chat. */
+    signIn(messageId: string, n: number): Promise<{ ok: boolean; err?: string }>;
     retry(messageId: string): Promise<void>;
     decide(actionId: string, yes: boolean): Promise<void>;
     cancelJob(id: string): Promise<boolean>;
@@ -757,6 +759,7 @@ export const CHANNELS = [
   "percy:write",
   "percy:image",
   "percy:react",
+  "percy:signIn",
   "percy:retry",
   "percy:decide",
   "percy:cancelJob",

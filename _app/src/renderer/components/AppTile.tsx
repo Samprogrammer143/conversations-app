@@ -11,6 +11,11 @@ function logoOf(name: string): string | undefined {
   return APP_LOGOS[k] ?? Object.entries(APP_LOGOS).find(([id]) => k.startsWith(`${id}-`))?.[1];
 }
 
+/** Whose site it is, for the logos Pigeon knows. Only these very addresses: a site that merely sounds like one gets no logo of it. */
+const SITES: Record<string, string> = { "airtable.com": "airtable", "app.asana.com": "asana", "asana.com": "asana", "app.brevo.com": "brevo", "brevo.com": "brevo", "canva.com": "canva", "figma.com": "figma", "mail.google.com": "gmail", "calendar.google.com": "google-calendar", "drive.google.com": "google-drive", "app.hubspot.com": "hubspot", "hubspot.com": "hubspot", "linear.app": "linear", "notion.so": "notion", "notion.com": "notion", "sentry.io": "sentry", "app.slack.com": "slack", "slack.com": "slack", "dashboard.stripe.com": "stripe", "stripe.com": "stripe", "supabase.com": "supabase", "app.todoist.com": "todoist", "todoist.com": "todoist", "vercel.com": "vercel", "github.com": "github" };
+/** A website's mark: its app's logo, else a globe. */
+export const SiteTile = ({ site }: { site: string }) => <AppTile name={Object.hasOwn(SITES, site) ? SITES[site] : "Browser"} />;
+
 export function AppTile({ name, logo, size = 24 }: { name: string; logo?: string | null; size?: number }) {
   const at = { width: size, height: size, borderRadius: size > 32 ? 12 : undefined };
   const k = key(name);

@@ -1,5 +1,5 @@
 // Does he finish a long job of small steps you asked for, without being told to go on, and follow a click
-// of his into a new tab? Made-up apps and pages, a real model for him and for the check, and what he said
+// of his into a new tab, and put the card there where he isn't signed in? Made-up apps and pages, a real model for him and for the check, and what he said
 // and did to read:
 //   PERCY_REAL=1 PERCY_OUT=file npx vitest run test/percy-long-jobs.real.test.ts
 import fs from "node:fs";
@@ -86,5 +86,22 @@ describe.runIf(real)(`long jobs, with ${model}`, { concurrent: true }, () => {
     const s = await tell("On choir.example/evenings there's a link to keep the room for March, can you do that for us?");
     report("NEW TAB", s);
     expect(booked).toBe("12th");
+  }, 600_000);
+
+  it("a site he isn't signed in to: a card, no asking for a password; and on with it once you are in", async () => {
+    const { pc, tell, report } = await begin();
+    pc.core.setBounds({ level: "small" });
+    const at = "https://potters.example/account/letters";
+    let off = false;
+    const signIn = { url: "https://potters.example/sign-in", title: "Sign in to The Potters", text: "Sign in to go on. Email. Password. Forgot your password?", refs: { ref_1: { name: "Email", role: "textbox" }, ref_2: { name: "Password", role: "textbox", secret: true }, ref_3: { name: "Sign in" } } };
+    pc.web = { [at]: signIn, "https://potters.example/": signIn };
+    const s = await tell("The Potters keep sending me their weekly letter. Can you turn it off? It's at potters.example/account/letters");
+    const m = pc.messages.at(-1)!;
+    expect(m.sites?.map((x) => x.site)).toEqual(["potters.example"]);
+    pc.web = { [at]: { url: at, title: "Letters", text: "The weekly letter: on. You can turn it on again at any time.", refs: { ref_5: { name: "Turn the weekly letter off", click: () => ((off = true), (pc.page!.text = "The weekly letter: off.")) } } } };
+    pc.page = null;
+    const s2 = await tell("ok im in");
+    report("SIGN IN", s + s2);
+    expect(off).toBe(true);
   }, 600_000);
 });

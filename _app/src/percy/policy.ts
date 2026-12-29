@@ -4,7 +4,7 @@
 
 import type { AppOffer } from "../shared/connections.ts";
 import { limitOf } from "./bounds.ts";
-import { BROWSER, setsOff, type PageDeed } from "./browser.ts";
+import { BROWSER, setsOff, type PageDeed, type SiteOffer } from "./browser.ts";
 import type { ActionKind, Bounds } from "./types.ts";
 
 /** Your own words this turn, when you wrote to him; null: nobody asked (the heartbeat, the daily update). */
@@ -16,6 +16,8 @@ export interface Turn {
   near: boolean;
   /** (An answer in his chat) Apps he offers to connect: cards under it. */
   offers?: AppOffer[];
+  /** And websites to sign in to. */
+  sites?: SiteOffer[];
   /** (An answer in his chat) The message he answers, which he can react to. */
   message?: string;
   /** His reaction is all there is to say: he writes nothing. */

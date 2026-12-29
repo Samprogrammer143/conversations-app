@@ -933,7 +933,21 @@ try {
     "/letters": `<!doctype html><title>Letters</title><a href="/off" target="_blank">Stop these letters</a><a href="/long?${"x".repeat(500)}">A long way</a><button onclick="window.open('/off?by-script')">By script</button><button onclick="for (let i = 0; i < 9; i++) window.open('/off?' + i)">Many</button><div style="height:3000px"></div><main>${[1, 2, 3].map(letterRow).join("")}</main>`,
     "/off": `<!doctype html><title>Stopped</title><p>No more letters.</p>`,
   };
-  const site = http.createServer((req, res) => (res.writeHead(200, { "content-type": "text/html" }), res.end(letterPages[req.url.split("?")[0]] ?? `<!doctype html><title>Hours</title><label>Closing time <input name="closing"></label><button onclick="document.title = 'Saved ' + document.querySelector('input').value">Save</button><button onclick="document.title = 'Paid'">Pay now</button>`)));
+  // (And one with a sign-in, all of it made up: a cookie is what being signed in is.)
+  // (Its value is this run's: the profile still has the last one's.)
+  const LOGIN = { name: "ann-of-the-kiln", word: "made-up-glaze-41" };
+  const IN = `club=in-${Date.now()}`;
+  const club = (req, res) => {
+    const say = (status, head, body = "") => (res.writeHead(status, { "content-type": "text/html", ...head }), res.end(body));
+    if (req.url === "/club/enter" && req.method === "POST") {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      return req.on("end", () => (new URLSearchParams(body).get("word") === LOGIN.word ? say(302, { location: "/club/letters", "set-cookie": `${IN}; Path=/; HttpOnly; Max-Age=600` }) : say(302, { location: "/club/sign-in" })));
+    }
+    if (req.url === "/club/sign-in") return say(200, {}, `<!doctype html><title>Sign in</title><body style="font:16px sans-serif;padding:48px"><h1>The Kiln Club</h1><form method="post" action="/club/enter"><p><label>Name <input name="who" autocomplete="username"></label><p><label>Password <input name="word" type="password" autocomplete="current-password"></label><p><button>Sign in</button></form>`);
+    return (req.headers.cookie ?? "").includes(IN) ? say(200, {}, `<!doctype html><title>Letters</title><p>The weekly letter: on.</p><button>Turn it off</button>`) : say(302, { location: "/club/sign-in" });
+  };
+  const site = http.createServer((req, res) => req.url.startsWith("/club/") ? club(req, res) : (res.writeHead(200, { "content-type": "text/html" }), res.end(letterPages[req.url.split("?")[0]] ?? `<!doctype html><title>Hours</title><label>Closing time <input name="closing"></label><button onclick="document.title = 'Saved ' + document.querySelector('input').value">Save</button><button onclick="document.title = 'Paid'">Pay now</button>`)));
   await new Promise((r) => site.listen(0, "127.0.0.1", r));
   const hours = `http://127.0.0.1:${site.address().port}/hours`;
   const web = (code, arg) => app.evaluate(async (_, [code, arg]) => (0, eval)(`(${code})`)(globalThis.percyTest.service(), arg), [code.toString(), arg]);
@@ -1013,6 +1027,90 @@ try {
   const other = all.find((t) => t.url.endsWith("?yours"));
   check("your own tabs aren't his to see or turn to", !!other && !(await mine()).some((t) => t.id === other.id) && (await web((s, id) => s.core.ports.browser.tabs({ show: id }), other.id)) === "That is none of your own tabs.", { yours, all });
   await win.evaluate((id) => window.conversations.browser.close(id), other?.id);
+  }
+
+  // A site he isn't signed in to: the card, the page beside his chat, and you signing in there. What you type is never his to see.
+  {
+    const page = hours.replace("/hours", "/club/letters");
+    const host = new URL(page).host;
+    await win.evaluate(() => window.conversations.browser.setShown(false));
+    await win.locator(".percy-item").click();
+    const his = (name, args) => web((s, [n, a]) => s.core.ports.browser.call(n, a), [name, args]);
+    await his("navigate", { url: page });
+    check("he isn't signed in there", (await his("get_page_text", {})).text.includes("The Kiln Club"));
+    await web((s, [url, site]) => void s.core.post({ kind: "answer", read: true, text: "Yes, that’s in your settings there.\n\nI’m not signed in to it in Pigeon’s browser though. Can you do that part?", sites: [{ url, site, pc: { id: s.core.ports.pc.id, name: s.core.ports.pc.name } }] }), [page, host]);
+    const card = win.locator(".percy-site");
+    await card.waitFor();
+    check("a card under what he said", (await card.innerText()).replace(/\s+/g, " ") === `${host} Not signed in in Pigeon’s browser Sign in`, await card.innerText());
+    await card.scrollIntoViewIfNeeded();
+    await win.waitForTimeout(400);
+    await win.screenshot({ path: path.join(out, "percy-site-1.png") });
+    const count = (await win.evaluate(() => window.conversations.browser.state())).tabs.length;
+    await card.getByRole("button", { name: `Sign in to ${host}` }).click();
+    const pane = win.locator(".percy-chat .browser-pane:not(.leaving)");
+    await pane.waitFor();
+    const st = () => win.evaluate(() => window.conversations.browser.state());
+    const open = await until(async () => ((x) => (x.shown && x.tabs.find((t) => t.id === x.activeId)?.url.endsWith("/club/sign-in") ? x : null))(await st()));
+    const yours = open?.activeId;
+    check("it opens the site beside his chat, in a new tab that is yours", !!open && open.tabs.length === count + 1 && !open.tabs.find((t) => t.id === yours).agent, open);
+    check("the card says so, and can open it again", !!(await until(async () => /Opened in Pigeon’s browser\s+Open again/.test(await card.innerText()))), await card.innerText());
+    const boxes = await win.evaluate(() => [".percy-site", ".percy-chat .composer-wrap", ".percy-self", ".browser-pane"].map((q) => ((r) => [Math.round(r.left), Math.round(r.right)])(document.querySelector(q).getBoundingClientRect())));
+    const strip = await win.evaluate(() => ((r) => [r.top, r.height])(document.querySelector(".browser-tabs").getBoundingClientRect()));
+    check("its tabs are level with the window's buttons", strip.join() === "0,52", strip);
+    const ends = await win.evaluate(() => [Math.max(...[...document.querySelectorAll(".browser-tab")].map((t) => t.getBoundingClientRect().right)), document.querySelector(".browser-tabs > .icon-btn").getBoundingClientRect().left]);
+    check("and none lies under the button beside them", ends[0] <= ends[1], ends);
+    check("his chat keeps to the room beside it", boxes.slice(0, 3).every(([, right]) => right <= boxes[3][0] + 1), boxes);
+    await win.waitForTimeout(600);
+    await win.screenshot({ path: path.join(out, "percy-site-2.png") });
+    // You type, as you would; and he looks everywhere he can, at that very moment.
+    const typeIn = (id) => app.evaluate(async ({ webContents }, [id, who, word]) => {
+      const wc = webContents.fromId(id);
+      const js = (c) => wc.executeJavaScript(c, true);
+      wc.focus();
+      for (const [q, text] of [["[name=who]", who], ["[name=word]", word]]) {
+        await js(`document.querySelector("${q}").focus()`);
+        await wc.insertText(text);
+      }
+      return js(`[...document.querySelectorAll("input")].map((x) => x.value).join("|")`);
+    }, [id, LOGIN.name, LOGIN.word]);
+    check("(your name and password are in the page)", (await typeIn(yours)) === `${LOGIN.name}|${LOGIN.word}`);
+    const seen = async () => JSON.stringify([await his("read_page", { filter: "all" }), await his("read_page", { filter: "interactive" }), await his("find", { query: "password name field" }), await his("get_page_text", {}), await web((s) => s.core.ports.browser.tabs())]);
+    const beside = await seen();
+    check("nothing of it is his to read", !beside.includes(LOGIN.word) && !beside.includes(LOGIN.name), beside);
+    check("your tab isn't his to list or to turn to", (await web((s, id) => s.core.ports.browser.tabs({ show: id }), yours)) === "That is none of your own tabs." && !(await web((s) => s.core.ports.browser.tabs())).some((t) => t.id === yours));
+    const shot = await his("computer", { action: "screenshot" });
+    check("and no picture of a page to sign in on", shot.isError && !shot.images.length, shot.text);
+    // (Even had you typed it into the tab that is his.)
+    const own = (await web((s) => s.core.ports.browser.tabs())).find((t) => t.current).id;
+    await typeIn(own);
+    const inHis = await seen();
+    const shot2 = await his("computer", { action: "screenshot" });
+    check("a password typed into his own tab isn't read or pictured either", !inHis.includes(LOGIN.word) && shot2.isError && !shot2.images.length, inHis);
+    await app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`document.querySelector("form button").click(); null`, true), yours);
+    check("you are in", !!(await until(async () => (await st()).tabs.find((t) => t.id === yours)?.title === "Letters")));
+    await his("navigate", { url: page });
+    check("and so is he", (await his("get_page_text", {})).text.includes("The weekly letter: on."));
+    await win.emulateMedia({ colorScheme: "dark" });
+    await win.evaluate(() => window.conversations.browser.setShown(false));
+    check("put away, his chat is as it was", !!(await until(async () => !(await win.locator(".percy-chat .browser-pane").count()) && !(await win.locator(".percy-chat.browser-beside").count()))));
+    await win.waitForTimeout(400);
+    await win.screenshot({ path: path.join(out, "percy-site-3-dark.png") });
+    await win.emulateMedia({ colorScheme: "light" });
+    const n = (await st()).tabs.length;
+    await card.getByRole("button", { name: `Open ${host} again` }).click();
+    await pane.waitFor();
+    check("Open again goes to the same tab", (await st()).tabs.length === n && (await st()).activeId === yours);
+    const size = (w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows().find((x) => !x.webContents.getURL().includes("/pet/") && x.getBounds().width > 600).setContentSize(w, h), [w, h]);
+    await size(860, 700);
+    await win.waitForTimeout(500);
+    await win.screenshot({ path: path.join(out, "percy-site-4-narrow.png") });
+    check("in a narrow window it has the whole of his chat's place", await win.evaluate(() => Math.abs(document.querySelector(".browser-pane").getBoundingClientRect().width - document.querySelector(".percy-chat").getBoundingClientRect().width) < 2));
+    await size(1280, 820);
+    await win.evaluate((id) => (window.conversations.browser.close(id), window.conversations.browser.setShown(false)), yours);
+    // Nothing of it was written down anywhere of his, or in the log.
+    const files = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { recursive: true }).map((f) => path.join(d, String(f))).filter((f) => fs.statSync(f).isFile()) : []);
+    const kept = [...files(dir), ...files(shared), path.join(sandboxEnv.CONVERSATIONS_DATA_DIR, "app.log")].filter((f) => fs.existsSync(f) && fs.readFileSync(f).includes(LOGIN.word));
+    check("the password is in none of his files, nor in the app's log", kept.length === 0, kept);
   }
   site.close();
   site.closeAllConnections?.();

@@ -25,10 +25,12 @@ import { api } from "../lib/api";
 import { dayLabel, modelLabel, SEP, time24 } from "../lib/format";
 import { fitPicked, readImage, type Pending } from "../lib/images";
 import { keyLabel } from "../lib/keys";
+import { useLeaving } from "../lib/motion";
 import { slots } from "../lib/slots";
 import { useStore } from "../lib/store";
-import { PercyAppCard } from "./AppCards";
+import { PercyAppCard, PercySiteCard } from "./AppCards";
 import { modelMenu, useModelList } from "./Automations";
+import { BrowserPane } from "./Browser";
 import { ImageViewer, type ShownImage } from "./InlineImages";
 import { HisReaction, YourReaction } from "./Reactions";
 
@@ -761,9 +763,16 @@ function PercyChat({ s, sidebarToggle }: { s: PercyState; sidebarToggle: boolean
   };
   const cap = s.settings.cap;
   const newest = s.messages.findLast((m) => m.kind === "answer" || m.kind === "said" || m.kind === "ask")?.id;
+  // The browser beside him, once a card of his has opened a page there; put away again, his chat is as it was.
+  const web = useStore((x) => (x.percyBrowser && x.browser?.shown ? x.browser : null));
+  const pane = useLeaving(web);
+  // (A scroll bar that shows goes along with his chat's new width.)
+  useEffect(() => void window.dispatchEvent(new Event("resize")), [!!web]);
+  useEffect(() => () => void (useStore.getState().browser?.shown || useStore.setState({ percyBrowser: false })), []);
   return (
-    <section className="detail percy-chat" aria-label="Chat with Percy">
+    <section className={`detail percy-chat${web ? " browser-beside" : ""}`} aria-label="Chat with Percy">
       <Top s={s} sidebarToggle={sidebarToggle} />
+      {pane.shown && <BrowserPane state={pane.shown} leaving={pane.leaving} />}
       <div className="scroll-fade on" />
       <div
         ref={box}
@@ -888,6 +897,7 @@ export function Bubble({ m, s, typed, more, newest = false }: { m: Message; s: P
       {next !== undefined && <Typing />}
       {next === undefined && m.action && (act ? <AskCard a={act} names={s.chats} said={m.text} /> : null)}
       {next === undefined && m.offers?.map((o) => <PercyAppCard key={o.id} app={o} />)}
+      {next === undefined && m.sites?.map((o, i) => <PercySiteCard key={o.site} message={m.id} n={i} site={o} />)}
       {next === undefined && !more && <div className="percy-meta">{[clock(m.at), m.phone === "sent" ? "Also sent to your phone" : m.phone === "failed" ? "Didn’t reach your phone" : ""].filter(Boolean).join(SEP)}</div>}
     </div>
   );

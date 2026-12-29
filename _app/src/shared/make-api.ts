@@ -150,6 +150,7 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       write: (text, images) => (images?.length ? invoke("percy:write", text, images) : invoke("percy:write", text)),
       image: (id, whole) => invoke("percy:image", id, whole === true),
       react: (id, n, emoji) => invoke("percy:react", id, n, emoji),
+      signIn: (id, n) => invoke("percy:signIn", id, n),
       retry: (id) => invoke("percy:retry", id),
       decide: (id, yes) => invoke("percy:decide", id, yes),
       cancelJob: (id) => invoke("percy:cancelJob", id),

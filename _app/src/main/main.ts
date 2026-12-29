@@ -3994,6 +3994,18 @@ function registerPercy() {
     return shown && `data:${shown.mediaType};base64,${shown.buf.toString("base64")}`;
   });
   handle("percy:react", (m: unknown, n: unknown, emoji: unknown) => percy?.core.react("you", id(m), n, emoji) ?? false);
+  // A website to sign in to: in a tab of yours, which Percy has no way into.
+  const signInTabs = new Map<string, number>();
+  handle("percy:signIn", (m: unknown, n: unknown) => {
+    const key = `${id(m)}/${String(n)}`;
+    return (
+      percy?.core.signIn(id(m), n, (url) => {
+        const tab = browser().bringUp(url, signInTabs.get(key));
+        if (tab !== null) signInTabs.set(key, tab);
+        return tab !== null;
+      }) ?? { ok: false, err: "Percy isn’t here now." }
+    );
+  });
   handle("percy:retry", (m: unknown) => void percy?.core.retry(id(m)));
   handle("percy:decide", async (a: unknown, yes: unknown) => void (await percy?.core.decide(id(a), yes === true)));
   handle("percy:cancelJob", (j: unknown) => percy?.core.cancelJob(id(j)) ?? false);

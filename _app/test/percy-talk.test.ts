@@ -215,6 +215,47 @@ describe("what the check is shown of your chat", () => {
   });
 });
 
+describe("a website he isn't signed in to", () => {
+  const SITE = "https://www.kiln.example/settings/letters";
+  type Sites = { id: string; sites?: { url: string; site: string; opened?: boolean; pc: { id: string } }[] };
+  const last = (pc: Pc) => pc.core.store.all<Sites & { at: number }>("msg").sort((a, b) => a.at - b.at).at(-1)!;
+  it("he puts a card for it under his answer, with the site's own name and nothing behind the page", async () => {
+    const { pc, does } = world();
+    const offer = (url: unknown): [string, Record<string, unknown>] => ["offer_sign_in", { url }];
+    const got = await does("Turn those letters off for me", [offer(`${SITE}?ticket=abc#x`), offer("kiln.example/other"), offer("http://kiln.example/"), offer("https://ann:pw@kiln.example/"), offer("file:///c:/x"), offer(""), offer("https://linear.app.evil.example/login")], "I’m not signed in there.");
+    expect(got.map((g) => !!g.isError)).toEqual([false, false, true, true, true, true, false]);
+    expect(got[0].text).toBe("A card to sign in to kiln.example stands under your answer.");
+    expect(last(pc).sites).toEqual([{ url: SITE, site: "kiln.example", pc: { id: pc.core.ports.pc.id, name: pc.name } }, { url: "https://linear.app.evil.example/login", site: "linear.app.evil.example", pc: { id: pc.core.ports.pc.id, name: pc.name } }]);
+    await does("Thanks.", []);
+    expect(last(pc).sites).toBeUndefined();
+    pc.see("A letter has come.");
+    await pc.pass(MIN, false);
+    expect(pc.minds.at(-1)!.tools!.list.map((t) => t.name)).not.toContain("offer_sign_in");
+  });
+  it("your press opens that page, and the card remembers it; not one that was changed, not on another PC", async () => {
+    const { pc, does } = world();
+    await does("Turn those letters off for me", [["offer_sign_in", { url: SITE }]], "I’m not signed in there.");
+    const m = last(pc);
+    const opened: string[] = [];
+    const press = (n: unknown = 0, ok = true) => pc.core.signIn(m.id, n, (u) => (opened.push(u), ok));
+    expect(press(0, false).ok).toBe(false);
+    expect(last(pc).sites![0].opened).toBeUndefined();
+    expect([press(1), press("0"), press(-1)].map((r) => r.ok)).toEqual([false, false, false]);
+    expect([press(), press()]).toEqual([{ ok: true }, { ok: true }]);
+    expect(opened).toEqual([SITE, SITE, SITE]);
+    expect(last(pc).sites![0].opened).toBe(true);
+    const as = (change: object) => pc.core.store.patch(`msg:${m.id}`, { sites: [{ ...m.sites![0], ...change }] });
+    for (const change of [{ url: "https://no.example/" }, { url: "javascript:alert(1)" }, { url: "http://www.kiln.example/" }, { pc: { id: "x", name: "Attic PC" } }]) (as(change), expect(press().ok).toBe(false));
+    expect(press().err).toBe("Percy is on Attic PC: sign in there");
+    expect(opened).toHaveLength(3);
+  });
+  it("not while the browser is switched off for him", async () => {
+    const { pc, does } = world();
+    pc.webOff = "The browser is off.";
+    expect((await does("Do it", [["offer_sign_in", { url: SITE }]]))[0]).toMatchObject({ isError: true });
+  });
+});
+
 describe("an app that isn't connected", () => {
   it("he puts a card for it under his answer, once, and never in his own time", async () => {
     const { pc, does } = world();

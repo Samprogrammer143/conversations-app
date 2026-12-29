@@ -535,6 +535,14 @@ export class BrowserPane extends EventEmitter {
     return id;
   }
 
+  /** A page you asked for: in the tab it was opened in before, if that is still there, else in a new one of yours. Null: no more fit. */
+  bringUp(url: string, before?: number): number | null {
+    if (before === undefined || !this.tabs.has(before)) return this.open(url);
+    this.select(before);
+    this.setShown(true);
+    return before;
+  }
+
   /** What a page may not do: open windows of its own (they open as tabs here), or leave the web. */
   private guard(wc: WebContents) {
     // A tab whose page crashed shows white: noted, and loaded again (not after it was closed on purpose).

@@ -123,6 +123,25 @@ export const KEPT = "The browser keeps that for the user to do themself";
 /** The engine whose results page reads well as plain text: DuckDuckGo's page without scripts. */
 export const SEARCH = "https://html.duckduckgo.com/html/?q=";
 export const searchUrl = (query: string) => SEARCH + encodeURIComponent(query);
+/** A website the user can sign in to in Pigeon's browser: a card under what he says. Its browser is that of the PC he runs on. */
+export interface SiteOffer {
+  url: string;
+  /** "linear.app": what the card calls it, always the address's own. */
+  site: string;
+  pc: { id: string; name: string };
+  /** They have opened it from the card. */
+  opened?: boolean;
+}
+/** The page to sign in on, if there can be such a card for this address (what stands behind the page is left out); otherwise why not. */
+export function signInPage(v: unknown): { url: string; site: string } | { no: string } {
+  const at = addressOf(v);
+  if (typeof at !== "string") return at;
+  const u = new URL(at);
+  if (u.username || u.password) return { no: "That address has a name or a password in it." };
+  // (A sign-in in the open could be read on its way; on this PC itself there is no way.)
+  if (u.protocol !== "https:" && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname)) return { no: "That site isn't private (https), so nobody should sign in there." };
+  return { url: u.origin + u.pathname, site: u.host.replace(/^www\./, "") };
+}
 /** A web address, as it will be opened; otherwise why not. */
 export function addressOf(v: unknown): string | { no: string } {
   const t = typeof v === "string" ? v.trim() : "";

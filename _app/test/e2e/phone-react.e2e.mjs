@@ -53,7 +53,7 @@ try {
     for (const kind of ["msg", "rx"]) for (const k of c.store.keys(kind)) c.store.set(`${kind}:${k}`, null);
     c.post({ kind: "answer", read: true, text: "Morning! Quiet night, mostly. Both jobs you left went through fine.\n\nThe third one's stuck though. A test keeps failing in the [checkout page](https://example.com/). I had a go and got nowhere, so that one's yours." });
     c.post({ kind: "you", read: true, text: "Yes, do both" });
-    c.post({ kind: "answer", read: true, text: "On it.\n\nSent. And the mailer is running now. I'll tell you how it ends." });
+    c.post({ kind: "answer", read: true, text: "On it.\n\nSent. And the mailer is running now. I'll tell you how it ends.", sites: [{ url: "https://kiln.example/letters", site: "kiln.example", pc: { id: "attic", name: "Attic PC" } }] });
   });
   const room = await until(() => json(path.join(devices, "relay.json")), 40_000);
   const pcs = await until(() => fs.readdirSync(path.join(devices, "keys")).map((f) => ({ slug: f.replace(/\.json$/, ""), ...json(path.join(devices, "keys", f)) })));
@@ -92,6 +92,8 @@ try {
   const sheet = phone.locator(".ph-react");
   const choices = sheet.locator(".percy-choices");
 
+  check("a website to sign in to: the phone says on which PC, and has no button for it", /^kiln\.example\s+Sign in on Attic PC$/.test((await phone.locator(".percy-site").innerText()).trim()), await phone.locator(".percy-site").innerText());
+  await shot("percy-site");
   check("no smile on the phone", !(await phone.locator(".percy-smile").count()));
   await touch(...(await rect(his.last()).then((r) => [r.left + 60, r.top + 20])), 60);
   await wait(500);

@@ -449,7 +449,7 @@ describe("he only looks", () => {
     expect(names("step")).toEqual([...READING, "change_what_i_know", "change_my_list", "write_in_notebook"]);
     // (Offering you an app to connect is for his chat with you only.)
     const at = READING.indexOf("list_apps") + 1;
-    expect(names("talk")).toEqual([...READING.slice(0, at), "offer_app", ...READING.slice(at), "call_them", ...DOING, "answer_my_chat", "remember_for_good", "stand_in", "they_are_back", "change_what_i_know", "change_my_list", "come_back"]);
+    expect(names("talk")).toEqual([...READING.slice(0, at), "offer_app", ...READING.slice(at).flatMap((n) => (n === "your_tabs" ? ["offer_sign_in", n] : [n])), "call_them", ...DOING, "answer_my_chat", "remember_for_good", "stand_in", "they_are_back", "change_what_i_know", "change_my_list", "come_back"]);
     // (His own time, while you let him only look: his own records are still his.)
     expect(names("mind")).toEqual([...READING, "change_what_i_know"]);
   });

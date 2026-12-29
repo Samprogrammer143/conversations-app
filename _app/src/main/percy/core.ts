@@ -12,7 +12,7 @@ import type { Attachment, ModelChoice } from "../../shared/types.ts";
 import { fromOutside, withoutDoubles } from "../../percy/apps.ts";
 import { AWAY_MAX, awayCard, cleanAway, untilWords } from "../../percy/away.ts";
 import { cleanBounds, levelOf, LEVEL_ROWS, MOST_ORDERS, ORDER_MAX, sameOrder } from "../../percy/bounds.ts";
-import { BROWSER, pageOf, pageWords } from "../../percy/browser.ts";
+import { BROWSER, pageOf, pageWords, signInPage, type SiteOffer } from "../../percy/browser.ts";
 import { CHECK, CHECK_MS, checkAsk, checkIn, type Checked } from "../../percy/check.ts";
 import { isBusy, look, plain, type Finding, type LiveChat } from "../../percy/checks.ts";
 import { dayOf } from "../../percy/daily.ts";
@@ -391,6 +391,20 @@ export class Core {
     this.store.set(key, emoji === null ? null : ({ id, n: n as number, by, emoji: emoji as string, at: this.p.now() } satisfies Reaction));
     this.p.dirty(true);
     return true;
+  }
+  /** You pressed a card to sign in to a website: `open` opens its page (looked at again: it was kept in a file), and the card remembers it. */
+  signIn(id: string, n: unknown, open: (url: string) => boolean): { ok: boolean; err?: string } {
+    const sites = this.store.get<Message>(`msg:${id}`)?.sites;
+    const o = Number.isInteger(n) ? sites?.[n as number] : undefined;
+    const page = o && signInPage(o.url);
+    if (!this.on || !o || !page || "no" in page || page.site !== o.site) return { ok: false, err: "It couldn’t be opened." };
+    if (o.pc.id !== this.p.pc.id) return { ok: false, err: `Percy is on ${o.pc.name}: sign in there` };
+    if (!open(page.url)) return { ok: false, err: "It couldn’t be opened. Close a tab and try again." };
+    if (!o.opened) {
+      this.store.patch<Message>(`msg:${id}`, { sites: sites!.map((x: SiteOffer) => (x === o ? { ...x, opened: true } : x)) });
+      this.p.dirty(true);
+    }
+    return { ok: true };
   }
   /** The latest of what you wrote that has these words in it. */
   yoursWith(words: string): string | null {
@@ -1864,15 +1878,16 @@ export class Core {
       const fromApp = (p: NotePoint) => !!p.from && p.from !== "You said" && p.from !== "He noticed";
       const turn = newTurn(all.map((x) => x.text).join("\n\n"), this.threadOf(all).some(fromElsewhere) || this.lookedUp.length > 0 || own.eyes.some((e) => e.found) || own.points.some(fromApp));
       turn.offers = [];
+      turn.sites = [];
       turn.message = all.at(-1)!.id;
       // (Only the pictures of what he answers now go with it: of earlier ones he is told that there were some.)
       const sent = all.flatMap((x) => x.images ?? []);
       const pictures = sent.flatMap((i) => this.p.pictures.load(i) ?? []);
       const r = await this.think("write", SYSTEM, await this.promptFor(all, own, undefined, pictures.length), toolsFor(this, turn, "talk", own, hands), undefined, undefined, 1, pictures, () => hands.moved);
       // He put a reaction on it and has nothing to add. (An app to connect needs its card, and a picture he didn't get to see needs saying: then his words come, too.)
-      if (turn.enough && !turn.offers.length && pictures.length === sent.length && (r.kind === "failed" || (r.kind === "ok" && !r.unseen))) return;
+      if (turn.enough && !turn.offers.length && !turn.sites.length && pictures.length === sent.length && (r.kind === "failed" || (r.kind === "ok" && !r.unseen))) return;
       if (r.kind === "ok") {
-        const a = this.post({ kind: "answer", text: hideSecrets(r.text), ...(turn.read || turn.near ? { outside: true } : {}), ...(turn.offers.length ? { offers: turn.offers } : {}) });
+        const a = this.post({ kind: "answer", text: hideSecrets(r.text), ...(turn.read || turn.near ? { outside: true } : {}), ...(turn.offers.length ? { offers: turn.offers } : {}), ...(turn.sites.length ? { sites: turn.sites } : {}) });
         if (late) this.ring(a);
         // What he didn't get to see is said by the app as well: never left to him alone.
         const away = sent.length - pictures.length;
