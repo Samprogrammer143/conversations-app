@@ -14,6 +14,8 @@ export const slots: {
   chatBar?: ComponentType<{ chat: string | null }>;
   /** What was said on a call with Percy, on a page of its own (the desktop: a sheet). */
   callWords?: (message: string) => void;
+  /** Your reaction on one bubble of a message of Percy's, chosen in a way of its own (the desktop: from the smile beside it). */
+  react?: (message: string, bubble: number) => void;
   /** The PC the window works on, when that is another device than the one it is shown on. */
   here?: () => string | null;
   /** Connecting an app, or signing in to it again, where that is done on another device (the desktop: its own sheet). */

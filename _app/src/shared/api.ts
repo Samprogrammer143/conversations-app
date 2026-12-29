@@ -335,6 +335,8 @@ export interface ConversationsApi {
     write(text: string, images?: Attachment[]): Promise<void>;
     /** A picture you sent him, as a data: URL: small for his chat, or whole (null: it isn't on this PC). */
     image(id: string, whole?: boolean): Promise<string | null>;
+    /** Your reaction on one bubble of a message of his (null: taken off). False: it can't go there. */
+    react(messageId: string, bubble: number, emoji: string | null): Promise<boolean>;
     retry(messageId: string): Promise<void>;
     decide(actionId: string, yes: boolean): Promise<void>;
     cancelJob(id: string): Promise<boolean>;
@@ -754,6 +756,7 @@ export const CHANNELS = [
   "percy:set",
   "percy:write",
   "percy:image",
+  "percy:react",
   "percy:retry",
   "percy:decide",
   "percy:cancelJob",

@@ -3,6 +3,7 @@
 import type { AppOffer } from "../shared/connections.ts";
 import type { Company } from "../shared/models.ts";
 import { VOICES, type Call } from "./calls.ts";
+import type { Reaction } from "./reactions.ts";
 import type { PhoneState } from "./telegram.ts";
 export type { Company };
 export const COMPANIES: Company[] = ["Anthropic", "OpenAI", "Google"];
@@ -346,6 +347,8 @@ export interface PercyState {
   /** You are away, and he stands in for you. */
   away: Away | null;
   messages: Message[];
+  /** What is on them, by message: yours on his, his on yours. (Not there: from a PC that doesn't know reactions.) */
+  reactions?: Record<string, Reaction[]>;
   actions: Record<string, Action>;
   jobs: Job[];
   log: LogEntry[];

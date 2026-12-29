@@ -1401,6 +1401,58 @@ body.kb .ph-sheet {
   background: var(--bg-accent);
   color: var(--label-on-accent);
 }
+/* Reactions: held, a bubble of his lifts off the chat (Reacting.tsx). */
+.ph-percy .percy-column.reacts .percy-bubble {
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ph-percy .percy-rx {
+  width: 36px;
+  height: 28px;
+  bottom: -19px;
+  border-radius: 14px;
+  font-size: 16px;
+}
+/* (Easy to hit, and it looks no bigger.) */
+.ph-percy button.percy-rx::after {
+  content: "";
+  position: absolute;
+  inset: -8px -6px;
+}
+.ph-percy .percy-msg:has(.percy-bubble:last-child > .percy-rx) + .percy-msg.joined {
+  margin-top: 6px;
+}
+.ph-react .over,
+.ph-react .lifted {
+  position: absolute;
+}
+.ph-react .lifted {
+  overflow: hidden;
+  border-radius: 20px;
+  pointer-events: none;
+}
+.ph-react .percy-choices {
+  padding: 5px 10px;
+  border-radius: 28px;
+}
+.ph-react .percy-choices button {
+  width: 46px;
+  height: 46px;
+  border-radius: 23px;
+  text-align: center;
+  font-size: 26px;
+}
+.ph-react .ph-menu {
+  width: 180px;
+  transform: none;
+  transform-origin: top left;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ph-react * {
+    animation: none;
+  }
+}
 .ph-percy .percy-ask {
   width: 304px;
   max-width: 100%;

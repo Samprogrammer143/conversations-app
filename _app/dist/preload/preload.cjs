@@ -150,6 +150,7 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       set: (patch) => invoke("percy:set", patch),
       write: (text, images) => images?.length ? invoke("percy:write", text, images) : invoke("percy:write", text),
       image: (id, whole) => invoke("percy:image", id, whole === true),
+      react: (id, n, emoji) => invoke("percy:react", id, n, emoji),
       retry: (id) => invoke("percy:retry", id),
       decide: (id, yes) => invoke("percy:decide", id, yes),
       cancelJob: (id) => invoke("percy:cancelJob", id),

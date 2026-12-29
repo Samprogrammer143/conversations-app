@@ -11,7 +11,7 @@ describe("a phone's calls", () => {
     for (const ch of ["chat:models", "chat:setModel", "chat:usage", "codex:usage", "codex:account", "chat:mcp", "chat:mcpAction", "copy:get", "copy:diff", "copy:merge", "copy:discard"]) expect(REMOTE_CHANNELS.has(ch), ch).toBe(true);
   });
   it("and Percy, the automations you have, a chat's project, and a PC that wants to join", () => {
-    for (const ch of ["percy:state", "percy:write", "percy:decide", "percy:call", "percy:callEnd", "percy:callWords", "auto:list", "auto:run", "auto:update", "project:sortApply", "follow:view", "follow:add", "guide:approve", "guide:decline", "server:list", "phone:news"]) expect(REMOTE_CHANNELS.has(ch), ch).toBe(true);
+    for (const ch of ["percy:state", "percy:write", "percy:react", "percy:decide", "percy:call", "percy:callEnd", "percy:callWords", "auto:list", "auto:run", "auto:update", "project:sortApply", "follow:view", "follow:add", "guide:approve", "guide:decline", "server:list", "phone:news"]) expect(REMOTE_CHANNELS.has(ch), ch).toBe(true);
   });
   it("when an automation runs, its model and how freely can be set from a phone; what it does only on the PC", () => {
     for (const p of [{ paused: true }, { model: "claude-opus-5-6" }, { permissionMode: "auto" }, { schedule: { kind: "daily", time: "08:00" } }]) expect(remoteRefusal("auto:update", ["id", p])).toBeNull();

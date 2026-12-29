@@ -85,6 +85,7 @@ export const REMOTE_CHANNELS = new Set([
   "percy:brief",
   "percy:set",
   "percy:write",
+  "percy:react",
   "percy:retry",
   "percy:decide",
   "percy:cancelJob",

@@ -12,16 +12,19 @@ import { CAPS, openLabel, PLAN, SECTIONS, type Eye, type LogEntry, type Message,
 import { Icon } from "../../renderer/components/Icon";
 import { modelMenu, useModelList } from "../../renderer/features/Automations";
 import { atTime, Bird, Bubble, CAP_OPTIONS, clock, dayOf, DEFAULT, did, dot, LIMITS, mood, Pixels, SMALL, tokens, when } from "../../renderer/features/Percy";
+import { react } from "../../renderer/features/Reactions";
 import { api } from "../../renderer/lib/api";
 import { dayLabel } from "../../renderer/lib/format";
+import { slots } from "../../renderer/lib/slots";
 import { useStore } from "../../renderer/lib/store";
 import { session, useBack, usePhone } from "../state";
-import { AskSheet, Big, Cell, cls, Group, Header, MenuButton, PageOf, PickCell, Round, Sheet, Small, Switch } from "./kit";
+import { AskSheet, Big, Cell, cls, Group, Header, MenuButton, PageOf, PickCell, Round, Sheet, Small, Switch, useHold } from "./kit";
 import { ask, percyUnread, useLive } from "./live";
 import { CallBar, CallSheet, startCall } from "./Call";
 import { toFix, useMyApps } from "./Connections";
 import { useNav } from "./nav";
 import { openChat } from "./open";
+import { Reacting } from "./Reacting";
 
 const toast = (text: string, ok = false) => useStore.getState().toast({ text, icon: ok ? "check" : "alert" });
 const orSay = (p: Promise<unknown>, what = "That couldn’t be saved") => void p.catch(() => toast(what));
@@ -130,7 +133,35 @@ function useOpen(shown: boolean) {
 
 const joins = (a: Message | undefined, b: Message | undefined) => !!a && !!b && ![a.kind, b.kind].some((k) => k === "you" || k === "status" || k === "call") && dayOf(a.at) === dayOf(b.at) && b.at - a.at < 5 * 60_000;
 
-function Chat({ s, shown }: { s: PercyState; shown: boolean }) {
+/** The reaction on one bubble of his, tapped: the chat below opens the choice. */
+let openReaction: (id: string, n: number) => void = () => {};
+slots.react = (id, n) => openReaction(id, n);
+
+/** Yours shows at once; the PC, which keeps it, is a moment away. */
+function useReacting(s: PercyState) {
+  const [soon, setSoon] = useState<{ id: string; n: number; emoji: string | null } | null>(null);
+  const yours = (id: string, n: number) => s.reactions?.[id]?.find((r) => r.by === "you" && r.n === n)?.emoji ?? null;
+  const there = !soon || yours(soon.id, soon.n) === soon.emoji;
+  useEffect(() => void (there && setSoon(null)), [there]);
+  const put = (id: string, n: number, emoji: string | null) => {
+    const mine = { id, n, emoji };
+    setSoon(mine);
+    void react(id, n, emoji).then((ok) => ok || setSoon((now) => (now === mine ? null : now)));
+  };
+  if (there || !s.reactions) return { s, yours, put };
+  const others = (s.reactions[soon.id] ?? []).filter((r) => r.by !== "you" || r.n !== soon.n);
+  return { s: { ...s, reactions: { ...s.reactions, [soon.id]: soon.emoji ? [...others, { id: soon.id, n: soon.n, by: "you" as const, emoji: soon.emoji, at: Date.now() }] : others } }, yours, put };
+}
+
+function Chat({ s: kept, shown }: { s: PercyState; shown: boolean }) {
+  const { s, yours, put } = useReacting(kept);
+  const [on, setOn] = useState<{ el: HTMLElement; id: string; n: number } | null>(null);
+  const choose = (el: HTMLElement | null | undefined) => el && setOn({ el, id: el.closest<HTMLElement>("[data-m]")!.dataset.m!, n: Number(el.dataset.n) });
+  openReaction = (id, n) => choose(box.current?.querySelector<HTMLElement>(`[data-m="${CSS.escape(id)}"] .percy-bubble[data-n="${n}"]`));
+  // Holding one of his bubbles (from a PC that knows reactions).
+  const under = useRef<HTMLElement | null>(null);
+  const hold = useHold(() => choose(under.current));
+  const bubbleOf = (e: React.SyntheticEvent) => (s.reactions ? (e.target as HTMLElement).closest<HTMLElement>(".percy-bubble[data-n]") : null);
   useOpen(shown);
   const { state } = usePhone();
   /** No PC to think for him, or to call through. */
@@ -180,8 +211,11 @@ function Chat({ s, shown }: { s: PercyState; shown: boolean }) {
     const t = setTimeout(() => setCalls(false), 4000);
     return () => clearTimeout(t);
   }, [calls]);
+  const closeOn = useCallback(() => setOn(null), []);
   const cap = s.settings.cap;
   const links = (e: React.MouseEvent) => {
+    // (The lift after a hold is no tap on a link.)
+    if (hold.held() && bubbleOf(e)) return e.preventDefault();
     const id = /^chat:([\w-]+)$/.exec((e.target as HTMLElement).closest?.("a")?.getAttribute("href") ?? "")?.[1];
     if (!id) return;
     e.preventDefault();
@@ -211,7 +245,14 @@ function Chat({ s, shown }: { s: PercyState; shown: boolean }) {
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
         }}
       >
-        <div className="percy-column" ref={column} aria-live="polite">
+        <div
+          className={cls("percy-column", !!s.reactions && "reacts")}
+          ref={column}
+          aria-live="polite"
+          {...hold.on}
+          onPointerDown={(e) => (under.current = bubbleOf(e)) && hold.on.onPointerDown(e)}
+          onContextMenu={(e) => bubbleOf(e) && e.preventDefault()}
+        >
           {s.messages.map((m, i) => (
             <div key={m.id} data-m={m.id} className={cls("percy-msg", lit === m.id && "lit", joins(s.messages[i - 1], m) && "joined")}>
               {(i === 0 || dayOf(s.messages[i - 1].at) !== dayOf(m.at)) && <div className="percy-day">{dayLabel(dayOf(m.at))}</div>}
@@ -243,6 +284,7 @@ function Chat({ s, shown }: { s: PercyState; shown: boolean }) {
         <Write />
       </div>
       {asking && <CallSheet s={s} onClose={() => setAsking(false)} />}
+      {on && <Reacting bubble={on.el} now={yours(on.id, on.n)} pick={(emoji) => put(on.id, on.n, emoji)} onClose={closeOn} />}
     </section>
   );
 }

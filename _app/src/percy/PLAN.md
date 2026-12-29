@@ -202,3 +202,13 @@ Stages:
      (`change_job`). At Watch the list simply runs on.
    - How he writes (`VOICE` in `mind.ts`): as people text, mostly one short bubble, and then it is your
      turn.
+7. Reactions (29 December 2026; Figma "Percy reactions (for review)").
+   - One each on a bubble: yours on his (`you`), his on what you wrote (`him`). Each is a record of its own
+     (`rx:<by>/<message>/<bubble>`, `reactions.ts`), so two PCs lose neither, and an older version leaves
+     them alone. A phone linked to an older PC gets no `state.reactions` and shows nothing of them.
+   - He is told of them with the messages they are on, whenever he thinks. None wakes him, and none is
+     anybody's word: the check that looks for your go-ahead isn't shown any (`talkFor`).
+   - `react` is his tool while he answers you. `says_it_all`: the reaction is his whole answer, and nothing
+     is written.
+   - The PC: a smile beside the bubble you are on (`features/Reactions.tsx`). The phone: hold a bubble
+     (`phone/app/Reacting.tsx`).

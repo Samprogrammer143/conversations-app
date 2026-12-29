@@ -16,6 +16,10 @@ export interface Turn {
   near: boolean;
   /** (An answer in his chat) Apps he offers to connect: cards under it. */
   offers?: AppOffer[];
+  /** (An answer in his chat) The message he answers, which he can react to. */
+  message?: string;
+  /** His reaction is all there is to say: he writes nothing. */
+  enough?: boolean;
 }
 export const newTurn = (words: string | null, near = false): Turn => ({ words, read: false, near });
 

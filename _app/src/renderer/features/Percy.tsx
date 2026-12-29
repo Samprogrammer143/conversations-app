@@ -30,6 +30,7 @@ import { useStore } from "../lib/store";
 import { PercyAppCard } from "./AppCards";
 import { modelMenu, useModelList } from "./Automations";
 import { ImageViewer, type ShownImage } from "./InlineImages";
+import { HisReaction, YourReaction } from "./Reactions";
 
 const iso = (ms: number) => new Date(ms).toISOString();
 export const clock = (ms: number) => time24(iso(ms));
@@ -759,6 +760,7 @@ function PercyChat({ s, sidebarToggle }: { s: PercyState; sidebarToggle: boolean
     useStore.getState().openChat(id);
   };
   const cap = s.settings.cap;
+  const newest = s.messages.findLast((m) => m.kind === "answer" || m.kind === "said" || m.kind === "ask")?.id;
   return (
     <section className="detail percy-chat" aria-label="Chat with Percy">
       <Top s={s} sidebarToggle={sidebarToggle} />
@@ -778,7 +780,7 @@ function PercyChat({ s, sidebarToggle }: { s: PercyState; sidebarToggle: boolean
             <div key={m.id} data-m={m.id} className={`percy-msg${lit === m.id ? " lit" : ""}${goesOn(s.messages[i - 1], m) ? " joined" : ""}`}>
               {(i === 0 || dayOf(s.messages[i - 1].at) !== dayOf(m.at)) && <div className="percy-day">{dayLabel(dayOf(m.at))}</div>}
               {m.id === firstNew && <div className="percy-new">New</div>}
-              <Bubble m={m} s={s} typed={!old.has(m.id)} more={goesOn(m, s.messages[i + 1])} />
+              <Bubble m={m} s={s} typed={!old.has(m.id)} more={goesOn(m, s.messages[i + 1])} newest={m.id === newest} />
             </div>
           ))}
           {s.busy && (
@@ -827,8 +829,8 @@ export const Typing = () => (
   </div>
 );
 
-/** `typed`: said while you look, so his bubbles come one by one. `more`: he goes on in the next message. */
-export function Bubble({ m, s, typed, more }: { m: Message; s: PercyState; typed: boolean; more: boolean }) {
+/** `typed`: said while you look, so his bubbles come one by one. `more`: he goes on in the next message. `newest`: his last. */
+export function Bubble({ m, s, typed, more, newest = false }: { m: Message; s: PercyState; typed: boolean; more: boolean; newest?: boolean }) {
   const said = useMemo(() => (m.kind === "you" ? [] : bubbles(m.text)), [m.kind, m.text]);
   const [shown, setShown] = useState(() => (typed && !matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : Infinity));
   const next = said[shown];
@@ -841,7 +843,14 @@ export function Bubble({ m, s, typed, more }: { m: Message; s: PercyState; typed
     return (
       <div className="you">
         {m.images?.length ? <SentImages images={m.images} /> : null}
-        {m.text && <div className="bubble selectable">{m.text}</div>}
+        {m.text ? (
+          <div className="bubble selectable">
+            {m.text}
+            <HisReaction m={m} s={s} />
+          </div>
+        ) : (
+          <HisReaction m={m} s={s} />
+        )}
         {m.waits && (
           <div className="percy-meta">
                         {m.waits.until ? `He answers at ${when(m.waits.until)}` : "He answers when a plan has room"}
@@ -871,8 +880,9 @@ export function Bubble({ m, s, typed, more }: { m: Message; s: PercyState; typed
   return (
     <div className="percy-said">
       {said.slice(0, shown).map((text, i) => (
-        <div key={i} className={typed ? "percy-bubble new" : "percy-bubble"}>
+        <div key={i} className={typed ? "percy-bubble new" : "percy-bubble"} data-n={i}>
           <Markdown text={withNames(text, s.chats)} />
+          <YourReaction m={m} n={i} s={s} tab={newest && i === Math.min(shown, said.length) - 1} />
         </div>
       ))}
       {next !== undefined && <Typing />}

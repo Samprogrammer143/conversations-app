@@ -6,6 +6,7 @@
 
 import { companyOfId } from "../../shared/models.ts";
 import type { ModelChoice } from "../../shared/types.ts";
+import { REACTIONS } from "../../percy/reactions.ts";
 import { appNamed, fromOutside, withoutDoubles, type AppTool } from "../../percy/apps.ts";
 import { LOOK_CALLS, line as clean, STEP_CALLS } from "../../percy/look.ts";
 import { modelOf, roomiest } from "../../percy/plans.ts";
@@ -289,6 +290,25 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
     const text = core.ourChat(str(a.find, 200), before);
     return { text: text ? fromOutside("your chat with them", text, 32_000) : "Nothing like that was said." };
   });
+
+  // (Only where there is a message to put it on: not on the phone.)
+  if (turn.message)
+    tool(
+      "react",
+      "Puts a small reaction on a message of theirs, instead of words or beside them, the way people do when words would add nothing. It is for now and then, not for every message, and it is no answer to a question. You have one on each message: another takes its place.",
+      { emoji: { type: "string", enum: [...REACTIONS.map((r) => r.emoji), "none"], description: `${REACTIONS.map((r) => `${r.emoji} ${r.name.toLowerCase()}`).join(", ")}; none takes yours off.` }, says_it_all: { type: "boolean", description: "True when it is your whole answer: they see the reaction, and nothing you write." }, on: S("Optional: words from an earlier message of theirs. Left out, it goes on the one you are answering.") },
+      ["emoji", "says_it_all"],
+      true,
+      async (a) => {
+        if (hands.over) return bad(LATE);
+        const emoji = str(a.emoji, 20);
+        const id = str(a.on, 200) ? core.yoursWith(str(a.on, 200)) : turn.message!;
+        if (!id) return bad("They wrote nothing with those words.");
+        if (!core.react("him", id, 0, emoji === "none" ? null : emoji)) return bad("That can't be put there.");
+        turn.enough = a.says_it_all === true && emoji !== "none";
+        return { text: `${emoji === "none" ? "Yours is off." : "It is on their message."}${turn.enough ? " That is your answer: end here." : ""}` };
+      },
+    );
 
   tool("call_them", "Rings the user's phone now, and you talk with each other once they pick up.", { why: S("The few words they see while it rings."), tell: S("What you want to talk about, with everything your voice needs to know for it.") }, ["why", "tell"], true, async (a) => {
     const m = callMatter(a.why, a.tell);

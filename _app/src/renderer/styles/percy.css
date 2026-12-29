@@ -453,6 +453,145 @@ button.percy-call:hover {
   background: var(--label-on-accent);
   color: var(--bg-accent);
 }
+/* Reactions (features/Reactions.tsx): the badge at a bubble's lower edge, his bubbles' to the right and
+   yours to the left; the smile beside a bubble of his while you are on it; the six over it. */
+.percy-emoji {
+  font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+  font-variant-emoji: emoji;
+}
+.percy-bubble,
+:is(.percy-chat, .ph-percy) .you .bubble {
+  position: relative;
+}
+.percy-chat .percy-bubble {
+  max-width: min(520px, calc(100% - 40px));
+}
+.percy-rx {
+  position: absolute;
+  z-index: 1;
+  right: 6px;
+  bottom: -18px;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 34px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--separator-default);
+  border-radius: 13px;
+  background: var(--bg-elevated);
+  background-clip: padding-box;
+  box-shadow: var(--elevation-raised);
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--label-primary);
+  user-select: none;
+}
+button.percy-rx:hover {
+  background: linear-gradient(var(--fill-tertiary), var(--fill-tertiary)), var(--bg-elevated);
+}
+.you .percy-rx {
+  right: auto;
+  left: 6px;
+}
+.percy-rx.fresh {
+  animation: percy-rx 200ms var(--ease-spring);
+}
+@keyframes percy-rx {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+/* What comes next leaves it its room. */
+.percy-bubble:has(> .percy-rx):has(+ :not(.percy-meta)),
+.percy-bubble[data-low] {
+  margin-bottom: 16px;
+}
+.percy-msg:has(.percy-bubble:last-child > .percy-rx) + .percy-msg.joined {
+  margin-top: 4px;
+}
+.you .bubble:has(> .percy-rx) {
+  margin-bottom: 8px;
+}
+/* (On pictures without words: at the last one's edge.) */
+.percy-on-images {
+  position: relative;
+  width: 100px;
+  margin: -6px 0 8px;
+}
+.percy-reach {
+  position: absolute;
+  inset: 0 auto 0 100%;
+  display: flex;
+  padding-left: 8px;
+}
+.percy-smile {
+  position: sticky;
+  top: calc(var(--toolbar) + 12px);
+  bottom: 170px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: auto 0;
+  padding: 0;
+  border-radius: 14px;
+  background: var(--fill-selected);
+  color: var(--icon-secondary);
+  opacity: 0;
+}
+.percy-bubble:hover .percy-smile,
+.percy-smile:is(:focus-visible, [aria-expanded="true"]) {
+  opacity: 1;
+}
+.percy-smile:is(:hover, [aria-expanded="true"]) {
+  color: var(--icon-primary);
+}
+.percy-picking {
+  position: absolute;
+  z-index: 8;
+}
+.percy-choices {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 30px;
+  background: var(--bg-elevated);
+  box-shadow: 0 0 0 0.5px var(--border-glass), var(--elevation-popover);
+  transform-origin: 90% 100%;
+  animation: percy-choices 160ms var(--ease-out);
+}
+@keyframes percy-choices {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+.percy-choices button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 17px;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--label-primary);
+}
+.percy-choices button:hover {
+  background: var(--fill-tertiary);
+}
+.percy-choices button[aria-pressed="true"] {
+  background: var(--fill-selected);
+}
+@media (prefers-reduced-motion: reduce) {
+  .percy-rx.fresh,
+  .percy-choices {
+    animation: none;
+  }
+}
+
 .percy-typing {
   display: flex;
   align-items: center;

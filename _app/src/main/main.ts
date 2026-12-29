@@ -3993,6 +3993,7 @@ function registerPercy() {
     const shown = whole === true ? { buf, mediaType: a.mediaType } : await thumbnail(buf, a.mediaType, null).catch(() => null);
     return shown && `data:${shown.mediaType};base64,${shown.buf.toString("base64")}`;
   });
+  handle("percy:react", (m: unknown, n: unknown, emoji: unknown) => percy?.core.react("you", id(m), n, emoji) ?? false);
   handle("percy:retry", (m: unknown) => void percy?.core.retry(id(m)));
   handle("percy:decide", async (a: unknown, yes: unknown) => void (await percy?.core.decide(id(a), yes === true)));
   handle("percy:cancelJob", (j: unknown) => percy?.core.cancelJob(id(j)) ?? false);

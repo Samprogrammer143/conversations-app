@@ -20,6 +20,7 @@ import { byImportance, expected, HOLD_UNDER_LEFT, JOB_TRIES, ready, STAGGER_MS }
 import { JUDGE, judgeAsk, JUDGE_MS, LONGEST_WAIT_MIN, ORDER, orderAsk, orderIn, span, THOUGHTS, verdictIn, type Judged, type Option, type Verdict } from "../../percy/judge.ts";
 import { ACT_CLAIM_MS, JOB_CLAIM_MS, type Watch } from "../../percy/lease.ts";
 import { NOTIFY_GAP_MS, unread } from "../../percy/messages.ts";
+import { cleanReaction, placesOf, reactedText, reactionKey, reactionName, type Reaction } from "../../percy/reactions.ts";
 import { phoneText, reachWords } from "../../percy/telegram.ts";
 import { eyesText, FIRST_CALLS, LEAST_EVERY, line, LONGEST_EVERY, LOOK, LOOK_MS, lookAsk, lookIn, MOST_EYES, STEP, STEP_CALLS, STEP_MS, stepAsk, YOU_REMOVED } from "../../percy/look.ts";
 import { BACK_MS, DID_MAX, JUST_BACK_MS, LONG_BACK_MS, LONGEST_KEPT_MS, mayDo, MIND, MIND_MS, mindAsk, mindIn, NOTICED_DAYS, PAUSE_MS, rhythm, ringText, slotOf, WHO, type AwayEnd, type Mind, type Noticed, type Stood, type Wake } from "../../percy/mind.ts";
@@ -371,6 +372,32 @@ export class Core {
     this.p.changed(() => this.state(), this.facts());
   }
 
+  /** What is on the messages, by message. */
+  private reactions(): Map<string, Reaction[]> {
+    const out = new Map<string, Reaction[]>();
+    for (const v of this.store.all<Reaction>("rx")) {
+      const r = cleanReaction(v);
+      if (r) out.set(r.id, [...(out.get(r.id) ?? []), r]);
+    }
+    return out;
+  }
+  /** One bubble's reaction, put on, changed or taken off (null): yours on his, his on yours. False: there is no such place. */
+  react(by: Reaction["by"], id: string, n: unknown, emoji: unknown): boolean {
+    const m = this.store.get<Message>(`msg:${id}`);
+    if (!this.on || !m || !Number.isInteger(n) || (n as number) < 0 || (n as number) >= placesOf(m, by) || (emoji !== null && !(typeof emoji === "string" && reactionName(emoji)))) return false;
+    const key = reactionKey({ id, n: n as number, by });
+    const was = this.store.get<Reaction>(key);
+    if ((was?.emoji ?? null) === emoji) return true;
+    this.store.set(key, emoji === null ? null : ({ id, n: n as number, by, emoji: emoji as string, at: this.p.now() } satisfies Reaction));
+    this.p.dirty(true);
+    return true;
+  }
+  /** The latest of what you wrote that has these words in it. */
+  yoursWith(words: string): string | null {
+    const w = words.toLowerCase().split(/\s+/).filter(Boolean);
+    return this.store.all<Message>("msg").filter((m) => m.kind === "you" && w.every((x) => m.text.toLowerCase().includes(x))).sort((a, b) => b.at - a.at)[0]?.id ?? null;
+  }
+
   state(): PercyState {
     const s = this.store;
     const calls = this.p.calls?.();
@@ -378,6 +405,7 @@ export class Core {
     const messages = stored.filter((m) => !OLD_KINDS.includes(m.kind) && !m.call?.on).slice(-200).map((m) => (m.call ? { ...m, call: { ...m.call, lines: [], words: m.call.lines.length > 0 } } : m));
     const actions: Record<string, Action> = {};
     for (const m of messages) if (m.action) { const a = s.get<Action>(`act:${m.action}`); if (a) actions[a.id] = a; }
+    const on = this.reactions();
     const all = s.all<Job>("job");
     const at = expected(all);
     const jobs = all.filter((j) => j.state === "waiting" || j.state === "running" || (j.endedAt ?? 0) > this.p.now() - 24 * 60 * MIN).sort((a, b) => (at.get(a.id) ?? Infinity) - (at.get(b.id) ?? Infinity) || byImportance(a, b)).map((j) => ({ ...j, pc: s.nameOf(j.pc), ...(at.get(j.id) ? { at: at.get(j.id)! } : {}) }));
@@ -398,6 +426,7 @@ export class Core {
       orders: this.orders(),
       away: this.away(),
       messages,
+      reactions: Object.fromEntries(messages.flatMap((m) => (on.has(m.id) ? [[m.id, on.get(m.id)!]] : []))),
       actions,
       jobs,
       log,
@@ -796,15 +825,17 @@ export class Core {
     let room = MIND_THREAD;
     let from = all.length;
     while (from > 0 && (room -= Math.min(all[from - 1].text.length, all[from - 1].kind === "you" ? 6000 : 1500) + 80) >= 0) from--;
+    const on = this.reactions();
     const thread = all.slice(from).map((m, i, list) => {
+      const rx = reactedText(m, on.get(m.id) ?? [], at);
       const text = plain([m.text, m.action ? this.cardWords(m.action) : ""].filter(Boolean).join(" "), m.kind === "you" ? 6000 : 1500);
-      if (m.kind === "you") return `- ${at(m.at)}, they ${m.heard ? "said on the phone" : "wrote"}: ${text}`;
+      if (m.kind === "you") return `- ${at(m.at)}, they ${m.heard ? "said on the phone" : "wrote"}: ${text}${rx}`;
       if (m.rang) return `- ${at(m.at)}, ${fromOutside("a call", text, 400)}`;
       if (m.heard) return `- ${at(m.at)}, you said on the phone: ${fromOutside("what you said then", text, 1500)}`;
       const next = list[i + 1];
       const seen = m.kind !== "said" && !m.own ? "" : !m.read ? " (by yourself; they haven't read it yet)" : ` (by yourself; ${m.readAt ? `read after ${span(m.readAt - m.at)}` : "read"}${next?.kind === "you" ? ", and they answered" : ""})`;
       const phone = m.phone === "sent" ? " (it went to their phone as well)" : m.phone === "failed" ? " (it didn't get to their phone)" : "";
-      return `- ${at(m.at)}, you wrote${seen}${phone}: ${fromOutside("what you said then", text, 1500)}`;
+      return `- ${at(m.at)}, you wrote${seen}${phone}: ${fromOutside("what you said then", text, 1500)}${rx}`;
     });
     return {
       now,
@@ -1806,10 +1837,13 @@ export class Core {
       const fromApp = (p: NotePoint) => !!p.from && p.from !== "You said" && p.from !== "He noticed";
       const turn = newTurn(m.text, this.threadOf(m).some(fromElsewhere) || this.lookedUp.length > 0 || own.eyes.some((e) => e.found) || own.points.some(fromApp));
       turn.offers = [];
+      turn.message = m.id;
       // (Only this message's pictures go with it: of earlier ones he is told that there were some.)
       const sent = m.images ?? [];
       const pictures = sent.flatMap((i) => this.p.pictures.load(i) ?? []);
       const r = await this.think("write", SYSTEM, await this.promptFor(m, own, undefined, pictures.length), toolsFor(this, turn, "talk", own, hands), undefined, undefined, 1, pictures);
+      // He put a reaction on it and has nothing to add. (An app to connect needs its card, and a picture he didn't get to see needs saying: then his words come, too.)
+      if (turn.enough && !turn.offers.length && pictures.length === sent.length && (r.kind === "failed" || (r.kind === "ok" && !r.unseen))) return;
       if (r.kind === "ok") {
         const a = this.post({ kind: "answer", text: hideSecrets(r.text), ...(turn.read || turn.near ? { outside: true } : {}), ...(turn.offers.length ? { offers: turn.offers } : {}) });
         if (late) this.ring(a);
@@ -1933,6 +1967,7 @@ export class Core {
   /** His chat with you, as he is shown it: the latest word for word, what is older shortened, and how much is older still. */
   private threadText(all: ReturnType<typeof withCalls>): string {
     const lines: string[] = [];
+    const on = this.reactions();
     let whole = THREAD_WHOLE;
     let short = THREAD_SHORT;
     let i = all.length - 1;
@@ -1947,7 +1982,7 @@ export class Core {
         lines.unshift(`(${this.when(x.at)}: ${fromOutside("a call", t, 400)})`);
         continue;
       }
-      lines.unshift(`${x.kind === "you" ? "User" : "You"}, ${this.when(x.at)}${x.heard ? ", on the phone" : ""}${full ? "" : " (shortened)"}: ${fromElsewhere(x) ? fromOutside("what you said then", t, 6000) : t}`);
+      lines.unshift(`${x.kind === "you" ? "User" : "You"}, ${this.when(x.at)}${x.heard ? ", on the phone" : ""}${full ? "" : " (shortened)"}: ${fromElsewhere(x) ? fromOutside("what you said then", t, 6000) : t}${reactedText(x, on.get(x.id) ?? [], (ms) => this.when(ms))}`);
     }
     return `${i >= 0 ? `(${i + 1} earlier messages aren't shown here. read_our_chat brings them.)\n` : ""}${lines.join("\n")}`;
   }
@@ -1959,11 +1994,12 @@ export class Core {
     const words = find.toLowerCase().split(/\s+/).filter(Boolean);
     const all = this.talk().filter((x) => x.kind !== "status" && !OLD_KINDS.includes(x.kind) && x.text.trim() && (before === null || x.at < before) && words.every((w) => x.text.toLowerCase().includes(w))).sort((a, b) => b.at - a.at);
     const out: string[] = [];
+    const on = this.reactions();
     let room = 30_000;
     for (const x of all) {
       const t = x.text.slice(0, 12_000);
       if ((room -= t.length) < 0 && out.length) break;
-      out.unshift(`${x.kind === "you" ? "User" : "You"}, ${this.when(x.at)}${x.heard ? ", on the phone" : ""}: ${t}`);
+      out.unshift(`${x.kind === "you" ? "User" : "You"}, ${this.when(x.at)}${x.heard ? ", on the phone" : ""}: ${t}${reactedText(x, on.get(x.id) ?? [], (ms) => this.when(ms))}`);
     }
     return out.join("\n\n");
   }
@@ -2093,6 +2129,7 @@ export class Core {
     return createHash("sha256").update(JSON.stringify([a.kind, a.chat ?? null, a.kind === "resume" ? null : steady(a.args)])).digest("hex").slice(0, 32);
   }
 
+  // (No reactions in it: none of them is anybody's word.)
   /** The end of your chat with him, for the check: your lines as you wrote them, his marked as his (and unable to pass for yours). */
   private talkFor(): string {
     const when = (ms: number) => new Date(ms).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
