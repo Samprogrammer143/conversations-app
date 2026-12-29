@@ -784,7 +784,7 @@ function PercyChat({ s, sidebarToggle }: { s: PercyState; sidebarToggle: boolean
           {s.busy && (
             <div className="percy-busy" role="status">
               <Typing />
-              <span>{s.busy}</span>
+              <span className="sr-only">{s.busy}</span>
             </div>
           )}
           <div className="bottom-pad" style={{ height: pad }} />

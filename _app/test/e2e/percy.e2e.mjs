@@ -200,11 +200,21 @@ try {
 
   // A question, answered with a link to a chat; then something that needs a yes.
   await app.evaluate((_, ids) => {
-    globalThis.fake.think = async () => ({ text: `Found it. That was chat:${ids[0]}, on Tuesday.\n\nThe redirect after signing in pointed at the old page.\n\nWant me to open it?`, tokens: 5200 });
+    const wait = new Promise((r) => (globalThis.fake.goOn = r));
+    globalThis.fake.think = async () => (await wait, { text: `Found it. That was chat:${ids[0]}, on Tuesday.\n\nThe redirect after signing in pointed at the old page.\n\nWant me to open it?`, tokens: 5200 });
   }, ids);
   const box = win.getByRole("textbox", { name: "Message Percy" });
   await box.fill("Which chat did we fix the login bug in?");
   await box.press("Enter");
+  const dots = win.locator(".percy-busy");
+  await dots.waitFor();
+  const alone = await dots.evaluate((x) => {
+    const [bubble, word] = [...x.children].map((c) => c.getBoundingClientRect());
+    return { bubble: [bubble.width, bubble.height], word: word.width, row: x.getBoundingClientRect().height, says: x.textContent };
+  });
+  check("while he thinks: only the dots, with a word for screen readers", alone.says === "Thinking" && alone.word <= 1 && alone.bubble[0] < 70 && alone.row === alone.bubble[1], alone);
+  await shot(win, "thinking");
+  await app.evaluate(() => globalThis.fake.goOn());
   const link = win.locator('.percy-said a[href^="chat:"]');
   await link.waitFor();
   check("his answer names the chat and links it", (await link.textContent()) === "Fix the login bug");

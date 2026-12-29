@@ -573,12 +573,10 @@ button.percy-call:hover {
 .percy-ask .state.failed .icon {
   color: var(--status-danger);
 }
+/* Only the dots: what he is doing stands under his name, and here for screen readers. */
 .percy-busy {
+  position: relative;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  font: 400 13px/18px var(--font-ui);
-  color: var(--label-secondary);
 }
 .percy-quick {
   display: flex;

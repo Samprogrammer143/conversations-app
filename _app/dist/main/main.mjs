@@ -21866,7 +21866,7 @@ function phraseKey(words2, salt) {
   );
 }
 
-// ../../conversations-app-phone/_app/node_modules/@scure/bip39/wordlists/english.js
+// node_modules/@scure/bip39/wordlists/english.js
 var wordlist = /* @__PURE__ */ Object.freeze(`abandon
 ability
 able
