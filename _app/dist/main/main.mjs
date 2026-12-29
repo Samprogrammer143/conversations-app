@@ -9286,43 +9286,67 @@ var Core = class {
   }
   retry(id) {
     const m = this.store.get(`msg:${id}`);
-    return m?.kind === "you" ? this.answer(m) : Promise.resolve();
+    if (m?.kind !== "you") return Promise.resolve();
+    const all = this.store.all("msg").filter((x) => x.kind === "you" || x.kind === "answer").sort((a, b) => a.at - b.at);
+    const failed3 = (i) => all[i]?.kind === "you" && !!all[i].failed;
+    let from = all.findIndex((x) => x.id === id);
+    let to = from + 1;
+    if (failed3(from)) {
+      while (failed3(from - 1)) from--;
+      while (failed3(to)) to++;
+    }
+    return all.slice(from, to).map((x) => this.answer(x)).at(-1);
   }
+  /** What you wrote that he hasn't begun to answer, in order. */
+  unanswered = [];
   answer(m, again = false) {
+    if (this.unanswered.some((x) => x.id === m.id)) return this.speaking;
+    this.unanswered.push(m);
     this.speaking = this.speaking.then(() => this.answerNow(m, again)).catch((e) => {
       this.p.log(`answer: ${e.stack ?? e}`);
       this.setBusy(null);
     });
     return this.speaking;
   }
-  /** `again`: his own next try at a question that waited for a plan. */
-  async answerNow(m, again) {
-    if (!this.on) return;
+  /** The cards this message answers with a plain yes or no, if it does. */
+  cardWord(m) {
+    if (m.images?.length) return null;
+    const word = m.text.toLowerCase().replace(/[^a-z ]/g, "").trim();
+    const yes = /^(yes|yes please|yep|ok|okay|sure|do it|go ahead|yes do it|please do)$/.test(word);
+    if (!yes && !/^(no|no thanks|nope|dont|stop|cancel)$/.test(word)) return null;
     const now = this.p.now();
     const before = this.store.all("msg").filter((x) => x.id !== m.id && x.at <= m.at).sort((a, b) => a.at - b.at);
     const since = before.slice(before.findLastIndex((x) => x.kind === "you") + 1);
     const cards = since.flatMap((x) => x.action && (!x.own || x === before.at(-1)) && now - x.at < 60 * MIN2 && this.store.get(`act:${x.action}`)?.state === "waiting" ? [x.action] : []);
-    if (cards.length && !m.images?.length) {
-      const word = m.text.toLowerCase().replace(/[^a-z ]/g, "").trim();
-      const yes = /^(yes|yes please|yep|ok|okay|sure|do it|go ahead|yes do it|please do)$/.test(word);
-      if (yes || /^(no|no thanks|nope|dont|stop|cancel)$/.test(word)) {
-        if (cards.length === 1) return void await this.decide(cards[0], yes);
-        return void this.post({ kind: "status", text: `There are ${cards.length} cards above. Use the buttons on each, so Percy does the right ones.` });
-      }
+    return cards.length ? { cards, yes } : null;
+  }
+  /** `again`: his own next try at a question that waited for a plan. */
+  async answerNow(m, again) {
+    const at2 = this.unanswered.findIndex((x) => x.id === m.id);
+    if (at2 < 0) return;
+    this.unanswered.splice(at2, 1);
+    if (!this.on) return;
+    const word = this.cardWord(m);
+    if (word) {
+      if (word.cards.length === 1) return void await this.decide(word.cards[0], word.yes);
+      return void this.post({ kind: "status", text: `There are ${word.cards.length} cards above. Use the buttons on each, so Percy does the right ones.` });
     }
+    const all = [m];
+    for (let next = this.unanswered[0]; next && !this.cardWord(next) && [...all, next].reduce((n, x) => n + (x.images?.length ?? 0), 0) <= MOST_IMAGES; next = this.unanswered[0]) all.push(this.unanswered.shift());
+    const patch = (p) => all.forEach((x) => this.store.patch(`msg:${x.id}`, p));
     const late = again && !!m.waits;
-    this.store.patch(`msg:${m.id}`, { waits: null, failed: false });
+    patch({ waits: null, failed: false });
     this.setBusy("Thinking");
     const hands = newHands();
     try {
       const own2 = this.own();
       const fromApp = (p) => !!p.from && p.from !== "You said" && p.from !== "He noticed";
-      const turn = newTurn(m.text, this.threadOf(m).some(fromElsewhere) || this.lookedUp.length > 0 || own2.eyes.some((e) => e.found) || own2.points.some(fromApp));
+      const turn = newTurn(all.map((x) => x.text).join("\n\n"), this.threadOf(all).some(fromElsewhere) || this.lookedUp.length > 0 || own2.eyes.some((e) => e.found) || own2.points.some(fromApp));
       turn.offers = [];
-      turn.message = m.id;
-      const sent = m.images ?? [];
+      turn.message = all.at(-1).id;
+      const sent = all.flatMap((x) => x.images ?? []);
       const pictures = sent.flatMap((i) => this.p.pictures.load(i) ?? []);
-      const r = await this.think("write", SYSTEM, await this.promptFor(m, own2, void 0, pictures.length), toolsFor(this, turn, "talk", own2, hands), void 0, void 0, 1, pictures, () => hands.moved);
+      const r = await this.think("write", SYSTEM, await this.promptFor(all, own2, void 0, pictures.length), toolsFor(this, turn, "talk", own2, hands), void 0, void 0, 1, pictures, () => hands.moved);
       if (turn.enough && !turn.offers.length && pictures.length === sent.length && (r.kind === "failed" || r.kind === "ok" && !r.unseen)) return;
       if (r.kind === "ok") {
         const a = this.post({ kind: "answer", text: hideSecrets(r.text), ...turn.read || turn.near ? { outside: true } : {}, ...turn.offers.length ? { offers: turn.offers } : {} });
@@ -9332,11 +9356,11 @@ var Core = class {
         else if (away) this.post({ kind: "status", text: `Percy answered without seeing ${away === sent.length ? `your ${away === 1 ? "picture" : "pictures"}` : `${away} of your pictures`}: ${away === 1 ? "it isn\u2019t" : "they aren\u2019t"} on this PC.`, failed: true });
       } else if (r.kind === "cap") this.post({ kind: "status", text: "Percy has used what you allow him for today. You can raise that in his settings; tomorrow he starts afresh.", failed: true });
       else if (r.kind === "limit") {
-        this.store.patch(`msg:${m.id}`, { waits: { until: r.until ? r.until + AFTER_RESET_MS : null, checkAt: r.until ? r.until + AFTER_RESET_MS : this.p.now() + LOOK_AGAIN_MS, pc: this.p.pc.id } });
+        patch({ waits: { until: r.until ? r.until + AFTER_RESET_MS : null, checkAt: r.until ? r.until + AFTER_RESET_MS : this.p.now() + LOOK_AGAIN_MS, pc: this.p.pc.id } });
         this.p.dirty(true);
         if (!late) this.post({ kind: "status", text: r.until ? `Every plan Percy may use is at its limit. He\u2019ll answer ${this.clock(r.until + AFTER_RESET_MS)}.` : "Every plan Percy may use is at its limit, and nobody knows when it resets. He\u2019ll keep looking and answer then." });
       } else if (this.on) {
-        this.store.patch(`msg:${m.id}`, { failed: true });
+        patch({ failed: true });
         this.post({ kind: "status", text: `Percy couldn\u2019t answer: ${plain(r.message, 200)}`, failed: true });
       }
     } finally {
@@ -9382,7 +9406,7 @@ var Core = class {
       const turn = newTurn(words2, true);
       const r = await this.think("write", `${SYSTEM}
 
-${ON_THE_PHONE}`, await this.promptFor(m, own2, call), toolsFor(this, turn, "talk", own2, hands));
+${ON_THE_PHONE}`, await this.promptFor([m], own2, call), toolsFor(this, turn, "talk", own2, hands));
       if (r.kind === "ok") {
         const text4 = hideSecrets(r.text);
         if (call.gone) return void this.lateAnswer(text4), null;
@@ -9410,17 +9434,19 @@ ${ON_THE_PHONE}`, await this.promptFor(m, own2, call), toolsFor(this, turn, "tal
   /** Your questions that wait for a plan: answered by the PC you asked on, or, if that is off, by the one on watch. */
   answerWaiting() {
     const now = this.p.now();
-    for (const m of this.store.all("msg")) {
+    const due2 = this.store.all("msg").filter((m) => {
       const w = m.waits;
-      if (!w || this.answering.has(m.id)) continue;
+      if (!w || this.answering.has(m.id)) return false;
       const at2 = w.checkAt ?? w.until ?? 0;
       const mine = !w.pc || w.pc === this.p.pc.id;
-      if (now < (mine ? at2 : at2 + TAKE_OVER_MS) || !mine && !this.watch.here) continue;
-      this.answering.add(m.id);
-      void (async () => {
-        if (await this.watch.claim(`msg:${m.id}`)) await this.answer(this.store.get(`msg:${m.id}`) ?? m, true);
-      })().finally(() => this.answering.delete(m.id));
-    }
+      return now >= (mine ? at2 : at2 + TAKE_OVER_MS) && (mine || this.watch.here);
+    }).sort((a, b) => a.at - b.at);
+    if (!due2.length) return;
+    for (const m of due2) this.answering.add(m.id);
+    void (async () => {
+      const got = await Promise.all(due2.map((m) => this.watch.claim(`msg:${m.id}`).catch(() => false)));
+      await Promise.all(due2.filter((_, i) => got[i]).map((m) => this.answer(this.store.get(`msg:${m.id}`) ?? m, true)));
+    })().finally(() => due2.forEach((m) => this.answering.delete(m.id)));
   }
   answering = /* @__PURE__ */ new Set();
   /** What needs you now: here, and on your other PCs as they last said. */
@@ -9429,8 +9455,10 @@ ${ON_THE_PHONE}`, await this.promptFor(m, own2, call), toolsFor(this, turn, "tal
     const there = this.store.keys("needs").filter((id) => this.watch.other(id)).flatMap((id) => (this.store.get(`needs:${id}`) ?? []).filter((x) => !x.chat || !here.some((h) => h.chats[0] === x.chat)).map((x) => x.text.includes("(on ") ? x.text : x.text.replace(/\.$/, ` (on ${this.store.nameOf(id)}).`)));
     return [...here.map((f) => `${f.text}${f.chats[0] ? ` (chat:${f.chats[0]})` : ""}`), ...there];
   }
-  threadOf(m) {
-    return this.talk().filter((x) => x.id !== m.id && x.at <= m.at && x.kind !== "status" && !OLD_KINDS.includes(x.kind)).sort((a, b) => a.at - b.at);
+  /** Your chat up to now without what he answers now (nor what he comes to after it): with what he said since you wrote that. */
+  threadOf(now) {
+    const later = new Set([...now, ...this.unanswered].map((x) => x.id));
+    return this.talk().filter((x) => !later.has(x.id) && x.kind !== "status" && !OLD_KINDS.includes(x.kind)).sort((a, b) => a.at - b.at);
   }
   /** His chat with you, with what was said on the phone where it was said. */
   talk() {
@@ -9523,15 +9551,17 @@ ${ON_THE_PHONE}`, await this.promptFor(m, own2, call), toolsFor(this, turn, "tal
     return { lines: lines.join("\n"), asked: asked.join("\n\n") };
   }
   /** What he knows, for a model that starts from nothing each time. */
-  async promptFor(m, own2, call, shown2 = 0) {
-    const sent = m.images?.length ?? 0;
+  async promptFor(all, own2, call, shown2 = 0) {
+    const images = all.flatMap((m) => m.images ?? []);
+    const sent = images.length;
     const pictures = !sent ? "" : shown2 === sent ? `
-(With it they sent ${sent === 1 ? "a picture, which you are" : `${sent} pictures, which you are`} given here: ${m.images.map((i) => JSON.stringify(i.name)).join(", ")}.)` : `
+(With it they sent ${sent === 1 ? "a picture, which you are" : `${sent} pictures, which you are`} given here: ${images.map((i) => JSON.stringify(i.name)).join(", ")}.)` : `
 (With it they sent ${imagesLabel(sent)}. ${shown2 ? `You are given ${shown2} here; the rest` : sent === 1 ? "It" : "They"} can\u2019t be had on this PC, so you can\u2019t see ${sent - shown2 === 1 ? "it" : "them"}: say so.)`;
     const now = this.p.now();
     const plans = await this.readPlans(false);
     const live3 = this.live();
-    const thread = this.threadOf(m).filter((x) => !call || !x.id.startsWith(`${call.id}:`));
+    const thread = this.threadOf(all).filter((x) => !call || !x.id.startsWith(`${call.id}:`));
+    const crossed = !call && thread.some((x) => x.kind !== "you" && !x.heard && !x.rang && x.at > all[0].at);
     const planned = this.planned(now);
     const needs = this.needsYou();
     const kept2 = this.noticed();
@@ -9565,8 +9595,9 @@ ${fromOutside("what you wanted to tell them", call.calledAbout, 4200)}` : "",
 ${callText(call.lines).slice(-4e4)}` : "",
       call?.thoughts.length ? `What you worked out during this call and gave to your voice (they may not have heard all of it):
 ${fromOutside("what you worked out", call.thoughts.join("\n\n"), 12e3)}` : "",
-      `The user now ${call ? "says" : "writes"}:
-${m.text}${pictures}`
+      crossed ? `What you wrote last came after they had sent what follows (${this.when(all[0].at)}): they hadn't seen it, so nothing in what follows is an answer to it. What you have said or done already you don't say or do again. Where what follows only corrects a slip in their writing, or adds nothing, a reaction or a few words are enough.` : "",
+      `The user now ${call ? "says" : all.length > 1 ? `writes, in ${all.length} messages one after the other (one answer to all of them)` : "writes"}:
+${all.map((m) => m.text).filter(Boolean).join("\n\n")}${pictures}`
     ].filter(Boolean).join("\n\n");
   }
   // ------------------------------------------------------------ doing
@@ -22067,7 +22098,7 @@ function phraseKey(words2, salt) {
   );
 }
 
-// node_modules/@scure/bip39/wordlists/english.js
+// ../../conversations-app-phone/_app/node_modules/@scure/bip39/wordlists/english.js
 var wordlist = /* @__PURE__ */ Object.freeze(`abandon
 ability
 able
