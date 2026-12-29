@@ -174,7 +174,7 @@ const TOOLS = [
   },
   {
     name: "browser_sign_in",
-    description: "Sign in to the site in this chat's tab with the user's saved password: the app fills the sign-in form in and sends it (after the user confirms with Windows Hello or the approval card). You never see the password. Use it when the page asks you to sign in; if nothing is saved, ask the user to sign in.",
+    description: "Sign in to the site in this chat's tab with the user's saved password: the app fills the sign-in form in and sends it (after the user confirms with Windows Hello or the approval card, or at once on a site where they let chats sign in without asking). You never see the password. Use it when the page asks you to sign in; if nothing is saved, ask the user to sign in.",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   },

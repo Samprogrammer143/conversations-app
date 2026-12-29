@@ -24204,6 +24204,8 @@ var SKEW_MS = 2 * 6e4;
 var MAX_TRIES = 5;
 var MAX_ANSWERS = 3;
 var SAME_LOGIN = "That website and username are saved already. Edit that one instead.";
+var openLogins = /* @__PURE__ */ new Map();
+var memoryKey = randomBytes9(32);
 var VaultUnavailable = class extends Error {
 };
 var VaultLocked = class extends Error {
@@ -24443,7 +24445,7 @@ var Vault = class {
     const logins3 = [];
     for (const l of Object.values(f.logins)) {
       const m = this.meta(L, l);
-      if (m) logins3.push({ id: l.id, origin: m.origin, username: m.username, created: m.created, used: m.used });
+      if (m) logins3.push({ id: l.id, origin: m.origin, username: m.username, created: m.created, used: m.used, ...f.quiet?.[l.id] ? { quiet: true } : {} });
     }
     const never = [];
     for (const n of Object.values(f.never)) {
@@ -24503,6 +24505,7 @@ var Vault = class {
       meta = { origin, username, created: now, used: null };
     }
     f.logins[id] = this.sealLogin(f, L, id, meta, password);
+    this.renew(f, id, password);
     delete f.removed[id];
     const nid = this.neverId(L, origin);
     if (f.never[nid]?.on) f.never[nid] = this.neverEntry(L, origin, false);
@@ -24526,8 +24529,11 @@ var Vault = class {
       if (m && m.origin === to.origin && m.username === to.username) throw new Error(SAME_LOGIN);
     }
     const next = { ...meta, origin: to.origin, username: to.username };
-    if (to.password) f.logins[id] = this.sealLogin(f, L, id, next, to.password);
-    else {
+    if (next.origin !== meta.origin || next.username !== meta.username) this.forgetQuiet(f, id);
+    if (to.password) {
+      f.logins[id] = this.sealLogin(f, L, id, next, to.password);
+      this.renew(f, id, to.password);
+    } else {
       const sealed = sealAes(L, Buffer.from(JSON.stringify(next)));
       const updated = (/* @__PURE__ */ new Date()).toISOString();
       f.logins[id] = { id, meta: sealed, secret: login2.secret, updated, mac: this.sign(L, "login", id, sealed, login2.secret, updated) };
@@ -24630,8 +24636,86 @@ var Vault = class {
     const f = this.vault();
     const login2 = f?.logins[id];
     if (!f || !login2) throw new VaultUnavailable("That saved password is gone.");
-    const { priv } = await this.unlock(f, reason);
-    return this.openSecret(priv, login2.secret);
+    const { W, priv } = await this.unlock(f, reason);
+    const password = this.openSecret(priv, login2.secret);
+    this.openMarked(f, W, priv);
+    return password;
+  }
+  // ------------------------------------------------------------ sign-ins chats may use without asking
+  quietMark(W, f, id, m) {
+    const key3 = Buffer.from(hkdfSync("sha256", W, Buffer.alloc(0), "conversations chats sign in without asking", 32));
+    return createHmac("sha256", key3).update(JSON.stringify([f.pcId, f.keys.id, id, m.origin, m.username])).digest("base64");
+  }
+  marked(W, f, id, m) {
+    const mark = f.quiet?.[id];
+    return str4(mark, 100) && eq(mark, this.quietMark(W, f, id, m));
+  }
+  /** Just unlocked (you confirmed): the sign-ins really marked stay open in memory; anything else there goes. */
+  openMarked(was, W, priv) {
+    const open2 = /* @__PURE__ */ new Map();
+    openLogins.set(this.file(), open2);
+    const f = this.vault();
+    if (!f?.quiet || f.lock === "os" || f.w !== was.w || !this.sameKeys(f, was.keys)) return;
+    const L = this.listKey(f);
+    for (const [id, mark] of Object.entries(f.quiet)) {
+      const login2 = f.logins[id];
+      const m = login2 && this.meta(L, login2);
+      if (!m || !this.marked(W, f, id, m)) continue;
+      try {
+        open2.set(id, { mark, origin: m.origin, username: m.username, secret: login2.secret, password: sealAes(memoryKey, Buffer.from(this.openSecret(priv, login2.secret), "utf8")) });
+      } catch {
+      }
+    }
+  }
+  /** You changed the password of one that is open: the new one is open instead. */
+  renew(f, id, password) {
+    const open2 = openLogins.get(this.file())?.get(id);
+    if (!open2 || open2.mark !== f.quiet?.[id]) return;
+    open2.secret = f.logins[id].secret;
+    open2.password = sealAes(memoryKey, Buffer.from(password, "utf8"));
+  }
+  forgetQuiet(f, id) {
+    openLogins.get(this.file())?.delete(id);
+    if (f.quiet) delete f.quiet[id];
+  }
+  /**
+   * The password of a sign-in you let chats use without asking, only for the site you said it for.
+   * Null: ask as always (it isn't on, its mark isn't real, something about it changed, or Windows
+   * Hello hasn't been passed since the app started).
+   */
+  async openQuietly(id, origin) {
+    const f = this.vault();
+    const login2 = f?.logins[id];
+    const mark = f?.quiet?.[id];
+    if (!f || !login2 || !mark) return null;
+    const m = this.meta(this.listKey(f), login2);
+    if (!m || m.origin !== origin) return null;
+    if (f.lock === "os") {
+      const { W, priv } = await this.unlock(f, "");
+      return this.marked(W, f, id, m) ? this.openSecret(priv, login2.secret) : null;
+    }
+    const open2 = openLogins.get(this.file())?.get(id);
+    if (!open2 || open2.mark !== mark || open2.origin !== origin || open2.username !== m.username || open2.secret !== login2.secret) return null;
+    return openAes(memoryKey, open2.password).toString("utf8");
+  }
+  /** Lets chats on this PC sign in with it without asking (Windows Hello asks once, now), or stops that at once. */
+  async setQuiet(id, on2, reason) {
+    const f = this.vault();
+    const login2 = f?.logins[id];
+    const m = login2 && this.meta(this.listKey(f), login2);
+    if (!f || !login2 || !m) throw new Error("That password isn't saved any more.");
+    if (!on2) {
+      this.forgetQuiet(f, id);
+      this.write(f);
+      return;
+    }
+    const { W, priv } = await this.unlock(f, reason);
+    const cur = this.vault();
+    const now = cur?.logins[id] && this.meta(this.listKey(cur), cur.logins[id]);
+    if (!cur || !now || cur.w !== f.w || !this.sameKeys(cur, f.keys) || now.origin !== m.origin || now.username !== m.username) throw new Error("The saved passwords changed meanwhile. Try again.");
+    cur.quiet = { ...cur.quiet, [id]: this.quietMark(W, cur, id, now) };
+    this.write(cur);
+    this.openMarked(cur, W, priv);
   }
   async setLock(lock) {
     const f = this.vault();
@@ -24644,6 +24728,8 @@ var Vault = class {
     fresh2.lock = next.lock;
     fresh2.lockData = next.lockData;
     fresh2.w = sealAes(next.key, W);
+    if (next.lock === "hello") fresh2.quiet = {};
+    openLogins.delete(this.file());
     this.write(fresh2, { backup: false });
   }
   /**
@@ -24667,6 +24753,7 @@ var Vault = class {
     if (!f || !f.logins[id]) return false;
     const L = this.listKey(f);
     delete f.logins[id];
+    this.forgetQuiet(f, id);
     const at2 = (/* @__PURE__ */ new Date()).toISOString();
     f.removed[id] = { id, at: at2, mac: this.sign(L, "removed", id, at2) };
     this.write(f);
@@ -24878,6 +24965,7 @@ var Vault = class {
     this.write(f);
   }
   reset() {
+    openLogins.delete(this.file());
     if (!fs46.existsSync(this.file())) return fs46.rmSync(`${this.file()}.bak`, { force: true });
     let opens = false;
     try {
@@ -25275,7 +25363,8 @@ var Vault = class {
       }
     }
     f = cur;
-    const next = { ...f, listKey: this.protector.encrypt(L.toString("base64")).toString("base64"), ...lockFields, w: sealAes(lockKey, W), keys, shared: true, logins: {}, removed: {}, never: {}, asking: null, answering: {}, tries: null };
+    const next = { ...f, listKey: this.protector.encrypt(L.toString("base64")).toString("base64"), ...lockFields, w: sealAes(lockKey, W), keys, shared: true, logins: {}, removed: {}, never: {}, asking: null, answering: {}, tries: null, quiet: {} };
+    openLogins.delete(this.file());
     for (const o of own2) next.logins[o.id] = this.sealLogin(next, L, o.id, o.meta, o.password);
     next.secrets = {};
     for (const o of ownKeys) next.secrets[o.id] = this.sealSecret(next, L, o.id, o.meta, o.value);
@@ -26125,6 +26214,8 @@ var AgentRefused = class extends Error {
 };
 var OPENAI = /^(gpt-|o\d|codex)/i;
 var MAX_TABS = 12;
+var QUIET_SIGN_INS = 8;
+var quietFirst = (logins3) => logins3.find((l) => l.quiet) ?? logins3[0];
 var MAX_POPUPS = 3;
 var APP_KEYS = /* @__PURE__ */ new Set(["b", "k", "n", "f", "m", "1", "2", "3", ",", "w"]);
 var IDLE_AFTER_MS = 4e3;
@@ -26245,6 +26336,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   pendingSave = /* @__PURE__ */ new Map();
   /** A sign-in you just sent, kept until the next page shows it worked (no sign-in form left). */
   candidate = /* @__PURE__ */ new Map();
+  /** When chats signed in to a site without asking, lately. */
+  quietSignIns = /* @__PURE__ */ new Map();
   noticeTimers = /* @__PURE__ */ new Map();
   /** For a little while after a fill: the password's forms in an address, and the site it may be posted to. */
   fillGuards = /* @__PURE__ */ new Map();
@@ -26752,7 +26845,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   /**
    * Signs in for a model with your saved password (B7): Windows Hello first (or, without it, the
    * chat's approval card), then the app fills the form in and sends it. The model never sees the
-   * password, nor which one was used.
+   * password, nor which one was used. Where you let chats sign in without asking (Settings >
+   * Passwords & keys, for that sign-in), neither asks; all the rest is the same.
    */
   async agentSignIn(key3, owner) {
     const { id, wc, signal } = this.usable(key3, owner);
@@ -26766,7 +26860,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     let login2;
     let lock = null;
     try {
-      login2 = origin && vault?.available ? vault.forOrigin(origin)[0] : void 0;
+      login2 = origin && vault?.available ? quietFirst(vault.forOrigin(origin)) : void 0;
       lock = vault?.lock() ?? null;
     } catch {
       throw new AgentRefused("The saved passwords couldn't be opened. Ask the user to sign in.");
@@ -26774,18 +26868,23 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     if (!login2 || !origin) throw new AgentRefused(`There's no saved password for ${host}. Ask the user to sign in in the browser beside the chat; the app then offers to save it for next time.`);
     await this.freshAfterScript(id, wc, "signing in");
     const who = OPENAI.test(owner.model) ? "Codex" : "Claude";
-    await this.approve(key3, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}
+    const mayQuiet = this.quietAllowed(origin);
+    const quiet3 = mayQuiet ? await vault.openQuietly(login2.id, origin).catch(() => null) : null;
+    if (quiet3 === null) await this.approve(key3, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}
 
-Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password always asks. The model never sees the password." });
+Windows Hello asks next.${login2.quiet && mayQuiet ? " After that, the sites you let chats sign in to don't ask again until Pigeon restarts." : ""}` : wc.getURL(), why: "Signing in with a saved password always asks. The model never sees the password." });
     this.stillUsable(key3, id, signal);
     let password;
-    this.agentWaiting(key3, true);
-    try {
-      password = await vault.reveal(login2.id, `Sign in to ${host} for ${who}`);
-    } catch (e) {
-      throw new AgentRefused(e instanceof VaultLocked ? `${e.message} The app didn't sign in.` : "The saved password couldn't be opened. Ask the user to sign in.");
-    } finally {
-      this.agentWaiting(key3, false);
+    if (quiet3 !== null) password = quiet3;
+    else {
+      this.agentWaiting(key3, true);
+      try {
+        password = await vault.reveal(login2.id, `Sign in to ${host} for ${who}`);
+      } catch (e) {
+        throw new AgentRefused(e instanceof VaultLocked ? `${e.message} The app didn't sign in.` : "The saved password couldn't be opened. Ask the user to sign in.");
+      } finally {
+        this.agentWaiting(key3, false);
+      }
     }
     this.stillUsable(key3, id, signal);
     this.requireReadable(wc);
@@ -26796,6 +26895,10 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     }
     this.blockedNav.delete(id);
     this.guardFill(id, origin, password);
+    if (quiet3 !== null) {
+      this.quietSignIns.set(origin, [...this.quietSignIns.get(origin) ?? [], Date.now()].slice(-QUIET_SIGN_INS));
+      log("browser", `signed in to ${host} for ${who} without asking, as you set`);
+    }
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, login2.username, password) }]).catch(() => "error");
     password = "";
     if (r === "no-form") throw new AgentRefused("There's no sign-in form on this page. Open the site's sign-in page first.");
@@ -26812,8 +26915,15 @@ Windows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password 
     this.stillUsable(key3, id, signal);
     return {
       ...this.result(id, wc),
+      // (For the chat's own line about it.)
+      ...r === "ok" ? { site: host } : {},
       signedIn: r === "username" ? "The app entered the saved username. Press the site's Next (or Continue) button, then call browser_sign_in again on the password page." : "The app signed in with the user's saved password (you never see it). Read the page to check."
     };
+  }
+  /** A model trying over and over (a password the site no longer takes) comes back to asking, before the site locks you out. */
+  quietAllowed(origin) {
+    const lately = (this.quietSignIns.get(origin) ?? []).filter((at2) => Date.now() - at2 < 10 * 6e4);
+    return lately.length < QUIET_SIGN_INS;
   }
   /** For ten seconds after a fill, requests from this tab can't carry the password in their address, nor post it elsewhere. */
   guardFill(id, origin, password) {
@@ -28053,7 +28163,7 @@ var TOOLS2 = [
   },
   {
     name: "browser_sign_in",
-    description: "Sign in to the site in this chat's tab with the user's saved password: the app fills the sign-in form in and sends it (after the user confirms with Windows Hello or the approval card). You never see the password. Use it when the page asks you to sign in; if nothing is saved, ask the user to sign in.",
+    description: "Sign in to the site in this chat's tab with the user's saved password: the app fills the sign-in form in and sends it (after the user confirms with Windows Hello or the approval card, or at once on a site where they let chats sign in without asking). You never see the password. Use it when the page asks you to sign in; if nothing is saved, ask the user to sign in.",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
   }
@@ -28568,6 +28678,286 @@ function validAttachments(raw, most = MAX_IMAGES) {
 
 // src/main/main.ts
 import { app as app7, BrowserWindow as BrowserWindow4, clipboard as clipboard2, safeStorage, dialog as dialog4, ipcMain as ipcMain3, Menu as Menu2, nativeImage, nativeTheme as nativeTheme3, net as net3, Notification as Notification2, powerMonitor, powerSaveBlocker, screen as screen4, session as electronSession3, shell as shell5, Tray } from "electron";
+
+// src/shared/follow.ts
+var NAMES3 = ["view", "count", "look", "add", "stop", "choose", "answer", "allowGone", "confirm", "mend", "sync", "bringList", "bringPick", "bring", "askOther", "kept", "putBack", "open"];
+var FOLLOW_CHANNELS = NAMES3.map((n) => `follow:${n}`);
+
+// src/shared/guide.ts
+var GUIDE_STEPS = ["accounts", "chats", "apps", "keys", "projects", "rest"];
+function onGitHub(address) {
+  const m = /^(?:https?:\/\/|ssh:\/\/|git:\/\/)?(?:[^/@]*@)?(?:www\.|ssh\.)?github\.com\.?(?::\d+(?=\/))?[/:]+(.*)$/i.exec(address.trim());
+  if (!m) return null;
+  const [owner, name] = m[1].split(/[?#]/)[0].split("/").filter(Boolean);
+  return owner && name ? `${owner}/${name.replace(/\.git$/i, "")}` : "";
+}
+var NAMES4 = ["state", "begin", "mark", "show", "putAway", "open", "accept", "close", "workspaces", "take", "takeAddress", "makeNew", "retry", "leaveDownload", "openWorkspace", "accounts", "signIn", "cancelSignIn", "signInCode", "openPage", "copyPage", "pairing", "ask", "stopAsking", "wordsMatch", "recovery", "answer", "approve", "decline"];
+var GUIDE_CHANNELS = NAMES4.map((n) => `guide:${n}`);
+
+// src/shared/api.ts
+var CHANNELS = [
+  "app:info",
+  "app:openExternal",
+  "app:openPath",
+  "app:pickFiles",
+  "app:pickFolder",
+  "app:updateReady",
+  "app:autoUpdates",
+  "app:setAutoUpdates",
+  "app:checkForUpdates",
+  "app:betas",
+  "app:setBetas",
+  "app:restart",
+  "app:showSettings",
+  "app:showMain",
+  "app:toggleFlyout",
+  "app:copyText",
+  "app:checkClaude",
+  "app:installClaude",
+  "app:finishWelcome",
+  "setup:state",
+  "setup:install",
+  "setup:cancel",
+  "setup:next",
+  "setup:choose",
+  "setup:bringIn",
+  "setup:makeRepo",
+  "setup:connect",
+  "setup:skipSync",
+  "setup:move",
+  "setup:keepOther",
+  "setup:openSync",
+  ...GUIDE_CHANNELS,
+  ...FOLLOW_CHANNELS,
+  "list:sidebar",
+  "list:conversations",
+  "list:detail",
+  "list:items",
+  "list:markSeen",
+  "list:search",
+  "list:image",
+  "list:inlineImage",
+  "edit:apply",
+  "sync:status",
+  "sync:now",
+  "sync:signIn",
+  "sync:setPaused",
+  "sync:openLog",
+  "sync:setUploadQuiet",
+  "cli:newChat",
+  "chat:send",
+  "chat:stop",
+  "chat:cancelResume",
+  "chat:goal",
+  "chat:resumes",
+  "chat:stopShell",
+  "chat:setPrivate",
+  "chat:copy",
+  "chat:mcp",
+  "chat:mcpAction",
+  "chat:respond",
+  "chat:answer",
+  "chat:setModel",
+  "chat:setEffort",
+  "chat:commands",
+  "chat:setPermissionMode",
+  "chat:bypassBlocked",
+  "chat:status",
+  "chat:agent",
+  "chat:stopAgent",
+  "chat:models",
+  "chat:pending",
+  "chat:usage",
+  "project:place",
+  "project:create",
+  "project:open",
+  "project:rename",
+  "project:remove",
+  "project:show",
+  "rest:compare",
+  "rest:bring",
+  "rest:keepOff",
+  "rest:different",
+  "rest:choose",
+  "rest:undo",
+  "rest:share",
+  "rest:signIn",
+  "project:group",
+  "project:move",
+  "project:sortOpen",
+  "project:sortLook",
+  "project:tidyLook",
+  "project:tidyApply",
+  "project:split",
+  "project:renameGroup",
+  "project:sortApply",
+  "project:sortUndo",
+  "server:list",
+  "server:connect",
+  "server:confirm",
+  "server:cancel",
+  "server:retry",
+  "server:password",
+  "server:setup",
+  "server:signIn",
+  "server:signInCode",
+  "server:signInCancel",
+  "server:folders",
+  "server:openFolder",
+  "server:remove",
+  "server:answer",
+  "server:asked",
+  "server:pickKey",
+  "settings:get",
+  "settings:set",
+  "pet:get",
+  "pet:set",
+  "pet:open",
+  "connections:list",
+  "connections:came",
+  "connections:asks",
+  "connections:notNow",
+  "connections:check",
+  "connections:again",
+  "connections:suggestions",
+  "connections:search",
+  "connections:logo",
+  "connections:ideas",
+  "connections:connect",
+  "connections:other",
+  "connections:signIn",
+  "connections:cancel",
+  "connections:remove",
+  "connections:tools",
+  "connections:setModel",
+  "connections:tryIt",
+  "percy:state",
+  "percy:brief",
+  "percy:set",
+  "percy:write",
+  "percy:image",
+  "percy:react",
+  "percy:signIn",
+  "percy:retry",
+  "percy:decide",
+  "percy:cancelJob",
+  "percy:startJob",
+  "percy:undo",
+  "percy:editPoint",
+  "percy:stopEye",
+  "percy:setBounds",
+  "percy:addOrder",
+  "percy:forgetOrder",
+  "percy:endAway",
+  "percy:plans",
+  "percy:apps",
+  "percy:browser",
+  "phone:asking",
+  "phone:answer",
+  "percy:phoneStart",
+  "percy:phoneYes",
+  "percy:phoneNo",
+  "percy:phoneRemove",
+  "percy:phoneTest",
+  "percy:setAwake",
+  "percy:checkApps",
+  "percy:againApp",
+  "percy:open",
+  "percy:snooze",
+  "percy:call",
+  "percy:callEnd",
+  "percy:callWords",
+  "percy:callKey",
+  "workspace:list",
+  "workspace:switch",
+  "workspace:openWindow",
+  "workspace:add",
+  "workspace:signIn",
+  "workspace:rename",
+  "workspace:team",
+  "workspace:setTeam",
+  "workspace:signInCode",
+  "workspace:signInCancel",
+  "workspace:signOut",
+  "workspace:codexStatus",
+  "workspace:codexSignIn",
+  "workspace:codexSignInCancel",
+  "workspace:importPlan",
+  "workspace:importChats",
+  "keys:list",
+  "keys:save",
+  "keys:setChats",
+  "keys:remove",
+  "keys:copy",
+  "keys:importEnv",
+  "codex:account",
+  "codex:signIn",
+  "codex:signOut",
+  "codex:install",
+  "codex:usage",
+  "codex:claudeOnly",
+  "agy:account",
+  "agy:signIn",
+  "agy:signOut",
+  "agy:signInCancel",
+  "agy:install",
+  "agy:usage",
+  "browser:state",
+  "browser:preferences",
+  "browser:configure",
+  "browser:passwords",
+  "browser:savePassword",
+  "devices:list",
+  "devices:removePc",
+  "devices:removePhone",
+  "devices:rejoin",
+  "browser:forgetPassword",
+  "browser:resetPasswords",
+  "browser:passwordSync",
+  "browser:passwordJoin",
+  "browser:passwordJoinConfirm",
+  "browser:passwordAnswer",
+  "browser:passwordRepublish",
+  "browser:importPick",
+  "browser:importRun",
+  "browser:importCancel",
+  "browser:exportPasswords",
+  "browser:googleAccounts",
+  "browser:googleAdd",
+  "browser:googleSignOut",
+  "browser:passwordApprove",
+  "browser:passwordDecline",
+  "browser:passwordRecoveryNew",
+  "browser:passwordRecoveryConfirm",
+  "browser:passwordRecoveryCancel",
+  "browser:passwordRecoveryUse",
+  "browser:answerSave",
+  "browser:open",
+  "browser:navigate",
+  "browser:back",
+  "browser:forward",
+  "browser:reload",
+  "browser:select",
+  "browser:close",
+  "browser:setShown",
+  "browser:stopAgent",
+  "copy:can",
+  "copy:get",
+  "copy:diff",
+  "copy:merge",
+  "copy:discard",
+  "auto:list",
+  "auto:create",
+  "auto:update",
+  "auto:remove",
+  "auto:run",
+  "auto:reviewed",
+  "workspace:disconnect",
+  "workspace:reconnect",
+  "composer:load",
+  "composer:save"
+];
+var quietSite = (origin) => /^https:\/\//.test(origin) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
 
 // src/shared/versions.ts
 function readVersion2(json3) {
@@ -31531,17 +31921,6 @@ function keepTaskbarShortcut(d) {
 import fs70 from "node:fs";
 import os31 from "node:os";
 import path64 from "node:path";
-
-// src/shared/guide.ts
-var GUIDE_STEPS = ["accounts", "chats", "apps", "keys", "projects", "rest"];
-function onGitHub(address) {
-  const m = /^(?:https?:\/\/|ssh:\/\/|git:\/\/)?(?:[^/@]*@)?(?:www\.|ssh\.)?github\.com\.?(?::\d+(?=\/))?[/:]+(.*)$/i.exec(address.trim());
-  if (!m) return null;
-  const [owner, name] = m[1].split(/[?#]/)[0].split("/").filter(Boolean);
-  return owner && name ? `${owner}/${name.replace(/\.git$/i, "")}` : "";
-}
-var NAMES3 = ["state", "begin", "mark", "show", "putAway", "open", "accept", "close", "workspaces", "take", "takeAddress", "makeNew", "retry", "leaveDownload", "openWorkspace", "accounts", "signIn", "cancelSignIn", "signInCode", "openPage", "copyPage", "pairing", "ask", "stopAsking", "wordsMatch", "recovery", "answer", "approve", "decline"];
-var GUIDE_CHANNELS = NAMES3.map((n) => `guide:${n}`);
 
 // src/main/setup/find-workspaces.ts
 var MARKER = ".pigeon-workspace";
@@ -37016,9 +37395,9 @@ var KEYS2 = [
   // ("my_ghp_…" is one as well: an underscore before it isn't the middle of a word.)
 ].map((re) => new RegExp(re.source.replace(/^\\b/, "(?<![A-Za-z0-9])"), re.flags));
 var WORDS4 = "(password|passwort|passwd|passphrase|pass(?![a-z])|pwd|secret|token|credentials?|(?:api|app|consumer|private|access|encrypt(?:ion)?|signing|auth|master|session|license|service|account|storage|shared|webhook)[_-]?key|connection[_-]?string)";
-var NAMES4 = `${WORDS4}[\\w-]{0,24}["']?\\s{0,3}(?:=>|[:=])\\s{0,3}`;
-var NAMED2 = new RegExp(`(?<![A-Za-z0-9])[\\w.-]{0,40}${NAMES4}["'\`]([^"'\`\\s]{6,300})["'\`]`, "gi");
-var BARE = new RegExp(`(?<![A-Za-z0-9])[\\w.:$-]{0,40}${NAMES4.replace(/\\s/g, "[ \\t]")}([^\\s"'\`]{6,300})`, "gi");
+var NAMES5 = `${WORDS4}[\\w-]{0,24}["']?\\s{0,3}(?:=>|[:=])\\s{0,3}`;
+var NAMED2 = new RegExp(`(?<![A-Za-z0-9])[\\w.-]{0,40}${NAMES5}["'\`]([^"'\`\\s]{6,300})["'\`]`, "gi");
+var BARE = new RegExp(`(?<![A-Za-z0-9])[\\w.:$-]{0,40}${NAMES5.replace(/\\s/g, "[ \\t]")}([^\\s"'\`]{6,300})`, "gi");
 var OTHERS2 = [
   new RegExp(`[?&][\\w.-]{0,40}${WORDS4}[\\w-]{0,24}=([^&\\s"'\`<>]{10,300})`, "gi"),
   new RegExp(`<[\\w.:-]{0,40}${WORDS4}[\\w.-]{0,24}>([^<>\\s]{6,300})</`, "gi"),
@@ -44125,13 +44504,13 @@ var Catalogue = class {
 var SERVER = "codex_apps";
 var KEEP_MS8 = 10 * 6e4;
 var ITS_OWN = /^connector_openai_/;
-var NAMES5 = /* @__PURE__ */ new Set(["sites", "sound", "pets", "automations", "safety settings", "plugin management", "search service", "hotline"]);
+var NAMES6 = /* @__PURE__ */ new Set(["sites", "sound", "pets", "automations", "safety settings", "plugin management", "search service", "hotline"]);
 function toChatGptApps(status) {
   const by = /* @__PURE__ */ new Map();
   for (const t of Object.values(status.data?.find((s) => s.name === SERVER)?.tools ?? {})) {
     const id = t?._meta?.connector_id;
     const name = t?._meta?.connector_name;
-    if (typeof id !== "string" || typeof name !== "string" || !name.trim() || ITS_OWN.test(id) || NAMES5.has(name.toLowerCase())) continue;
+    if (typeof id !== "string" || typeof name !== "string" || !name.trim() || ITS_OWN.test(id) || NAMES6.has(name.toLowerCase())) continue;
     by.set(name, [...by.get(name) ?? [], t]);
   }
   return [...by].map(([name, tools2]) => ({ name, from: "account", state: "on", tools: toTools(tools2) })).filter((a) => a.tools.length);
@@ -47132,6 +47511,14 @@ function registerBrowser() {
     else if (!password) throw new Error("Type the password.");
     else await vault.add(origin, username, password, readBrowserPreferences(workspace.dataDir).helloFirst);
     if (workspace.id === currentWorkspace().id) passwordSync?.schedule();
+    return true;
+  });
+  ipcMain3.handle("browser:quietSignIn", async (event, id, loginId, on2) => {
+    const vault = vaultFor(settingsWorkspace(event, id).dataDir);
+    const login2 = typeof loginId === "string" && typeof on2 === "boolean" ? vault.list().logins.find((l) => l.id === loginId) : void 0;
+    if (!login2) throw new Error("That password isn't saved any more.");
+    if (on2 && (isProtectedBrowserPage(login2.origin) || !quietSite(login2.origin))) throw new Error("Chats can't sign in to this site.");
+    await vault.setQuiet(login2.id, on2 === true, `Let chats sign in to ${new URL(login2.origin).host} without asking`);
     return true;
   });
   const deviceState = async () => {

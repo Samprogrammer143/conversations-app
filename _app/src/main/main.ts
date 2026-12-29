@@ -34,7 +34,7 @@ import { MOST_IMAGES, type Company } from "../percy/types";
 import { isPictureId } from "./percy/pictures";
 import { IMAGE_TYPES, MAX_PICKED_IMAGE_BYTES, validAttachments } from "./attachments";
 import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, screen, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
-import type { EditField, EditValue, PhoneAsking } from "../shared/api";
+import { quietSite, type EditField, type EditValue, type PhoneAsking } from "../shared/api";
 import { readVersion, versionLabel, worthRestarting, type Version } from "../shared/versions";
 import type { AppInfo, Attachment, Automation, ChatTurn, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings, SetupToolId } from "../shared/types";
 import { IndexService } from "./index/service";
@@ -120,7 +120,7 @@ import { cutOff, LimitSwitcher, unfinishedNote } from "./chat/limit-switch";
 import { BrowserPane, isWebUrl } from "./browser/pane";
 import { startToolServer } from "./browser/tools";
 import { browserHooks, ownerOf, registerChat, setBrowserPreferences, setToolServer } from "./browser/owners";
-import { readBrowserPreferences, updateBrowserPreferences } from "./browser/preferences";
+import { isProtectedBrowserPage, readBrowserPreferences, updateBrowserPreferences } from "./browser/preferences";
 import { Vault, type Protector } from "./browser/vault";
 import { helloSign } from "./browser/hello";
 import { PasswordSync } from "./browser/vault-sync";
@@ -1097,6 +1097,15 @@ function registerBrowser() {
     else if (!password) throw new Error("Type the password.");
     else await vault.add(origin, username, password, readBrowserPreferences(workspace.dataDir).helloFirst);
     if (workspace.id === currentWorkspace().id) passwordSync?.schedule();
+    return true;
+  });
+  // Chats sign in with it without asking (only you, only here in Settings; turning it on asks Windows Hello).
+  ipcMain.handle("browser:quietSignIn", async (event, id: unknown, loginId: unknown, on: unknown) => {
+    const vault = vaultFor(settingsWorkspace(event, id).dataDir);
+    const login = typeof loginId === "string" && typeof on === "boolean" ? vault.list().logins.find((l) => l.id === loginId) : undefined;
+    if (!login) throw new Error("That password isn't saved any more.");
+    if (on && (isProtectedBrowserPage(login.origin) || !quietSite(login.origin))) throw new Error("Chats can't sign in to this site.");
+    await vault.setQuiet(login.id, on === true, `Let chats sign in to ${new URL(login.origin).host} without asking`);
     return true;
   });
   // PCs & phones: this window's own workspace only, and only from Settings.

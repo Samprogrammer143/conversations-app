@@ -494,6 +494,8 @@ export interface ConversationsApi {
     passwordRecoveryCancel(workspaceId: string): Promise<void>;
     passwordRecoveryUse(workspaceId: string, words: string): Promise<PasswordSyncStatus>;
     forgetPassword(workspaceId: string, id: string): Promise<boolean>;
+    /** Chats on this PC sign in with it without asking (turning it on asks Windows Hello once). Settings only. */
+    quietSignIn(workspaceId: string, id: string, on: boolean): Promise<boolean>;
     /** One you type in yourself, or a change to a saved one (`id`; no password: the one it has stays). */
     savePassword(workspaceId: string, login: { id?: string; website: string; username: string; password: string }): Promise<boolean>;
     /** The offer to save a password you just signed in with (B6): save it, never for this site, or not now. */
@@ -987,7 +989,12 @@ export interface SavedLoginInfo {
   username: string;
   created: string;
   used: string | null;
+  /** Chats on this PC sign in with it without asking. */
+  quiet?: boolean;
 }
+
+/** Sites a saved password is ever filled in on: https, or this PC itself. */
+export const quietSite = (origin: string) => /^https:\/\//.test(origin) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
 
 export type BrowserPreferenceChange =
   | { setting: "enabled" | "showForModels" | "chromeForClaude" | "savePasswords" | "signInForModels" | "helloFirst" | "keysToChats" | "helloToCopyKeys" | "readAnySite" | "actOnAuto" | "actOnAnySite" | "allowScripts" | "noRestrictions"; value: boolean }

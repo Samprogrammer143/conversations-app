@@ -18,6 +18,13 @@
 //   the other's (as Bluetooth pairing does): someone in between gets one guess in about 17
 //   million million (2^44), never more. You confirm on both.
 // - Every shared file is signed with L; one that isn't is ignored.
+//
+// Sign-ins chats may use without asking (you turn that on for one, on this PC, in Settings): the
+// file on disk stays as locked as it was. Turning it on needs W, so Windows Hello asks; the mark left
+// in the file is signed with W, so nothing that can't pass Windows Hello can make one. While the app
+// runs, those passwords (no others) stay open in its memory. After a restart the next sign-in asks as
+// always, and opens the marked ones again.
+//
 // Passwords never leave the main process except into the page's own field when the app fills it
 // in; a model is never given one.
 
@@ -34,6 +41,8 @@ export interface SavedLoginInfo {
   username: string;
   created: string;
   used: string | null;
+  /** Chats sign in with it on this PC without asking. (What the file says: only openQuietly checks the mark.) */
+  quiet?: boolean;
 }
 
 /** The operating system's encryption for this user (safeStorage in the app; a stand-in in tests). */
@@ -170,6 +179,8 @@ interface Local {
   keys: SharedKeys;
   /** These keys have been seen in the shared folder: from then on, other keys there are someone else's. */
   shared?: boolean;
+  /** Sign-ins chats may use here without asking, by id: signed with W. This PC only, never shared. */
+  quiet?: Record<string, string>;
   logins: Record<string, SharedLogin>;
   removed: Record<string, Removal>;
   never: Record<string, NeverEntry>;
@@ -234,6 +245,18 @@ const MAX_TRIES = 5;
 const MAX_ANSWERS = 3;
 
 const SAME_LOGIN = "That website and username are saved already. Edit that one instead.";
+
+/** A password open in the app's memory, for a sign-in you let chats use without asking: only as it was when it was opened. */
+interface OpenLogin {
+  mark: string;
+  origin: string;
+  username: string;
+  secret: string;
+  password: string;
+}
+/** By vault file, then by sign-in. (Sealed with a key made at each start, so none lies about in plain text.) */
+const openLogins = new Map<string, Map<string, OpenLogin>>();
+const memoryKey = randomBytes(32);
 
 export class VaultUnavailable extends Error {}
 export class VaultLocked extends Error {}
@@ -504,7 +527,7 @@ export class Vault {
     const logins: SavedLoginInfo[] = [];
     for (const l of Object.values(f.logins)) {
       const m = this.meta(L, l);
-      if (m) logins.push({ id: l.id, origin: m.origin, username: m.username, created: m.created, used: m.used });
+      if (m) logins.push({ id: l.id, origin: m.origin, username: m.username, created: m.created, used: m.used, ...(f.quiet?.[l.id] ? { quiet: true } : {}) });
     }
     const never: string[] = [];
     for (const n of Object.values(f.never)) {
@@ -568,6 +591,7 @@ export class Vault {
       meta = { origin, username, created: now, used: null };
     }
     f.logins[id] = this.sealLogin(f, L, id, meta!, password);
+    this.renew(f, id, password);
     delete f.removed[id];
     const nid = this.neverId(L, origin);
     if (f.never[nid]?.on) f.never[nid] = this.neverEntry(L, origin, false);
@@ -593,8 +617,12 @@ export class Vault {
       if (m && m.origin === to.origin && m.username === to.username) throw new Error(SAME_LOGIN);
     }
     const next: Meta = { ...meta, origin: to.origin, username: to.username };
-    if (to.password) f.logins[id] = this.sealLogin(f, L, id, next, to.password);
-    else {
+    // Another site or username: chats ask again until you say otherwise.
+    if (next.origin !== meta.origin || next.username !== meta.username) this.forgetQuiet(f, id);
+    if (to.password) {
+      f.logins[id] = this.sealLogin(f, L, id, next, to.password);
+      this.renew(f, id, to.password);
+    } else {
       const sealed = sealAes(L, Buffer.from(JSON.stringify(next)));
       const updated = new Date().toISOString();
       f.logins[id] = { id, meta: sealed, secret: login.secret, updated, mac: this.sign(L, "login", id, sealed, login.secret, updated) };
@@ -705,8 +733,95 @@ export class Vault {
     const f = this.vault();
     const login = f?.logins[id];
     if (!f || !login) throw new VaultUnavailable("That saved password is gone.");
-    const { priv } = await this.unlock(f, reason);
-    return this.openSecret(priv, login.secret);
+    const { W, priv } = await this.unlock(f, reason);
+    const password = this.openSecret(priv, login.secret);
+    this.openMarked(f, W, priv);
+    return password;
+  }
+
+  // ------------------------------------------------------------ sign-ins chats may use without asking
+
+  private quietMark(W: Buffer, f: Local, id: string, m: Meta): string {
+    const key = Buffer.from(hkdfSync("sha256", W, Buffer.alloc(0), "conversations chats sign in without asking", 32));
+    return createHmac("sha256", key).update(JSON.stringify([f.pcId, f.keys.id, id, m.origin, m.username])).digest("base64");
+  }
+
+  private marked(W: Buffer, f: Local, id: string, m: Meta): boolean {
+    const mark = f.quiet?.[id];
+    return str(mark, 100) && eq(mark, this.quietMark(W, f, id, m));
+  }
+
+  /** Just unlocked (you confirmed): the sign-ins really marked stay open in memory; anything else there goes. */
+  private openMarked(was: Local, W: Buffer, priv: Buffer) {
+    const open = new Map<string, OpenLogin>();
+    openLogins.set(this.file(), open);
+    // Read again: one may have been turned off while Windows Hello asked.
+    const f = this.vault();
+    if (!f?.quiet || f.lock === "os" || f.w !== was.w || !this.sameKeys(f, was.keys)) return;
+    const L = this.listKey(f);
+    for (const [id, mark] of Object.entries(f.quiet)) {
+      const login = f.logins[id];
+      const m = login && this.meta(L, login);
+      if (!m || !this.marked(W, f, id, m)) continue;
+      try {
+        open.set(id, { mark, origin: m.origin, username: m.username, secret: login.secret, password: sealAes(memoryKey, Buffer.from(this.openSecret(priv, login.secret), "utf8")) });
+      } catch {}
+    }
+  }
+
+  /** You changed the password of one that is open: the new one is open instead. */
+  private renew(f: Local, id: string, password: string) {
+    const open = openLogins.get(this.file())?.get(id);
+    if (!open || open.mark !== f.quiet?.[id]) return;
+    open.secret = f.logins[id].secret;
+    open.password = sealAes(memoryKey, Buffer.from(password, "utf8"));
+  }
+
+  private forgetQuiet(f: Local, id: string) {
+    openLogins.get(this.file())?.delete(id);
+    if (f.quiet) delete f.quiet[id];
+  }
+
+  /**
+   * The password of a sign-in you let chats use without asking, only for the site you said it for.
+   * Null: ask as always (it isn't on, its mark isn't real, something about it changed, or Windows
+   * Hello hasn't been passed since the app started).
+   */
+  async openQuietly(id: string, origin: string): Promise<string | null> {
+    const f = this.vault();
+    const login = f?.logins[id];
+    const mark = f?.quiet?.[id];
+    if (!f || !login || !mark) return null;
+    const m = this.meta(this.listKey(f), login);
+    if (!m || m.origin !== origin) return null;
+    if (f.lock === "os") {
+      const { W, priv } = await this.unlock(f, "");
+      return this.marked(W, f, id, m) ? this.openSecret(priv, login.secret) : null;
+    }
+    const open = openLogins.get(this.file())?.get(id);
+    if (!open || open.mark !== mark || open.origin !== origin || open.username !== m.username || open.secret !== login.secret) return null;
+    return openAes(memoryKey, open.password).toString("utf8");
+  }
+
+  /** Lets chats on this PC sign in with it without asking (Windows Hello asks once, now), or stops that at once. */
+  async setQuiet(id: string, on: boolean, reason: string): Promise<void> {
+    const f = this.vault();
+    const login = f?.logins[id];
+    const m = login && this.meta(this.listKey(f!), login);
+    if (!f || !login || !m) throw new Error("That password isn't saved any more.");
+    if (!on) {
+      this.forgetQuiet(f, id);
+      this.write(f);
+      return;
+    }
+    const { W, priv } = await this.unlock(f, reason);
+    // Read again after Windows Hello: only what you were asked about is turned on.
+    const cur = this.vault();
+    const now = cur?.logins[id] && this.meta(this.listKey(cur), cur.logins[id]);
+    if (!cur || !now || cur.w !== f.w || !this.sameKeys(cur, f.keys) || now.origin !== m.origin || now.username !== m.username) throw new Error("The saved passwords changed meanwhile. Try again.");
+    cur.quiet = { ...cur.quiet, [id]: this.quietMark(W, cur, id, now) };
+    this.write(cur);
+    this.openMarked(cur, W, priv);
   }
 
   async setLock(lock: "hello" | "os"): Promise<void> {
@@ -720,6 +835,10 @@ export class Vault {
     fresh.lock = next.lock;
     fresh.lockData = next.lockData;
     fresh.w = sealAes(next.key, W);
+    // Now locked by Windows Hello: a mark made while anything running as you could open them isn't worth
+    // your word, so chats ask again until you say so.
+    if (next.lock === "hello") fresh.quiet = {};
+    openLogins.delete(this.file());
     // No copy under the old lock is kept.
     this.write(fresh, { backup: false });
   }
@@ -746,6 +865,7 @@ export class Vault {
     if (!f || !f.logins[id]) return false;
     const L = this.listKey(f);
     delete f.logins[id];
+    this.forgetQuiet(f, id);
     const at = new Date().toISOString();
     f.removed[id] = { id, at, mac: this.sign(L, "removed", id, at) };
     this.write(f);
@@ -976,6 +1096,7 @@ export class Vault {
   }
 
   reset() {
+    openLogins.delete(this.file());
     if (!fs.existsSync(this.file())) return fs.rmSync(`${this.file()}.bak`, { force: true });
     let opens = false;
     try {
@@ -1414,7 +1535,8 @@ export class Vault {
       }
     }
     f = cur;
-    const next: Local = { ...f, listKey: this.protector.encrypt(L.toString("base64")).toString("base64"), ...lockFields, w: sealAes(lockKey, W), keys, shared: true, logins: {}, removed: {}, never: {}, asking: null, answering: {}, tries: null };
+    const next: Local = { ...f, listKey: this.protector.encrypt(L.toString("base64")).toString("base64"), ...lockFields, w: sealAes(lockKey, W), keys, shared: true, logins: {}, removed: {}, never: {}, asking: null, answering: {}, tries: null, quiet: {} };
+    openLogins.delete(this.file());
     for (const o of own) next.logins[o.id] = this.sealLogin(next, L, o.id, o.meta, o.password);
     next.secrets = {};
     for (const o of ownKeys) next.secrets[o.id] = this.sealSecret(next, L, o.id, o.meta, o.value);

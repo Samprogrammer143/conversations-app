@@ -11,7 +11,8 @@ import { api } from "../../lib/api";
 import { plural } from "../../lib/format";
 import { isMac } from "../../lib/keys";
 import { pcWord } from "../../lib/platform";
-import { CONFIRMS, keyToChats } from "./confirms";
+import { quietSite } from "../../../shared/api";
+import { CONFIRMS, keyToChats, quietSignIn } from "./confirms";
 import { AddLink, Dialog, errorText, Field, Group, LinkRow, Row, SearchField, Sub, useBrowserPreferences, useNav, when } from "./parts";
 
 type Keys = Awaited<ReturnType<typeof api.keys.list>>;
@@ -73,7 +74,7 @@ export function PasswordsAndKeys({ workspace }: { workspace: WorkspaceInfo }) {
       {/* Mounted from the start, so what happened is announced. */}
       <div className="s-detail s-said" role="status">{said ?? ""}</div>
       {login ? (
-        <PasswordPage workspace={workspace} login={login} act={act} leave={leave} said={(t) => (setSaid(t), load())} />
+        <PasswordPage workspace={workspace} login={login} hello={logins.lock === "hello"} signIn={p.preferences.signInForModels} act={act} leave={leave} said={(t) => (setSaid(t), load())} />
       ) : key ? (
         <KeyPage workspace={workspace} k={key} helloCopy={p.preferences.helloToCopyKeys && !isMac()} act={act} leave={leave} />
       ) : nav.sub === "all" ? (
@@ -140,7 +141,7 @@ function Front({ p, logins, keys, sync, open, sheet, reload }: { p: ReturnType<t
       {(!looking || found.length > 0) && (
         <Group title="Website passwords" action={logins.available !== false && !looking ? <AddLink onClick={() => sheet("password")}>Add password</AddLink> : undefined}>
           {found.map((l) => (
-            <LinkRow key={l.id} label={host(l.origin)} detail={l.username || "No username"} onClick={() => open(`password:${l.id}`)} />
+            <LinkRow key={l.id} label={host(l.origin)} detail={`${l.username || "No username"}${l.quiet ? ". Chats sign in without asking" : ""}`} onClick={() => open(`password:${l.id}`)} />
           ))}
           {!looking && all.length > FEW && <LinkRow label={`See all ${all.length}`} onClick={() => open("all")} />}
           {logins.available === false ? <Row label={<span className="s-none">None saved</span>} detail={`This ${pcWord()} can’t keep passwords encrypted right now.`} /> : logins.error ? <Row label={<span className="s-none">These can’t be shown</span>} detail={logins.error} /> : !all.length && <Row label={<span className="s-none">None saved yet</span>} />}
@@ -208,7 +209,7 @@ function All({ logins, add, open }: { logins: SavedLoginInfo[]; add?: () => void
       <SearchField label="Search passwords" value={search} onChange={setSearch} />
       <Group title={search.trim() ? `${shown.length} found` : `${logins.length} saved`} action={add && <AddLink onClick={add}>Add password</AddLink>}>
         {shown.map((l) => (
-          <LinkRow key={l.id} label={host(l.origin)} detail={l.username || "No username"} onClick={() => open(`password:${l.id}`)} />
+          <LinkRow key={l.id} label={host(l.origin)} detail={`${l.username || "No username"}${l.quiet ? ". Chats sign in without asking" : ""}`} onClick={() => open(`password:${l.id}`)} />
         ))}
         {!shown.length && <Row label={<span className="s-none">{search.trim() ? "No saved password matches" : "None saved yet"}</span>} />}
       </Group>
@@ -219,10 +220,12 @@ function All({ logins, add, open }: { logins: SavedLoginInfo[]; add?: () => void
 type Act = (run: () => Promise<unknown>, done?: string | (() => void)) => void;
 type Leave = (said: string | null, to?: string | null) => void;
 
-function PasswordPage({ workspace, login, act, leave, said }: { workspace: WorkspaceInfo; login: SavedLoginInfo; act: Act; leave: Leave; said: (text: string) => void }) {
+function PasswordPage({ workspace, login, hello, signIn, act, leave, said }: { workspace: WorkspaceInfo; login: SavedLoginInfo; hello: boolean; signIn: boolean; act: Act; leave: Leave; said: (text: string) => void }) {
   const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const [askQuiet, setAskQuiet] = useState(false);
   const name = host(login.origin);
+  const setQuiet = (on: boolean) => act(() => api.browser.quietSignIn(workspace.id, login.id, on), on ? `Chats sign in to ${name} without asking now.` : `Chats ask again before signing in to ${name}.`);
   return (
     <Sub title={name}>
       <Group note="Models never see it. Whether Pigeon may sign in for them is set in Browser.">
@@ -239,6 +242,13 @@ function PasswordPage({ workspace, login, act, leave, said }: { workspace: Works
           <span className="s-value">{login.used ? when(login.used) : "Not yet"}</span>
         </Row>
       </Group>
+      {quietSite(login.origin) && (
+        <Group>
+          <Row label="Let chats sign in here without asking" detail={signIn ? `On this ${pcWord()} only.${hello ? " Windows Hello asks once when you turn it on, and once after Pigeon restarts." : ""}` : "Signing in for models is off, under Browser."} off={!signIn}>
+            <Toggle label="Let chats sign in here without asking" checked={!!login.quiet} disabled={!signIn && !login.quiet} onChange={(on) => (on ? setAskQuiet(true) : setQuiet(false))} />
+          </Row>
+        </Group>
+      )}
       <Group>
         <LinkRow label="Edit password" onClick={() => setEditing(true)} />
       </Group>
@@ -246,6 +256,7 @@ function PasswordPage({ workspace, login, act, leave, said }: { workspace: Works
         <LinkRow danger label="Remove password" onClick={() => setRemoving(true)} />
       </Group>
       {editing && <EditPassword workspace={workspace} login={login} close={(done) => (setEditing(false), done && said(done))} />}
+      {askQuiet && <ConfirmSheet c={quietSignIn(name, hello)} close={(yes) => (setAskQuiet(false), yes && setQuiet(true))} />}
       {removing && (
         <ConfirmSheet
           c={{ title: `Remove the password for ${name}?`, why: "It goes from Pigeon on all your PCs in this workspace. The website itself isn’t changed.", confirm: "Remove", keep: "Keep it", danger: true }}

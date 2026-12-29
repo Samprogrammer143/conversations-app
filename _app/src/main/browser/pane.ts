@@ -17,7 +17,7 @@ import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { BrowserPreferences } from "../../shared/api";
 import { browserOrigin, browserSiteAccess } from "./preferences";
-import { VaultLocked, type Vault } from "./vault";
+import { VaultLocked, type SavedLoginInfo, type Vault } from "./vault";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
 import { DESCRIBE, FIND, FOCUS_STATE, FORM_SET, HIT_TEST, MARK_UPLOAD, PAGE_TEXT, POINT_TARGET, READ_TREE, SCROLL_AT, SECRET_FILLED, TYPE_ACTIVE } from "./page-script";
 import { CAN_CAPTURE, FILL_LOGIN, HAS_LOGIN_FORM, SENSITIVE_FRAME_HOST, TAKE_LOGIN, WATCH_LOGIN, LOCATE, PREPARE_TARGET, SHOW_ACTION } from "./page-script";
@@ -265,6 +265,10 @@ export class AgentRefused extends Error {}
 const OPENAI = /^(gpt-|o\d|codex)/i;
 /** Tabs at most (each is a renderer process). */
 const MAX_TABS = 12;
+/** Sign-ins to one site without asking in ten minutes, at most (a sign-in over two pages counts twice). */
+const QUIET_SIGN_INS = 8;
+/** Of a site's saved sign-ins, the one a chat uses: one it may use without asking, else the last used. */
+const quietFirst = (logins: SavedLoginInfo[]): SavedLoginInfo | undefined => logins.find((l) => l.quiet) ?? logins[0];
 /** Sign-in popups open at once, at most. */
 const MAX_POPUPS = 3;
 /** Ctrl/Cmd + these reach the app even while a page has the keyboard. */
@@ -376,6 +380,8 @@ export class BrowserPane extends EventEmitter {
   private pendingSave = new Map<number, { origin: string; username: string; password: string }>();
   /** A sign-in you just sent, kept until the next page shows it worked (no sign-in form left). */
   private candidate = new Map<number, { origin: string; username: string; password: string; at: number; seq: number; url: string }>();
+  /** When chats signed in to a site without asking, lately. */
+  private quietSignIns = new Map<string, number[]>();
   private noticeTimers = new Map<number, NodeJS.Timeout>();
   /** For a little while after a fill: the password's forms in an address, and the site it may be posted to. */
   private fillGuards = new Map<number, { password: string; origin: string; until: number }>();
@@ -981,7 +987,8 @@ export class BrowserPane extends EventEmitter {
   /**
    * Signs in for a model with your saved password (B7): Windows Hello first (or, without it, the
    * chat's approval card), then the app fills the form in and sends it. The model never sees the
-   * password, nor which one was used.
+   * password, nor which one was used. Where you let chats sign in without asking (Settings >
+   * Passwords & keys, for that sign-in), neither asks; all the rest is the same.
    */
   async agentSignIn(key: string, owner: AgentOwner) {
     const { id, wc, signal } = this.usable(key, owner);
@@ -995,7 +1002,7 @@ export class BrowserPane extends EventEmitter {
     let login: ReturnType<Vault["forOrigin"]>[number] | undefined;
     let lock: "hello" | "os" | null = null;
     try {
-      login = origin && vault?.available ? vault.forOrigin(origin)[0] : undefined;
+      login = origin && vault?.available ? quietFirst(vault.forOrigin(origin)) : undefined;
       lock = vault?.lock() ?? null;
     } catch {
       throw new AgentRefused("The saved passwords couldn't be opened. Ask the user to sign in.");
@@ -1006,17 +1013,23 @@ export class BrowserPane extends EventEmitter {
     // Without Windows Hello locking them (or with "Ask for Windows Hello first" off), the chat's approval card asks.
     // The app's own card always comes first and names the site and the model: Windows Hello's prompt
     // can't say either, and one that comes without this card isn't the app's.
-    // Always asks, on every setting (Auto and "act on any site" included).
-    await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}\n\nWindows Hello asks next.` : wc.getURL(), why: "Signing in with a saved password always asks. The model never sees the password." });
+    // Always asks, on every setting (Auto and "act on any site" included), but for a sign-in you
+    // let chats use without asking.
+    const mayQuiet = this.quietAllowed(origin);
+    const quiet = mayQuiet ? await vault!.openQuietly(login.id, origin).catch(() => null) : null;
+    if (quiet === null) await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}\n\nWindows Hello asks next.${login.quiet && mayQuiet ? " After that, the sites you let chats sign in to don't ask again until Pigeon restarts." : ""}` : wc.getURL(), why: "Signing in with a saved password always asks. The model never sees the password." });
     this.stillUsable(key, id, signal);
     let password: string;
-    this.agentWaiting(key, true);
-    try {
-      password = await vault!.reveal(login.id, `Sign in to ${host} for ${who}`);
-    } catch (e) {
-      throw new AgentRefused(e instanceof VaultLocked ? `${e.message} The app didn't sign in.` : "The saved password couldn't be opened. Ask the user to sign in.");
-    } finally {
-      this.agentWaiting(key, false);
+    if (quiet !== null) password = quiet;
+    else {
+      this.agentWaiting(key, true);
+      try {
+        password = await vault!.reveal(login.id, `Sign in to ${host} for ${who}`);
+      } catch (e) {
+        throw new AgentRefused(e instanceof VaultLocked ? `${e.message} The app didn't sign in.` : "The saved password couldn't be opened. Ask the user to sign in.");
+      } finally {
+        this.agentWaiting(key, false);
+      }
     }
     this.stillUsable(key, id, signal);
     this.requireReadable(wc);
@@ -1028,6 +1041,10 @@ export class BrowserPane extends EventEmitter {
     }
     this.blockedNav.delete(id);
     this.guardFill(id, origin, password);
+    if (quiet !== null) {
+      this.quietSignIns.set(origin, [...(this.quietSignIns.get(origin) ?? []), Date.now()].slice(-QUIET_SIGN_INS));
+      log("browser", `signed in to ${host} for ${who} without asking, as you set`);
+    }
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, login.username, password) }]).catch(() => "error");
     password = "";
     if (r === "no-form") throw new AgentRefused("There's no sign-in form on this page. Open the site's sign-in page first.");
@@ -1043,8 +1060,16 @@ export class BrowserPane extends EventEmitter {
     this.stillUsable(key, id, signal);
     return {
       ...this.result(id, wc),
+      // (For the chat's own line about it.)
+      ...(r === "ok" ? { site: host } : {}),
       signedIn: r === "username" ? "The app entered the saved username. Press the site's Next (or Continue) button, then call browser_sign_in again on the password page." : "The app signed in with the user's saved password (you never see it). Read the page to check.",
     };
+  }
+
+  /** A model trying over and over (a password the site no longer takes) comes back to asking, before the site locks you out. */
+  private quietAllowed(origin: string): boolean {
+    const lately = (this.quietSignIns.get(origin) ?? []).filter((at) => Date.now() - at < 10 * 60_000);
+    return lately.length < QUIET_SIGN_INS;
   }
 
   /** For ten seconds after a fill, requests from this tab can't carry the password in their address, nor post it elsewhere. */

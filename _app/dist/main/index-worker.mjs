@@ -663,6 +663,15 @@ function toolKind(name) {
       return "other";
   }
 }
+var SIGN_IN = "mcp__conversations_browser__browser_sign_in";
+function signedInTo(result) {
+  try {
+    const { site } = JSON.parse(result);
+    return typeof site === "string" && site ? `Signed in to ${clip(site, 200)} with your saved password` : null;
+  } catch {
+    return null;
+  }
+}
 function describeCall(name, input) {
   const str = (k) => typeof input[k] === "string" ? input[k] : "";
   if (name.startsWith("mcp__")) {
@@ -1040,6 +1049,7 @@ function parseTranscript(buf, ctx) {
             hit.call.resultPreview = text2 ? clip(text2.trim(), 600) : null;
             if (hit.call.agent) hit.call.agent.result = text2 ? clip(text2.trim(), 4e4) : null;
             hit.call.isError = r.is_error === true;
+            if (hit.name === SIGN_IN && !hit.call.isError) hit.call.detail = signedInTo(text2) ?? hit.call.detail;
             resultIds.add(hit.call.id);
             hit.call.denied = hit.call.isError && /denied|rejected|declined|doesn't want to proceed|said no/i.test(text2);
             hit.call.interrupted = hit.call.isError && !hit.call.denied && /interrupted/i.test(text2);

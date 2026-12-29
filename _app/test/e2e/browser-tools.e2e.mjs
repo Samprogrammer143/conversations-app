@@ -66,6 +66,7 @@ const pages = {
   "/login-get": `<!doctype html><title>Get form</title><form method="get" action="/login-get"><input type="email" autocomplete="username"><input type="password"><button type="submit">Sign in</button></form>`,
   "/login-stay": `<!doctype html><title>Stay</title><form id="f"><input id="email" type="email" autocomplete="username"><input id="pw" name="pw" type="password"><button type="submit">Sign in</button></form><button id="show" onclick="document.getElementById('pw').type='text'">Show</button>
     <script>document.getElementById("f").addEventListener("submit", (e) => { e.preventDefault(); document.title = "Tried"; });</script>`,
+  "/login-framed": `<!doctype html><title>Framing</title><iframe id="f" style="width:400px;height:300px"></iframe><script>document.getElementById("f").src = "http://localhost:" + location.port + "/login"</script>`,
   "/labels": `<!doctype html><title>Labels</title><button id="danger" aria-label="Cancel" onclick="document.title='deleted'">Delete account</button>
     <input id="card" autocomplete="cc-number" value="4242424242424242" placeholder="Card"><input id="pwd" value="hunter2" placeholder="Code"><input name="card_number" value="5555555555554444" placeholder="Number"><input name="securityCode" value="987" placeholder="CVC"><div id="host"></div>
     <script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = '<input type="password">';</script>`,
@@ -83,6 +84,10 @@ const server = http.createServer((req, res) => {
   if (req.url.includes("correct-horse")) passwordInAddress++;
   if (req.url === "/redirect-to-other-site") {
     res.writeHead(302, { Location: "http://127.0.0.1:" + server.address().port + "/redirect-target" });
+    return res.end();
+  }
+  if (req.url === "/login-moved") {
+    res.writeHead(302, { Location: "http://127.0.0.1:" + server.address().port + "/login" });
     return res.end();
   }
   if (req.url === "/framed") {
@@ -491,6 +496,83 @@ try {
   await go(base + "/two");
   const noForm = await call(signerUrl, "browser_sign_in");
   check("on a page with no sign-in form nothing is filled", noForm?.isError === true, textOf(noForm));
+
+  // Signing in without asking, on a site you choose (Settings > Passwords & keys): off until you turn it on there.
+  {
+    const signInCards = async () => (await askedOf("chat-signin")).filter((c) => /Sign in to/.test(c.title)).length;
+    const quietTitle = () => until(() => app.evaluate(({ webContents }, id) => /Welcome back/.test(webContents.fromId(id).getTitle()), signerTab));
+    const quiet = await win.evaluate(async () => {
+      const c = window.conversations;
+      const { current } = await c.workspace.list();
+      // What a chat's window, or a page in it, could try: only Settings may.
+      const tried = await c.browser.quietSignIn(current, "x", true).then(() => "worked", (e) => e.message);
+      return { current, tried };
+    });
+    check("only Settings can turn signing in without asking on", quiet.tried !== "worked", quiet.tried);
+    const toolNames = ((await rpc(signerUrl, "tools/list", {})).body?.result?.tools ?? []).map((t) => t.name);
+    check("no tool of the browser turns it on", toolNames.length > 5 && !toolNames.some((n) => /quiet|setting|prefer|configure/i.test(n)), toolNames.join(" "));
+    await go(base + "/login");
+    let cards = await signInCards();
+    await call(signerUrl, "browser_sign_in");
+    check("off: the card asks", (await signInCards()) === cards + 1);
+    const settingsOpen = app.waitForEvent("window");
+    await win.evaluate(() => window.conversations.app.showSettings("passwords"));
+    const sett = await settingsOpen;
+    sett.setDefaultTimeout(8000);
+    await sett.locator(".s-body .s-row", { hasText: `localhost:${server.address().port}` }).first().click();
+    const quietSwitch = sett.getByRole("switch", { name: "Let chats sign in here without asking" });
+    check("its switch is on the password's page, off", (await quietSwitch.getAttribute("aria-checked")) === "false");
+    await sett.screenshot({ path: path.join(out, "quiet-off.png") });
+    await quietSwitch.click();
+    await sett.getByRole("button", { name: "Keep asking" }).click();
+    check("keeping it as it was leaves it off", (await quietSwitch.getAttribute("aria-checked")) === "false");
+    await quietSwitch.click();
+    await sett.screenshot({ path: path.join(out, "quiet-confirm.png") });
+    await sett.getByRole("button", { name: "Turn on" }).click();
+    check("you turn it on there", !!(await until(async () => (await quietSwitch.getAttribute("aria-checked")) === "true")));
+    await sett.screenshot({ path: path.join(out, "quiet-on.png") });
+    cards = await signInCards();
+    await go(base + "/login");
+    await hold("chat-signin"); // Nobody at the PC: a card from here on stays unanswered.
+    const quietly = await Promise.race([call(signerUrl, "browser_sign_in"), new Promise((r) => setTimeout(() => r(null), 15_000))]);
+    check("on, and nobody at the PC: it signs in, with no card", !!quietly && !quietly.isError && !!(await quietTitle()) && (await signInCards()) === cards, textOf(quietly));
+    check("…says where, and shows it on the tab", JSON.parse(textOf(quietly)).site === `localhost:${server.address().port}` && /Signed in for Claude/.test((await tabOf("chat-signin"))?.notice ?? ""), textOf(quietly));
+    check("…and the model never sees the password", !textOf(quietly).includes("correct-horse"));
+    // (Back at the PC: the card that waits is the one for opening a page.)
+    let opened = false;
+    const opening = go(base + "/login-elsewhere").then(() => (opened = true));
+    await until(async () => {
+      if (!opened && (await app.evaluate(() => !!globalThis.testBrowserPending("chat-signin")))) await answer(true, "chat-signin");
+      return opened;
+    });
+    await opening;
+    check("on: a form that sends it to another site still isn't filled", /somewhere other/.test(textOf(await call(signerUrl, "browser_sign_in"))));
+    for (const [what, address] of [["a lookalike address", other + "/login"], ["the site inside another site's frame", other + "/login-framed"], ["a redirect to another site", base + "/login-moved"]]) {
+      await go(address);
+      await win.waitForTimeout(300);
+      const r = await call(signerUrl, "browser_sign_in");
+      const filled = await js(signerTab, `document.querySelector("input[type=password]")?.value ?? ""`);
+      check(`on: ${what} gets nothing`, r?.isError === true && /no saved password/.test(textOf(r)) && !filled && !(await titleOf(signerTab)).includes("Welcome"), `${textOf(r)} ${filled}`);
+    }
+    await setMode("chat-signin", "plan");
+    await go(base + "/login");
+    check("on: Plan still refuses", (await call(signerUrl, "browser_sign_in"))?.isError === true);
+    await setMode("chat-signin", "default");
+    let quietRuns = 0;
+    cards = await signInCards();
+    for (; quietRuns < 12 && (await signInCards()) === cards; quietRuns++) {
+      await go(base + "/login");
+      await call(signerUrl, "browser_sign_in");
+    }
+    check("on: over and over, it comes back to asking", quietRuns < 12, String(quietRuns));
+    await quietSwitch.click();
+    check("off again needs no confirmation", !!(await until(async () => (await quietSwitch.getAttribute("aria-checked")) === "false")));
+    await go(base + "/login");
+    cards = await signInCards();
+    await call(signerUrl, "browser_sign_in");
+    check("off again: the card asks", (await signInCards()) === cards + 1);
+    await sett.close();
+  }
   await app.evaluate(() => globalThis.testBrowserRelease("chat-signin"));
   await win.evaluate((id) => window.conversations.browser.close(id), signerTab);
 

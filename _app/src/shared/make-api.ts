@@ -285,6 +285,7 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       passwords: (workspaceId) => invoke("browser:passwords", workspaceId),
       savePassword: (workspaceId, login) => invoke("browser:savePassword", workspaceId, login),
       forgetPassword: (workspaceId, id) => invoke("browser:forgetPassword", workspaceId, id),
+      quietSignIn: (workspaceId, id, on) => invoke("browser:quietSignIn", workspaceId, id, on),
       resetPasswords: (workspaceId) => invoke("browser:resetPasswords", workspaceId),
       passwordSync: (workspaceId) => invoke("browser:passwordSync", workspaceId),
       passwordJoin: (workspaceId) => invoke("browser:passwordJoin", workspaceId),

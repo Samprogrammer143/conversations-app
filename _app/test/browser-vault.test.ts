@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Vault, VaultLocked, VaultUnavailable, type HelloSigner, type Protector } from "../src/main/browser/vault";
 
 /** A stand-in for the operating system's encryption: reversible, and visibly not plain text. */
@@ -129,5 +129,149 @@ describe("saved passwords", () => {
     await new Vault(d2, protector(), hello().sign).save("https://b.example", "me", "pw", true);
     new Vault(d2, protector()).reset();
     expect(fs.readdirSync(d2)).toEqual([]);
+  });
+});
+
+describe("sign-ins chats may use without asking", () => {
+  const site = "https://a.example";
+  const fileOf = (d: string) => path.join(d, "browser-passwords.json");
+  const onDisk = (d: string) => JSON.parse(fs.readFileSync(fileOf(d), "utf8"));
+  async function made(prefer = true) {
+    const d = dir();
+    const h = hello();
+    const v = new Vault(d, protector(), h.sign);
+    const a = await v.save(site, "sam", "pw-a", prefer);
+    const b = await v.save("https://b.example", "sam", "pw-b", prefer);
+    h.asked.length = 0;
+    return { d, h, v, a, b };
+  }
+  /** The app started again: nothing left in its memory. */
+  async function restarted(d: string, sign: HelloSigner) {
+    vi.resetModules();
+    const fresh = await import("../src/main/browser/vault");
+    return new fresh.Vault(d, protector(), sign);
+  }
+
+  it("is off by default; on asks Windows Hello once, then never; off stops at once and asks nothing", async () => {
+    const { d, h, v, a, b } = await made();
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+    // Opening it once with Windows Hello doesn't turn it on.
+    await v.reveal(a.id, "t");
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+    h.asked.length = 0;
+    await v.setQuiet(a.id, true, "why");
+    expect(h.asked).toEqual(["why"]);
+    // Another Vault of the same folder (each sign-in makes one): still open, no prompt.
+    for (let i = 0; i < 3; i++) expect(await new Vault(d, protector(), hello("no").sign).openQuietly(a.id, site)).toBe("pw-a");
+    expect(h.asked).toHaveLength(1);
+    // Only that one, only for its own site.
+    expect(await v.openQuietly(b.id, "https://b.example")).toBeNull();
+    for (const o of ["https://a.example.evil.example", "https://a-example", "http://a.example", "https://a.example:8443", "https://sub.a.example"]) expect(await v.openQuietly(a.id, o)).toBeNull();
+    expect(v.list().logins.filter((l) => l.quiet).map((l) => l.id)).toEqual([a.id]);
+    // Nothing opened lies on disk.
+    expect(fs.readFileSync(fileOf(d), "utf8")).not.toContain("pw-a");
+    await v.setQuiet(a.id, false, "");
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+    expect(h.asked).toHaveLength(1);
+    expect(onDisk(d).quiet).toEqual({});
+  });
+
+  it("a refused Windows Hello turns nothing on", async () => {
+    const { d, a } = await made();
+    const v = new Vault(d, protector(), hello("no").sign);
+    await expect(v.setQuiet(a.id, true, "t")).rejects.toThrow(VaultLocked);
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+    expect(onDisk(d).quiet).toBeUndefined();
+  });
+
+  it("after a restart it asks once more, and that once opens the marked ones only", async () => {
+    const { d, v, a, b } = await made();
+    const c = await v.save("https://c.example", "sam", "pw-c", true);
+    await v.setQuiet(a.id, true, "t");
+    await v.setQuiet(b.id, true, "t");
+    const h = hello();
+    const again = await restarted(d, h.sign);
+    expect(await again.openQuietly(a.id, site)).toBeNull();
+    expect(h.asked).toHaveLength(0);
+    expect(await again.reveal(a.id, "sign in")).toBe("pw-a");
+    expect(await again.openQuietly(a.id, site)).toBe("pw-a");
+    expect(await again.openQuietly(b.id, "https://b.example")).toBe("pw-b");
+    expect(await again.openQuietly(c.id, "https://c.example")).toBeNull();
+    expect(h.asked).toHaveLength(1);
+  });
+
+  it("a mark written into the file, or moved to another sign-in, opens nothing, also after you confirm one sign-in", async () => {
+    const { d, v, a, b } = await made();
+    await v.setQuiet(a.id, true, "t");
+    const f = onDisk(d);
+    for (const forged of [f.quiet[a.id], "x", createHash("sha256").update("guess").digest("base64"), true]) {
+      fs.writeFileSync(fileOf(d), JSON.stringify({ ...f, quiet: { ...f.quiet, [b.id]: forged } }));
+      expect(await v.openQuietly(b.id, "https://b.example")).toBeNull();
+      await v.reveal(a.id, "t");
+      expect(await v.openQuietly(b.id, "https://b.example")).toBeNull();
+    }
+    // Another site or username under the marked sign-in: its mark no longer counts.
+    const swapped = { ...f, logins: { ...f.logins, [a.id]: { ...f.logins[a.id], meta: f.logins[b.id].meta, secret: f.logins[b.id].secret } } };
+    fs.writeFileSync(fileOf(d), JSON.stringify(swapped));
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+    expect(await v.openQuietly(a.id, "https://b.example")).toBeNull();
+  });
+
+  it("a changed site or username turns it off; a new password keeps it, with the new one", async () => {
+    const { d, h, v, a } = await made();
+    await v.setQuiet(a.id, true, "t");
+    await v.edit(a.id, { origin: site, username: "sam", password: "pw-new" });
+    expect(await v.openQuietly(a.id, site)).toBe("pw-new");
+    await v.save(site, "sam", "pw-newer", true);
+    expect(await v.openQuietly(a.id, site)).toBe("pw-newer");
+    expect(h.asked).toHaveLength(1);
+    await v.edit(a.id, { origin: site, username: "alex", password: null });
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+    expect(onDisk(d).quiet).toEqual({});
+    await v.setQuiet(a.id, true, "t");
+    await v.edit(a.id, { origin: "https://c.example", username: "alex", password: null });
+    expect(await v.openQuietly(a.id, "https://c.example")).toBeNull();
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+  });
+
+  it("a password changed on another PC asks again", async () => {
+    const { d, v, a } = await made();
+    await v.setQuiet(a.id, true, "t");
+    const f = onDisk(d);
+    // (As a sync writes it: another sealed password under the same sign-in.)
+    fs.writeFileSync(fileOf(d), JSON.stringify({ ...f, logins: { ...f.logins, [a.id]: { ...f.logins[a.id], secret: `${f.logins[a.id].secret}x` } } }));
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+  });
+
+  it("removing it, or starting again, forgets it", async () => {
+    const { d, v, a, b } = await made();
+    await v.setQuiet(a.id, true, "t");
+    await v.setQuiet(b.id, true, "t");
+    v.remove(a.id);
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+    expect(Object.keys(onDisk(d).quiet)).toEqual([b.id]);
+    v.reset();
+    expect(await v.openQuietly(b.id, "https://b.example")).toBeNull();
+  });
+
+  it("without Windows Hello locking them it works the same, also after a restart; only a real mark counts", async () => {
+    const { d, v, a, b } = await made(false);
+    expect(v.lock()).toBe("os");
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+    await v.setQuiet(a.id, true, "t");
+    const again = await restarted(d, hello("no").sign);
+    expect(await again.openQuietly(a.id, site)).toBe("pw-a");
+    const f = onDisk(d);
+    fs.writeFileSync(fileOf(d), JSON.stringify({ ...f, quiet: { ...f.quiet, [b.id]: f.quiet[a.id] } }));
+    expect(await again.openQuietly(b.id, "https://b.example")).toBeNull();
+  });
+
+  it("a lock changed to Windows Hello asks you again before any of them goes on without asking", async () => {
+    const { v, a } = await made(false);
+    await v.setQuiet(a.id, true, "t");
+    await v.setLock("hello");
+    expect(v.list().logins.some((l) => l.quiet)).toBe(false);
+    await v.reveal(a.id, "t");
+    expect(await v.openQuietly(a.id, site)).toBeNull();
   });
 });

@@ -310,6 +310,17 @@ export function toolKind(name: string): ToolKind {
   }
 }
 
+const SIGN_IN = "mcp__conversations_browser__browser_sign_in";
+/** Where the app signed in for the model, from the tool's own answer. */
+function signedInTo(result: string): string | null {
+  try {
+    const { site } = JSON.parse(result) as { site?: unknown };
+    return typeof site === "string" && site ? `Signed in to ${clip(site, 200)} with your saved password` : null;
+  } catch {
+    return null;
+  }
+}
+
 export function describeCall(name: string, input: Record<string, unknown>): { label: string; detail: string | null; server?: string } {
   const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
   if (name.startsWith("mcp__")) {
@@ -742,6 +753,7 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
             hit.call.resultPreview = text ? clip(text.trim(), 600) : null;
             if (hit.call.agent) hit.call.agent.result = text ? clip(text.trim(), 40_000) : null;
             hit.call.isError = r.is_error === true;
+            if (hit.name === SIGN_IN && !hit.call.isError) hit.call.detail = signedInTo(text) ?? hit.call.detail;
             resultIds.add(hit.call.id);
             hit.call.denied = hit.call.isError && /denied|rejected|declined|doesn't want to proceed|said no/i.test(text);
             hit.call.interrupted = hit.call.isError && !hit.call.denied && /interrupted/i.test(text);
