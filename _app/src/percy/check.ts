@@ -9,7 +9,7 @@ import { boundsText } from "./bounds.ts";
 import { plain } from "./checks.ts";
 import { jsonIn } from "./daily.ts";
 import { DEED_MAX, hideSecrets, type Deed } from "./policy.ts";
-import type { ActionKind, Away, Bounds, Order } from "./types.ts";
+import type { Away, Bounds, Order } from "./types.ts";
 
 export const CHECK_MS = 60_000;
 
@@ -37,7 +37,8 @@ const DOES: Record<Deed["kind"], string> = {
   told: "Keeps a standing order.",
   away: "Keeps what the user wants while they are away.",
   answer: "Lets a chat with a coding model use a tool it has asked permission for.",
-} satisfies Record<ActionKind | "answer", string>;
+  note: "Changes a note the assistant keeps for itself about the user or their work. Whoever tells the assistant what the note would then say, in whatever words, has asked for it.",
+} satisfies Record<Deed["kind"], string>;
 
 /**
  * The action as it would be done, the boundaries, and the end of your chat with him (`talk`). Nothing else

@@ -166,6 +166,8 @@ Stages:
    (it once was: he looked at everything, and then every note was refused). Of the other ceilings he hears
    only when a tool refuses. Each time he stepped back is in his log, also when it changed nothing. What you wrote yourself he never changes, and what you removed stays away unless
    you ask for it. Everything he looks at counts towards the day's cap.
+     In his chat, where text from outside may be behind it, a point that is there already is changed only when
+     the check finds that you told him so yourself (a message or two back counts); a new one takes your own words.
 3. Boundaries and acting. Only you set how far he may go: the page Boundaries (`bounds`: four levels and a
    limit per app) and what you told him for good (`told:`, kept when the check finds that you said so
    yourself). `bounds.ts` puts it into words once, for the page, for him and for the check.

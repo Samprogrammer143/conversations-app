@@ -191,8 +191,8 @@ export function pageForGood(p: PageDeed): string | null {
 
 /** One thing he would do, complete: what is looked at here and by the check is what is then done. */
 export interface Deed {
-  /** "answer": he lets a chat he started do what it asked for. */
-  kind: ActionKind | "answer";
+  /** "answer": he lets a chat he started do what it asked for. "note": he changes a point of what he knows, on your word. */
+  kind: ActionKind | "answer" | "note";
   /** It only looks. */
   reads?: boolean;
   app?: string;
