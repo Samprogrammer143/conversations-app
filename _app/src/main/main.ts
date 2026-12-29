@@ -144,7 +144,7 @@ import { lastReplyLine } from "./automations/last-reply";
 import { isSchedule } from "../shared/schedule";
 import { authStatus, cancelAllLogins, cancelLogin, loginEnded, logout, signingIn, startLogin, submitLoginCode } from "./auth";
 import { isMac, macAppMenu, macGitHubSignIn, setStartAtLogin, trayIconFile } from "./mac";
-import { showPointer } from "./pointer";
+import { keepPointer } from "./pointer";
 import { useLoginShellPath } from "../shared/login-path";
 import { reportProblemUrl } from "../shared/links";
 import { PC } from "./words";
@@ -158,6 +158,8 @@ void useLoginShellPath(path.join(appDataDir(), "login-path.json"));
 // Logged, never shown as a dialog: the window shows nothing and the app carries on.
 process.on("uncaughtException", (e) => log("app", `uncaught exception: ${(e as Error)?.stack || e}`));
 process.on("unhandledRejection", (e) => log("app", `unhandled rejection: ${(e as Error)?.stack || e}`));
+
+keepPointer(app.commandLine);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.resolve(HERE, "..");
@@ -2694,8 +2696,6 @@ function registerIpc() {
   });
   const pickFolder = async (opts: Electron.OpenDialogOptions): Promise<string | null> => {
     const win = BrowserWindow.getFocusedWindow() ?? mainWin;
-    // (Often opened with Enter in the search box: see pointer.ts.)
-    await showPointer();
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     const p = r.filePaths[0];
     return p && isUsableFolder(p) ? p : null;

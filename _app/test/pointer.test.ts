@@ -1,57 +1,30 @@
-// The pointer nudge before a dialog (main/pointer.ts): nothing off Windows, and it never holds
-// a dialog up for long, whatever PowerShell does.
-import { EventEmitter } from "node:events";
+// The pointer stays visible while you type (main/pointer.ts). That Chromium does as it's told is
+// tried in the real app: test/e2e/pointer.e2e.mjs.
 import { describe, expect, it } from "vitest";
-import { showPointer } from "../src/main/pointer";
+import { keepPointer } from "../src/main/pointer";
 
-/** A stand-in for spawn: what it was asked to run, and a child that exits when told to. */
-function fakeSpawn(behaviour: "exits" | "hangs" | "throws" | "fails") {
-  const calls: { file: string; args: string[]; opts: unknown }[] = [];
-  const run = ((file: string, args: string[], opts: unknown) => {
-    calls.push({ file, args, opts });
-    if (behaviour === "throws") throw new Error("spawn failed");
-    const child = new EventEmitter();
-    if (behaviour === "exits") setTimeout(() => child.emit("exit", 0), 10);
-    if (behaviour === "fails") setTimeout(() => child.emit("error", new Error("ENOENT")), 10);
-    return child;
-  }) as never;
-  return { run, calls };
+function line(value = "") {
+  const set: [string, string | undefined][] = [];
+  return { set, getSwitchValue: () => value, appendSwitch: (name: string, v?: string) => void set.push([name, v]) };
 }
 
-describe("the pointer nudge", () => {
-  it("does nothing on a Mac", async () => {
-    const f = fakeSpawn("exits");
-    await showPointer(800, "darwin", f.run);
-    expect(f.calls.length).toBe(0);
+describe("the pointer while you type", () => {
+  it("isn't hidden on Windows", () => {
+    const l = line();
+    keepPointer(l, "win32");
+    expect(l.set).toEqual([["disable-features", "HideCursorWhileTyping"]]);
   });
-
-  it("runs Windows' own PowerShell, hidden, with no execution policy change", async () => {
-    const f = fakeSpawn("exits");
-    await showPointer(800, "win32", f.run);
-    expect(f.calls.length).toBe(1);
-    expect(f.calls[0].file.toLowerCase()).toMatch(/system32\\windowspowershell\\v1\.0\\powershell\.exe$/);
-    expect(f.calls[0].args).toContain("-EncodedCommand");
-    expect(f.calls[0].args).not.toContain("Bypass");
-    expect(f.calls[0].opts).toMatchObject({ windowsHide: true, stdio: "ignore" });
+  it("keeps what else was turned off, and is said once", () => {
+    const l = line("OneThing,Another");
+    keepPointer(l, "win32");
+    expect(l.set).toEqual([["disable-features", "OneThing,Another,HideCursorWhileTyping"]]);
+    const again = line("HideCursorWhileTyping");
+    keepPointer(again, "win32");
+    expect(again.set).toEqual([]);
   });
-
-  it("moves a pixel left when it can't go right, and always back", async () => {
-    const f = fakeSpawn("exits");
-    await showPointer(800, "win32", f.run);
-    const args = f.calls[0].args;
-    const script = Buffer.from(args[args.indexOf("-EncodedCommand") + 1], "base64").toString("utf16le");
-    expect(script).toContain("$p.X + 1");
-    expect(script).toContain("$p.X - 1");
-    expect(script.trim().split("\n").pop()).toBe("[System.Windows.Forms.Cursor]::Position = $p");
-  });
-
-  it("never waits past its limit, and gets over a PowerShell that fails or can't start", async () => {
-    const t0 = Date.now();
-    await showPointer(200, "win32", fakeSpawn("hangs").run);
-    const waited = Date.now() - t0;
-    expect(waited).toBeGreaterThanOrEqual(190);
-    expect(waited).toBeLessThan(1000);
-    await showPointer(5000, "win32", fakeSpawn("fails").run);
-    await showPointer(5000, "win32", fakeSpawn("throws").run);
+  it("is left to macOS on a Mac", () => {
+    const l = line();
+    keepPointer(l, "darwin");
+    expect(l.set).toEqual([]);
   });
 });
