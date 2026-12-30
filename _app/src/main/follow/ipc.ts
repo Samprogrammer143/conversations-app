@@ -55,7 +55,7 @@ export function registerFollow(d: { handle: (channel: string, fn: (...args: any[
   said("follow:bring", (ids: unknown) => follow.bring((Array.isArray(ids) ? ids : []).filter(isId)));
   said("follow:askOther", (id: unknown) => (isId(id) ? follow.askOther(id) : NO));
   said("follow:cancelAsk", (id: unknown) => (isId(id) ? follow.cancelAsk(id) : NO));
-  said("follow:everyday", (yes: unknown, list: unknown) => follow.setEveryday(yes === true, picked(list)));
+  said("follow:everyday", (yes: unknown, list: unknown, unticked: unknown) => follow.setEveryday(yes === true, picked(list), (Array.isArray(unticked) ? unticked : []).filter(isId)));
   said("follow:leave", (id: unknown) => (isId(id) ? follow.leave(id) : NO));
   handle("follow:kept", (id: unknown) => (isId(id) ? follow.keptOf(id).slice(0, 500) : []));
   said("follow:putBack", (id: unknown) => (typeof id === "string" && /^\d{13}-[0-9a-f]{8}$/.test(id) ? follow.putBack(id) : NO));

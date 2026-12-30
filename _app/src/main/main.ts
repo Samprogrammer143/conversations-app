@@ -281,6 +281,12 @@ function arrivedChats(change?: (m: Record<string, true>) => void): Record<string
 }
 const settling = new Map<string, Promise<void>>();
 /** The other PC of each project, as last worked out ("*": all their names). */
+const theirPcs = new Map<string, { at: number; pc: string | null }>();
+const someoneElsesPc = (pc: string) => {
+  const view = team();
+  const who = view.on && view.me ? view.owners.get(pc.toLowerCase()) : null;
+  return !!who && who !== view.me;
+};
 const otherPcs = new Map<string, { at: number; pc: string | null; names?: string[] }>();
 /**
  * The project's folder is here: its chats that worked in its empty stand-in go on in the folder
@@ -299,21 +305,28 @@ function settleWaiting(projectId: string): Promise<void> {
     for (const name of fs.readdirSync(own)) {
       const from = path.join(own, name);
       const kept = path.join(projectsDir(), encodeCwd(from));
+      if (chat.draftsIn(from).length) left = true;
       const ids = fs.existsSync(kept) ? fs.readdirSync(kept).filter((f) => f.endsWith(".jsonl")).map((f) => f.slice(0, -".jsonl".length)).filter(isUuid) : [];
       for (const id of ids) {
-        if (chat.isRunning(id) || copySending.has(id)) {
+        // (Its agents may still be at work after it answered: they would be cut off.)
+        if (chat.isRunning(id) || chat.agentsRunning(id) || copySending.has(id)) {
           left = true;
           continue;
         }
         await chat.release(id, { onlyIdle: true });
         moveTranscriptHome(id, { path: from, repo: folder } as OwnCopy);
+        // (It couldn't be moved just now: what it made stays with it until it can.)
+        if (fs.existsSync(path.join(kept, `${id}.jsonl`))) {
+          left = true;
+          continue;
+        }
         const now = path.join(projectsDir(), encodeCwd(folder), `${id}.jsonl`);
         if (!fs.existsSync(now)) continue;
         settledAt.set(id, now);
         arrivedChats((m) => (m[id] = true));
       }
     }
-    if (left) return;
+    if (left) return void setTimeout(() => void settleWaiting(projectId), 60_000).unref();
     const n = bringMade(root, projectId, folder);
     if (n) log("projects", `${n} files made while waiting are in the project now`);
     index.scan("project");
@@ -3031,11 +3044,20 @@ function registerIpc() {
         const found = (pc: string | null) => (otherPcs.set(id ?? "", { at: Date.now(), pc }), pc);
         // (Only PCs that say themselves they're here: a name from an old chat may be no PC any more.)
         const all = otherPcs.get("*");
-        const others = all && Date.now() - all.at < 10_000 ? all.names! : devices().filter((d) => !d.isThisPc && d.engine !== null).map((d) => d.name);
+        const others = all && Date.now() - all.at < 10_000 ? all.names! : devices().filter((d) => !d.isThisPc && d.engine !== null && !someoneElsesPc(d.name)).map((d) => d.name);
         otherPcs.set("*", { at: all?.names === others ? all.at : Date.now(), pc: null, names: others });
         // The one its newest chat elsewhere ran on: with three PCs, that's where its files are.
         const pcs = id && index.ready ? (index.db.prepare("SELECT last_pc AS pc FROM conversations WHERE project_id = ? AND last_pc IS NOT NULL ORDER BY last_at DESC").all(id) as { pc: string }[]).map((r) => r.pc) : [];
         return found(pcs.find((pc) => others.includes(pc)) ?? others[0] ?? null);
+      },
+      theirPc: (id) => {
+        if (!team().on || !index.ready) return null;
+        const was = theirPcs.get(id);
+        if (was && Date.now() - was.at < 10_000) return was.pc;
+        const pcs = (index.db.prepare("SELECT last_pc AS pc FROM conversations WHERE project_id = ? AND last_pc IS NOT NULL ORDER BY last_at DESC").all(id) as { pc: string }[]).map((r) => r.pc);
+        const pc = pcs.some((x) => x !== thisMachine() && !someoneElsesPc(x)) ? null : (pcs.find((x) => someoneElsesPc(x)) ?? null);
+        theirPcs.set(id, { at: Date.now(), pc });
+        return pc;
       },
       sharing: rest.sharing,
       home: () => app.getPath("home"),
@@ -3295,7 +3317,7 @@ function registerIpc() {
     // Its project's files are on another PC, or have come since its last message: Claude is told.
     const inWaiting = isWaiting(waitingDir(), cwd);
     const cameNow = !!id && !inWaiting && !!arrivedChats()[id];
-    if (inWaiting) context = [context, `<system-reminder>\nThe files of this project aren't on this computer yet: they are on ${(await follow?.view())?.projects.find((p) => p.id === about)?.files.pc ?? "the user's other computer"}. The folder you are in is an empty stand-in. Don't recreate the project's files or guess what is in them. Do what can be done without them; when you need them, say so, and that "Bring them here" above the message box gets them. What you make here is moved into the project when it comes, never over its own files.\n</system-reminder>`].filter(Boolean).join("\n\n");
+    if (inWaiting) context = [context, `<system-reminder>\nThe files of this project aren't on this computer yet: they are on ${((f) => f?.theirs ?? f?.pc)((await follow?.view())?.projects.find((p) => p.id === about)?.files) ?? "the user's other computer"}. The folder you are in is an empty stand-in. Don't recreate the project's files or guess what is in them. Do what can be done without them; when you need them, say so, and that "Bring them here" above the message box gets them. What you make here is moved into the project when it comes, never over its own files.\n</system-reminder>`].filter(Boolean).join("\n\n");
     else if (cameNow) context = [context, `<system-reminder>\nThe files of this project are on this computer now, in ${cwd}. The empty stand-in folder this chat worked in before is no longer used; what was made in it is in the project's folder (beside a file of the same name, with "(made while waiting)" in its name).\n</system-reminder>`].filter(Boolean).join("\n\n");
     // A merge or discard may have started while this one was getting ready: it waits for that.
     if (id && copyBusy.has(id)) return { ok: false, err: COPY_BUSY };

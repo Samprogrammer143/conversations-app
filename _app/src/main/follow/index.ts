@@ -40,6 +40,8 @@ export interface FollowHost {
   pc(): string;
   /** Your other PC: the one this project's chats were on, or the one last seen. */
   otherPc(project?: string): string | null;
+  /** In a team: whose PC has this project's files, when only someone else's does. */
+  theirPc?(project: string): string | null;
   /** There are two ways to the keys: a recovery phrase, or a second PC. */
   safe(): boolean;
   /** The keys files are locked with, made if this workspace has none yet. Throws with why not. */
@@ -55,6 +57,8 @@ export interface FollowHost {
   /** The welcome and the setup are behind you. */
   settled(): boolean;
   tell(text: string, project: string | null): void;
+  /** Tests: how much is free there. */
+  space?(at: string): Promise<number>;
   log(s: string): void;
   /** Tests: sooner. */
   everyMs?: number;
@@ -82,6 +86,7 @@ interface Bringing {
 type Unsaved = { changed: number; ahead: number; at: string };
 
 const EVERY = 10 * 60_000;
+const spaceAt = async (at: string) => ((s) => s.bavail * s.bsize)(await fs.promises.statfs(at));
 const DAY = 24 * 60 * 60_000;
 /** A middling line's upload, until this PC's own is known. */
 const PER_SECOND = 2 * 1024 * 1024;
@@ -96,7 +101,7 @@ const WHY_OUT: Record<OutWhy, string> = {
   name: "Its name can’t be used on every PC",
 };
 /** What the other PC said to being asked. */
-const noOf = (v: unknown): "big" | "wide" | null => ((n) => (n === "big" || n === "wide" ? n : null))((v as { no?: unknown } | null)?.no);
+const noOf = (v: unknown): "big" | "wide" | "off" | null => ((n) => (n === "big" || n === "wide" || n === "off" ? n : null))((v as { no?: unknown } | null)?.no);
 const under = (p: string, dir: string) => {
   const rel = path.relative(path.resolve(dir), path.resolve(p));
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -112,7 +117,7 @@ export class Follow {
   /** The PC that wrote each of them last. */
   private recordPc = new Map<string, string>();
   /** What was asked of another PC, and what it said. */
-  private wanted = new Map<string, { pc: string; no: "big" | "wide" | null }>();
+  private wanted = new Map<string, { pc: string; no: "big" | "wide" | "off" | null }>();
   private everyday: EverydayFile;
   /** Another of your PCs said yes to all of them. */
   private everywhere = false;
@@ -248,6 +253,7 @@ export class Follow {
       held: [...(o?.waiting ?? []), ...(o?.cant ?? []), ...(o?.coming ?? []).map((c) => ({ path: c.path, why: `It’s very big, and still on its way from ${c.pc}.` }))].slice(0, 200),
       beside: o?.beside ?? [],
       unsaved: this.unsavedOf(p.id),
+      quiet: !!p.quiet,
       onlyHere: state === "off" && !!this.h.otherPc(),
       files: this.filesOf(p.id, saved ? rec! : null),
     };
@@ -256,7 +262,7 @@ export class Follow {
     const e = this.everyday.get();
     const w = this.wanted.get(id);
     const came = e.came[id];
-    return { pc: came?.pc ?? (saved ? this.recordPc.get(id) : w?.no ? w.pc : null) ?? this.h.otherPc(id), asked: !!e.asked[id], sending: !!saved && !saved.whole, no: e.asked[id] && !saved ? (w?.no ?? null) : null, came: came?.files ?? null };
+    return { pc: came?.pc ?? (saved ? this.recordPc.get(id) : w?.no ? w.pc : null) ?? this.h.otherPc(id), theirs: saved ? null : (this.h.theirPc?.(id) ?? null), asked: !!e.asked[id], sending: !!saved && !saved.whole, no: e.asked[id] && !saved ? (w?.no ?? null) : null, came: came?.files ?? null };
   }
   /** The projects whose files Pigeon keeps. */
   saved = () => new Set([...this.records].filter(([, r]) => r.mode === "saved" && !r.off).map(([id]) => id));
@@ -365,6 +371,7 @@ export class Follow {
         return Object.keys(choices).length && !(await proj.choose(choices)) ? "GitHub couldn’t be reached. Try again in a moment." : null;
       }
       const mode = p.repo ? "own" : "saved";
+      const size = mode === "saved" ? await proj.measure().catch(() => null) : null;
       // Saved before, then stopped: only the same project goes on with what's there.
       let repo: Repo | null = got?.rec.repo ?? null;
       if (repo && mode === "saved") {
@@ -375,7 +382,7 @@ export class Follow {
       const was = mode === "saved" && repo ? await proj.sameAsHere(true) : "nothing-there";
       if (was === "another") return `Another project called ${p.label} was saved before. Rename this one’s folder, then add it.`;
       if (mode === "saved") repo ??= await this.makeRepo(p);
-      const w = await this.h.store.write([{ kind: "project", id: p.id, value: { v: 1, name: p.label, mode, repo: mode === "saved" ? repo : null, choices: { ...(got?.rec.choices ?? {}), ...choices }, by: thisPc(this.h.dir), ...(repo && repo.id === got?.rec.repo?.id && got?.rec.whole ? { whole: true } : {}), ...(mode === "saved" && this.get(p.id).size?.huge ? { huge: true } : {}) } satisfies ProjectRecord, expect: got?.rev ?? 0 }]);
+      const w = await this.h.store.write([{ kind: "project", id: p.id, value: { v: 1, name: p.label, mode, repo: mode === "saved" ? repo : null, choices: { ...(got?.rec.choices ?? {}), ...choices }, by: thisPc(this.h.dir), ...(repo && repo.id === got?.rec.repo?.id && got?.rec.whole ? { whole: true } : {}), ...(size ? { bytes: size.bytes, ...(hugeProject(size) ? { huge: true } : {}) } : {}) } satisfies ProjectRecord, expect: got?.rev ?? 0 }]);
       if (w.ok) {
         if (was !== "unsure" && was !== "part") proj.claim(was === "nothing-there");
         fs.rmSync(this.madeFile(p.id), { force: true });
@@ -539,7 +546,8 @@ export class Follow {
     this.h.changed();
   }
   /** Your answer (K1). */
-  async setEveryday(yes: boolean, list: { id: string; choices: Record<string, FollowChoice> }[]): Promise<{ ok: boolean; err?: string }> {
+  /** `unticked`: those you saw and left out. */
+  async setEveryday(yes: boolean, list: { id: string; choices: Record<string, FollowChoice> }[], unticked: string[] = []): Promise<{ ok: boolean; err?: string }> {
     if (!yes) {
       this.everyday.set({ answer: "no" });
       this.h.changed();
@@ -547,7 +555,9 @@ export class Follow {
     }
     const ids = list.map((x) => x.id);
     // (An empty one had no tick to take away: it's new once there is something in it.)
-    const all = this.candidates().filter((p) => !!this.get(p.id).size?.files).map((p) => p.id);
+    const all = [...unticked, ...this.candidates().filter((p) => !!this.get(p.id).size?.files).map((p) => p.id)];
+    // (First of all: whatever goes wrong after this, those stay here.)
+    this.everyday.set({ left: [...new Set([...this.everyday.get().left.filter((id) => !ids.includes(id)), ...all.filter((id) => !ids.includes(id))])] });
     if (ids.length) {
       const r = await this.add(list);
       if (!r.ok) return r;
@@ -555,8 +565,7 @@ export class Follow {
       const err = await this.prepare();
       if (err) return { ok: false, err };
     }
-    const had = this.everyday.get().left;
-    this.everyday.set({ answer: "yes", left: [...new Set([...had, ...all.filter((id) => !ids.includes(id))])] });
+    this.everyday.set({ answer: "yes" });
     // (For your other PCs: what follows you comes there by itself.)
     const e = (await this.h.store.read("everyday")).get("answer");
     if ((e?.value as { yes?: boolean } | undefined)?.yes !== true) await this.h.store.write([{ kind: "everyday", id: "answer", value: { yes: true }, expect: e?.rev ?? 0 }]);
@@ -571,9 +580,8 @@ export class Follow {
   /** After your yes: new projects are added, and those of your other PCs come. */
   private async everyone() {
     const e = this.everyday.get();
-    // (Yes on your other PC, and nothing here to ask about.)
-    if (!e.answer && this.everywhere && this.mayOffer() && !this.candidates().some(this.can)) this.everyday.set({ answer: "yes" });
-    const { answer } = this.everyday.get();
+    // (Your yes on another PC lets its projects come here. What goes up from this PC waits for your answer on this one.)
+    const { answer } = e;
     const had = new Set(this.everyday.get().had);
     for (const p of this.h.projects()) if (p.folder && this.records.get(p.id)?.mode === "saved") had.add(p.id);
     if (had.size !== e.had.length) this.everyday.set({ had: [...had] });
@@ -581,14 +589,17 @@ export class Follow {
     if (answer === "yes" || (!answer && this.everywhere)) {
       const come = this.h.projects().filter((p) => {
         const r = this.records.get(p.id);
-        return !p.folder && !p.quiet && r?.mode === "saved" && !r.off && r.whole && !r.huge && !had.has(p.id) && !this.bringing.has(p.id);
+        return !p.folder && !p.quiet && r?.mode === "saved" && !r.off && r.whole && !r.huge && r.bytes !== undefined && !had.has(p.id) && !this.bringing.has(p.id);
       });
-      if (come.length && (await this.room())) this.bring(come.map((p) => p.id), true);
+      if (come.length) this.bring(come.map((p) => p.id), true);
     }
-    if (answer !== "yes" || !this.h.connected()) return;
+    if (!this.h.connected()) return;
+    await this.sizes();
+    if (answer !== "yes") return;
     for (const p of this.candidates()) {
       if (this.stopping.signal.aborted) return;
-      if (!this.can(p)) continue;
+      // (A very big one you were told about isn't counted over and over.)
+      if (!this.can(p) || (this.everyday.get().told.includes(p.id) && this.get(p.id).size?.huge)) continue;
       const n = this.get(p.id);
       const m = await this.project(p.id, p.folder!).measure().catch(() => null);
       if (!m?.files) continue;
@@ -603,7 +614,7 @@ export class Follow {
       await this.addQuietly(p);
     }
   }
-  /** One added without you there: nothing opens, and why it couldn't is said once. */
+  /** One added without you there: nothing opens, and it's tried again at the next look. */
   private async addQuietly(p: KnownProject): Promise<boolean> {
     let err: string | null;
     try {
@@ -620,12 +631,35 @@ export class Follow {
     return true;
   }
   /** Files that come by themselves never fill the disk. */
-  private async room(): Promise<boolean> {
+  private async room(to: string, bytes: number): Promise<boolean> {
     try {
-      const s = await fs.promises.statfs(this.h.home());
-      return s.bavail * s.bsize > 10e9;
+      let at = to;
+      while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+      const s = await (this.h.space ?? spaceAt)(at);
+      return s > 10e9 + bytes * 2; // (the files, and Pigeon's own copy of them)
     } catch {
       return false;
+    }
+  }
+  private sizedAt = new Map<string, number>();
+  /** How much each saved project is, for your other PCs: once a day, written down when it says something new. */
+  private async sizes() {
+    for (const p of this.h.projects()) {
+      const rec = this.records.get(p.id);
+      if (this.stopping.signal.aborted) return;
+      if (!p.folder || rec?.mode !== "saved" || rec.off || !rec.whole || Date.now() - (this.sizedAt.get(p.id) ?? 0) < DAY) continue;
+      const m = await this.project(p.id, p.folder).measure().catch(() => null);
+      if (!m) continue;
+      this.sizedAt.set(p.id, Date.now());
+      const huge = hugeProject(m);
+      if (rec.bytes !== undefined && huge === !!rec.huge && m.bytes < rec.bytes * 1.5 + 1e8) continue;
+      const got = (await this.h.store.read("project")).get(p.id);
+      const now = got?.value as ProjectRecord | undefined;
+      if (!got || now?.mode !== "saved" || now.off) continue;
+      const { huge: _, ...rest } = now;
+      const value: ProjectRecord = { ...rest, bytes: m.bytes, ...(huge ? { huge: true } : {}) };
+      if ((await this.h.store.write([{ kind: "project", id: p.id, value, expect: got.rev }])).ok) this.records.set(p.id, value);
+      else this.sizedAt.delete(p.id);
     }
   }
   /** Projects with their own repository whose key files (.env) go with the rest of your setup. */
@@ -870,6 +904,12 @@ export class Follow {
     if (!b || this.stopping.signal.aborted) return;
     if (!this.h.projects().length) return this.failed(id, "Your projects couldn’t be read yet. Pigeon tries again by itself.", 60_000);
     if (!p || p.folder) return this.arrived(id, null);
+    // (It comes by itself: only with room for it, looked at as its turn comes. Tried again at the next look.)
+    if (b.quiet && !(await this.room(b.to, this.records.get(id)?.bytes ?? 0))) {
+      this.bringing.delete(id);
+      this.keepBringing();
+      return this.h.changed();
+    }
     b.stop = new AbortController();
     const signal = AbortSignal.any([b.stop.signal, this.stopping.signal]);
     // (You chose another folder meanwhile.)
@@ -1025,10 +1065,16 @@ export class Follow {
       const p = this.known(id);
       const rec = this.records.get(id);
       if (!p?.folder || e.pc === this.h.pc() || noOf(e.value)) continue;
-      const done = (value: { at: string; no: "big" | "wide" } | null) => this.h.store.write([{ kind: "wanted", id, value, expect: e.rev }]);
+      const done = (value: { at: string; no: "big" | "wide" | "off" } | null) => this.h.store.write([{ kind: "wanted", id, value, expect: e.rev }]);
       const now = new Date().toISOString();
       if (p.repo || (rec && !rec.off)) {
         await done(null);
+        continue;
+      }
+      // (You stopped it for every PC: it doesn't begin again without you there.)
+      if (rec?.off) {
+        await done({ at: now, no: "off" });
+        this.h.tell(`${e.pc} needs the files of ${p.label}. You stopped saving it, so right-click it here to keep it on every PC.`, id);
         continue;
       }
       if (!this.can(p)) {

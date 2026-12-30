@@ -277,7 +277,7 @@ function ProjectItem({ p, files }: { p: ProjectSummary; files?: FollowProject })
       lead={home ? <Icon name="messages-square" className="lead-plain" /> : <Tile size={16} glyphSize={13} glyph={p.folder || p.onThisPc || p.away ? "folder" : "folder-git-2"} />}
       trail={
         p.away && !p.server && !p.path ? (
-          <span className="sb-away">{files?.state === "coming" ? "Coming" : `On ${files?.files.pc ?? `your other ${pcWord()}`}`}</span>
+          <span className="sb-away">{files?.state === "coming" ? "Coming" : `On ${files?.files.theirs ?? files?.files.pc ?? `your other ${pcWord()}`}`}</span>
         ) : files?.onlyHere ? (
           <span className="sb-only">
             <Icon name="monitor" size={14} />

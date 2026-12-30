@@ -42,18 +42,22 @@ export interface FollowProject {
   beside: string[];
   /** Work on another PC that its own repository doesn't have yet. */
   unsaved: { pc: string; changed: number; ahead: number } | null;
+  /** Only private chats are in it: it's never kept by itself. */
+  quiet: boolean;
   /** Its files are on this PC and nowhere else you'd reach them from (never without another PC, or GitHub). */
   onlyHere: boolean;
   /** One whose files aren't here (F1, F2), or have just come (F3). */
   files: {
     /** The PC that has them, as far as is known. */
     pc: string | null;
+    /** Someone else's PC in your team has them, and none of yours. */
+    theirs: string | null;
     /** You asked for them here: they come by themselves. */
     asked: boolean;
     /** The other PC is sending them now. */
     sending: boolean;
     /** That PC can't send them before you've said so there. */
-    no: "big" | "wide" | null;
+    no: "big" | "wide" | "off" | null;
     /** They're here: how many. */
     came: number | null;
   };
@@ -130,8 +134,8 @@ export interface FollowApi {
   askOther(id: string): Said;
   /** Not any more. */
   cancelAsk(id: string): Said;
-  /** Your answer to K1: these, and new ones from now on; or not now. */
-  everyday(yes: boolean, list: { id: string; choices: Record<string, FollowChoice> }[]): Said;
+  /** Your answer to K1: these, and new ones from now on, never the unticked ones; or not now. */
+  everyday(yes: boolean, list: { id: string; choices: Record<string, FollowChoice> }[], unticked: string[]): Said;
   /** A new project you want on this PC only. */
   leave(id: string): Said;
   kept(id: string): Promise<KeptFile[]>;

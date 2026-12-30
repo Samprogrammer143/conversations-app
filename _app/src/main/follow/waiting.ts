@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { MADE_DIRS } from "./classify";
 import { partOk } from "./places";
 
 export const waitingRoot = (dataDir: string) => path.join(dataDir, "follow", "waiting");
@@ -36,7 +37,8 @@ export function bringMade(root: string, id: string, to: string): number {
       const src = path.join(from, e.name);
       const dest = path.join(at, e.name);
       // (A repository begun there stays there: two of them never become one.)
-      if (e.isSymbolicLink() || e.name === ".git") continue;
+      // (Nor what a tool made and makes again, like node_modules.)
+      if (e.isSymbolicLink() || e.name === ".git" || (e.isDirectory() && MADE_DIRS.has(e.name.toLowerCase()))) continue;
       if (e.isDirectory()) {
         // (A file has that name there: the folder goes beside it.)
         const st = fs.lstatSync(dest, { throwIfNoEntry: false });
@@ -48,7 +50,7 @@ export function bringMade(root: string, id: string, to: string): number {
       fs.mkdirSync(at, { recursive: true });
       const same = fs.lstatSync(dest, { throwIfNoEntry: false });
       if (!(same?.isFile() && same.size === fs.statSync(src).size && fs.readFileSync(dest).equals(fs.readFileSync(src)))) {
-        fs.copyFileSync(src, same ? free(dest) : dest, fs.constants.COPYFILE_EXCL);
+        whole(src, same ? free(dest) : dest);
         n++;
       }
       fs.rmSync(src);
@@ -56,6 +58,23 @@ export function bringMade(root: string, id: string, to: string): number {
   };
   for (const name of fs.existsSync(own) ? fs.readdirSync(own) : []) if (fs.statSync(path.join(own, name)).isDirectory()) walk(path.join(own, name), to);
   return n;
+}
+/** Copied under another name first: cut off halfway, no half file has the real one. */
+function whole(src: string, dest: string) {
+  const part = path.join(path.dirname(dest), `.${createHash("sha256").update(dest).digest("hex").slice(0, 12)}.pigeon-part`);
+  fs.rmSync(part, { force: true });
+  try {
+    fs.copyFileSync(src, part, fs.constants.COPYFILE_EXCL);
+    try {
+      fs.linkSync(part, dest); // (never over one that's there)
+    } catch (e) {
+      // (A disk without links: looked at once more, then moved.)
+      if ((e as NodeJS.ErrnoException).code === "EEXIST" || fs.lstatSync(dest, { throwIfNoEntry: false })) throw e;
+      fs.renameSync(part, dest);
+    }
+  } finally {
+    fs.rmSync(part, { force: true });
+  }
 }
 function free(p: string): string {
   const { dir, name, ext } = path.parse(p);

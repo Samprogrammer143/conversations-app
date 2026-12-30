@@ -10,10 +10,10 @@ import { pc, TOKEN } from "./helpers/follow-pcs";
 function whole(name: string, other: string | null, projects: KnownProject[], o: Parameters<typeof pc>[1] = {}) {
   const p = pc(name, o);
   const said: string[] = [];
-  const now = { settled: true, connected: true };
+  const now = { settled: true, connected: true, listed: true, free: 500e9 };
   const make = () =>
     new Follow({
-      dir: p.dir, store: p.store, gh: p.gh, projects: () => projects, setFolder: (id, f) => (projects.find((x) => x.id === id)!.folder = f), working: () => [],
+      dir: p.dir, store: p.store, gh: p.gh, projects: () => (now.listed ? projects : []), space: async () => now.free, setFolder: (id, f) => (projects.find((x) => x.id === id)!.folder = f), working: () => [],
       pc: () => name, otherPc: () => other, safe: () => true, keys: async () => {}, sharing: () => false, connected: () => now.connected, settled: () => now.settled, home: () => p.home, documents: () => path.join(p.home, "Documents"), shown: (f) => path.relative(p.home, f), changed: () => {}, tell: (t) => said.push(t), log: () => {},
     });
   return { ...p, projects, said, now, follow: make(), again: make };
@@ -150,6 +150,72 @@ it("“Bring them here”: the PC that has them sends them when it's on, private
   expect((await of(b, "Web")).files.came).toBeNull();
 }, T);
 
+it("a yes on your other PC sends nothing up from this one until you're asked here, also when its list comes late", async () => {
+  const a = whole("Home", "Laptop", [proj("Web")]);
+  here(a, "Web", { "index.html": "home\n" });
+  await a.follow.setEveryday(true, [{ id: "folder:web", choices: {} }]);
+  await saved(a, "Web");
+  const b = whole("Laptop", "Home", [proj("Web"), proj("Diary")]);
+  here(b, "Diary", { "day.txt": "mine\n" });
+  b.now.listed = false;
+  await b.follow.all();
+  b.now.listed = true;
+  await b.follow.all();
+  await b.follow.all();
+  await vi.waitFor(async () => expect((await b.follow.view()).everyday).toEqual({ answer: null, offer: true }));
+  expect((await of(b, "Diary")).state).toBe("off");
+  await vi.waitFor(async () => expect((await of(b, "Web")).state).toBe("saved"), { timeout: 30_000 });
+}, T);
+
+it("what you saw and left unticked stays here, also one whose first shared chat comes later", async () => {
+  const quiet = { ...proj("Diary"), quiet: true };
+  const a = whole("Home", "Laptop", [proj("Web"), quiet]);
+  here(a, "Web", { "index.html": "home\n" });
+  here(a, "Diary", { "day.txt": "mine\n" });
+  expect((await of(a, "Diary")).quiet).toBe(true);
+  await a.follow.setEveryday(true, [{ id: "folder:web", choices: {} }], ["folder:diary"]);
+  a.projects[1].quiet = false;
+  await a.follow.all();
+  expect((await of(a, "Diary")).state).toBe("off");
+}, T);
+
+it("files that come by themselves stop when the disk has no room for them, and come once it has", async () => {
+  const a = whole("Home", "Laptop", [proj("Web"), proj("Brand")]);
+  here(a, "Web", { "index.html": "home\n" });
+  here(a, "Brand", { "logo.txt": "logo\n" });
+  await a.follow.setEveryday(true, a.projects.map((p) => ({ id: p.id, choices: {} })));
+  await saved(a, "Web");
+  await saved(a, "Brand");
+  const b = whole("Laptop", "Home", [proj("Web"), proj("Brand")]);
+  let looks = 0;
+  b.now.free = 11e9;
+  Object.defineProperty(b.now, "free", { get: () => (looks++ ? 9e9 : 11e9), configurable: true });
+  await b.follow.all();
+  await vi.waitFor(() => expect(looks).toBe(2), { timeout: 30_000 });
+  await new Promise((r) => setTimeout(r, 300));
+  expect([await of(b, "Web"), await of(b, "Brand")].map((p) => p.state).filter((s) => s === "away")).toHaveLength(1);
+  Object.defineProperty(b.now, "free", { value: 500e9 });
+  await b.follow.all();
+  await saved(b, "Web");
+  await saved(b, "Brand");
+}, T);
+
+it("one you stopped saving isn't started again from another PC: you're told there", async () => {
+  const a = whole("Home", "Laptop", [proj("Web")]);
+  here(a, "Web", { "index.html": "home\n" });
+  await a.follow.setEveryday(true, [{ id: "folder:web", choices: {} }]);
+  await saved(a, "Web");
+  await a.follow.stopSaving("folder:web");
+  const b = whole("Laptop", "Home", [proj("Web")]);
+  await b.follow.askOther("folder:web");
+  await a.follow.refresh(true);
+  await a.follow.all();
+  expect((await of(a, "Web")).state).toBe("off");
+  expect(a.said.join()).toMatch(/You stopped saving it/);
+  await b.follow.refresh(true);
+  expect((await of(b, "Web")).files).toMatchObject({ asked: true, no: "off" });
+}, T);
+
 it("Cancel: nothing is sent, and nothing comes", async () => {
   const a = whole("Home", "Laptop", [proj("Web")]);
   here(a, "Web", { "index.html": "home\n" });
@@ -191,11 +257,13 @@ it("what a chat made while waiting goes beside the project's own files, never ov
   write(path.join(dir, "docs", "new.md"), "new\n");
   write(path.join(dir, "taken", "x.md"), "x\n");
   write(path.join(dir, ".git", "HEAD"), "ref\n");
+  write(path.join(dir, "node_modules", "x", "index.js"), "1\n");
   const real = doc(a, "Web");
   write(path.join(real, "index.html"), "real\n");
   write(path.join(real, "same.txt"), "same\n");
   write(path.join(real, "taken"), "a file\n");
   expect(bringMade(root, "folder:web", real)).toBe(3);
+  expect(fs.readdirSync(real).filter((f) => /pigeon-part|node_modules/.test(f))).toEqual([]);
   expect(fs.readFileSync(path.join(real, "index.html"), "utf8")).toBe("real\n");
   expect(fs.readFileSync(path.join(real, "index (made while waiting).html"), "utf8")).toBe("made\n");
   expect(fs.readFileSync(path.join(real, "docs", "new.md"), "utf8")).toBe("new\n");

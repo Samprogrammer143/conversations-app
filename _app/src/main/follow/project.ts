@@ -38,6 +38,8 @@ export interface ProjectRecord {
   whole?: boolean;
   /** Very big: another PC gets it only when you ask there. */
   huge?: boolean;
+  /** About how much it is, for the PCs it comes to by itself (missing: an older Pigeon added it, so it isn't known). */
+  bytes?: number;
   /** Saved again in this repository after the one before was gone: the versions of those before that the PC which did it had, newest first (their ids, cut short). */
   after?: string[];
 }

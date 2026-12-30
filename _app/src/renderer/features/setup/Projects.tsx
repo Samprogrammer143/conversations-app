@@ -60,7 +60,7 @@ function Bring({ next, skip, back }: StepProps) {
   const [rows, setRows] = useState<BringRow[] | null>(null);
   const { busy, error, run, setError } = useWork();
   // (Not now: they don't come by themselves either.)
-  const later = () => (void api.follow.everyday(false, []).catch(() => {}), skip());
+  const later = () => (void api.follow.everyday(false, [], []).catch(() => {}), skip());
   useEffect(() => void api.follow.bringList().then(setRows, () => setError(failed)), [view?.state, view?.projects.length]);
   const other = view?.otherPc ?? `your other ${pcWord()}`;
   const go = rows?.filter((r) => r.from === "git" || r.from === "saved") ?? [];
@@ -152,8 +152,9 @@ function Keep({ done, later, back }: { done: () => void; later: () => void; back
   useEffect(() => void api.follow.count(), []);
   if (!view) return <p className="lede" role="status"><Spinner size={14} /> Looking at your projects.</p>;
   const here = view.projects.filter((p) => p.folder);
-  const off = here.filter((p) => p.state === "off" && (p.cannot || !p.size || p.size.files));
-  const already = here.filter((p) => p.state !== "off").map((p) => p.label);
+  const off = here.filter((p) => p.state === "off" && !p.quiet && (p.cannot || !p.size || p.size.files));
+  const stuck = here.filter((p) => p.state !== "off" && needsYou(p));
+  const already = here.filter((p) => p.state !== "off" && !needsYou(p)).map((p) => p.label);
   const opened = open ? off.find((p) => p.id === open) : null;
   if (opened)
     return <GoesUp project={opened} start={choices[opened.id] ?? {}} back={() => setOpen(null)} add={(c) => (setChoices({ ...choices, [opened.id]: c }), setTicks({ ...ticks, [opened.id]: true }), setOpen(null))} />;
@@ -185,8 +186,9 @@ function Keep({ done, later, back }: { done: () => void; later: () => void; back
             {can(p) && <Button kind="plain" disabled={!!busy} aria-label={`See the files of ${p.label}`} onClick={() => setOpen(p.id)}>See files</Button>}
           </div>
         ))}
+        {stuck.map((p) => <Row key={p.id} icon="triangle-alert" title={p.label} detail={ours(standing(p))} />)}
         {already.length > 0 && <Row icon="check" title={already.length > 6 ? `${already.slice(0, 6).join(", ")} and ${already.length - 6} more` : already.join(", ")} detail={already.length === 1 ? "It already comes with you. Nothing to do." : "These already come with you. Nothing to do."} />}
-        {!off.length && !already.length && <Row icon="folder" title="No projects yet" detail="Make one with the + beside Projects." />}
+        {!off.length && !already.length && !stuck.length && <Row icon="folder" title="No projects yet" detail="Make one with the + beside Projects." />}
       </div>
       {!view.safe && chosen.some((p) => p.size!.private) && <p className="lede small">Private files wait on this {pcWord()} until you’ve saved a recovery phrase, or a second PC has your keys.</p>}
       {bytes > LOT && <p className="lede small">{`That’s ${sizeOf(bytes)}. GitHub is not made for this much: it may ask you to use less.`}</p>}
@@ -197,15 +199,15 @@ function Keep({ done, later, back }: { done: () => void; later: () => void; back
             <Button
               kind="primary"
               disabled={!!busy || counting || !chosen.length}
-              onClick={() => void run("keep", () => api.follow.everyday(true, chosen.map((p) => ({ id: p.id, choices: choices[p.id] ?? {} })))).then((ok) => ok && done())}
+              onClick={() => void run("keep", () => api.follow.everyday(true, chosen.map((p) => ({ id: p.id, choices: choices[p.id] ?? {} })), off.filter((p) => !on(p)).map((p) => p.id))).then((ok) => ok && done())}
             >
               {busy === "keep" && <Spinner size={14} />}
               {busy === "keep" ? "Starting…" : `Keep ${plural(chosen.length, "project")}`}
             </Button>
-            <Button kind="plain" disabled={!!busy} onClick={() => (void api.follow.everyday(false, []).catch(() => {}), later())}>Not now</Button>
+            <Button kind="plain" disabled={!!busy} onClick={() => (void api.follow.everyday(false, [], []).catch(() => {}), later())}>Not now</Button>
           </>
         ) : (
-          <Button kind="primary" disabled={!!busy} onClick={() => void run("keep", () => (view.everyday.answer === "yes" || !back ? Promise.resolve() : api.follow.everyday(true, []))).then((ok) => ok && done())}>Continue</Button>
+          <Button kind="primary" disabled={!!busy} onClick={() => void run("keep", () => (view.everyday.answer === "yes" || !back ? Promise.resolve() : api.follow.everyday(true, [], []))).then((ok) => ok && done())}>Continue</Button>
         )}
       </GuideActions>
       <Foot>Saved online in your own GitHub account. Only you can see them. New projects come too.</Foot>
@@ -547,7 +549,7 @@ function Sheet({ id, everyday }: { id: string | null; everyday: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const close = () => {
     // (Closing the question is "Not now": it isn't asked twice. A project's menu, and Settings, still have it.)
-    if (keep) void api.follow.view().then((v) => (v.everyday.offer ? api.follow.everyday(false, []) : undefined)).catch(() => {});
+    if (keep) void api.follow.view().then((v) => (v.everyday.offer ? api.follow.everyday(false, [], []) : undefined)).catch(() => {});
     useStore.setState({ following: null });
   };
   useEffect(() => {
@@ -627,10 +629,13 @@ export function ProjectCard({ projectId }: { projectId: string | null }) {
   if (p.files.asked) {
     const cancel = <Button kind="plain" disabled={!!busy} onClick={() => void run("cancel", () => api.follow.cancelAsk(p.id))}>Cancel</Button>;
     if (p.files.no === "wide") return card(<Icon name="triangle-alert" size={18} />, "This folder can’t come", `On ${other} it holds more than one project, so it can’t be kept whole.`, cancel);
+    if (p.files.no === "off") return card(<Icon name="monitor" size={18} />, `${other} asks you there first`, "You stopped saving this project. Right-click it there to keep it on every PC.", cancel);
     if (p.files.no === "big") return card(<Icon name="monitor" size={18} />, `${other} asks you there first`, "The files are very big. Right-click the project there to keep it on every PC.", cancel);
     if (p.files.sending) return card(<Spinner size={14} />, "The files are on their way", `${other} is sending them. There’s nothing to press.`, cancel);
     return card(<Icon name="clock" size={18} />, `The files come when ${other} is on`, "Turn it on and open Pigeon there. There’s nothing to press.", cancel);
   }
+  if (p.files.theirs && p.state === "only")
+    return card(<Icon name="monitor" size={18} />, `These files are on ${p.files.theirs}`, "It isn’t one of your PCs, so they can’t come by themselves. You can chat already.", choose("I already have it…"));
   const online = p.state === "away" && !p.files.sending;
   return card(
     <Icon name="monitor" size={18} />,

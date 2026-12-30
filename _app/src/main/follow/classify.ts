@@ -100,7 +100,7 @@ const ABOUT = /passport|driv(?:er|ing)[-_ ]?licen[cs]e|\blicen[cs]e[-_ ]?(?:fron
 const CODE = /\.(m?[jt]sx?|cjs|cts|mts|py|rb|php|java|kt|swift|go|rs|c|h|cc|cpp|cs|css|scss|less|html?|vue|svelte|sh|ps1|bat|sql|ya?ml|toml|lock|map|svg)$/i;
 
 /** What a project makes or downloads again by itself. */
-const MADE_DIRS = new Set(["node_modules", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".svelte-kit", ".turbo", ".gradle", ".pytest_cache", ".mypy_cache", ".parcel-cache", ".tox", "bower_components", ".terraform", ".ipynb_checkpoints", ".dart_tool", "pods", "deriveddata"]);
+export const MADE_DIRS = new Set(["node_modules", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".svelte-kit", ".turbo", ".gradle", ".pytest_cache", ".mypy_cache", ".parcel-cache", ".tox", "bower_components", ".terraform", ".ipynb_checkpoints", ".dart_tool", "pods", "deriveddata"]);
 const MADE_FILES = /^(\.ds_store|thumbs\.db|desktop\.ini|~\$.*|\.~lock\..*#|.*\.(tmp|crdownload|part|swp))$/i;
 /** Pigeon's own, while it's at work. */
 export const OWN = /^\.pigeon-/;

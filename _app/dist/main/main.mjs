@@ -2005,8 +2005,8 @@ function doneButFailed(items) {
 }
 var norm = (cwd, p) => {
   const f = p.replace(/\\/g, "/");
-  const whole3 = /^([a-z]:)?\//i.test(f) ? f : `${cwd.replace(/\\/g, "/").replace(/\/+$/, "")}/${f}`;
-  return whole3.toLowerCase();
+  const whole4 = /^([a-z]:)?\//i.test(f) ? f : `${cwd.replace(/\\/g, "/").replace(/\/+$/, "")}/${f}`;
+  return whole4.toLowerCase();
 };
 function changedFiles(c, since) {
   const out = /* @__PURE__ */ new Map();
@@ -4493,9 +4493,9 @@ ${d.more ?? ""}`)) return { go: "never", why: NO_OWN };
     const g = forGood(d.tool, d.input, d.app);
     if (d.destructive || g) return { go: "ask", why: g?.why ?? "It can\u2019t be undone." };
   }
-  const whole3 = `${d.input === void 0 ? "" : JSON.stringify(d.input, null, 2)}${d.text ?? ""}${d.more ?? ""}`;
-  if (tooDeep(d.input) || whole3.length > DEED_MAX) return { go: "never", why: "It is too long to be looked at as a whole. Make it shorter, or split it up." };
-  if (hideSecrets(whole3) !== whole3) return { go: "never", why: "There seems to be a password or a key in it. Leave that out: it is theirs to put in." };
+  const whole4 = `${d.input === void 0 ? "" : JSON.stringify(d.input, null, 2)}${d.text ?? ""}${d.more ?? ""}`;
+  if (tooDeep(d.input) || whole4.length > DEED_MAX) return { go: "never", why: "It is too long to be looked at as a whole. Make it shorter, or split it up." };
+  if (hideSecrets(whole4) !== whole4) return { go: "never", why: "There seems to be a password or a key in it. Leave that out: it is theirs to put in." };
   if (d.allows && !full) return { go: "ask", why: "It lets a chat do something that is otherwise left to the user." };
   if (d.kind === "send" && d.sets && !d.chat?.mine) return { go: "ask", why: "It changes whether one of the user's own chats asks them first." };
   if (d.kind === "send" && d.chat?.free && !d.chat.mine && !full) return { go: "ask", why: "That chat does things without asking the user first." };
@@ -7013,14 +7013,14 @@ function readingSql(text4, postgres) {
         if (rest[at2 + 1] !== q) break;
         end++;
       }
-      const whole3 = rest.slice(0, end + 1);
-      if (whole3.includes("\0") || (postgres ? whole3.includes(`\\${q}`) : whole3.includes("\\"))) return null;
+      const whole4 = rest.slice(0, end + 1);
+      if (whole4.includes("\0") || (postgres ? whole4.includes(`\\${q}`) : whole4.includes("\\"))) return null;
       if (/[\p{L}\p{N}_&$]$/u.test(out)) return null;
-      const name = q === "'" ? "'" : whole3.slice(1, -1).toLowerCase();
+      const name = q === "'" ? "'" : whole4.slice(1, -1).toLowerCase();
       if (q !== "'" && HIDDEN.test(name)) return null;
       words2.push({ t: name, quoted: true });
-      out += whole3;
-      i += whole3.length;
+      out += whole4;
+      i += whole4.length;
       continue;
     }
     const word = /^[\p{L}_][\p{L}\p{N}_]*/u.exec(rest)?.[0];
@@ -9517,15 +9517,15 @@ ${ON_THE_PHONE}`, await this.promptFor([m], own2, call), toolsFor(this, turn, "t
   threadText(all) {
     const lines = [];
     const on2 = this.reactions();
-    let whole3 = THREAD_WHOLE;
+    let whole4 = THREAD_WHOLE;
     let short3 = THREAD_SHORT;
     let i = all.length - 1;
     for (; i >= 0; i--) {
       const x = all[i];
       if (!x.text.trim()) continue;
-      const full = whole3 > 0;
+      const full = whole4 > 0;
       const t = full ? x.text.slice(0, x.kind === "you" ? 2e4 : 6e3) : plain(x.text, 240);
-      if (full) whole3 -= t.length;
+      if (full) whole4 -= t.length;
       else if ((short3 -= t.length) < 0) break;
       if (x.rang) {
         lines.unshift(`(${this.when(x.at)}: ${fromOutside("a call", t, 400)})`);
@@ -11906,15 +11906,15 @@ function moved(text4, from, to, mark) {
   const inFolder = (cwd) => cwd === from || cwd.startsWith(from) && /[\\/]/.test(cwd[from.length] ?? "");
   const other = new RegExp(`^.*[\\\\/]servers[\\\\/][0-9a-f]{8}[\\\\/]${mark}[\\\\/][^\\\\/]+ @ [^\\\\/]+`);
   const sep = to.includes("\\") ? "\\" : "/";
-  return text4.replace(/"cwd":"((?:[^"\\]|\\.)*)"/g, (whole3, raw) => {
+  return text4.replace(/"cwd":"((?:[^"\\]|\\.)*)"/g, (whole4, raw) => {
     let cwd;
     try {
       cwd = JSON.parse(`"${raw}"`);
     } catch {
-      return whole3;
+      return whole4;
     }
     const at2 = inFolder(cwd) ? from.length : other.exec(cwd)?.[0].length ?? 0;
-    return at2 ? `"cwd":${JSON.stringify(to + cwd.slice(at2).replace(/[\\/]/g, sep))}` : whole3;
+    return at2 ? `"cwd":${JSON.stringify(to + cwd.slice(at2).replace(/[\\/]/g, sep))}` : whole4;
   });
 }
 var standInMark = (remotePath) => crypto3.createHash("sha1").update(remotePath).digest("hex").slice(0, 6);
@@ -32365,11 +32365,11 @@ async function moveFromOther(onProgress) {
   let inPlace = false;
   try {
     const syncs = fs63.readdirSync(L).filter((n) => n === "claude-conversation-sync" || n.startsWith("claude-conversation-sync-") && isWorkspaceId(n.slice(25)) && fs63.existsSync(path58.join(L, n, "config.json")));
-    const whole3 = [...syncs, "conversations-app", "conversations-app-runtime"].filter((n) => fs63.existsSync(path58.join(L, n)));
+    const whole4 = [...syncs, "conversations-app", "conversations-app-runtime"].filter((n) => fs63.existsSync(path58.join(L, n)));
     fs63.rmSync(temp, { recursive: true, force: true });
     const inWorkspace = /^workspaces[\\/][^\\/]+[\\/]/;
     const all = () => {
-      const jobs2 = whole3.flatMap((n) => plan2(path58.join(L, n), path58.join(temp, n), (r) => r === "repo.lock" || INDEX_LOCK.test(r)));
+      const jobs2 = whole4.flatMap((n) => plan2(path58.join(L, n), path58.join(temp, n), (r) => r === "repo.lock" || INDEX_LOCK.test(r)));
       jobs2.push(...plan2(path58.join(L, "Conversations"), path58.join(temp, "moving", "Conversations"), (r) => LEFT.test(r) || LEFT.test(r.replace(inWorkspace, "")) || CACHES.test(path58.basename(r))));
       const roaming = path58.join(oldRoaming(), "Conversations");
       if (fs63.existsSync(roaming)) jobs2.push(...plan2(roaming, path58.join(temp, "moving", "Conversations", "electron"), (r) => CACHES.test(path58.basename(r))));
@@ -32387,7 +32387,7 @@ async function moveFromOther(onProgress) {
       const news = now.filter((j) => was.get(j.from)?.size !== j.size || was.get(j.from)?.mtime.getTime() !== j.mtime.getTime());
       const left = new Set(now.map((j) => j.from));
       const away = jobs.filter((j) => !left.has(j.from));
-      const busy = whole3.some((n) => gitAtWork(path58.join(L, n, "repo", ".git", "index.lock")));
+      const busy = whole4.some((n) => gitAtWork(path58.join(L, n, "repo", ".git", "index.lock")));
       if (!news.length && !away.length && !busy) break;
       if (i === 60) return { ok: false, err: "Chats in a terminal keep syncing. Wait until they are done, then try again. Nothing was changed." };
       for (const j of away) fs63.rmSync(j.to, { force: true });
@@ -32397,7 +32397,7 @@ async function moveFromOther(onProgress) {
       jobs = now;
       if (busy) await new Promise((r) => setTimeout(r, 1e3));
     }
-    for (const n of whole3) {
+    for (const n of whole4) {
       const to = path58.join(base2, n);
       if (fs63.existsSync(to)) fs63.renameSync(to, `${to}.before-move-${Date.now()}`);
       fs63.renameSync(path58.join(temp, n), to);
@@ -32409,7 +32409,7 @@ async function moveFromOther(onProgress) {
     fs63.writeFileSync(path58.join(waitingDir(), READY), JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString() }));
     inPlace = true;
     await repointAll(path58.join(waitingDir(), "Conversations"));
-    log("setup", `moved here from the website's version: ${whole3.join(", ")}`);
+    log("setup", `moved here from the website's version: ${whole4.join(", ")}`);
     return { ok: true };
   } catch (e) {
     if (inPlace) {
@@ -38521,7 +38521,7 @@ async function newRelease(gh, repo) {
 async function sendPieces(a) {
   const known2 = new Map([...a.had, ...Object.values(a.done)].map((p) => [p.h, p]));
   const out = [];
-  const whole3 = createHash14("sha1").update(`blob ${a.size}\0`);
+  const whole4 = createHash14("sha1").update(`blob ${a.size}\0`);
   const f = await fs87.promises.open(a.file, "r");
   try {
     for (let i = 0, at2 = 0; at2 < a.size || i === 0 && a.size === 0; i++) {
@@ -38535,7 +38535,7 @@ async function sendPieces(a) {
       }
       const st = await f.stat();
       if (st.size !== a.size || st.mtimeMs !== a.mtimeMs) throw new Changed();
-      whole3.update(b);
+      whole4.update(b);
       await breathe3();
       const h = sha(b);
       let p = known2.get(h);
@@ -38553,7 +38553,7 @@ async function sendPieces(a) {
   } finally {
     await f.close();
   }
-  if (whole3.digest("hex") !== a.hash) throw new Changed();
+  if (whole4.digest("hex") !== a.hash) throw new Changed();
   return out;
 }
 async function sendOne(a, body) {
@@ -38590,7 +38590,7 @@ async function bringPieces(a) {
   await room(path82.dirname(a.part), a.size - (fs87.statSync(a.part, { throwIfNoEntry: false })?.size ?? 0));
   const f = await fs87.promises.open(a.part, fs87.existsSync(a.part) ? "r+" : "w+");
   try {
-    const whole3 = createHash14("sha1").update(`blob ${a.size}\0`);
+    const whole4 = createHash14("sha1").update(`blob ${a.size}\0`);
     let at2 = 0;
     for (const p of a.pieces) {
       if (a.signal?.aborted) throw new PieceError("Stopped.", null);
@@ -38599,14 +38599,14 @@ async function bringPieces(a) {
         b = await bringOne(a, p);
         for (let put3 = 0; put3 < b.length; ) put3 += (await f.write(b, put3, b.length - put3, at2 + put3)).bytesWritten;
       }
-      whole3.update(b);
+      whole4.update(b);
       at2 += p.n;
       a.told?.(at2);
       await breathe3();
     }
     await f.truncate(a.size);
     await f.sync();
-    if (whole3.digest("hex") !== a.hash) throw new PieceError("It didn\u2019t arrive whole.", 6e4);
+    if (whole4.digest("hex") !== a.hash) throw new PieceError("It didn\u2019t arrive whole.", 6e4);
   } finally {
     await f.close();
   }
@@ -39936,6 +39936,7 @@ async function bringProject(place2, remote, { told: told2, signal, env } = {}) {
 
 // src/main/follow/index.ts
 var EVERY = 10 * 6e4;
+var spaceAt = async (at2) => ((s) => s.bavail * s.bsize)(await fs90.promises.statfs(at2));
 var DAY3 = 24 * 60 * 6e4;
 var PER_SECOND = 2 * 1024 * 1024;
 var WHY_PRIVATE = { keys: "It has keys in it", document: "It looks like a personal document", people: "It has people\u2019s details in it", unsure: "Pigeon can\u2019t tell what it is", you: "You locked it, or one it may come from" };
@@ -39948,7 +39949,7 @@ var WHY_OUT = {
   unreadable: "It couldn\u2019t be read",
   name: "Its name can\u2019t be used on every PC"
 };
-var noOf = (v) => /* @__PURE__ */ ((n) => n === "big" || n === "wide" ? n : null)(v?.no);
+var noOf = (v) => /* @__PURE__ */ ((n) => n === "big" || n === "wide" || n === "off" ? n : null)(v?.no);
 var under = (p, dir) => {
   const rel = path85.relative(path85.resolve(dir), path85.resolve(p));
   return rel === "" || !rel.startsWith("..") && !path85.isAbsolute(rel);
@@ -40102,6 +40103,7 @@ var Follow = class {
       held: [...o?.waiting ?? [], ...o?.cant ?? [], ...(o?.coming ?? []).map((c) => ({ path: c.path, why: `It\u2019s very big, and still on its way from ${c.pc}.` }))].slice(0, 200),
       beside: o?.beside ?? [],
       unsaved: this.unsavedOf(p.id),
+      quiet: !!p.quiet,
       onlyHere: state2 === "off" && !!this.h.otherPc(),
       files: this.filesOf(p.id, saved ? rec : null)
     };
@@ -40110,7 +40112,7 @@ var Follow = class {
     const e = this.everyday.get();
     const w = this.wanted.get(id);
     const came = e.came[id];
-    return { pc: came?.pc ?? (saved ? this.recordPc.get(id) : w?.no ? w.pc : null) ?? this.h.otherPc(id), asked: !!e.asked[id], sending: !!saved && !saved.whole, no: e.asked[id] && !saved ? w?.no ?? null : null, came: came?.files ?? null };
+    return { pc: came?.pc ?? (saved ? this.recordPc.get(id) : w?.no ? w.pc : null) ?? this.h.otherPc(id), theirs: saved ? null : this.h.theirPc?.(id) ?? null, asked: !!e.asked[id], sending: !!saved && !saved.whole, no: e.asked[id] && !saved ? w?.no ?? null : null, came: came?.files ?? null };
   }
   /** The projects whose files Pigeon keeps. */
   saved = () => new Set([...this.records].filter(([, r]) => r.mode === "saved" && !r.off).map(([id]) => id));
@@ -40210,6 +40212,7 @@ var Follow = class {
         return Object.keys(choices2).length && !await proj.choose(choices2) ? "GitHub couldn\u2019t be reached. Try again in a moment." : null;
       }
       const mode = p.repo ? "own" : "saved";
+      const size = mode === "saved" ? await proj.measure().catch(() => null) : null;
       let repo = got?.rec.repo ?? null;
       if (repo && mode === "saved") {
         const st = (await this.repos.standing(repo, { fresh: true })).standing;
@@ -40219,7 +40222,7 @@ var Follow = class {
       const was = mode === "saved" && repo ? await proj.sameAsHere(true) : "nothing-there";
       if (was === "another") return `Another project called ${p.label} was saved before. Rename this one\u2019s folder, then add it.`;
       if (mode === "saved") repo ??= await this.makeRepo(p);
-      const w = await this.h.store.write([{ kind: "project", id: p.id, value: { v: 1, name: p.label, mode, repo: mode === "saved" ? repo : null, choices: { ...got?.rec.choices ?? {}, ...choices2 }, by: thisPc(this.h.dir), ...repo && repo.id === got?.rec.repo?.id && got?.rec.whole ? { whole: true } : {}, ...mode === "saved" && this.get(p.id).size?.huge ? { huge: true } : {} }, expect: got?.rev ?? 0 }]);
+      const w = await this.h.store.write([{ kind: "project", id: p.id, value: { v: 1, name: p.label, mode, repo: mode === "saved" ? repo : null, choices: { ...got?.rec.choices ?? {}, ...choices2 }, by: thisPc(this.h.dir), ...repo && repo.id === got?.rec.repo?.id && got?.rec.whole ? { whole: true } : {}, ...size ? { bytes: size.bytes, ...hugeProject(size) ? { huge: true } : {} } : {} }, expect: got?.rev ?? 0 }]);
       if (w.ok) {
         if (was !== "unsure" && was !== "part") proj.claim(was === "nothing-there");
         fs90.rmSync(this.madeFile(p.id), { force: true });
@@ -40376,14 +40379,16 @@ var Follow = class {
     this.h.changed();
   }
   /** Your answer (K1). */
-  async setEveryday(yes, list2) {
+  /** `unticked`: those you saw and left out. */
+  async setEveryday(yes, list2, unticked = []) {
     if (!yes) {
       this.everyday.set({ answer: "no" });
       this.h.changed();
       return { ok: true };
     }
     const ids = list2.map((x) => x.id);
-    const all = this.candidates().filter((p) => !!this.get(p.id).size?.files).map((p) => p.id);
+    const all = [...unticked, ...this.candidates().filter((p) => !!this.get(p.id).size?.files).map((p) => p.id)];
+    this.everyday.set({ left: [.../* @__PURE__ */ new Set([...this.everyday.get().left.filter((id) => !ids.includes(id)), ...all.filter((id) => !ids.includes(id))])] });
     if (ids.length) {
       const r = await this.add(list2);
       if (!r.ok) return r;
@@ -40391,8 +40396,7 @@ var Follow = class {
       const err = await this.prepare();
       if (err) return { ok: false, err };
     }
-    const had = this.everyday.get().left;
-    this.everyday.set({ answer: "yes", left: [.../* @__PURE__ */ new Set([...had, ...all.filter((id) => !ids.includes(id))])] });
+    this.everyday.set({ answer: "yes" });
     const e = (await this.h.store.read("everyday")).get("answer");
     if (e?.value?.yes !== true) await this.h.store.write([{ kind: "everyday", id: "answer", value: { yes: true }, expect: e?.rev ?? 0 }]);
     this.h.changed();
@@ -40406,8 +40410,7 @@ var Follow = class {
   /** After your yes: new projects are added, and those of your other PCs come. */
   async everyone() {
     const e = this.everyday.get();
-    if (!e.answer && this.everywhere && this.mayOffer() && !this.candidates().some(this.can)) this.everyday.set({ answer: "yes" });
-    const { answer: answer2 } = this.everyday.get();
+    const { answer: answer2 } = e;
     const had = new Set(this.everyday.get().had);
     for (const p of this.h.projects()) if (p.folder && this.records.get(p.id)?.mode === "saved") had.add(p.id);
     if (had.size !== e.had.length) this.everyday.set({ had: [...had] });
@@ -40415,14 +40418,16 @@ var Follow = class {
     if (answer2 === "yes" || !answer2 && this.everywhere) {
       const come = this.h.projects().filter((p) => {
         const r = this.records.get(p.id);
-        return !p.folder && !p.quiet && r?.mode === "saved" && !r.off && r.whole && !r.huge && !had.has(p.id) && !this.bringing.has(p.id);
+        return !p.folder && !p.quiet && r?.mode === "saved" && !r.off && r.whole && !r.huge && r.bytes !== void 0 && !had.has(p.id) && !this.bringing.has(p.id);
       });
-      if (come.length && await this.room()) this.bring(come.map((p) => p.id), true);
+      if (come.length) this.bring(come.map((p) => p.id), true);
     }
-    if (answer2 !== "yes" || !this.h.connected()) return;
+    if (!this.h.connected()) return;
+    await this.sizes();
+    if (answer2 !== "yes") return;
     for (const p of this.candidates()) {
       if (this.stopping.signal.aborted) return;
-      if (!this.can(p)) continue;
+      if (!this.can(p) || this.everyday.get().told.includes(p.id) && this.get(p.id).size?.huge) continue;
       const n = this.get(p.id);
       const m = await this.project(p.id, p.folder).measure().catch(() => null);
       if (!m?.files) continue;
@@ -40437,7 +40442,7 @@ var Follow = class {
       await this.addQuietly(p);
     }
   }
-  /** One added without you there: nothing opens, and why it couldn't is said once. */
+  /** One added without you there: nothing opens, and it's tried again at the next look. */
   async addQuietly(p) {
     let err;
     try {
@@ -40454,12 +40459,35 @@ var Follow = class {
     return true;
   }
   /** Files that come by themselves never fill the disk. */
-  async room() {
+  async room(to, bytes) {
     try {
-      const s = await fs90.promises.statfs(this.h.home());
-      return s.bavail * s.bsize > 1e10;
+      let at2 = to;
+      while (!fs90.existsSync(at2) && path85.dirname(at2) !== at2) at2 = path85.dirname(at2);
+      const s = await (this.h.space ?? spaceAt)(at2);
+      return s > 1e10 + bytes * 2;
     } catch {
       return false;
+    }
+  }
+  sizedAt = /* @__PURE__ */ new Map();
+  /** How much each saved project is, for your other PCs: once a day, written down when it says something new. */
+  async sizes() {
+    for (const p of this.h.projects()) {
+      const rec = this.records.get(p.id);
+      if (this.stopping.signal.aborted) return;
+      if (!p.folder || rec?.mode !== "saved" || rec.off || !rec.whole || Date.now() - (this.sizedAt.get(p.id) ?? 0) < DAY3) continue;
+      const m = await this.project(p.id, p.folder).measure().catch(() => null);
+      if (!m) continue;
+      this.sizedAt.set(p.id, Date.now());
+      const huge = hugeProject(m);
+      if (rec.bytes !== void 0 && huge === !!rec.huge && m.bytes < rec.bytes * 1.5 + 1e8) continue;
+      const got = (await this.h.store.read("project")).get(p.id);
+      const now = got?.value;
+      if (!got || now?.mode !== "saved" || now.off) continue;
+      const { huge: _, ...rest } = now;
+      const value = { ...rest, bytes: m.bytes, ...huge ? { huge: true } : {} };
+      if ((await this.h.store.write([{ kind: "project", id: p.id, value, expect: got.rev }])).ok) this.records.set(p.id, value);
+      else this.sizedAt.delete(p.id);
     }
   }
   /** Projects with their own repository whose key files (.env) go with the rest of your setup. */
@@ -40676,6 +40704,11 @@ var Follow = class {
     if (!b || this.stopping.signal.aborted) return;
     if (!this.h.projects().length) return this.failed(id, "Your projects couldn\u2019t be read yet. Pigeon tries again by itself.", 6e4);
     if (!p || p.folder) return this.arrived(id, null);
+    if (b.quiet && !await this.room(b.to, this.records.get(id)?.bytes ?? 0)) {
+      this.bringing.delete(id);
+      this.keepBringing();
+      return this.h.changed();
+    }
     b.stop = new AbortController();
     const signal = AbortSignal.any([b.stop.signal, this.stopping.signal]);
     const over = () => signal.aborted || this.bringing.get(id) !== b;
@@ -40824,6 +40857,11 @@ var Follow = class {
         await done(null);
         continue;
       }
+      if (rec?.off) {
+        await done({ at: now, no: "off" });
+        this.h.tell(`${e.pc} needs the files of ${p.label}. You stopped saving it, so right-click it here to keep it on every PC.`, id);
+        continue;
+      }
       if (!this.can(p)) {
         await done({ at: now, no: "wide" });
         this.h.tell(`${e.pc} needs the files of ${p.label}, but that folder holds more than one project, so it can\u2019t go whole.`, id);
@@ -40942,7 +40980,7 @@ function registerFollow(d) {
   said("follow:bring", (ids) => follow2.bring((Array.isArray(ids) ? ids : []).filter(isId2)));
   said("follow:askOther", (id) => isId2(id) ? follow2.askOther(id) : NO);
   said("follow:cancelAsk", (id) => isId2(id) ? follow2.cancelAsk(id) : NO);
-  said("follow:everyday", (yes, list2) => follow2.setEveryday(yes === true, picked(list2)));
+  said("follow:everyday", (yes, list2, unticked) => follow2.setEveryday(yes === true, picked(list2), (Array.isArray(unticked) ? unticked : []).filter(isId2)));
   said("follow:leave", (id) => isId2(id) ? follow2.leave(id) : NO);
   handle2("follow:kept", (id) => isId2(id) ? follow2.keptOf(id).slice(0, 500) : []);
   said("follow:putBack", (id) => typeof id === "string" && /^\d{13}-[0-9a-f]{8}$/.test(id) ? follow2.putBack(id) : NO);
@@ -40968,6 +41006,7 @@ function startFollow(a) {
     working: a.working,
     pc: a.pc,
     otherPc: a.otherPc,
+    theirPc: a.theirPc,
     sharing: a.sharing,
     settled: a.settled,
     home: a.home,
@@ -42573,15 +42612,15 @@ var ToolUpdater = class {
       const tar = isWin3 ? path90.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "/usr/bin/tar";
       const u = await run7(fs94.existsSync(tar) ? tar : "tar", ["-xzf", packed, "-C", part2], process.env, 10 * 6e4);
       if (!u.ok) throw new Error(`it couldn't be unpacked: ${u.out.slice(-200)}`);
-      const whole3 = path90.join(part2, "package");
-      const exe = t.exeIn(whole3);
+      const whole4 = path90.join(part2, "package");
+      const exe = t.exeIn(whole4);
       if (!exe) throw new Error("its program isn't where it was expected");
       const says2 = await (this.d.versionOf ?? ((e) => versionOf(e, this.d.env())))(exe);
       if (says2 !== newest.version) throw new Error(`it doesn't start (${says2 ?? "no answer"})`);
       if (t.works && !await t.works(exe)) throw new Error("it starts, but doesn't answer");
       const now = /* @__PURE__ */ new Date();
       fs94.utimesSync(exe, now, now);
-      await rename3(whole3, path90.join(dir, newest.version));
+      await rename3(whole4, path90.join(dir, newest.version));
       this.keep(t.id, { checkedAt: Date.now(), gotAt: Date.now() });
       this.tidy(t.id, newest.version);
       this.d.log(`${t.id} ${newest.version} is here (yours is ${own2.version}): chats use it from now on`);
@@ -43089,7 +43128,7 @@ function bringMade(root, id, to) {
     for (const e of fs98.readdirSync(from, { withFileTypes: true })) {
       const src = path95.join(from, e.name);
       const dest = path95.join(at2, e.name);
-      if (e.isSymbolicLink() || e.name === ".git") continue;
+      if (e.isSymbolicLink() || e.name === ".git" || e.isDirectory() && MADE_DIRS.has(e.name.toLowerCase())) continue;
       if (e.isDirectory()) {
         const st = fs98.lstatSync(dest, { throwIfNoEntry: false });
         walk2(src, st && !st.isDirectory() ? free(dest) : dest);
@@ -43100,7 +43139,7 @@ function bringMade(root, id, to) {
       fs98.mkdirSync(at2, { recursive: true });
       const same9 = fs98.lstatSync(dest, { throwIfNoEntry: false });
       if (!(same9?.isFile() && same9.size === fs98.statSync(src).size && fs98.readFileSync(dest).equals(fs98.readFileSync(src)))) {
-        fs98.copyFileSync(src, same9 ? free(dest) : dest, fs98.constants.COPYFILE_EXCL);
+        whole3(src, same9 ? free(dest) : dest);
         n++;
       }
       fs98.rmSync(src);
@@ -43108,6 +43147,21 @@ function bringMade(root, id, to) {
   };
   for (const name of fs98.existsSync(own2) ? fs98.readdirSync(own2) : []) if (fs98.statSync(path95.join(own2, name)).isDirectory()) walk2(path95.join(own2, name), to);
   return n;
+}
+function whole3(src, dest) {
+  const part2 = path95.join(path95.dirname(dest), `.${createHash17("sha256").update(dest).digest("hex").slice(0, 12)}.pigeon-part`);
+  fs98.rmSync(part2, { force: true });
+  try {
+    fs98.copyFileSync(src, part2, fs98.constants.COPYFILE_EXCL);
+    try {
+      fs98.linkSync(part2, dest);
+    } catch (e) {
+      if (e.code === "EEXIST" || fs98.lstatSync(dest, { throwIfNoEntry: false })) throw e;
+      fs98.renameSync(part2, dest);
+    }
+  } finally {
+    fs98.rmSync(part2, { force: true });
+  }
 }
 function free(p) {
   const { dir, name, ext } = path95.parse(p);
@@ -43493,9 +43547,9 @@ function linksStayInside(p, roots) {
       }
       target2 = target2.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
       if (!isSafeLocalPath(target2)) return false;
-      const whole3 = path98.isAbsolute(target2) ? target2 : path98.join(path98.dirname(cur), target2);
-      if (!normalisePath(whole3) || !roots.some((r) => isInside(whole3, r))) return false;
-      followed = path98.join(whole3, ...rest.slice(i + 1));
+      const whole4 = path98.isAbsolute(target2) ? target2 : path98.join(path98.dirname(cur), target2);
+      if (!normalisePath(whole4) || !roots.some((r) => isInside(whole4, r))) return false;
+      followed = path98.join(whole4, ...rest.slice(i + 1));
       break;
     }
     if (!followed) return true;
@@ -47294,6 +47348,12 @@ function arrivedChats(change) {
   return m;
 }
 var settling = /* @__PURE__ */ new Map();
+var theirPcs = /* @__PURE__ */ new Map();
+var someoneElsesPc = (pc) => {
+  const view = team();
+  const who = view.on && view.me ? view.owners.get(pc.toLowerCase()) : null;
+  return !!who && who !== view.me;
+};
 var otherPcs = /* @__PURE__ */ new Map();
 function settleWaiting(projectId) {
   const root = waitingDir2();
@@ -47308,21 +47368,26 @@ function settleWaiting(projectId) {
     for (const name of fs112.readdirSync(own2)) {
       const from = path107.join(own2, name);
       const kept2 = path107.join(projectsDir(), encodeCwd(from));
+      if (chat.draftsIn(from).length) left = true;
       const ids = fs112.existsSync(kept2) ? fs112.readdirSync(kept2).filter((f) => f.endsWith(".jsonl")).map((f) => f.slice(0, -".jsonl".length)).filter(isUuid2) : [];
       for (const id of ids) {
-        if (chat.isRunning(id) || copySending.has(id)) {
+        if (chat.isRunning(id) || chat.agentsRunning(id) || copySending.has(id)) {
           left = true;
           continue;
         }
         await chat.release(id, { onlyIdle: true });
         moveTranscriptHome(id, { path: from, repo: folder });
+        if (fs112.existsSync(path107.join(kept2, `${id}.jsonl`))) {
+          left = true;
+          continue;
+        }
         const now = path107.join(projectsDir(), encodeCwd(folder), `${id}.jsonl`);
         if (!fs112.existsSync(now)) continue;
         settledAt.set(id, now);
         arrivedChats((m) => m[id] = true);
       }
     }
-    if (left) return;
+    if (left) return void setTimeout(() => void settleWaiting(projectId), 6e4).unref();
     const n = bringMade(root, projectId, folder);
     if (n) log("projects", `${n} files made while waiting are in the project now`);
     index.scan("project");
@@ -49660,10 +49725,19 @@ function registerIpc() {
         if (was && Date.now() - was.at < 1e4) return was.pc;
         const found2 = (pc) => (otherPcs.set(id ?? "", { at: Date.now(), pc }), pc);
         const all = otherPcs.get("*");
-        const others2 = all && Date.now() - all.at < 1e4 ? all.names : devices().filter((d) => !d.isThisPc && d.engine !== null).map((d) => d.name);
+        const others2 = all && Date.now() - all.at < 1e4 ? all.names : devices().filter((d) => !d.isThisPc && d.engine !== null && !someoneElsesPc(d.name)).map((d) => d.name);
         otherPcs.set("*", { at: all?.names === others2 ? all.at : Date.now(), pc: null, names: others2 });
         const pcs = id && index.ready ? index.db.prepare("SELECT last_pc AS pc FROM conversations WHERE project_id = ? AND last_pc IS NOT NULL ORDER BY last_at DESC").all(id).map((r) => r.pc) : [];
         return found2(pcs.find((pc) => others2.includes(pc)) ?? others2[0] ?? null);
+      },
+      theirPc: (id) => {
+        if (!team().on || !index.ready) return null;
+        const was = theirPcs.get(id);
+        if (was && Date.now() - was.at < 1e4) return was.pc;
+        const pcs = index.db.prepare("SELECT last_pc AS pc FROM conversations WHERE project_id = ? AND last_pc IS NOT NULL ORDER BY last_at DESC").all(id).map((r) => r.pc);
+        const pc = pcs.some((x) => x !== thisMachine() && !someoneElsesPc(x)) ? null : pcs.find((x) => someoneElsesPc(x)) ?? null;
+        theirPcs.set(id, { at: Date.now(), pc });
+        return pc;
       },
       sharing: rest.sharing,
       home: () => app7.getPath("home"),
@@ -49889,7 +49963,7 @@ function registerIpc() {
     const inWaiting = isWaiting(waitingDir2(), cwd);
     const cameNow = !!id && !inWaiting && !!arrivedChats()[id];
     if (inWaiting) context = [context, `<system-reminder>
-The files of this project aren't on this computer yet: they are on ${(await follow?.view())?.projects.find((p) => p.id === about2)?.files.pc ?? "the user's other computer"}. The folder you are in is an empty stand-in. Don't recreate the project's files or guess what is in them. Do what can be done without them; when you need them, say so, and that "Bring them here" above the message box gets them. What you make here is moved into the project when it comes, never over its own files.
+The files of this project aren't on this computer yet: they are on ${((f) => f?.theirs ?? f?.pc)((await follow?.view())?.projects.find((p) => p.id === about2)?.files) ?? "the user's other computer"}. The folder you are in is an empty stand-in. Don't recreate the project's files or guess what is in them. Do what can be done without them; when you need them, say so, and that "Bring them here" above the message box gets them. What you make here is moved into the project when it comes, never over its own files.
 </system-reminder>`].filter(Boolean).join("\n\n");
     else if (cameNow) context = [context, `<system-reminder>
 The files of this project are on this computer now, in ${cwd}. The empty stand-in folder this chat worked in before is no longer used; what was made in it is in the project's folder (beside a file of the same name, with "(made while waiting)" in its name).
@@ -50650,11 +50724,11 @@ function registerPercy() {
     if (pictures === null) throw new Error(`Only PNG, JPEG, GIF or WebP images can be sent, at most ${MOST_IMAGES} at a time`);
     if (typeof text4 === "string") void percy?.core.write(text4, pictures);
   });
-  handle("percy:image", async (v, whole3) => {
+  handle("percy:image", async (v, whole4) => {
     const a = isPictureId(v) ? percy?.core.picture(v) ?? null : null;
     const buf = a && Buffer.from(a.data, "base64");
     if (!a || !buf || !decodable(buf)) return null;
-    const shown2 = whole3 === true ? { buf, mediaType: a.mediaType } : await thumbnail(buf, a.mediaType, null).catch(() => null);
+    const shown2 = whole4 === true ? { buf, mediaType: a.mediaType } : await thumbnail(buf, a.mediaType, null).catch(() => null);
     return shown2 && `data:${shown2.mediaType};base64,${shown2.buf.toString("base64")}`;
   });
   handle("percy:react", (m, n, emoji) => percy?.core.react("you", id(m), n, emoji) ?? false);
