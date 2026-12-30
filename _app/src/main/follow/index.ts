@@ -568,10 +568,14 @@ export class Follow {
     }
     this.everyday.set({ answer: "yes" });
     // (For your other PCs: what follows you comes there by itself.)
-    const e = (await this.h.store.read("everyday")).get("answer");
-    if ((e?.value as { yes?: boolean } | undefined)?.yes !== true) await this.h.store.write([{ kind: "everyday", id: "answer", value: { yes: true }, expect: e?.rev ?? 0 }]);
+    await this.sayYes().catch(() => undefined); // (tried again at each look)
     this.h.changed();
     return { ok: true };
+  }
+  private async sayYes() {
+    const e = (await this.h.store.read("everyday")).get("answer");
+    if ((e?.value as { yes?: boolean } | undefined)?.yes === true) return void (this.everywhere = true);
+    if ((await this.h.store.write([{ kind: "everyday", id: "answer", value: { yes: true }, expect: e?.rev ?? 0 }])).ok) this.everywhere = true;
   }
   /** A new one that stays on this PC. */
   leave(id: string): { ok: boolean } {
@@ -595,6 +599,7 @@ export class Follow {
       if (come.length) this.bring(come.map((p) => p.id), true);
     }
     if (!this.h.connected()) return;
+    if (answer === "yes" && !this.everywhere) await this.sayYes().catch(() => undefined);
     await this.sizes();
     if (answer !== "yes") return;
     for (const p of this.candidates()) {

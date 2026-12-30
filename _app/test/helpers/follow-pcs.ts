@@ -12,7 +12,7 @@ import { PersonalStore } from "../../src/main/follow/store";
 import { FakeGitHub } from "./fake-github";
 
 export const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "follow-test-")));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+afterAll(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }), 180_000); // (tens of thousands of files, on a busy machine)
 export const TOKEN = `ghp_${"a1B2".repeat(9)}`;
 export const ID = "folder:garden-plans";
 export let n = 0;

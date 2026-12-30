@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-const SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "protocol.version=2"];
+const SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "protocol.version=2"];
 
 export interface Ran {
   ok: boolean;
@@ -105,10 +105,18 @@ export type Put = { path: string; exec?: boolean; body: Buffer | (() => Promise<
 export type Pushed = { ok: true; tip: string } | { ok: false; why: "moved" | "refused" | "gone" | "offline"; err: string };
 
 /** What went wrong with GitHub, from git's words. */
-export function whyFailed(err: string): "moved" | "refused" | "gone" | "offline" {
-  if (/repository not found|does not appear to be a git repository|not found/i.test(err) && !/could not resolve/i.test(err)) return "gone";
-  if (/GH0\d\d|pre-receive hook declined|remote rejected|protected|exceeds GitHub|too large|permission|denied|403|401|authentication failed|could not read Username|archived|read-only/i.test(err)) return "refused";
-  if (/non-fast-forward|fetch first|stale info|cannot lock ref|reference already exists|\[rejected\]/i.test(err)) return "moved";
+export function whyFailed(said: string): "moved" | "refused" | "gone" | "offline" {
+  // Names, addresses, versions and counts say nothing: "403" is in one version's number in a hundred.
+  const err = said
+    .replace(/^\s*(?:remote: )?(?:Enumerating|Counting|Compressing|Receiving|Resolving|Writing|Total)\b.*$/gm, "")
+    .replace(/^\s*(?:To|From) .*$/gm, "")
+    .replace(/'[^'\n]*'|\bhttps?:\/\/[^\s']+/g, "''")
+    .replace(/\b[0-9a-f]{7,64}\b/g, "");
+  if (/repository (?:'' )?not found|does not appear to be a git repository|not found/i.test(err) && !/could not resolve/i.test(err)) return "gone";
+  // Another PC was first: also at the very same moment, which GitHub says as its own "remote rejected".
+  // (Its own rules can say "protected" or "declined" beside it: those come first.)
+  if (!/declined|GH0\d\d|protected/i.test(err) && /non-fast-forward|fetch first|stale info|cannot lock ref|failed to update ref|reference already exists|\[rejected\]/i.test(err)) return "moved";
+  if (/GH0\d\d|pre-receive hook declined|remote rejected|protected|exceeds GitHub|too large|permission|denied|\b40[13]\b|authentication failed|could not read Username|archived|read-only/i.test(err)) return "refused";
   return "offline";
 }
 

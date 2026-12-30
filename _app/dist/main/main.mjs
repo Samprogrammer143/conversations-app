@@ -34558,7 +34558,7 @@ function standInCompanies(file4, broadcast2) {
 
 // src/main/setup/git.ts
 import { execFile as execFile8 } from "node:child_process";
-var SAFE3 = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-c", "commit.gpgsign=false", "-c", "gc.auto=0"];
+var SAFE3 = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 function git2(cwd, args, { timeoutMs = 6e4, env = {} } = {}) {
   const base2 = { ...process.env };
   for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR"]) delete base2[k];
@@ -37171,7 +37171,7 @@ import path85 from "node:path";
 import { spawn as spawn17 } from "node:child_process";
 import fs82 from "node:fs";
 import path77 from "node:path";
-var SAFE4 = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "protocol.version=2"];
+var SAFE4 = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "protocol.version=2"];
 var clean = (s) => s.replace(/(\bhttps?:\/\/)[^\s/@]+@/gi, "$1").replace(/\b(authorization:\s*\w+\s+)\S+/gi, "$1\u2026").replace(/\b(gh[pousr]_|github_pat_)\w+/g, "$1\u2026");
 function run6(cwd, args, { env = {}, input, stallMs = 5 * 6e4, signal, onOut, onErr, yours } = {}) {
   const base2 = { ...process.env };
@@ -37224,10 +37224,11 @@ function run6(cwd, args, { env = {}, input, stallMs = 5 * 6e4, signal, onOut, on
   });
 }
 var quoted3 = (p) => `"${p.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
-function whyFailed(err) {
-  if (/repository not found|does not appear to be a git repository|not found/i.test(err) && !/could not resolve/i.test(err)) return "gone";
-  if (/GH0\d\d|pre-receive hook declined|remote rejected|protected|exceeds GitHub|too large|permission|denied|403|401|authentication failed|could not read Username|archived|read-only/i.test(err)) return "refused";
-  if (/non-fast-forward|fetch first|stale info|cannot lock ref|reference already exists|\[rejected\]/i.test(err)) return "moved";
+function whyFailed(said) {
+  const err = said.replace(/^\s*(?:remote: )?(?:Enumerating|Counting|Compressing|Receiving|Resolving|Writing|Total)\b.*$/gm, "").replace(/^\s*(?:To|From) .*$/gm, "").replace(/'[^'\n]*'|\bhttps?:\/\/[^\s']+/g, "''").replace(/\b[0-9a-f]{7,64}\b/g, "");
+  if (/repository (?:'' )?not found|does not appear to be a git repository|not found/i.test(err) && !/could not resolve/i.test(err)) return "gone";
+  if (!/declined|GH0\d\d|protected/i.test(err) && /non-fast-forward|fetch first|stale info|cannot lock ref|failed to update ref|reference already exists|\[rejected\]/i.test(err)) return "moved";
+  if (/GH0\d\d|pre-receive hook declined|remote rejected|protected|exceeds GitHub|too large|permission|denied|\b40[13]\b|authentication failed|could not read Username|archived|read-only/i.test(err)) return "refused";
   return "offline";
 }
 var DAMAGED = /(?<!remote: .*)(?:is corrupt|corrupt loose|object file .* is empty|unable to (?:unpack|parse)|inflate: |bad file$|garbage at end of loose|not a GIT packfile|too short to be a packfile|wrong index v\d|packfile .* (?:cannot|does not|is far too short)|index file .* (?:is too small|corrupt|signature))/im;
@@ -40398,10 +40399,14 @@ var Follow = class {
       if (err) return { ok: false, err };
     }
     this.everyday.set({ answer: "yes" });
-    const e = (await this.h.store.read("everyday")).get("answer");
-    if (e?.value?.yes !== true) await this.h.store.write([{ kind: "everyday", id: "answer", value: { yes: true }, expect: e?.rev ?? 0 }]);
+    await this.sayYes().catch(() => void 0);
     this.h.changed();
     return { ok: true };
+  }
+  async sayYes() {
+    const e = (await this.h.store.read("everyday")).get("answer");
+    if (e?.value?.yes === true) return void (this.everywhere = true);
+    if ((await this.h.store.write([{ kind: "everyday", id: "answer", value: { yes: true }, expect: e?.rev ?? 0 }])).ok) this.everywhere = true;
   }
   /** A new one that stays on this PC. */
   leave(id) {
@@ -40424,6 +40429,7 @@ var Follow = class {
       if (come.length) this.bring(come.map((p) => p.id), true);
     }
     if (!this.h.connected()) return;
+    if (answer2 === "yes" && !this.everywhere) await this.sayYes().catch(() => void 0);
     await this.sizes();
     if (answer2 !== "yes") return;
     for (const p of this.candidates()) {

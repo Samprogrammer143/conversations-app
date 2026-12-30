@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { whyFailed } from "../src/main/follow/bare";
 import { hub, n, newVault, type PC, pc, saved, } from "./helpers/follow-pcs";
 
 describe("the private repository", () => {
@@ -94,4 +95,35 @@ describe("a project with a repository of its own", () => {
     expect(g(a, "log", "--oneline").split("\n").length).toBe(1);
     expect(hub.repos.length).toBe(1);
   });
+});
+
+describe("two PCs saving at the same moment", () => {
+  it("both get through, each time: GitHub turning one away for the other's version isn't “not allowed”", async () => {
+    const [a, b] = [pc("Home"), pc("Laptop")];
+    await a.store.make();
+    await b.store.state();
+    for (let i = 0; i < 12; i++) {
+      const said = await Promise.all([a, b].map((p) => p.store.write([{ kind: "k", id: `${p.name}${i}`, value: i, expect: 0 }])));
+      expect(said).toEqual([{ ok: true }, { ok: true }]);
+    }
+    expect((await a.store.read("k")).size + (await b.store.read("k")).size).toBeGreaterThanOrEqual(24);
+  }, 120_000);
+});
+
+describe("what git says when it can't send", () => {
+  const url = "https://github.com/alex/pigeon-protected-areas-403.git";
+  const v = "b3a17e7a44585aea845b5a21d782508e16401b37"; // ("401" is in it)
+  it.each([
+    ["moved", `To ${url}\n ! [rejected]        ${v} -> main (fetch first)\nerror: failed to push some refs to '${url}'`],
+    ["moved", `Writing objects: 100% (403/403), 401 bytes, done.\n ! [rejected] ${v} -> main (non-fast-forward)`],
+    ["moved", `remote: error: cannot lock ref 'refs/heads/main': is at ${v} but expected ${v}\nTo ${url}\n ! [remote rejected] ${v} -> main (failed to update ref)`],
+    ["refused", `remote: error: GH006: Protected branch update failed for refs/heads/main.\nTo ${url}\n ! [remote rejected] ${v} -> main (protected branch hook declined)`],
+    ["refused", `remote: error: GH013: Repository rule violations found for refs/heads/main.\n ! [remote rejected] ${v} -> main (push declined due to repository rule violations)`],
+    ["refused", `remote: Permission to alex/x.git denied to alex.\nfatal: unable to access '${url}/': The requested URL returned error: 403`],
+    ["refused", `fatal: Authentication failed for '${url}/'`],
+    ["refused", "error: RPC failed; HTTP 401 curl 22"],
+    ["gone", `remote: Repository not found.\nfatal: repository '${url}/' not found`],
+    ["offline", `fatal: unable to access '${url}/': Could not resolve host: github.com`],
+    ["offline", `Receiving objects: 12% (401/3300)\nfatal: early EOF`],
+  ])("%s: %s", (why, err) => expect(whyFailed(err)).toBe(why));
 });

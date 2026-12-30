@@ -266,6 +266,20 @@ it("one you stopped saving isn't started again from another PC: you're told ther
   expect((await of(b, "Web")).files).toMatchObject({ asked: true, no: "off" });
 }, T);
 
+it("your yes reaches the other PC, also when GitHub couldn't take it at first", async () => {
+  const a = whole("Home", "Laptop", [proj("Web")]);
+  here(a, "Web", { "index.html": "home\n" });
+  const write = a.store.write.bind(a.store);
+  let no = true;
+  a.store.write = async (c) => (no && c[0].kind === "everyday" ? { ok: false, err: "GitHub couldn’t be reached." } : write(c));
+  expect(await a.follow.setEveryday(true, [{ id: "folder:web", choices: {} }])).toEqual({ ok: true });
+  await saved(a, "Web");
+  expect((await a.store.read("everyday")).size).toBe(0);
+  no = false;
+  await a.follow.all();
+  await vi.waitFor(async () => expect((await a.store.read("everyday")).get("answer")?.value).toEqual({ yes: true }), { timeout: 20_000 });
+}, T);
+
 it("Cancel: nothing is sent, and nothing comes", async () => {
   const a = whole("Home", "Laptop", [proj("Web")]);
   here(a, "Web", { "index.html": "home\n" });

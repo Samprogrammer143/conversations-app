@@ -7,12 +7,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/main/log", () => ({ log: () => {} }));
+const said: string[] = [];
+vi.mock("../src/main/log", () => ({ log: (...a: unknown[]) => void said.push(a.join(" ")) }));
 const { arrivingDir, downloadChats, forGood, receivedIn } = await import("../src/main/setup/chats-download");
 type P = import("../src/main/setup/chats-download").DownloadProgress;
 
 let dir = "";
-const g = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+// (Git 2.55 tidies a new repository by itself, while this copies it: files went missing under the copy.)
+const g = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 /** A repository with `n` files of random bytes (they don't shrink). */
 function origin(n: number, size = 20_000) {
   const work = path.join(dir, "work");
@@ -38,6 +40,11 @@ const whole = (n: number, size = 20_000) => {
   expect(g(repo, "status", "--porcelain")).toBe("");
   expect(g(repo, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
 };
+beforeEach(({ onTestFailed }) => {
+  said.length = 0;
+  // (One that waits for ever says why.)
+  onTestFailed(() => console.error(`the download said:\n${said.slice(-5).join("\n")}`));
+});
 beforeEach(() => void (dir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-dl-"))));
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
