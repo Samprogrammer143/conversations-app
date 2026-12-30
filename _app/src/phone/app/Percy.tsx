@@ -1,6 +1,7 @@
 // Percy on the phone: a chat like any other person's, and, behind his name, what he keeps an eye
 // on, what he knows, what he did and what he may do. The PC decides everything; this shows it.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { create } from "zustand";
 import { native } from "../native";
 import { untilWords } from "../../percy/away";
 import { LEVEL_ROWS, levelOf } from "../../percy/bounds";
@@ -8,17 +9,19 @@ import { BROWSER } from "../../percy/browser";
 import { often } from "../../percy/look";
 import { named, spoken } from "../../percy/messages";
 import { MOSTS } from "../../percy/mind";
-import { CAPS, openLabel, PLAN, SECTIONS, type Eye, type LogEntry, type Message, type NotePoint, type PercyState, type PlanView, type Section } from "../../percy/types";
+import { CAPS, MOST_IMAGES, openLabel, PLAN, SECTIONS, type Eye, type LogEntry, type Message, type NotePoint, type PercyState, type PlanView, type Section } from "../../percy/types";
 import { Icon } from "../../renderer/components/Icon";
 import { modelMenu, useModelList } from "../../renderer/features/Automations";
-import { atTime, Bird, Bubble, CAP_OPTIONS, clock, dayOf, DEFAULT, did, dot, LIMITS, mood, Pixels, SMALL, tokens, when } from "../../renderer/features/Percy";
+import { atTime, Bird, Bubble, CAP_OPTIONS, clock, dayOf, DEFAULT, did, dot, LIMITS, mood, Pixels, SMALL, tokens, Typing, when } from "../../renderer/features/Percy";
 import { react } from "../../renderer/features/Reactions";
 import { api } from "../../renderer/lib/api";
 import { dayLabel } from "../../renderer/lib/format";
 import { slots } from "../../renderer/lib/slots";
 import { useStore } from "../../renderer/lib/store";
+import type { Attachment } from "../../shared/types";
+import { pickPhotos } from "../photos";
 import { session, useBack, usePhone } from "../state";
-import { AskSheet, Big, Cell, cls, Group, Header, MenuButton, PageOf, PickCell, Round, Sheet, Small, Switch, useHold } from "./kit";
+import { AskSheet, Big, Cell, cls, Group, Header, MenuButton, PageOf, PickCell, Round, Sheet, Small, Switch, useHold, Working } from "./kit";
 import { ask, percyUnread, useLive } from "./live";
 import { CallBar, CallSheet, startCall } from "./Call";
 import { toFix, useMyApps } from "./Connections";
@@ -262,10 +265,8 @@ function Chat({ s: kept, shown }: { s: PercyState; shown: boolean }) {
           ))}
           {!s.messages.length && <p className="ph-none">Say hello, or ask him what’s going on.</p>}
           {s.busy && (
-            <div className="percy-bubble percy-typing" role="status" aria-label={s.busy}>
-              <i />
-              <i />
-              <i />
+            <div className="percy-busy" role="status" aria-label={s.busy}>
+              <Typing />
             </div>
           )}
         </div>
@@ -289,11 +290,47 @@ function Chat({ s: kept, shown }: { s: PercyState; shown: boolean }) {
   );
 }
 
-let draft = "";
+/** What you are writing to him (it stays while you are elsewhere in the app). */
+const useDraft = create<{ text: string; photos: Attachment[]; sending: boolean }>(() => ({ text: "", photos: [], sending: false }));
+
+/** With photos it takes a moment: it all stays in the box until it is there, and if it doesn't get there. */
+async function sendPhotos(text: string, photos: Attachment[]) {
+  const before = new Set(useLive.getState().percy?.messages.map((m) => m.id));
+  // (It may be there although the PC's word on it got lost on the way back.)
+  const arrived = () => !!useLive.getState().percy?.messages.some((m) => m.kind === "you" && !before.has(m.id) && m.text === text && m.images?.length === photos.length);
+  useDraft.setState({ sending: true });
+  let ok = false;
+  let cutOff = true;
+  for (let tries = 0; cutOff && tries < 3; tries++) {
+    cutOff = false;
+    const offs: (() => void)[] = [];
+    ok = await Promise.race([
+      api.percy.write(text, photos),
+      new Promise<void>((r) => offs.push(useLive.subscribe(() => arrived() && r()))),
+      // The connection went and came back: what was on its way then never answers. Once the PC has
+      // said what his chat has now, it is there, or it has to go again.
+      new Promise<void>((_, no) => {
+        const back = () =>
+          void api.percy.state().then((percy) => {
+            useLive.setState({ percy });
+            setTimeout(() => ((cutOff = !arrived()), no()), 1500);
+          }, () => {});
+        window.addEventListener("app:resync-chat", back);
+        offs.push(() => window.removeEventListener("app:resync-chat", back));
+      }),
+    ]).then(() => true, arrived);
+    offs.forEach((f) => f());
+  }
+  useDraft.setState(ok ? { text: "", photos: [], sending: false } : { sending: false });
+  if (!ok) toast("That didn’t reach your PC. Try again.");
+}
+
 function Write() {
-  const [text, setText] = useState(draft);
+  const { text, photos, sending } = useDraft();
+  const setText = (t: string) => useDraft.setState({ text: t });
   const area = useRef<HTMLTextAreaElement>(null);
-  draft = text;
+  const [reading, setReading] = useState(false);
+  const left = MOST_IMAGES - photos.length;
   useLayoutEffect(() => {
     const el = area.current!;
     el.style.height = "auto";
@@ -301,18 +338,46 @@ function Write() {
   }, [text]);
   const send = () => {
     const t = text.trim();
-    if (!t) return;
+    if (!ready) return;
+    if (photos.length) return void sendPhotos(t, photos);
     setText("");
     void api.percy.write(t).catch(() => {
-      setText((now) => now || t);
+      setText(useDraft.getState().text || t);
       toast("That didn’t reach your PC. Try again.");
     });
   };
+  const add = async () => {
+    if (left <= 0) return toast(`${MOST_IMAGES} pictures at a time`);
+    setReading(true);
+    const more = await pickPhotos(left).catch(() => []);
+    setReading(false);
+    if (more.length) useDraft.setState((d) => ({ photos: [...d.photos, ...more].slice(0, MOST_IMAGES) }));
+  };
+  const ready = !sending && !reading && (!!text.trim() || photos.length > 0);
   return (
     <div className="ph-pill">
-      <textarea ref={area} rows={1} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask Percy anything" aria-label="Message Percy" />
-      <button type="button" className={cls("go", !!text.trim() && "ready")} aria-label="Send" disabled={!text.trim()} onPointerDown={(e) => e.preventDefault()} onClick={send}>
-        <Icon name="arrow-up" size={20} />
+      {photos.length > 0 && (
+        <div className={cls("photos", sending && "sending")} role="group" aria-label="Photos to send">
+          {photos.map((p, i) => (
+            <span key={`${i}${p.data.length}`}>
+              <img src={`data:${p.mediaType};base64,${p.data}`} alt={p.name} />
+              {!sending && (
+                <button type="button" aria-label={`Remove photo ${i + 1}`} onPointerDown={(e) => e.preventDefault()} onClick={() => useDraft.setState({ photos: photos.filter((x) => x !== p) })}>
+                  <i>
+                    <Icon name="x" size={12} strokeWidth={2.5} />
+                  </i>
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+      <button type="button" className="add" aria-label="Add photos" disabled={sending || reading} onPointerDown={(e) => e.preventDefault()} onClick={() => void add()}>
+        {reading ? <Working size={18} /> : <Icon name="plus" size={22} />}
+      </button>
+      <textarea ref={area} rows={1} value={text} readOnly={sending} onChange={(e) => setText(e.target.value)} placeholder="Ask Percy anything" aria-label="Message Percy" />
+      <button type="button" className={cls("go", ready && "ready")} aria-label={sending ? "Sending" : "Send"} disabled={!ready} onPointerDown={(e) => e.preventDefault()} onClick={send}>
+        {sending ? <Working size={20} /> : <Icon name="arrow-up" size={20} />}
       </button>
     </div>
   );

@@ -41,12 +41,21 @@ export function fromBase64(data: string, type: string): Blob {
   return new Blob([bytes], { type });
 }
 
+/** How big an image may stay: bytes of file, and (when it matters) pixels of its longest side. */
+export interface Fit {
+  max: number;
+  longest: number;
+  steps: readonly [number, number][];
+}
+const API_FIT: Fit = { max: MAX_FILE, longest: Infinity, steps: SHRINK_STEPS };
+
 /** An image that fits: the file as it is when it already does, otherwise a smaller WebP. Null when it can't be read. */
-export async function fitImage(blob: Blob, mediaType: string): Promise<{ mediaType: string; data: string; shrunk: boolean } | null> {
-  if (blob.size <= MAX_FILE) {
+export async function fitImage(blob: Blob, mediaType: string, { max, longest: most, steps }: Fit = API_FIT): Promise<{ mediaType: string; data: string; shrunk: boolean } | null> {
+  const asIs = async () => {
     const data = await toBase64(blob);
     return data ? { mediaType, data, shrunk: false } : null;
-  }
+  };
+  if (blob.size <= max && most === Infinity) return asIs();
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(blob);
@@ -54,17 +63,20 @@ export async function fitImage(blob: Blob, mediaType: string): Promise<{ mediaTy
     return null;
   }
   try {
-    for (const [longest, quality] of SHRINK_STEPS) {
+    if (blob.size <= max && Math.max(bitmap.width, bitmap.height) <= most) return await asIs();
+    for (const [longest, quality] of steps) {
       const size = fitSize(bitmap.width, bitmap.height, longest);
       const canvas = document.createElement("canvas");
       canvas.width = size.width;
       canvas.height = size.height;
-      const ctx = canvas.getContext("2d");
+      // (Not on the graphics chip: it is read back at once, and a phone's may be busy or short of memory.)
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
       if (!ctx) return null;
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(bitmap, 0, 0, size.width, size.height);
       const out = await encode(canvas, quality);
-      if (out && out.type === "image/webp" && out.size <= MAX_FILE) {
+      canvas.width = canvas.height = 0;
+      if (out && out.type === "image/webp" && out.size <= max) {
         const data = await toBase64(out);
         return data ? { mediaType: "image/webp", data, shrunk: true } : null;
       }

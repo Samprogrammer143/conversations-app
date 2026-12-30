@@ -85,7 +85,7 @@ export function query({ prompt, options = {} }) {
   };
   const ask = async (toolName, input, id, signal) => (options.canUseTool ? options.canUseTool(toolName, input, { signal, toolUseID: id, suggestions: [] }) : { behavior: "allow", updatedInput: input });
 
-  async function handle(text) {
+  async function handle(text, pictures = []) {
     const abort = new AbortController();
     let release;
     const stopped = new Promise((r) => (release = r));
@@ -95,7 +95,7 @@ export function query({ prompt, options = {} }) {
       if (!options.resume) await sleep(Number(process.env.FAKE_CLAUDE_START_MS) || 0);
       out.push({ type: "system", subtype: "init", session_id: sessionId, model, permissionMode: options.permissionMode ?? "default", capabilities: [] });
     }
-    write("user", { role: "user", content: text });
+    write("user", { role: "user", content: pictures.length ? [...pictures, { type: "text", text }] : text });
     let answer = "";
     try {
       await sleep(30);
@@ -217,7 +217,7 @@ export function query({ prompt, options = {} }) {
         out.push({ type: "result", subtype: "success", num_turns: 0, session_id: sessionId });
         continue;
       }
-      await handle(textOf(m?.message?.content));
+      await handle(textOf(m?.message?.content), Array.isArray(m?.message?.content) ? m.message.content.filter((b) => b.type === "image") : []);
     }
     out.end();
   })().catch(() => out.end());
