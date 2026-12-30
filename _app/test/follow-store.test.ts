@@ -122,6 +122,7 @@ describe("what git says when it can't send", () => {
     ["refused", `remote: Permission to alex/x.git denied to alex.\nfatal: unable to access '${url}/': The requested URL returned error: 403`],
     ["refused", `fatal: Authentication failed for '${url}/'`],
     ["refused", "error: RPC failed; HTTP 401 curl 22"],
+    ["refused", `remote: error: cannot lock ref 'refs/heads/main': Unable to create main.lock: Permission denied\n ! [remote rejected] ${v} -> main (failed to update ref)`],
     ["gone", `remote: Repository not found.\nfatal: repository '${url}/' not found`],
     ["offline", `fatal: unable to access '${url}/': Could not resolve host: github.com`],
     ["offline", `Receiving objects: 12% (401/3300)\nfatal: early EOF`],

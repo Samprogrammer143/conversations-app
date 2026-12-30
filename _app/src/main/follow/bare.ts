@@ -115,7 +115,7 @@ export function whyFailed(said: string): "moved" | "refused" | "gone" | "offline
   if (/repository (?:'' )?not found|does not appear to be a git repository|not found/i.test(err) && !/could not resolve/i.test(err)) return "gone";
   // Another PC was first: also at the very same moment, which GitHub says as its own "remote rejected".
   // (Its own rules can say "protected" or "declined" beside it: those come first.)
-  if (!/declined|GH0\d\d|protected/i.test(err) && /non-fast-forward|fetch first|stale info|cannot lock ref|failed to update ref|reference already exists|\[rejected\]/i.test(err)) return "moved";
+  if (!/declined|GH0\d\d|protected|permission|denied/i.test(err) && /non-fast-forward|fetch first|stale info|cannot lock ref|failed to update ref|reference already exists|\[rejected\]/i.test(err)) return "moved";
   if (/GH0\d\d|pre-receive hook declined|remote rejected|protected|exceeds GitHub|too large|permission|denied|\b40[13]\b|authentication failed|could not read Username|archived|read-only/i.test(err)) return "refused";
   return "offline";
 }

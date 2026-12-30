@@ -37227,7 +37227,7 @@ var quoted3 = (p) => `"${p.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/
 function whyFailed(said) {
   const err = said.replace(/^\s*(?:remote: )?(?:Enumerating|Counting|Compressing|Receiving|Resolving|Writing|Total)\b.*$/gm, "").replace(/^\s*(?:To|From) .*$/gm, "").replace(/'[^'\n]*'|\bhttps?:\/\/[^\s']+/g, "''").replace(/\b[0-9a-f]{7,64}\b/g, "");
   if (/repository (?:'' )?not found|does not appear to be a git repository|not found/i.test(err) && !/could not resolve/i.test(err)) return "gone";
-  if (!/declined|GH0\d\d|protected/i.test(err) && /non-fast-forward|fetch first|stale info|cannot lock ref|failed to update ref|reference already exists|\[rejected\]/i.test(err)) return "moved";
+  if (!/declined|GH0\d\d|protected|permission|denied/i.test(err) && /non-fast-forward|fetch first|stale info|cannot lock ref|failed to update ref|reference already exists|\[rejected\]/i.test(err)) return "moved";
   if (/GH0\d\d|pre-receive hook declined|remote rejected|protected|exceeds GitHub|too large|permission|denied|\b40[13]\b|authentication failed|could not read Username|archived|read-only/i.test(err)) return "refused";
   return "offline";
 }
@@ -40407,6 +40407,7 @@ var Follow = class {
     const e = (await this.h.store.read("everyday")).get("answer");
     if (e?.value?.yes === true) return void (this.everywhere = true);
     if ((await this.h.store.write([{ kind: "everyday", id: "answer", value: { yes: true }, expect: e?.rev ?? 0 }])).ok) this.everywhere = true;
+    else this.h.log("projects: your yes isn't on GitHub yet, so your other PCs don't know; tried again at the next look");
   }
   /** A new one that stays on this PC. */
   leave(id) {

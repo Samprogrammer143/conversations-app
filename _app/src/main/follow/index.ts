@@ -576,6 +576,7 @@ export class Follow {
     const e = (await this.h.store.read("everyday")).get("answer");
     if ((e?.value as { yes?: boolean } | undefined)?.yes === true) return void (this.everywhere = true);
     if ((await this.h.store.write([{ kind: "everyday", id: "answer", value: { yes: true }, expect: e?.rev ?? 0 }])).ok) this.everywhere = true;
+    else this.h.log("projects: your yes isn't on GitHub yet, so your other PCs don't know; tried again at the next look");
   }
   /** A new one that stays on this PC. */
   leave(id: string): { ok: boolean } {
