@@ -202,7 +202,7 @@ export function handoffEntries(entries: Entry[], brief: string, from: { model: s
 export function lastReplyModel(entries: Entry[]): string | null {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (!e.isSidechain && e.type === "assistant" && e.message?.model && e.message.model !== "<synthetic>") return e.message.model;
+    if (!e.isSidechain && e.type === "assistant" && e.message?.model && e.message.model !== "<synthetic>") return e.importedFrom ? null : e.message.model;
   }
   return null;
 }
@@ -254,7 +254,7 @@ function tailEntries(file: string, max: number): Entry[] {
 }
 
 /**
- * Whether the chat's latest reply was Codex's, so Claude is taking it over now (your message
+ * Whether Claude is taking over from another tool or an imported history (your message
  * is written unmarked whoever answers; a reply is marked). Read from the end of the file only:
  * a Claude-only chat, some hundreds of megabytes, costs a small read at each resume.
  */
@@ -264,7 +264,7 @@ export function lastReplyIsCodex(file: string): boolean {
     const entries = tailEntries(file, max);
     for (let i = entries.length - 1; i >= 0; i--) {
       const e = entries[i];
-      if (!e.isSidechain && e.type === "assistant") return !!e.codex;
+      if (!e.isSidechain && e.type === "assistant") return !!e.codex || !!e.importedFrom;
     }
   }
   return false;
@@ -310,7 +310,7 @@ export function claudeHandover(entries: Entry[]): Entry[] {
     }
   }
   const tail = entries.slice(from).filter((e) => !e.isSidechain);
-  if (!tail.some((e) => e.codex)) return [];
+  if (!tail.some((e) => e.codex || e.importedFrom)) return [];
   const size = tail.reduce((n, e) => n + contextChars(e), 0);
   if (size <= CLAUDE_HANDOVER_MAX) return [];
   const parent = lastUuid(entries);
@@ -319,7 +319,7 @@ export function claudeHandover(entries: Entry[]): Entry[] {
   const { kept, from: left } = newestTurns(toTurns(tail), CLAUDE_SUMMARY_MAX);
   const text = [
     "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.",
-    `[Pigeon app: this chat ran on another company's model (through Codex or Antigravity), and its record was too long to hand over whole. Below is the chat since its last summary, with long tool outputs cut short${left ? `; its first ${left} turns are left out to fit` : ""}. The full record stays in the chat's file.]`,
+    `[Pigeon app: this chat ran in another tool and its record was too long to hand over whole. Below is the chat since its last summary, with long tool outputs cut short${left ? `; its first ${left} turns are left out to fit` : ""}. The full record stays in the chat's file.]`,
     ...kept.map((t) => `${t.role === "user" ? "User" : "Assistant"}:\n${t.text}`),
   ].join("\n\n");
   const base = { isSidechain: false, timestamp: new Date().toISOString(), userType: "external", entrypoint: "conversations", cwd: last.cwd, sessionId: last.sessionId };

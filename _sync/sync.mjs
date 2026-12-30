@@ -607,6 +607,15 @@ try {
   else if (cmd === "folders") printJson({ ok: true, folders: localProjectFolders({ refresh: !!args.refresh }) });
   else if (cmd === "push-pending") printJson(pushPending());
   else if (cmd === "upload-existing") doUploadExisting(args);
+  // Imports are scoped to the chats just added. A separate command makes an
+  // older engine fail closed rather than interpreting this as a full upload.
+  else if (cmd === "upload-imported") {
+    const ids = readStdin();
+    if (!Array.isArray(ids) || !ids.length || !ids.every((id) => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id))) {
+      throw new SyncError("Missing or invalid imported chat ids.", "usage");
+    }
+    printJson(uploadExisting({ only: new Set(ids.map((id) => id.toLowerCase())) }));
+  }
   else if (cmd === "announce") doAnnounce(args);
   else if (cmd === "config") doConfig(args);
   else if (cmd === "rules") doRules(args);

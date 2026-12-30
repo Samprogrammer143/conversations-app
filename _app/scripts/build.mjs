@@ -16,7 +16,7 @@ fs.rmSync(path.join(dist, "preload"), { recursive: true, force: true });
 
 await esbuild({
   absWorkingDir: root,
-  entryPoints: { main: "src/main/main.ts", "index-worker": "src/main/index/worker.ts" },
+  entryPoints: { main: "src/main/main.ts", "index-worker": "src/main/index/worker.ts", "import-worker": "src/main/chat-import/worker.ts" },
   outdir: "dist/main",
   outExtension: { ".js": ".mjs" },
   bundle: true,
@@ -93,7 +93,7 @@ await esbuild({
 
 // Claude's Agent SDK must never be inside the app's code: its licence doesn't allow
 // shipping it in the public repository. The app loads it from the PC (src/main/chat/sdk.ts).
-for (const f of ["main/main.mjs", "main/index-worker.mjs"]) {
+for (const f of ["main/main.mjs", "main/index-worker.mjs", "main/import-worker.mjs"]) {
   const text = fs.readFileSync(path.join(dist, f), "utf8");
   if (/node_modules[\\/]@anthropic-ai[\\/]claude-agent-sdk/.test(text)) throw new Error(`dist/${f} contains Claude's Agent SDK: import it only through src/main/chat/sdk.ts (types with "import type")`);
 }

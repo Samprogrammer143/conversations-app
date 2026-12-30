@@ -984,7 +984,9 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
   for (let i = path.length - 1; i >= 0; i--) {
     const m = path[i].message?.model;
     if (path[i].type === "assistant" && m && m !== "<synthetic>") {
-      info.model = m;
+      // A model named by another app may not be available here. Its label
+      // stays on the turn, while the composer starts with a local default.
+      info.model = path[i].importedFrom ? null : m;
       break;
     }
   }

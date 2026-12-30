@@ -894,7 +894,7 @@ export function SettingsApp() {
               <button type="button" className="s-row s-link" ref={importRow} onClick={() => (setImported(null), setImportingChats(true))}>
                 <div className="s-text">
                   <div className="s-label">Bring over earlier chats…</div>
-                  <div className="s-detail">{`From Claude Code or Codex on this ${pcWord()}, into ${ws?.name ?? "this workspace"}.`}</div>
+                  <div className="s-detail">{`From coding tools or exported files on this ${pcWord()}, into ${ws?.name ?? "this workspace"}.`}</div>
                 </div>
                 <Value>{""}</Value>
               </button>

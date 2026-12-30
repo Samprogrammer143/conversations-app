@@ -1,12 +1,5 @@
-// Bringing a PC's earlier chats into a workspace (Figma W2, the Add a workspace sheet):
-// - Claude Code's: copied from this PC's Claude Code folder (~/.claude) into the workspace's own,
-//   as they are (they're Claude Code transcripts already).
-// - Codex's: each session Codex kept (~/.codex/sessions) written out as a Claude Code transcript,
-//   the way the app writes the Codex chats it runs itself, so it shows as a chat, keeps its model,
-//   and can be carried on with Claude or Codex.
-// Then the workspace's sync uploads them. The originals are never changed, and nothing already
-// in the workspace is overwritten. All of it is asynchronous file work, a file at a time, so the
-// app stays responsive however many sessions there are.
+// Claude Code transcripts can be copied directly. Other tools' messages are
+// translated to that same format so the index, sync and model handoff can use them.
 
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -20,19 +13,17 @@ import { createZstdDecompress } from "node:zlib";
 import { EntryWriter, type Entry } from "./codex/history";
 import { encodeCwd } from "./resume-folder";
 import { log } from "./log";
+import { importLabels, type ChatSource, type ImportPlan, type ImportCounts, type ImportSelection } from "../shared/chat-import";
+import { runInWorker, scan, type ImportJob, type Preview } from "./chat-import/sources";
+import { localPath, type Chat } from "./chat-import/reader";
 
-export interface ChatSource {
-  /** Chats that would come over (sessions with something said in them). */
-  chats: number;
-  /** Their projects (folders), with how many chats each, most first. */
-  projects: { folder: string; chats: number }[];
-  /** The oldest one (ISO), or null with none. */
-  since: string | null;
-}
+export type { ChatSource, ImportPlan } from "../shared/chat-import";
 
-export interface ImportPlan {
-  claude: ChatSource | null;
-  codex: ChatSource | null;
+interface From {
+  claudeProjects?: string;
+  codexSessions?: string;
+  preview?: Preview;
+  destination?: string;
 }
 
 // No size limit: a Claude Code chat is copied file to file, and a Codex one is read and written a
@@ -493,10 +484,30 @@ const summary = (items: { folder: string; at: string | number }[]): ChatSource |
 };
 
 /** What this PC has to bring over (null for a source with nothing). `only`: just these Claude Code chats. */
-export async function importPlan(from: { claudeProjects?: string; codexSessions?: string } = {}, only?: Set<string>, except: Except = new Set()): Promise<ImportPlan> {
+export async function importPlan(from: From = {}, only?: Set<string>, except: Except = new Set()): Promise<ImportPlan> {
   const [claude, codex] = await Promise.all([only && !only.size ? [] : claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
   const may = await allowed(claude, except);
-  return { claude: summary(only ? may.filter((c) => only.has(idOf(c))) : may), codex: summary(except ? codex.filter((c) => !except.has(c.id)) : []) };
+  const plan: ImportPlan = { claude: summary(only ? may.filter((c) => only.has(idOf(c))) : may), codex: summary(except ? codex.filter((c) => !except.has(c.id)) : []) };
+  if (from.preview && except) {
+    const exclude = new Set(except);
+    if (from.destination) {
+      const target = claudeProjects(from.destination);
+      // Only names are needed to recognise earlier imports. Avoid opening every
+      // transcript again, particularly in the main workspace.
+      const dirs = await fsp.readdir(target, { withFileTypes: true }).catch(() => []);
+      for (const dir of dirs) {
+        if (!dir.isDirectory()) continue;
+        const files = await fsp.readdir(path.join(target, dir.name)).catch(() => []);
+        for (const name of files) if (/^[0-9a-f-]{36}\.jsonl$/i.test(name)) exclude.add(name.slice(0, -6).toLowerCase());
+      }
+    }
+    const result = await previewOther(from.preview, exclude);
+    plan.issues = result.issues;
+    plan.others = {};
+    const rows = [...result.chats.values()];
+    for (const source of new Set(rows.map((c) => c.source))) plan.others[source] = summary(rows.filter((c) => c.source === source))!;
+  }
+  return plan;
 }
 
 /** Chats kept private where they are (ids in lower case), which never go to another workspace. null: the list can't be read, so none may. */
@@ -552,11 +563,11 @@ async function copyFolder(from: string, to: string) {
 }
 
 /**
- * Converts one Codex chat straight to its transcript file, a line at a time (memory stays small at
+ * Converts a chat straight to its transcript file, a line at a time (memory stays small at
  * any size): written under a name of its own first, then put in place, never over a file already
  * there. False when there was nothing you typed in it. Nothing is ever left behind.
  */
-async function writeCodexChat(c: CodexChat, dest: string, version: string): Promise<boolean> {
+async function writeTranscript(c: { id: string; title?: string }, dest: string, entries: AsyncIterable<Entry> | Iterable<Entry>): Promise<boolean> {
   await fsp.mkdir(path.dirname(dest), { recursive: true });
   const tmp = `${dest}.${randomUUID()}.tmp`;
   try {
@@ -564,15 +575,15 @@ async function writeCodexChat(c: CodexChat, dest: string, version: string): Prom
     let typed = false;
     try {
       let batch = c.title ? JSON.stringify(titleEntry(c.id, c.title)) + "\n" : "";
-      for await (const e of codexEntries(c.file, c.id, version)) {
-        if (e.type === "user") typed = true;
+      for await (const e of entries) {
+        if (e.type === "user" && typeof e.message?.content === "string") typed = true;
         batch += JSON.stringify(e) + "\n";
         if (batch.length > 1 << 20) {
-          await fh.write(batch);
+          await fh.writeFile(batch);
           batch = "";
         }
       }
-      if (batch) await fh.write(batch);
+      if (batch) await fh.writeFile(batch);
     } finally {
       await fh.close();
     }
@@ -627,10 +638,10 @@ async function nameIfUnnamed(file: string, sessionId: string, title: string) {
  * Brings the chosen chats into a workspace's Claude Code folder (`toClaudeDir`). Only the
  * projects in `folders` (all when null). Chats already there are left as they are.
  */
-export async function importChats(opts: { toClaudeDir: string; claude: boolean; codex: boolean; folders: string[] | null; version: string; from?: { claudeProjects?: string; codexSessions?: string }; except?: Except }): Promise<{ claude: number; codex: number; skipped: number }> {
+export async function importChats(opts: ImportSelection & { toClaudeDir: string; version: string; from?: From; except?: Except; added?: Set<string>; onlyCodex?: Set<string> }): Promise<ImportCounts> {
   const target = path.join(opts.toClaudeDir, "projects");
   const want = (folder: string) => !opts.folders || opts.folders.some((f) => sameFolder(f, folder));
-  const done = { claude: 0, codex: 0, skipped: 0 };
+  const done: ImportCounts = { claude: 0, codex: 0, skipped: 0 };
   // One chat that can't be read (a file another program holds, say) is left out; the rest come over.
   const skip = (file: string, e: unknown) => {
     done.skipped++;
@@ -654,12 +665,13 @@ export async function importChats(opts: { toClaudeDir: string; claude: boolean; 
       const extra = c.file.replace(/\.jsonl$/, "");
       const st = await fsp.lstat(extra).catch(() => null);
       if (st?.isDirectory()) await copyFolder(extra, dest.replace(/\.jsonl$/, "")).catch((e) => log("app", `import: part of ${path.basename(extra)} left out: ${(e as Error).message}`));
+      opts.added?.add(idOf(c));
       done.claude++;
     }
   }
   if (opts.codex) {
     for (const c of await codexChats(opts.from?.codexSessions ?? codexSessions())) {
-      if (!want(c.folder) || except.has(c.id)) continue;
+      if (!want(c.folder) || except.has(c.id) || (opts.onlyCodex && !opts.onlyCodex.has(c.id))) continue;
       const dest = path.join(projectDir(target, c.folder), `${c.id}.jsonl`);
       // Brought over before (with the start of its first message as its title): its Codex name is added.
       if (await fsp.access(dest).then(() => true, () => false)) {
@@ -667,13 +679,68 @@ export async function importChats(opts: { toClaudeDir: string; claude: boolean; 
         continue;
       }
       try {
-        if (!(await writeCodexChat(c, dest, opts.version))) continue;
+        if (!(await writeTranscript(c, dest, codexEntries(c.file, c.id, opts.version)))) continue;
       } catch (e) {
         if (!exists(e)) skip(c.file, e);
         continue;
       }
+      opts.added?.add(c.id);
       done.codex++;
     }
   }
+  const preview = opts.from?.preview;
+  const others = new Set(opts.others);
+  if (preview && others.size) {
+    const chosen = new Map([...preview.chats].filter(([, c]) => others.has(c.source) && want(c.folder)));
+    const result = await runImportJob({ roots: preview.roots, exclude: except, write: { target, version: opts.version, chosen } }, preview.workerFile);
+    for (const id of result.added) opts.added?.add(id);
+    done.other = result.added.length;
+    done.skipped += result.skipped;
+    if (result.writeFailures) done.writeFailures = result.writeFailures;
+  }
   return done;
+}
+
+export async function previewOther(preview: Preview, exclude: ReadonlySet<string>) {
+  const result = await runImportJob({ roots: preview.roots, exclude }, preview.workerFile);
+  preview.chats = result.chats;
+  return result;
+}
+
+function* externalEntries(chat: Chat, version: string): Generator<Entry> {
+  const fallback = importLabels[chat.source];
+  const writer = new EntryWriter({ sessionId: chat.id, cwd: chat.folder, model: fallback, threadId: "", version }, null);
+  let at = chat.at;
+  for (const m of chat.messages) {
+    at = m.time || at;
+    writer.at(at);
+    writer.setModel(m.model || fallback);
+    const entry = m.role === "user" ? writer.user(m.text) : writer.assistantText(m.text);
+    // No live Codex thread is linked to a migrated reply.
+    delete entry.codex;
+    yield { ...entry, importedFrom: chat.source };
+  }
+}
+
+export async function runImportJob(job: ImportJob, workerFile?: string) {
+  if (workerFile) return runInWorker(workerFile, job);
+  const write = job.write;
+  if (write?.chosen.size) {
+    // The configured Claude directory may itself be a dotfiles link. Only
+    // trust that root. A linked projects or project subfolder stays blocked.
+    const root = path.dirname(write.target);
+    await fsp.mkdir(root, { recursive: true });
+    write.target = path.join(await fsp.realpath(root), "projects");
+  }
+  return scan(job, async (chat) => {
+    if (!write) return false;
+    const dest = path.join(projectDir(write.target, chat.folder), chat.id + ".jsonl");
+    try {
+      await localPath(path.dirname(dest));
+      return await writeTranscript({ id: chat.id, title: cleanTitle(chat.title) }, dest, externalEntries(chat, write.version));
+    } catch (e) {
+      if (exists(e)) return false;
+      throw e;
+    }
+  });
 }

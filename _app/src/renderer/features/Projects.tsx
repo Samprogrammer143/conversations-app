@@ -245,7 +245,7 @@ const ADD: MenuItem[] = [
   { icon: "plus", title: "New project…", hint: "Makes an empty folder for it", run: () => useStore.setState({ newProject: true }) },
   { icon: "folder-open", title: "Open a folder…", hint: `Use one that’s already on this ${pcWord()}`, run: () => void openProjectFolder() },
   { icon: "layers", title: "Tidy up projects…", hint: "AI suggests, you decide", run: () => useStore.setState({ tidying: true }) },
-  { icon: "cloud-download", title: "Bring in earlier chats…", hint: "From Claude Code or Codex", run: () => useStore.setState({ importingChats: true }) },
+  { icon: "cloud-download", title: "Bring in earlier chats…", hint: "From coding tools or exported files", run: () => useStore.setState({ importingChats: true }) },
 ];
 
 /** The groups there are, in the sidebar's order, with what's in each. */

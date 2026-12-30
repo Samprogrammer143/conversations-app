@@ -50,6 +50,43 @@ Conversations ──reads──> local index (SQLite + full-text) <── worker
   transcribed from the Figma variables and text styles. Mica sits behind the sidebar; the
   native caption buttons and Snap layouts come from `titleBarOverlay`.
 
+## Bring in earlier chats
+
+**Beta limits.** We checked discovery on real Cursor and Antigravity installations.
+Orca, T3 Code and the other new importers were tested with sample data only.
+They have not been tested on real installations. The new importers copy message
+text. Attachments and tool history do not come across. Close the original app
+before scanning if it has pending database writes. Cursor CLI histories need a
+matching project record or a visible editor entry to confirm their origin.
+
+Open **Projects → + → Bring in earlier chats** or **Settings → Chats → Bring over earlier chats**.
+Select tools and projects, check the destination workspace, then confirm the count.
+If the workspace syncs, its repository receives the copied chats. Anyone with access
+to that repository can read the text, including anything pasted into a message.
+
+| Source | What Pigeon can read |
+| --- | --- |
+| Claude Code and Codex | Existing local importers, including supported tool history |
+| Antigravity | Readable local transcripts under `brain`, with the full log preferred |
+| Orca and T3 Code | Local Orca session databases and both T3 Code thread database versions |
+| Cursor and GitHub Copilot | Cursor composer history and agent transcripts, VS Code chat sessions and Copilot CLI event logs |
+| Gemini CLI, OpenCode, Pi, Mistral Vibe, Kiro and Goose | Supported local session logs and databases |
+| JetBrains AI, Cline, Roo Code, Kilo Code, Amazon Q Developer, Continue and Zed | Supported local editor and extension histories |
+| ChatGPT and Claude exports | Choose the extracted conversations JSON files. For ChatGPT, only the displayed branch comes over. |
+| Windsurf, Warp, Cursor and Aider exports | Choose Markdown files with speaker headings or an Aider chat history file. A JSON or JSONL list of messages with `role` and `content` also works. |
+
+The new sources bring over questions and replies as text, plus titles, dates,
+model labels and project paths where available. Chats without a usable folder
+are grouped under your home directory. Attachments, internal tool state, sign-ins
+and editor settings stay with the original app. A file can be up to 128 MiB for
+the new file readers. Cloud-only histories need a compatible export.
+
+This is a one-time copy. Repeating it skips the same source chat and keeps your
+Pigeon edits. A copy of the same conversation from another tool may appear twice.
+If a chat changes between preview and import, let the source finish saving it
+and reopen the importer. If the tool is missing, check whether the chat is stored
+locally under the current user profile or choose an exported file.
+
 ## Updates ship through the app's repository
 
 The installer brings Electron and a small shell (`src/shell/shell.ts`, `choose.ts`). On
@@ -83,6 +120,7 @@ node scripts/dev-sandbox.mjs        # once: a private copy of the sync repo + se
 node scripts/build.mjs              # dist/ (app code) and dist-shell/ (installer shell)
 npx tsc -p tsconfig.json --noEmit   # type check
 npx vitest run                      # parser and index tests (includes a smoke test on real transcripts)
+node test/e2e/chat-migration.e2e.mjs # Windows import screens with synthetic profiles, after building
 node scripts/shot.mjs <dir> [--dark] [--width 960]      # screenshots in the sandbox
 node test/e2e/screens.e2e.mjs <dir>                     # every screen, for comparing with Figma
 node test/e2e/chat.e2e.mjs <scratch dir> <shots dir>    # a real chat on the smallest model

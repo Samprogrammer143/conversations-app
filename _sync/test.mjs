@@ -1604,6 +1604,22 @@ console.log(JSON.stringify({ ...r, asked }));`;
   const j2 = json(run(E, ["upload-existing", "--json"]));
   check("earlier chats: running it again uploads nothing more", j2?.ok && j2.uploaded === 0 && !j2.waiting, JSON.stringify(j2));
 
+  // The import button must not trigger a repository-wide upload of old chats.
+  const MI = pc("pcImport");
+  const imported = [1, 2, 3, 4].map((n) => `63636363-0000-4000-8000-0000000000d${n}`);
+  imported.forEach((id) => write(MI, PE, id, line("migration " + id, PE, id), 75));
+  fs.mkdirSync(MI.sync, { recursive: true });
+  fs.writeFileSync(path.join(MI.sync, "private.json"), JSON.stringify({ chats: { [imported[2]]: {} } }));
+  fs.writeFileSync(path.join(MI.sync, "left-out.json"), JSON.stringify({ ids: [imported[3]] }));
+  run(MI, ["setup", "--remote", REMOTE, "--machine", "PC-Import"]);
+  const send = (body) => run(MI, ["upload-imported", "--json"], {}, body);
+  check("imports: invalid selection cannot upload anything", send("broken").status !== 0 && !remoteFile("notes", imported[0]));
+  const which = JSON.stringify([imported[0], imported[2], imported[3]]);
+  const sent = json(send(which));
+  check("imports: only the selected, non-private chat is queued and uploaded", sent?.uploaded === 1 &&
+    !!remoteFile("notes", imported[0]) && imported.slice(1).every((id) => !remoteFile("notes", id) && !stateOf63(MI).sessions[id]?.pending), JSON.stringify(sent));
+  check("imports: repeating the same selection leaves the other chats alone", json(send(which))?.total === 0 && !remoteFile("notes", imported[1]));
+
   // Chats you chose not to bring in: never uploaded by themselves, at set-up or after a message.
   const LO = pc("pcLeft63");
   const LP = project("pcLeft63-work/notes", "https://github.com/Acme/Notes");

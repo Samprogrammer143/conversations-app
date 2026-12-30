@@ -13,6 +13,7 @@ import { makeRepository } from "./github";
 import { finishHooks, moveFromOther, openOther, otherHere } from "./move";
 import { ensureParts, partsHere } from "./parts";
 import type { Earlier } from "./earlier";
+import { isOtherSource } from "../../shared/chat-import";
 import { findTool, installTool, isChatTool, TOOLS } from "./tools";
 import type { MadeNote } from "../setup/guide";
 
@@ -139,7 +140,8 @@ export class FirstRun {
       .find()
       .then((earlier) => {
         if (this.s.screen !== "import" || this.s.earlier) return;
-        if (earlier.length) this.set({ earlier });
+        const earlierIssues = e.issues?.() ?? [];
+        if (earlier.length || earlierIssues.length) this.set({ earlier, earlierIssues });
         else this.toSync();
       })
       // Never on to the sync without having asked: they could be uploaded.
@@ -156,12 +158,13 @@ export class FirstRun {
   }
 
   /** The projects you want here (none: "Not now"). Nothing has been uploaded before this. */
-  async bringIn(folders: unknown) {
+  async bringIn(folders: unknown, others?: unknown) {
     const all = this.s.earlier;
     if (this.s.screen !== "import" || !all || !this.host.earlier) return;
     const chosen = all.map((p) => p.folder).filter((f) => Array.isArray(folders) && folders.includes(f));
     await this.work("import", {}, async () => {
-      await this.host.earlier!.choose(chosen);
+      if (Array.isArray(others)) await this.host.earlier!.choose(chosen, others.filter(isOtherSource));
+      else await this.host.earlier!.choose(chosen);
       log("setup", `earlier chats: ${chosen.length} of ${all.length} projects brought in`);
       this.toSync();
     });

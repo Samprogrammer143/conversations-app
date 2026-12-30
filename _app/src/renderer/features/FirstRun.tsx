@@ -1,7 +1,8 @@
 // The Microsoft Store version's first screens, in the welcome's own window (Figma: Store first
 // run). The main process goes from one to the next (main/first-run); this only shows where it is.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { ChatToolId, SetupState, SetupTool } from "../../shared/types";
+import { importLabels, isOtherSource, type OtherSource } from "../../shared/chat-import";
+import type { ChatToolId, EarlierProject, SetupState, SetupTool } from "../../shared/types";
 import { AppMark } from "../components/AppMark";
 import { Icon } from "../components/Icon";
 import { Button, IconButton, Spinner, Toggle } from "../components/controls";
@@ -89,12 +90,17 @@ function ToolRow({ t, next }: { t: SetupTool; next: boolean }) {
   );
 }
 
-/** "20 Claude chats · 3 Codex chats". */
-const counts = (p: { claude: number; codex: number }) => [p.claude && plural(p.claude, "Claude chat"), p.codex && plural(p.codex, "Codex chat")].filter(Boolean).join(SEP);
+const earlierCount = (p: EarlierProject) => p.claude + p.codex + Object.values(p.others ?? {}).reduce((n, k) => n + k, 0);
+const counts = (p: EarlierProject) => [
+  p.claude && plural(p.claude, "Claude chat"),
+  p.codex && plural(p.codex, "Codex chat"),
+  ...Object.entries(p.others ?? {}).map(([id, n]) => plural(n, importLabels[id as OtherSource] + " chat")),
+].filter(Boolean).join(SEP);
 
 /** Which of the chats already on this PC come in (Figma "First run & projects", A2). */
 function EarlierChats({ s, title }: { s: SetupState; title: React.RefObject<HTMLHeadingElement | null> }) {
   const [off, setOff] = useState<Set<string>>(new Set());
+  const [enabledTools, setEnabledTools] = useState<OtherSource[]>([]);
   const all = s.earlier;
   if (!all && s.error)
     return (
@@ -117,18 +123,37 @@ function EarlierChats({ s, title }: { s: SetupState; title: React.RefObject<HTML
         </p>
       </>
     );
-  const total = all.reduce((n, p) => n + p.claude + p.codex, 0);
-  const on = all.filter((p) => !off.has(p.folder));
-  const count = on.reduce((n, p) => n + p.claude + p.codex, 0);
+  const total = all.reduce((n, p) => n + earlierCount(p), 0);
+  const tools = [...new Set(all.flatMap((p) => Object.keys(p.others ?? {}).filter(isOtherSource)))];
+  const projects = all.map((p) => ({
+    ...p,
+    others: Object.fromEntries(Object.entries(p.others ?? {}).filter(([id]) => isOtherSource(id) && enabledTools.includes(id))),
+  })).filter((p) => earlierCount(p) > 0);
+  const on = projects.filter((p) => !off.has(p.folder));
+  const count = on.reduce((n, p) => n + earlierCount(p), 0);
+  const others = tools.filter((id) => enabledTools.includes(id));
   const busy = s.busy !== null;
   return (
     <>
       <h1 ref={title} tabIndex={-1}>Bring in your earlier chats?</h1>
       <p className="lede">
-        Pigeon found {plural(total, "chat")} on this {pcWord()}. Turn off any project you don’t want here.
+        Pigeon found {plural(total, "chat")} on this {pcWord()}. {tools.length ? "Choose which tools and projects to bring in." : "Turn off any project you don’t want here."}
       </p>
+      {!!s.earlierIssues?.length && (
+        <p className="lede" role="status">Some histories were busy or unreadable in {list(s.earlierIssues.map((id) => importLabels[id]))}. Close those apps and try again from Settings → Chats.</p>
+      )}
       <div className="checklist earlier scroll">
-        {all.map((p) => (
+        {tools.map((id) => (
+          <Row key={id} icon={<Icon name="layers" className="plain" />} title={importLabels[id]} detail={plural(all.reduce((n, p) => n + (p.others?.[id] ?? 0), 0), "chat") + SEP + "Questions and replies as text"}>
+            <Toggle
+              label={`From ${importLabels[id]}`}
+              checked={enabledTools.includes(id)}
+              disabled={busy}
+              onChange={(on) => setEnabledTools((was) => on ? [...was, id] : was.filter((key) => key !== id))}
+            />
+          </Row>
+        ))}
+        {projects.map((p) => (
           <Row key={p.folder} icon={<Icon name="folder" className="plain" />} title={p.name} detail={`${p.shown}${SEP}${counts(p)}`}>
             <Toggle
               label={`Bring in ${p.name}`}
@@ -148,7 +173,7 @@ function EarlierChats({ s, title }: { s: SetupState; title: React.RefObject<HTML
       </div>
       <Problem text={s.error} />
       <div className="row-actions">
-        <Button kind="primary" className="btn-lg" disabled={busy || !count} onClick={() => void api.setup.bringIn(on.map((p) => p.folder))}>
+        <Button kind="primary" className="btn-lg" disabled={busy || !count} onClick={() => void api.setup.bringIn(on.map((p) => p.folder), others)}>
           {s.busy === "import" && <Spinner size={14} />}
           {s.busy === "import" ? "Bringing them in…" : count ? `Bring in ${plural(count, "chat")}` : "Bring in chats"}
         </Button>

@@ -53,7 +53,7 @@ export function engineScript(): string {
 
 let engineVersion: number | null = null;
 
-export function runEngine<T = Record<string, unknown>>(args: string[], { timeoutMs = 10 * 60_000, env = {} as Record<string, string> } = {}): Promise<EngineResult<T>> {
+export function runEngine<T = Record<string, unknown>>(args: string[], { timeoutMs = 10 * 60_000, env = {} as Record<string, string>, input = undefined as string | undefined } = {}): Promise<EngineResult<T>> {
   const script = engineScript();
   const t0 = Date.now();
   return new Promise((resolve) => {
@@ -66,12 +66,17 @@ export function runEngine<T = Record<string, unknown>>(args: string[], { timeout
       windowsHide: true,
       // Off Windows, a process group of its own, so killTree can end what it started too.
       detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
+    if (input !== undefined) {
+      // An older engine may exit before reading stdin. Its exit status reports that.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(input);
+    }
     let out = "";
     let err = "";
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (err += d));
+    child.stdout!.on("data", (d) => (out += d));
+    child.stderr!.on("data", (d) => (err += d));
     let settled = false;
     let grace: NodeJS.Timeout | null = null;
     const timer = setTimeout(() => {

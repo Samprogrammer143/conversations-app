@@ -4089,7 +4089,7 @@ export function drainPendingUploads() {
  * The chats on this PC that have never been uploaded or downloaded, oldest first. With
  * ~/.claude in a cloud folder, only this PC's own project folders: the rest are other PCs'.
  */
-export function existingLocalChats() {
+export function existingLocalChats(only) {
   const known = loadState().sessions || {};
   const left = leftOut();
   if (!left) throw new Error(LEFT_OUT_UNREADABLE);
@@ -4107,7 +4107,7 @@ export function existingLocalChats() {
     try { files = fs.readdirSync(dir); } catch { continue; }
     for (const f of files) {
       const id = f.endsWith(".jsonl") ? f.slice(0, -".jsonl".length) : null;
-      if (!isUuid(id)) continue;
+      if (!isUuid(id) || (only && !only.has(id.toLowerCase()))) continue;
       const s = known[id];
       if (s?.pushedAt || s?.pulledAt || s?.skip || isPrivate(id, secret)) continue;
       if (left.has(id.toLowerCase()) && isLeftOut(id, left)) continue;
@@ -4124,8 +4124,8 @@ export function existingLocalChats() {
  * Marks every chat existingLocalChats finds as waiting to upload, in one write, and clears
  * set-up's note that this is due: from then on any sync on this PC uploads them.
  */
-function queueExistingChats() {
-  const chats = existingLocalChats();
+function queueExistingChats(only) {
+  const chats = existingLocalChats(only);
   if (chats.length) {
     const at = new Date().toISOString();
     updateState((s) => {
@@ -4136,7 +4136,7 @@ function queueExistingChats() {
       }
     });
   }
-  if (loadConfig()?.uploadExistingDue) saveConfig({ uploadExistingDue: undefined });
+  if (!only && loadConfig()?.uploadExistingDue) saveConfig({ uploadExistingDue: undefined });
   return chats;
 }
 
@@ -4176,9 +4176,9 @@ function requeueTooBig() {
  * an excluded project, deleted on another PC) and still waiting; with ok false when it
  * stopped, and why: offline, or code "busy", "auth", "push" or "conflict".
  */
-export function uploadExisting({ onProgress = () => {}, onWait = () => {}, batchChats, batchBytes } = {}) {
+export function uploadExisting({ onProgress = () => {}, onWait = () => {}, batchChats, batchBytes, only } = {}) {
   ensureRepo();
-  const chats = queueExistingChats();
+  const chats = queueExistingChats(only);
   onProgress({ done: 0, total: chats.length });
   const sizes = { ...(batchChats ? { batchChats } : {}), ...(batchBytes ? { batchBytes } : {}) };
   const queued = loadState().sessions || {};

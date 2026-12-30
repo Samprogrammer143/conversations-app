@@ -92,7 +92,8 @@ const CODEX_ID = "01a2811d-fc5c-7e53-aeee-20df51170099";
   ];
   fs.writeFileSync(path.join(day, `rollout-2026-12-01T10-00-00-${CODEX_ID}.jsonl`), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
 }
-const env = launchEnv({ CODEX_HOME: codexHome, CONVERSATIONS_TEST_LOGIN: `${process.execPath}|${fakeLogin}`,  CLAUDE_CONFIG_DIR: claudeDir, CONVERSATIONS_DATA_DIR: dataDir, CLAUDE_SYNC_HOME: syncHome, CONVERSATIONS_LAUNCHER_DIR: bin, CONVERSATIONS_TEST_NO_RELAUNCH: "1", CONVERSATIONS_RELAY_URL: "http://127.0.0.1:9", CONVERSATIONS_APP_HOME: appRepo, CONVERSATIONS_APP_REPO_URL: path.resolve(root, "..") });
+const env = launchEnv({ USERPROFILE: T, HOME: T, APPDATA: path.join(T, "roaming"), LOCALAPPDATA: path.join(T, "local"),
+  XDG_CONFIG_HOME: path.join(T, "config"), XDG_DATA_HOME: path.join(T, "share"), CODEX_HOME: codexHome, CONVERSATIONS_TEST_LOGIN: `${process.execPath}|${fakeLogin}`,  CLAUDE_CONFIG_DIR: claudeDir, CONVERSATIONS_DATA_DIR: dataDir, CLAUDE_SYNC_HOME: syncHome, CONVERSATIONS_LAUNCHER_DIR: bin, CONVERSATIONS_TEST_NO_RELAUNCH: "1", CONVERSATIONS_RELAY_URL: "http://127.0.0.1:9", CONVERSATIONS_APP_HOME: appRepo, CONVERSATIONS_APP_REPO_URL: path.resolve(root, "..") });
 async function launch() {
   const app = await electron.launch({ args: [root], cwd: root, env, timeout: 60_000 });
   const win = await app.firstWindow();

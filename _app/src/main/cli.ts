@@ -54,7 +54,14 @@ export async function chooseFolder(win: BrowserWindow | null, projectLabel: stri
 /** Downloads, the Desktop or the home folder: fine for one chat, never remembered as a project's folder. */
 export function isGenericFolder(p: string): boolean {
   const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-  return (["downloads", "desktop", "home"] as const).some((n) => same(p, app.getPath(n)));
+  return (["downloads", "desktop", "home"] as const).some((n) => {
+    try {
+      return same(p, app.getPath(n));
+    } catch {
+      // A new or redirected Windows profile can lack a known folder.
+      return false;
+    }
+  });
 }
 
 const isMac = process.platform === "darwin";

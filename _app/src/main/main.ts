@@ -39,7 +39,7 @@ import { readVersion, versionLabel, worthRestarting, type Version } from "../sha
 import type { AppInfo, Attachment, Automation, ChatTurn, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings, SetupToolId } from "../shared/types";
 import { IndexService } from "./index/service";
 import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, openProjects, search, sharedWithOthers, sidebarData, teamPeople, type PendingEdits, type QueryContext } from "./index/queries";
-import { projectIdForCwd, readDevices } from "./sync/repo-read";
+import { projectIdForCwd, readDevices, readEdits } from "./sync/repo-read";
 import { NO_PROJECT, isFolderId, projectView, shownPath, type ProjectView } from "./projects";
 import { registerProjects } from "./projects-ipc";
 import { askClaude } from "./tidy-claude";
@@ -68,8 +68,11 @@ import { startRest } from "./setup/rest/host";
 import { startFollow } from "./follow/app";
 import type { Follow } from "./follow";
 import { personalShelf } from "./setup/shelf-instance";
+import { isOtherSource } from "../shared/chat-import";
+import { locations } from "./chat-import/reader";
+import type { Preview } from "./chat-import/sources";
 import { claudeChats, claudeProjects, codexSessions, importChats, importPlan, sameFolder } from "./import-chats";
-import { workspaceEnv } from "./workspace";
+import { mainRemote } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
 import { claudeDefaultModel, claudeInstall, hasWindowsTerminal, refreshClaude } from "./claude";
@@ -1712,6 +1715,26 @@ function registerGuide() {
   for (const [channel, fn] of Object.entries(guide.fromPhone)) handlers.set(channel, fn);
 }
 
+// A chat marked private in one workspace must not reach another through
+// rediscovery of the original. Keep deleted chats out of the destination too.
+function importExclusions(destination: string) {
+  const blocked = new Set<string>();
+  for (const w of listWorkspaces().workspaces) {
+    const list = readPrivate(w.syncHome);
+    if (!list) throw new Error("The private chat list couldn't be read.");
+    for (const id of Object.keys(list)) blocked.add(id.toLowerCase());
+  }
+  const repo = path.join(workspaceFolders(destination).syncHome, "repo");
+  for (const [id, edits] of readEdits(repo)) if (edits.deleted) blocked.add(id.toLowerCase());
+  return blocked;
+}
+
+const chatPreview = (): Preview => ({
+  roots: locations(os.homedir(), baseEnv()),
+  workerFile: path.join(HERE, "import-worker.mjs"),
+  chats: new Map(),
+});
+
 /** The Store version's first screens, in the welcome's window (made once the settings are read). */
 let firstRun: FirstRun | null = null;
 function startFirstRun() {
@@ -1737,6 +1760,8 @@ function startFirstRun() {
     quit: () => userQuit(),
     working: () => chat.workingIds().size,
     earlier: earlierChats({
+      preview: chatPreview(),
+      blocked: () => importExclusions("main"),
       claudeDir: workspaceFolders("main").claudeDir,
       codexSessions: codexSessions(baseEnv().CODEX_HOME || undefined),
       syncHome: workspaceFolders("main").syncHome,
@@ -2677,54 +2702,87 @@ function registerIpc() {
     await shell.openExternal(r.url);
     return { ok: true };
   });
-  // Earlier chats into a workspace (Figma W2): this PC's Claude Code and Codex ones, from the
-  // folders the first workspace (and a terminal) uses. Then the workspace's sync uploads them.
+  // File names and preview fingerprints stay in the main process. Each window
+  // has to submit the exact preview it saw, even when two windows scan at once.
+  const previews = new Map<string, { workspace: string; preview: Preview }>();
   const importSources = () => ({ claudeProjects: claudeProjects(workspaceFolders("main").claudeDir), codexSessions: codexSessions(baseEnv().CODEX_HOME || undefined) });
-  handle("workspace:importPlan", async (id: unknown) => {
+  handle("workspace:importPlan", async (id: unknown, pickFiles: unknown) => {
     const w = codexWorkspace(id);
     if (!w) return { claude: null, codex: null };
-    // The first workspace already lists this PC's Claude Code chats, but those you left out at first.
-    return importPlan(importSources(), w.id === "main" ? (readLeftOut(leftOutFile()) ?? new Set()) : undefined, privateThere());
+    const preview = chatPreview();
+    if (pickFiles === true) {
+      const picked = await dialog.showOpenDialog({
+        title: "Choose exported chats",
+        properties: ["openFile", "multiSelections"],
+        filters: [{ name: "Chat exports", extensions: ["json", "jsonl", "md"] }],
+      });
+      if (picked.canceled) return { claude: null, codex: null };
+      preview.roots.exports = picked.filePaths;
+    }
+    const excluded = importExclusions(w.id);
+    const only = w.id === "main" ? readLeftOut(leftOutFile()) ?? new Set<string>() : undefined;
+    const plan = await importPlan({ ...importSources(), preview, destination: workspaceFolders(w.id).claudeDir }, only, excluded);
+    const previewId = randomUUID();
+    if (previews.size >= 8) previews.delete(previews.keys().next().value!);
+    previews.set(previewId, { workspace: w.id, preview });
+    return { ...plan, previewId, syncs: !!(w.remote || (w.id === "main" && mainRemote())) };
   });
   const leftOutFile = () => path.join(workspaceFolders("main").syncHome, LEFT_OUT);
-  /** The chats kept private in the first workspace: they never come along. null: nobody can say which. */
-  const privateThere = () => {
-    const list = readPrivate(workspaceFolders("main").syncHome);
-    return list && new Set(Object.keys(list).map((x) => x.toLowerCase()));
-  };
   /** Left-out chats of these projects (all: null) are wanted after all; how many. */
-  const bringBackLeftOut = async (chosen: string[] | null) => {
+  const bringBackLeftOut = async (chosen: string[] | null, added: Set<string>, excluded: Set<string>) => {
     const left = readLeftOut(leftOutFile()) ?? new Set();
-    const ids = !left.size ? [] : (await claudeChats(importSources().claudeProjects)).filter((c) => !chosen || chosen.some((f) => sameFolder(f, c.folder))).map((c) => path.basename(c.file, ".jsonl").toLowerCase()).filter((x) => left.has(x));
+    const ids = !left.size ? [] : (await claudeChats(importSources().claudeProjects)).filter((c) => !chosen || chosen.some((f) => sameFolder(f, c.folder))).map((c) => path.basename(c.file, ".jsonl").toLowerCase()).filter((x) => left.has(x) && !excluded.has(x));
     bringBack(leftOutFile(), ids);
+    for (const id of ids) added.add(id);
     return ids.length;
   };
   const importing = new Set<string>();
   handle("workspace:importChats", async (id: unknown, opts: unknown) => {
     const w = codexWorkspace(id);
-    const o = (opts ?? {}) as { claude?: unknown; codex?: unknown; folders?: unknown };
+    const o = (opts ?? {}) as { claude?: unknown; codex?: unknown; folders?: unknown; others?: unknown; previewId?: unknown };
     if (!w) return { ok: false, err: "There's no such workspace" };
     if (importing.has(w.id)) return { ok: false, err: "Already bringing them over." };
-    const chosen = Array.isArray(o.folders) && o.folders.every((f) => typeof f === "string" && f.length < 1000) ? (o.folders as string[]) : null;
+    if (o.folders != null && (!Array.isArray(o.folders) || !o.folders.every((f) => typeof f === "string" && f.length < 1000))) {
+      return { ok: false, err: "Choose the projects to import again." };
+    }
+    const chosen = Array.isArray(o.folders) ? o.folders as string[] : null;
+    const others = Array.isArray(o.others) ? o.others.filter(isOtherSource) : [];
+    const saved = typeof o.previewId === "string" ? previews.get(o.previewId) : undefined;
+    if (others.length && saved?.workspace !== w.id) return { ok: false, err: "This preview expired. Reopen the importer to scan again." };
     importing.add(w.id);
+    const added = new Set<string>();
     try {
-      const done = await importChats({ toClaudeDir: workspaceFolders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true, folders: chosen, version: `conversations ${APP_VERSION}`, from: importSources(), except: w.id === "main" ? new Set() : privateThere() });
-      if (o.claude === true && w.id === "main") done.claude = await bringBackLeftOut(chosen);
-      if (w.id === currentWorkspace().id) index.scan("imported");
-      log("app", `imported ${done.claude} Claude Code and ${done.codex} Codex chats into workspace ${w.id}`);
-      // Up to the workspace's repository, so its other PCs get them (its own sync folder), in the
-      // background: a large upload never holds the sheet. Its own sync carries on if this one stops.
-      if (done.claude + done.codex)
-        void runEngine<{ ok?: boolean; err?: string }>(["upload-existing", "--json"], { env: workspaceEnv(w), timeoutMs: 30 * 60_000 }).then(
-          (up) => !up.json?.ok && log("app", `upload of imported chats in ${w.id}: ${up.json?.err ?? up.stderr.slice(0, 200)}`),
-          (e) => log("app", `upload of imported chats in ${w.id}: ${(e as Error).message}`),
-        );
-      if (w.id === currentWorkspace().id) broadcast("index-changed", null);
+      const except = importExclusions(w.id);
+      const done = await importChats({
+        toClaudeDir: workspaceFolders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true,
+        folders: chosen, others, version: `conversations ${APP_VERSION}`, from: { ...importSources(), preview: saved?.preview },
+        except, added,
+      });
+      if (typeof o.previewId === "string") previews.delete(o.previewId);
+      if (o.claude === true && w.id === "main") done.claude = await bringBackLeftOut(chosen, added, except);
+      log("app", `imported ${done.claude} Claude Code, ${done.codex} Codex and ${done.other ?? 0} other chats into workspace ${w.id}`);
       return { ok: true, ...done };
     } catch (e) {
       return { ok: false, err: (e as Error).message.slice(0, 300) };
     } finally {
       importing.delete(w.id);
+      // Earlier sources may have finished even if another reader stopped.
+      // Keep the background upload scoped to these successful copies.
+      if (added.size && (w.remote || (w.id === "main" && mainRemote()))) {
+        const target = workspaceFolders(w.id);
+        void runEngine<{ ok?: boolean; err?: string }>(["upload-imported", "--json"], {
+          env: { CLAUDE_CONFIG_DIR: target.claudeDir, CLAUDE_SYNC_HOME: target.syncHome },
+          input: JSON.stringify([...added]),
+          timeoutMs: 30 * 60_000,
+        }).then(
+          (up) => !up.json?.ok && log("app", `upload of imported chats in ${w.id}: ${up.json?.err ?? up.stderr.slice(0, 200)}`),
+          (e) => log("app", `upload of imported chats in ${w.id}: ${(e as Error).message}`),
+        );
+      }
+      if (w.id === currentWorkspace().id) {
+        index.scan("imported");
+        broadcast("index-changed", null);
+      }
     }
   });
   handle("workspace:codexSignInCancel", (id: unknown) => {
@@ -2976,7 +3034,7 @@ function registerIpc() {
   handle("setup:state", () => (isStore() ? (firstRun?.state() ?? null) : null));
   handle("setup:install", (only: unknown) => firstRun?.install(only === "parts" || TOOLS.includes(only as SetupToolId) ? (only as SetupToolId | "parts") : undefined));
   handle("setup:choose", (id: unknown, on: unknown) => firstRun?.choose(id, on));
-  handle("setup:bringIn", (folders: unknown) => firstRun?.bringIn(folders));
+  handle("setup:bringIn", (folders: unknown, others: unknown) => firstRun?.bringIn(folders, others));
   handle("setup:cancel", () => firstRun?.cancel());
   handle("setup:next", () => firstRun?.next());
   handle("setup:makeRepo", () => firstRun?.makeRepo());

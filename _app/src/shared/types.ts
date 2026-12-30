@@ -552,6 +552,7 @@ export type ChatToolId = "claude" | "codex" | "agy";
 export type SetupToolId = "git" | "node" | ChatToolId;
 /** Earlier chats on this PC, by the folder they were had in. */
 export interface EarlierProject {
+  others?: Partial<Record<import("./chat-import").OtherSource, number>>;
   folder: string;
   name: string;
   /** Its folder as it's shown ("Documents\Exclusive Gulets\project"). */
@@ -573,6 +574,7 @@ export interface SetupState {
   chosen: ChatToolId[];
   /** The chats already on this PC (null: still being looked for). */
   earlier: EarlierProject[] | null;
+  earlierIssues?: import("./chat-import").OtherSource[];
   busy: "make" | "connect" | "restart" | "move" | "open" | "stopping" | "import" | null;
   error: string | null;
   /** How far the move from the website's version is, in percent. */

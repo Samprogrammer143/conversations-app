@@ -1,6 +1,7 @@
 // The window's whole view of the app: window.conversations, exposed by the
 // preload script. Requests go through ipcRenderer.invoke; pushes arrive as events.
 
+import type { ImportPlan, ImportSelection, ImportCounts, OtherSource } from "./chat-import";
 import type { AppTools, ChatAsk, ConnectedApp, ConnectResult, FoundApp, Suggestions } from "./connections";
 import type { GuideCompany } from "./guide";
 import type { PetInfo, PetSettings } from "../pet/settings.ts";
@@ -124,7 +125,7 @@ export interface ConversationsApi {
     /** Whether to install what a company's models run on. */
     choose(id: ChatToolId, on: boolean): Promise<void>;
     /** Brings in the earlier chats of these projects (folders), and leaves the others out. */
-    bringIn(folders: string[]): Promise<void>;
+    bringIn(folders: string[], others?: OtherSource[]): Promise<void>;
     makeRepo(): Promise<void>;
     connect(remote: string): Promise<void>;
     skipSync(): Promise<void>;
@@ -419,10 +420,10 @@ export interface ConversationsApi {
     /** Starts a workspace's ChatGPT sign-in for Codex: its page opens in the browser; "workspace-codex" follows when it ends. */
     codexSignIn(id: string): Promise<{ ok: boolean; err?: string }>;
     codexSignInCancel(id: string): Promise<void>;
-    /** What this PC has to bring into a workspace (Figma W2): Claude Code's chats and Codex's, by project. */
-    importPlan(id: string): Promise<{ claude: ChatSource | null; codex: ChatSource | null }>;
+    /** A preview of local chats, optionally including files from a native picker. */
+    importPlan(id: string, pickFiles?: boolean): Promise<ImportPlan>;
     /** Brings them over (only the projects in `folders`; all when null), then uploads them. */
-    importChats(id: string, opts: { claude: boolean; codex: boolean; folders: string[] | null }): Promise<{ ok: boolean; err?: string; claude?: number; codex?: number; skipped?: number }>;
+    importChats(id: string, opts: ImportSelection): Promise<{ ok: boolean; err?: string } & Partial<ImportCounts>>;
   };
   /** API keys (Settings > Keys, Figma K1, K2): never their values, which only go to chats or the clipboard. */
   keys: {
@@ -982,12 +983,7 @@ export interface KeyInfo {
   use?: "calls";
 }
 
-/** Earlier chats on this PC, from one program (Claude Code or Codex). */
-export interface ChatSource {
-  chats: number;
-  projects: { folder: string; chats: number }[];
-  since: string | null;
-}
+export type { ChatSource } from "./chat-import";
 
 /** A saved sign-in as the window may see it: never its password. */
 export interface SavedLoginInfo {

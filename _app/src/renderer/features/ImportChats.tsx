@@ -1,7 +1,8 @@
 // Bringing in earlier chats, from Settings > Chats and from the + menu beside Projects.
 
 import { useEffect, useState } from "react";
-import type { ChatSource } from "../../shared/api";
+import type { ImportPlan } from "../../shared/chat-import";
+import { useChatSelection } from "./useChatSelection";
 import type { WorkspaceInfo } from "../../shared/types";
 import { Button, Toggle } from "../components/controls";
 import { api } from "../lib/api";
@@ -32,11 +33,10 @@ export function ImportEarlierChats() {
  * workspace offers (Figma W2), for this workspace. Nothing is chosen until you choose it.
  */
 export function ImportChatsSheet({ workspace, close }: { workspace: WorkspaceInfo; close: (done?: string) => void }) {
-  const [plan, setPlan] = useState<{ id: string; name: string; claude: ChatSource | null; codex: ChatSource | null } | null>(null);
+  const [plan, setPlan] = useState<ImportPlan & { id: string; name: string } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const [useClaude, setUseClaude] = useState(false);
-  const [useCodex, setUseCodex] = useState(false);
-  const [left, setLeft] = useState<Set<string>>(new Set());
+  const { sources, projects, count, issues, selection, chosen, toggle, reset, left, setLeft } = useChatSelection(plan);
+  const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let current = true;
@@ -49,73 +49,92 @@ export function ImportChatsSheet({ workspace, close }: { workspace: WorkspaceInf
     };
   }, []);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && close();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && !picking && close();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [busy]);
-  const projects = (() => {
-    const by = new Map<string, number>();
-    for (const [on, src] of [[useClaude, plan?.claude], [useCodex, plan?.codex]] as const) if (on && src) for (const x of src.projects) by.set(x.folder, (by.get(x.folder) ?? 0) + x.chats);
-    return [...by].map(([folder, chats]) => ({ folder, chats })).sort((a, b) => b.chats - a.chats);
-  })();
-  const count = projects.filter((x) => !left.has(x.folder)).reduce((n, x) => n + x.chats, 0);
+  }, [busy, picking]);
+  async function pickFiles() {
+    setPicking(true);
+    setFailed(null);
+    try {
+      const result = await api.workspace.importPlan(workspace.id, true);
+      if (result.previewId) {
+        reset();
+        setPlan({ id: workspace.id, name: workspace.name, ...result });
+      }
+    } catch (e) {
+      setFailed(errorText(e));
+    } finally {
+      setPicking(false);
+    }
+  }
   const run = () => {
     if (!plan || !count) return;
     setBusy(true);
     setFailed(null);
-    const folders = left.size ? projects.filter((x) => !left.has(x.folder)).map((x) => x.folder) : null;
     void api.workspace
-      .importChats(plan.id, { claude: useClaude, codex: useCodex, folders })
+      .importChats(plan.id, selection)
       .then((r) => {
         if (!r.ok) return setFailed(r.err ?? "They couldn't be brought over.");
-        const n = (r.claude ?? 0) + (r.codex ?? 0);
-        close((n ? `${plural(n, "chat")} brought over. They go up to ${plan.name}'s repository in the background.` : "Nothing new to bring over.") + (r.skipped ? ` ${r.skipped} couldn't be read and ${r.skipped === 1 ? "was" : "were"} left out.` : ""));
+        const n = (r.claude ?? 0) + (r.codex ?? 0) + (r.other ?? 0);
+        const message = n ? `${plural(n, "chat")} brought over.${plan.syncs ? " Syncing in the background." : ""}` : "Nothing new to bring over.";
+        const missed = (r.skipped ?? 0) - (r.writeFailures ?? 0);
+        close(message + (missed ? ` ${plural(missed, "chat")} changed or couldn’t be read. Scan again to retry.` : "")
+          + (r.writeFailures ? ` ${plural(r.writeFailures, "chat")} couldn’t be saved. Check the workspace folder and disk space.` : ""));
       }, (e) => setFailed(errorText(e)))
       .finally(() => setBusy(false));
   };
-  const source = (label: string, src: ChatSource | null, on: boolean, set: (v: boolean) => void) =>
-    src && (
-      <div className="s-dialog-option">
-        <div className="s-text">
-          <div className="s-label">{label}</div>
-          <div className="s-detail">{`${plural(src.chats, "chat")} in ${plural(src.projects.length, "project")}`}</div>
-        </div>
-        <Toggle label={label} checked={on} disabled={busy} onChange={set} />
-      </div>
-    );
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && !busy && close()}>
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && !busy && !picking && close()}>
       <div className="s-dialog" role="dialog" aria-modal="true" aria-labelledby="import-chats-title">
         <h2 id="import-chats-title">{plan ? `Bring earlier chats into ${plan.name}` : "Bring over earlier chats"}</h2>
         {!plan && !failed && <p className="s-detail" role="status">Looking for chats on this {pcWord()}…</p>}
-        {plan && !plan.claude && !plan.codex && <p className="s-detail">{`There are no other chats on this ${pcWord()} to bring over.`}</p>}
-        {plan && (plan.claude || plan.codex) && (
+        {plan && (
           <>
-            <p className="s-detail">{`Chats you've had on this ${pcWord()} in Claude Code or Codex, copied into this workspace. The originals stay where they are.`}</p>
-            {source("From Claude Code", plan.claude, useClaude, setUseClaude)}
-            {source("From Codex", plan.codex, useCodex, setUseCodex)}
+            <p className="s-detail">{sources.length ? "Choose the tools and projects to copy from. Pigeon leaves the originals in place." : "No new chats found on this " + pcWord() + "."}</p>
+            {sources.map((src) => (
+              <div className="s-dialog-option" key={src.id}>
+                <div className="s-text">
+                  <div className="s-label">From {src.label}</div>
+                  <div className="s-detail">{plural(src.chats, "chat")} in {plural(src.projects.length, "project")}</div>
+                </div>
+                <Toggle label={`From ${src.label}`} checked={chosen.includes(src.id)} disabled={busy || picking} onChange={(on) => toggle(src.id, on)} />
+              </div>
+            ))}
+            <div className="s-dialog-option">
+              <div className="s-text">
+                <div className="s-label">Chat exports</div>
+                <div className="s-detail">ChatGPT or Claude JSON, JSONL message lists, or Markdown from Windsurf, Warp, Cursor and Aider</div>
+              </div>
+              <Button kind="plain" disabled={busy || picking} onClick={() => void pickFiles()}>{picking ? "Reading…" : "Choose files…"}</Button>
+            </div>
+            {issues && <p role="status" className="s-detail">Some files or chats couldn’t be read from {issues}. Close the source app or check the export and try again.</p>}
             {projects.length > 0 && (
               <ul className="ws-projects" aria-label="Projects to bring over">
                 {projects.map((x) => (
                   <li key={x.folder}>
-                    <label>
-                      <input type="checkbox" checked={!left.has(x.folder)} disabled={busy} onChange={(e) => setLeft((l) => { const n = new Set(l); if (e.target.checked) n.delete(x.folder); else n.add(x.folder); return n; })} />
-                      <span>{x.folder.split(/[\\/]/).filter(Boolean).pop() ?? x.folder}</span>
+                    <label title={x.folder}>
+                      <input type="checkbox" checked={!left.has(x.key)} disabled={busy} onChange={(e) => setLeft((l) => { const n = new Set(l); if (e.target.checked) n.delete(x.key); else n.add(x.key); return n; })} />
+                      <span className="ellipsis">{x.folder.split(/[\\/]/).filter(Boolean).pop() ?? x.folder}</span>
                       <span className="s-detail">{plural(x.chats, "chat")}</span>
                     </label>
                   </li>
                 ))}
               </ul>
             )}
-            <p className="s-detail s-dialog-note">{`Everything in them comes too: what you pasted, and what the tools printed. They go up to ${plan.name}'s repository.`}</p>
+            {!!count && <p className="s-detail s-dialog-note">
+              {selection.others.length > 0 && "Other coding tools and exports bring messages as text. Attachments and tool logs are left out. "}
+              {(selection.claude || selection.codex) && "Claude Code and Codex chats can include pasted content and tool output. "}
+              {plan.syncs && `These chats sync to ${plan.name}’s repository.`}
+            </p>}
           </>
         )}
         {failed && <p className="s-detail" role="alert">{failed}</p>}
         <div className="s-actions-row">
-          <Button kind="plain" disabled={busy} onClick={() => close()}>Cancel</Button>
-          {plan && (plan.claude || plan.codex) && (
-            <Button kind="primary" disabled={busy || !count} onClick={run}>
-              {busy ? "Bringing them over…" : !useClaude && !useCodex ? "Choose what to bring" : `Import ${plural(count, "chat")}`}
+          <Button kind="plain" disabled={busy || picking} onClick={() => close()}>Cancel</Button>
+          {sources.length > 0 && (
+            <Button kind="primary" disabled={busy || picking || !count} onClick={run}>
+              {busy ? "Bringing them over…" : !chosen.length ? "Choose what to bring" : `Import ${plural(count, "chat")}`}
             </Button>
           )}
         </div>

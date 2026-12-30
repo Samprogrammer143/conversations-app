@@ -23,7 +23,7 @@ const asar = createRequire(createRequire(path.join(root, "package.json")).resolv
 const built = JSON.parse(asar.extractFile(path.join(from, "resources", "app.asar"), path.join("dist", "app.json")).toString("utf8")).version;
 if (built !== version) throw new Error(`release-public holds ${built}, not ${version}: npm run dist:public first`);
 // (The same version can be built twice: the code itself is what has to match.)
-for (const f of ["main/main.mjs", "main/index-worker.mjs", "preload/preload.cjs", "renderer/index.html"])
+for (const f of ["main/main.mjs", "main/index-worker.mjs", "main/import-worker.mjs", "preload/preload.cjs", "renderer/index.html"])
   if (!asar.extractFile(path.join(from, "resources", "app.asar"), path.join("dist", ...f.split("/"))).equals(fs.readFileSync(path.join(root, "dist", ...f.split("/"))))) throw new Error(`release-public is an older build (${f}): npm run dist:public first`);
 if (!asar.extractFile(path.join(from, "resources", "app.asar"), path.join("dist-shell", "shell.mjs")).equals(fs.readFileSync(path.join(root, "dist-shell", "shell.mjs")))) throw new Error("release-public is an older build (shell.mjs): npm run dist:public first");
 // The Agent SDK's licence doesn't let it be passed on: set-up gets it from npm on each PC.

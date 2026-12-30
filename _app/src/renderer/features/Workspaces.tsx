@@ -2,6 +2,8 @@
 // that adds one (or sets up on this PC one another PC already has).
 
 import { useEffect, useRef, useState } from "react";
+import { availableSources, type ImportPlan } from "../../shared/chat-import";
+import { useChatSelection } from "./useChatSelection";
 import type { PersonSummary, WorkspaceInfo } from "../../shared/types";
 import { AppMark } from "../components/AppMark";
 import { Icon } from "../components/Icon";
@@ -394,7 +396,6 @@ export function WorkspaceSwitcher() {
 
 /** Adds a workspace: its name and repository, then its Claude account, then a switch to it. */
 type SetupStep = "form" | "working" | "for" | "who" | "signin" | "codex" | "chats" | "importing" | "ready";
-type ChatSource = { chats: number; projects: { folder: string; chats: number }[]; since: string | null };
 const sinceText = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : "numeric" }) : "");
 const folderName = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() ?? f;
 
@@ -414,7 +415,7 @@ function SetupSteps({ name, claude, codex, chats }: { name: string; claude: "don
       {row("done", `${name}'s repository is set up`, "Private, on GitHub")}
       {row(claude === "skipped" ? "next" : claude, "Claude", claude === "done" ? "Signed in" : claude === "skipped" ? "Not signed in yet: Settings > Accounts" : "Sign in in your browser")}
       {row(codex === "skipped" ? "next" : codex, "ChatGPT for Codex", codex === "done" ? "Signed in" : codex === "skipped" ? "Skipped: Claude only for now" : "Opens in your browser; you come back here when it's done")}
-      {row(chats, "Bring your chats", `From Claude Code and Codex on this ${pcWord()}`)}
+      {row(chats, "Bring your chats", `From coding tools on this ${pcWord()}`)}
     </div>
   );
 }
@@ -431,11 +432,9 @@ export function AddWorkspaceSheet() {
   const [waitingSignIn, setWaitingSignIn] = useState(false);
   const [codexState, setCodexState] = useState<"done" | "skipped" | null>(null);
   const [waitingCodex, setWaitingCodex] = useState(false);
-  const [plan, setPlan] = useState<{ claude: ChatSource | null; codex: ChatSource | null } | null>(null);
-  const [useClaude, setUseClaude] = useState(true);
-  const [useCodex, setUseCodex] = useState(true);
+  const [plan, setPlan] = useState<ImportPlan | null>(null);
+  const { sources, projects, count: chosenCount, issues, selection, chosen, toggle, reset, left, setLeft } = useChatSelection(plan);
   const [picking, setPicking] = useState(false);
-  const [left, setLeft] = useState<Set<string>>(new Set());
   const [brought, setBrought] = useState<string | null>(null);
   const [codexStarting, setCodexStarting] = useState(false);
   // Whom it's for (Figma T1, only asked for a new one) and who you are in it (T2).
@@ -458,10 +457,8 @@ export function AddWorkspaceSheet() {
     setCodexState(null);
     setWaitingCodex(false);
     setPlan(null);
-    setUseClaude(true);
-    setUseCodex(true);
+    reset();
     setPicking(false);
-    setLeft(new Set());
     setBrought(null);
     setCodexStarting(false);
     opening.current++;
@@ -578,33 +575,27 @@ export function AddWorkspaceSheet() {
     setError(null);
     const p = await api.workspace.importPlan(id).catch(() => null);
     if (at !== opening.current) return;
-    if (!p || (!p.claude && !p.codex)) return void setStep("ready");
+    if (!p || (!availableSources(p).length && !Object.keys(p.issues ?? {}).length)) return void setStep("ready");
     setPlan(p);
     // Nothing comes over until you say so, and you see which projects (another account's repository).
-    setUseClaude(false);
-    setUseCodex(false);
+    reset();
     setPicking(true);
     setStep("chats");
   }
-  const projects = (() => {
-    const by = new Map<string, number>();
-    for (const [on, src] of [[useClaude, plan?.claude], [useCodex, plan?.codex]] as const) if (on && src) for (const p of src.projects) by.set(p.folder, (by.get(p.folder) ?? 0) + p.chats);
-    return [...by].map(([folder, chats]) => ({ folder, chats })).sort((a, b) => b.chats - a.chats);
-  })();
-  const chosenCount = projects.filter((p) => !left.has(p.folder)).reduce((n, p) => n + p.chats, 0);
   const runImport = async () => {
     if (!id) return;
     setError(null);
     setStep("importing");
-    const folders = left.size ? projects.filter((p) => !left.has(p.folder)).map((p) => p.folder) : null;
-    const r = await api.workspace.importChats(id, { claude: useClaude, codex: useCodex, folders });
+    const r = await api.workspace.importChats(id, selection).catch(() => ({ ok: false, err: "Couldn’t import these chats. Try again." } as const));
     if (!r.ok) {
       setError(r.err ?? "They couldn't be brought over");
       setStep("chats");
       return;
     }
-    const n = (r.claude ?? 0) + (r.codex ?? 0);
-    const missed = r.skipped ? ` ${r.skipped} couldn't be read and ${r.skipped === 1 ? "was" : "were"} left out.` : "";
+    const n = (r.claude ?? 0) + (r.codex ?? 0) + (r.other ?? 0);
+    const skipped = (r.skipped ?? 0) - (r.writeFailures ?? 0);
+    const missed = (skipped ? ` ${skipped} changed or couldn't be read and ${skipped === 1 ? "was" : "were"} left out.` : "") +
+      (r.writeFailures ? ` ${r.writeFailures} couldn't be saved. Check the workspace folder and disk space.` : "");
     setBrought((n ? `${n} chat${n === 1 ? "" : "s"} brought over. They go up to ${name}'s repository in the background.` : "Nothing new to bring over.") + missed);
     setStep("ready");
   };
@@ -704,34 +695,25 @@ export function AddWorkspaceSheet() {
           <>
             <h1 id="ws-title" ref={title} tabIndex={-1}>{`Bring your chats into ${name}?`}</h1>
             <p className="lede">{`Chats you've had on this ${pcWord()}, copied into ${name}'s list. The originals stay where they are.`}</p>
-            <p className="ws-hint">{`Everything in them comes too: what you pasted, and what the tools printed. Leave out projects that aren't for ${name}.`}</p>
-            <div className="checklist">
-              {plan?.claude && (
-                <div className="check-row">
-                  <Icon name="logo-claude" className="logo logo-claude" />
+            <p className="ws-hint">Choose the tools and projects to copy. Claude Code and Codex chats may contain tool output. Other tools bring messages as text.</p>
+            {issues && <p role="status" className="ws-hint">Some files or chats couldn’t be read from {issues}. Try again from Settings.</p>}
+            <div className="checklist scroll">
+              {sources.map((src) => (
+                <div className="check-row" key={src.id}>
+                  <Icon name={src.id === "claude" ? "logo-claude" : src.id === "codex" ? "logo-openai" : "layers"} className={src.id === "claude" ? "logo logo-claude" : "wait"} />
                   <div style={{ flex: 1 }}>
-                    <div className="t1">From Claude Code</div>
-                    <div className="t2">{`${plan.claude.chats} chat${plan.claude.chats === 1 ? "" : "s"} in ${plan.claude.projects.length} project${plan.claude.projects.length === 1 ? "" : "s"} · ${sinceText(plan.claude.since)} to today`}</div>
+                    <div className="t1">From {src.label}</div>
+                    <div className="t2">{`${src.chats} chat${src.chats === 1 ? "" : "s"} in ${src.projects.length} project${src.projects.length === 1 ? "" : "s"}${src.since ? ` · since ${sinceText(src.since)}` : ""}`}</div>
                   </div>
-                  <Toggle label="From Claude Code" checked={useClaude} disabled={busy} onChange={setUseClaude} />
+                  <Toggle label={`From ${src.label}`} checked={chosen.includes(src.id)} disabled={busy} onChange={(on) => toggle(src.id, on)} />
                 </div>
-              )}
-              {plan?.codex && (
-                <div className="check-row">
-                  <Icon name="logo-openai" className="logo logo-openai" />
-                  <div style={{ flex: 1 }}>
-                    <div className="t1">From Codex</div>
-                    <div className="t2">{`${plan.codex.chats} chat${plan.codex.chats === 1 ? "" : "s"} in ${plan.codex.projects.length} project${plan.codex.projects.length === 1 ? "" : "s"}${plan.codex.since ? ` · ${sinceText(plan.codex.since)} to today` : ""}`}</div>
-                  </div>
-                  <Toggle label="From Codex" checked={useCodex} disabled={busy} onChange={setUseCodex} />
-                </div>
-              )}
+              ))}
               <div className="check-row">
                 <Icon name="layers" className="wait" />
                 <div style={{ flex: 1 }}>
                   <div className="t1">Projects</div>
                   <div className="t2">
-                    {left.size ? `${projects.length - projects.filter((p) => left.has(p.folder)).length} of ${projects.length}` : `All ${projects.length}`}
+                    {left.size ? `${projects.length - projects.filter((p) => left.has(p.key)).length} of ${projects.length}` : `All ${projects.length}`}
                     {" · "}
                     <button type="button" className="link" disabled={busy} aria-expanded={picking} onClick={() => setPicking(!picking)}>
                       {picking ? "Done" : "Choose…"}
@@ -744,12 +726,12 @@ export function AddWorkspaceSheet() {
                           <label title={p.folder}>
                             <input
                               type="checkbox"
-                              checked={!left.has(p.folder)}
+                              checked={!left.has(p.key)}
                               disabled={busy}
                               onChange={(e) => {
                                 const next = new Set(left);
-                                if (e.target.checked) next.delete(p.folder);
-                                else next.add(p.folder);
+                                if (e.target.checked) next.delete(p.key);
+                                else next.add(p.key);
                                 setLeft(next);
                               }}
                             />
@@ -762,7 +744,7 @@ export function AddWorkspaceSheet() {
                   )}
                 </div>
               </div>
-              {plan?.claude && plan?.codex && (
+              {sources.length === 2 && plan?.claude && plan?.codex && (
                 <div className="check-row">
                   <Icon name="layers" className="wait" />
                   <div>
@@ -774,12 +756,12 @@ export function AddWorkspaceSheet() {
             </div>
             {error && <p className="ws-error" role="alert">{error}</p>}
             <div className="row-actions">
-              <Button kind="primary" disabled={busy || chosenCount === 0 || (!useClaude && !useCodex)} onClick={() => void runImport()}>
+              <Button kind="primary" disabled={busy || chosenCount === 0} onClick={() => void runImport()}>
                 {step === "importing" ? (
                   <span role="status">
                     <Spinner size={14} /> Bringing them over…
                   </span>
-                ) : !useClaude && !useCodex ? (
+                ) : !chosen.length ? (
                   "Choose what to bring"
                 ) : (
                   `Import ${chosenCount} chat${chosenCount === 1 ? "" : "s"}`
