@@ -12,10 +12,17 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many.r
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const shortLabel = (c: ToolCall, max = 32) => (c.label.length <= max ? c.label : null);
 
+/** The browser's sign-in with a saved password. */
+export const SIGN_IN = "mcp__conversations_browser__browser_sign_in";
+const signedIn = (c: ToolCall) => c.name === SIGN_IN && !c.isError && !!c.detail?.startsWith("Signed in to ");
+
 /** "Read 3 files, searched code" — in the order things happened. */
 export function summariseCalls(calls: ToolCall[]): string {
   const parts: string[] = [];
-  const done = calls.filter((c) => !c.denied && !c.interrupted && !c.pending);
+  const signIns = [...new Set(calls.filter(signedIn).map((c) => c.detail!))];
+  // Signing in as you always shows, and first: also while the steps are closed.
+  parts.push(...signIns.map((d, i) => (i ? `s${d.slice(1)}` : d)));
+  const done = calls.filter((c) => !c.denied && !c.interrupted && !c.pending && !signedIn(c));
   if (done.length) parts.push(summariseDone(done));
   const stopped = calls.filter((c) => c.denied || c.interrupted);
   if (stopped.length === 1) parts.push(stoppedPhrase(stopped[0]));

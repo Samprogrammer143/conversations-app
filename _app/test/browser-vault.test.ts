@@ -193,7 +193,14 @@ describe("sign-ins chats may use without asking", () => {
     const again = await restarted(d, h.sign);
     expect(await again.openQuietly(a.id, site)).toBeNull();
     expect(h.asked).toHaveLength(0);
-    expect(await again.reveal(a.id, "sign in")).toBe("pw-a");
+    // Windows Hello for something whose card named none of them opens none.
+    expect(await again.reveal(c.id, "sign in")).toBe("pw-c");
+    expect(await again.openQuietly(a.id, site)).toBeNull();
+    h.asked.length = 0;
+    const waiting = again.quietWaiting();
+    expect(waiting.map((w) => w.origin).sort()).toEqual([site, "https://b.example"]);
+    expect(await again.reveal(a.id, "sign in", waiting.map((w) => w.mark))).toBe("pw-a");
+    expect(again.quietWaiting()).toEqual([]);
     expect(await again.openQuietly(a.id, site)).toBe("pw-a");
     expect(await again.openQuietly(b.id, "https://b.example")).toBe("pw-b");
     expect(await again.openQuietly(c.id, "https://c.example")).toBeNull();
@@ -207,7 +214,7 @@ describe("sign-ins chats may use without asking", () => {
     for (const forged of [f.quiet[a.id], "x", createHash("sha256").update("guess").digest("base64"), true]) {
       fs.writeFileSync(fileOf(d), JSON.stringify({ ...f, quiet: { ...f.quiet, [b.id]: forged } }));
       expect(await v.openQuietly(b.id, "https://b.example")).toBeNull();
-      await v.reveal(a.id, "t");
+      await v.reveal(a.id, "t", [String(forged), f.quiet[a.id]]);
       expect(await v.openQuietly(b.id, "https://b.example")).toBeNull();
     }
     // Another site or username under the marked sign-in: its mark no longer counts.
@@ -215,6 +222,76 @@ describe("sign-ins chats may use without asking", () => {
     fs.writeFileSync(fileOf(d), JSON.stringify(swapped));
     expect(await v.openQuietly(a.id, site)).toBeNull();
     expect(await v.openQuietly(a.id, "https://b.example")).toBeNull();
+  });
+
+  it("another saved password put under the marked sign-in never comes out, also after you confirm, also after a restart", async () => {
+    const { d, v, a, b } = await made();
+    await v.setQuiet(a.id, true, "t");
+    const f = onDisk(d);
+    const forge = (quiet: string) => fs.writeFileSync(fileOf(d), JSON.stringify({ ...f, quiet: { [a.id]: quiet }, logins: { ...f.logins, [a.id]: { ...f.logins[a.id], secret: f.logins[b.id].secret } } }));
+    const mark = f.quiet[a.id] as string;
+    // As it was, and with the mark saying it's for the other password.
+    const [nonce, , mac] = mark.split("|");
+    for (const m of [mark, [nonce, createHash("sha256").update(f.logins[b.id].secret).digest("base64"), mac].join("|")]) {
+      forge(m);
+      const again = await restarted(d, hello().sign);
+      for (const x of [v, again]) {
+        expect(await x.openQuietly(a.id, site)).toBeNull();
+        await x.reveal(b.id, "t", [m, ...x.quietWaiting().map((w) => w.mark)]);
+        expect(await x.openQuietly(a.id, site)).toBeNull();
+      }
+    }
+  });
+
+  it("turned off, an old file put back turns nothing on again; after a restart its card names it", async () => {
+    const { d, v, a, b } = await made();
+    await v.setQuiet(a.id, true, "t");
+    const old = fs.readFileSync(fileOf(d), "utf8");
+    await v.setQuiet(a.id, false, "");
+    expect(fs.existsSync(`${fileOf(d)}.bak`)).toBe(false);
+    fs.writeFileSync(fileOf(d), old);
+    expect(v.list().logins.some((l) => l.quiet)).toBe(false);
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+    await v.reveal(b.id, "t", [onDisk(d).quiet[a.id]]);
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+    const again = await restarted(d, hello().sign);
+    expect(await again.openQuietly(a.id, site)).toBeNull();
+    expect(again.quietWaiting().map((w) => w.origin)).toEqual([site]);
+    // Turned on again, the old mark still isn't one.
+    await v.setQuiet(a.id, true, "t");
+    expect(await v.openQuietly(a.id, site)).toBe("pw-a");
+    fs.writeFileSync(fileOf(d), old);
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+  });
+
+  it("one taken away in another window is gone in this one for good", async () => {
+    const { d, v, a } = await made();
+    await v.setQuiet(a.id, true, "t");
+    const old = fs.readFileSync(fileOf(d), "utf8");
+    (await restarted(d, hello().sign)).remove(a.id);
+    // (It looks at the file about once a second.)
+    await new Promise((r) => setTimeout(r, 2600));
+    fs.writeFileSync(fileOf(d), old);
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+  });
+
+  it("never for a site on this PC itself, nor without https", async () => {
+    const { v } = await made();
+    for (const o of ["http://localhost:3000", "https://localhost", "https://app.localhost:8443", "https://127.0.0.1", "https://127.1.2.3:44", "https://[::1]:3000", "http://a.example"]) {
+      const l = await v.save(o, "sam", "pw", true);
+      await expect(v.setQuiet(l.id, true, "t")).rejects.toThrow(/without asking/);
+      expect(await v.openQuietly(l.id, o)).toBeNull();
+    }
+  });
+
+  it("a password changed before Windows Hello opened it again asks again", async () => {
+    const { d, v, a } = await made();
+    await v.setQuiet(a.id, true, "t");
+    const again = await restarted(d, hello().sign);
+    again.edit(a.id, { origin: site, username: "sam", password: "pw-new" });
+    expect(again.list().logins.some((l) => l.quiet)).toBe(false);
+    expect(again.quietWaiting()).toEqual([]);
+    expect(await v.openQuietly(a.id, site)).toBeNull();
   });
 
   it("a changed site or username turns it off; a new password keeps it, with the new one", async () => {
@@ -237,9 +314,12 @@ describe("sign-ins chats may use without asking", () => {
   it("a password changed on another PC asks again", async () => {
     const { d, v, a } = await made();
     await v.setQuiet(a.id, true, "t");
+    // (As a sync writes it: another sealed password under the same sign-in, really sealed.)
+    const other = await v.save("https://c.example", "sam", "pw-from-there", true);
     const f = onDisk(d);
-    // (As a sync writes it: another sealed password under the same sign-in.)
-    fs.writeFileSync(fileOf(d), JSON.stringify({ ...f, logins: { ...f.logins, [a.id]: { ...f.logins[a.id], secret: `${f.logins[a.id].secret}x` } } }));
+    fs.writeFileSync(fileOf(d), JSON.stringify({ ...f, logins: { ...f.logins, [a.id]: { ...f.logins[a.id], secret: f.logins[other.id].secret } } }));
+    expect(await v.openQuietly(a.id, site)).toBeNull();
+    expect(await v.reveal(a.id, "t", v.quietWaiting().map((w) => w.mark))).toBe("pw-from-there");
     expect(await v.openQuietly(a.id, site)).toBeNull();
   });
 

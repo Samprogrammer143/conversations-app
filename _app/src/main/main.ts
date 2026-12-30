@@ -1101,10 +1101,13 @@ function registerBrowser() {
   });
   // Chats sign in with it without asking (only you, only here in Settings; turning it on asks Windows Hello).
   ipcMain.handle("browser:quietSignIn", async (event, id: unknown, loginId: unknown, on: unknown) => {
-    const vault = vaultFor(settingsWorkspace(event, id).dataDir);
+    const workspace = settingsWorkspace(event, id);
+    // (Only this window's: another workspace's own window keeps what is open in its memory.)
+    if (workspace.id !== currentWorkspace().id) throw new Error(`Open ${workspace.name} in Pigeon first, then change this in its Settings.`);
+    const vault = vaultFor(workspace.dataDir);
     const login = typeof loginId === "string" && typeof on === "boolean" ? vault.list().logins.find((l) => l.id === loginId) : undefined;
     if (!login) throw new Error("That password isn't saved any more.");
-    if (on && (isProtectedBrowserPage(login.origin) || !quietSite(login.origin))) throw new Error("Chats can't sign in to this site.");
+    if (on && (isProtectedBrowserPage(login.origin) || !quietSite(login.origin))) throw new Error("Chats can't sign in to this site without asking.");
     await vault.setQuiet(login.id, on === true, `Let chats sign in to ${new URL(login.origin).host} without asking`);
     return true;
   });
@@ -1294,7 +1297,7 @@ function registerBrowser() {
         const modes = new Map<string, "default" | "acceptEdits" | "auto" | "plan">();
         const pending = new Map<string, { title: string; body: string; answer: (allow: boolean) => void }>();
         // Every card a pretend chat was shown (title and why), to tell what asked from what went ahead.
-        const asked = new Map<string, { title: string; why?: string }[]>();
+        const asked = new Map<string, { title: string; why?: string; body: string }[]>();
         Object.assign(globalThis, {
           // The third argument: true (Auto, as before), false (Ask first), or a mode ("default", "acceptEdits", "auto", "plan").
           testBrowserChat: (model: string, conversationId: string, auto: boolean | "default" | "acceptEdits" | "auto" | "plan" = false) => {
@@ -1306,7 +1309,7 @@ function registerBrowser() {
               auto: modes.get(conversationId) === "auto",
               mode: modes.get(conversationId),
               confirm: async ({ title, body, why }, signal) => {
-                asked.set(conversationId, [...(asked.get(conversationId) ?? []), { title, why }]);
+                asked.set(conversationId, [...(asked.get(conversationId) ?? []), { title, why, body }]);
                 if (!holdNext.delete(conversationId)) return !signal.aborted;
                 return new Promise<boolean>((resolve) => {
                   const cancel = () => answer(false);

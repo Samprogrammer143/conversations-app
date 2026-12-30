@@ -993,8 +993,12 @@ export interface SavedLoginInfo {
   quiet?: boolean;
 }
 
-/** Sites a saved password is ever filled in on: https, or this PC itself. */
-export const quietSite = (origin: string) => /^https:\/\//.test(origin) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
+/** Sites chats may sign in to without asking: https, and never this PC itself (a chat could run the site there, and read the password). */
+export const quietSite = (origin: string) => {
+  if (!/^https:\/\//.test(origin)) return false;
+  const host = new URL(origin).hostname.replace(/\.$/, "");
+  return !/^(localhost|.*\.localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\]|\[::ffff:.*\])$/i.test(host);
+};
 
 export type BrowserPreferenceChange =
   | { setting: "enabled" | "showForModels" | "chromeForClaude" | "savePasswords" | "signInForModels" | "helloFirst" | "keysToChats" | "helloToCopyKeys" | "readAnySite" | "actOnAuto" | "actOnAnySite" | "allowScripts" | "noRestrictions"; value: boolean }

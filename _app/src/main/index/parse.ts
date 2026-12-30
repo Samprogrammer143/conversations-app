@@ -12,7 +12,7 @@ import { readResult, RESULT_TOOL_NAME, START_TOOL_NAME } from "../../shared/agen
 import { findImagePaths, findWrittenImagePaths, imageKey, IMAGE_EXT, MAX_IMAGES_PER_ITEM, mediaTypeOf, resolveImagePath } from "../../shared/inline-images";
 import { NOTE_HEAD } from "../../shared/links";
 import type { DiffBlock, DiffLine, ImageRef, InlineImage, ToolCall, ToolKind, TranscriptItem, CopiedFrom } from "../../shared/types";
-import { GENERATE_IMAGE, summariseCalls } from "../../shared/summary";
+import { GENERATE_IMAGE, SIGN_IN, summariseCalls } from "../../shared/summary";
 
 export { summariseCalls };
 
@@ -310,7 +310,6 @@ export function toolKind(name: string): ToolKind {
   }
 }
 
-const SIGN_IN = "mcp__conversations_browser__browser_sign_in";
 /** Where the app signed in for the model, from the tool's own answer. */
 function signedInTo(result: string): string | null {
   try {

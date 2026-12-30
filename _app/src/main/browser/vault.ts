@@ -21,9 +21,11 @@
 //
 // Sign-ins chats may use without asking (you turn that on for one, on this PC, in Settings): the
 // file on disk stays as locked as it was. Turning it on needs W, so Windows Hello asks; the mark left
-// in the file is signed with W, so nothing that can't pass Windows Hello can make one. While the app
-// runs, those passwords (no others) stay open in its memory. After a restart the next sign-in asks as
-// always, and opens the marked ones again.
+// in the file is signed with W over the site, the username and the sealed password itself, so nothing
+// that can't pass Windows Hello can make one, or put another password under it. While the app runs,
+// those passwords (no others) stay open in its memory. After a restart the next sign-in asks as
+// always; its card names the marked ones it opens again (a file put back from before you turned one
+// off shows there), and only those named are opened.
 //
 // Passwords never leave the main process except into the page's own field when the app fills it
 // in; a model is never given one.
@@ -34,6 +36,7 @@ import { constants, createCipheriv, createDecipheriv, createHash, createHmac, cr
 import { newPhrase, phraseKey, readPhrase } from "./words";
 import { wordlist as BIP39 } from "@scure/bip39/wordlists/english.js";
 import type { ImportedLogin } from "./import";
+import { quietSite } from "../../shared/api";
 
 export interface SavedLoginInfo {
   id: string;
@@ -251,12 +254,16 @@ interface OpenLogin {
   mark: string;
   origin: string;
   username: string;
-  secret: string;
   password: string;
 }
-/** By vault file, then by sign-in. (Sealed with a key made at each start, so none lies about in plain text.) */
-const openLogins = new Map<string, Map<string, OpenLogin>>();
+/** By vault file. (Sealed with a key made at each start, so none lies about in plain text.) `key`: what signs the marks. */
+const openLogins = new Map<string, { key: string; logins: Map<string, OpenLogin> }>();
 const memoryKey = randomBytes(32);
+/** Marks turned off since the app started: put back into a file, they still open nothing. */
+const revoked = new Set<string>();
+/** A mark: a number of its own | the sealed password it is for (its hash) | the signature. */
+const secretHash = (secret: string) => createHash("sha256").update(secret).digest("base64");
+const markFits = (mark: unknown, secret: string): mark is string => str(mark, 300) && mark.split("|")[1] === secretHash(secret) && !revoked.has(mark);
 
 export class VaultUnavailable extends Error {}
 export class VaultLocked extends Error {}
@@ -527,7 +534,7 @@ export class Vault {
     const logins: SavedLoginInfo[] = [];
     for (const l of Object.values(f.logins)) {
       const m = this.meta(L, l);
-      if (m) logins.push({ id: l.id, origin: m.origin, username: m.username, created: m.created, used: m.used, ...(f.quiet?.[l.id] ? { quiet: true } : {}) });
+      if (m) logins.push({ id: l.id, origin: m.origin, username: m.username, created: m.created, used: m.used, ...(quietSite(m.origin) && markFits(f.quiet?.[l.id], l.secret) ? { quiet: true } : {}) });
     }
     const never: string[] = [];
     for (const n of Object.values(f.never)) {
@@ -591,11 +598,11 @@ export class Vault {
       meta = { origin, username, created: now, used: null };
     }
     f.logins[id] = this.sealLogin(f, L, id, meta!, password);
-    this.renew(f, id, password);
+    const forgot = this.renew(f, id, meta!, password);
     delete f.removed[id];
     const nid = this.neverId(L, origin);
     if (f.never[nid]?.on) f.never[nid] = this.neverEntry(L, origin, false);
-    this.write(f);
+    this.write(f, { backup: !forgot });
     return { id, origin, username, created: meta!.created, used: meta!.used };
   }
 
@@ -618,16 +625,16 @@ export class Vault {
     }
     const next: Meta = { ...meta, origin: to.origin, username: to.username };
     // Another site or username: chats ask again until you say otherwise.
-    if (next.origin !== meta.origin || next.username !== meta.username) this.forgetQuiet(f, id);
+    let forgot = (next.origin !== meta.origin || next.username !== meta.username) && this.forgetQuiet(f, id);
     if (to.password) {
       f.logins[id] = this.sealLogin(f, L, id, next, to.password);
-      this.renew(f, id, to.password);
+      forgot = this.renew(f, id, next, to.password) || forgot;
     } else {
       const sealed = sealAes(L, Buffer.from(JSON.stringify(next)));
       const updated = new Date().toISOString();
       f.logins[id] = { id, meta: sealed, secret: login.secret, updated, mac: this.sign(L, "login", id, sealed, login.secret, updated) };
     }
-    this.write(f);
+    this.write(f, { backup: !forgot });
     return { id, ...next };
   }
 
@@ -729,57 +736,117 @@ export class Vault {
     return { csv: rows.join("\r\n") + "\r\n", count: rows.length - 1, damaged };
   }
 
-  async reveal(id: string, reason: string): Promise<string> {
+  /** `alsoOpen`: the sign-ins chats may use without asking that its card named (`quietWaiting`), opened with it. */
+  async reveal(id: string, reason: string, alsoOpen: string[] = []): Promise<string> {
     const f = this.vault();
     const login = f?.logins[id];
     if (!f || !login) throw new VaultUnavailable("That saved password is gone.");
     const { W, priv } = await this.unlock(f, reason);
     const password = this.openSecret(priv, login.secret);
-    this.openMarked(f, W, priv);
+    this.openMarked(f, W, priv, alsoOpen);
     return password;
   }
 
   // ------------------------------------------------------------ sign-ins chats may use without asking
 
-  private quietMark(W: Buffer, f: Local, id: string, m: Meta): string {
-    const key = Buffer.from(hkdfSync("sha256", W, Buffer.alloc(0), "conversations chats sign in without asking", 32));
-    return createHmac("sha256", key).update(JSON.stringify([f.pcId, f.keys.id, id, m.origin, m.username])).digest("base64");
+  private quietKey = (W: Buffer) => Buffer.from(hkdfSync("sha256", W, Buffer.alloc(0), "conversations chats sign in without asking", 32));
+
+  private quietMark(key: Buffer, f: Local, id: string, m: Meta, nonce = randomBytes(16).toString("base64")): string {
+    const hash = secretHash(f.logins[id].secret);
+    const mac = createHmac("sha256", key).update(JSON.stringify([f.pcId, f.keys.id, id, m.origin, m.username, hash, nonce])).digest("base64");
+    return `${nonce}|${hash}|${mac}`;
   }
 
-  private marked(W: Buffer, f: Local, id: string, m: Meta): boolean {
+  /** Its mark, if it's really one: made with W, for this sign-in with this password, and not turned off since. */
+  private marked(key: Buffer, f: Local, id: string, m: Meta): string | null {
     const mark = f.quiet?.[id];
-    return str(mark, 100) && eq(mark, this.quietMark(W, f, id, m));
+    return quietSite(m.origin) && markFits(mark, f.logins[id].secret) && eq(mark, this.quietMark(key, f, id, m, mark.split("|")[0])) ? mark : null;
   }
 
-  /** Just unlocked (you confirmed): the sign-ins really marked stay open in memory; anything else there goes. */
-  private openMarked(was: Local, W: Buffer, priv: Buffer) {
-    const open = new Map<string, OpenLogin>();
-    openLogins.set(this.file(), open);
+  /** Just unlocked (you confirmed): of the marks given, those that are real stay open in memory. */
+  private openMarked(was: Local, W: Buffer, priv: Buffer, marks: string[]) {
     // Read again: one may have been turned off while Windows Hello asked.
     const f = this.vault();
     if (!f?.quiet || f.lock === "os" || f.w !== was.w || !this.sameKeys(f, was.keys)) return;
     const L = this.listKey(f);
-    for (const [id, mark] of Object.entries(f.quiet)) {
+    const key = this.quietKey(W);
+    for (const id of Object.keys(f.quiet)) {
       const login = f.logins[id];
       const m = login && this.meta(L, login);
-      if (!m || !this.marked(W, f, id, m)) continue;
+      const mark = m && this.marked(key, f, id, m);
+      if (!mark || !marks.includes(mark)) continue;
       try {
-        open.set(id, { mark, origin: m.origin, username: m.username, secret: login.secret, password: sealAes(memoryKey, Buffer.from(this.openSecret(priv, login.secret), "utf8")) });
+        const password = sealAes(memoryKey, Buffer.from(this.openSecret(priv, login.secret), "utf8"));
+        this.opened(sealAes(memoryKey, key)).set(id, { mark, origin: m.origin, username: m.username, password });
       } catch {}
     }
   }
 
-  /** You changed the password of one that is open: the new one is open instead. */
-  private renew(f: Local, id: string, password: string) {
-    const open = openLogins.get(this.file())?.get(id);
-    if (!open || open.mark !== f.quiet?.[id]) return;
-    open.secret = f.logins[id].secret;
-    open.password = sealAes(memoryKey, Buffer.from(password, "utf8"));
+  private opened(key: string): Map<string, OpenLogin> {
+    const file = this.file();
+    const now = openLogins.get(file);
+    if (now) return now.logins;
+    const logins = new Map<string, OpenLogin>();
+    openLogins.set(file, { key, logins });
+    // Another window took one away: it's gone here for good, whatever the file says later.
+    fs.watchFile(file, { interval: 1000, persistent: false }, () => {
+      try {
+        this.dropGone();
+      } catch {} // (Being written: the next look.)
+    });
+    return logins;
   }
 
-  private forgetQuiet(f: Local, id: string) {
-    openLogins.get(this.file())?.delete(id);
-    if (f.quiet) delete f.quiet[id];
+  private closeOpen() {
+    if (openLogins.delete(this.file())) fs.unwatchFile(this.file());
+  }
+
+  private dropGone() {
+    const open = openLogins.get(this.file());
+    if (!open) return;
+    const f = this.vault();
+    for (const [id, o] of open.logins)
+      if (f?.quiet?.[id] !== o.mark || !markFits(o.mark, f.logins[id]?.secret ?? "")) {
+        revoked.add(o.mark);
+        open.logins.delete(id);
+      }
+  }
+
+  /** You changed the password of one: it stays on when it's open here (true: it isn't, so chats ask again). */
+  private renew(f: Local, id: string, m: Meta, password: string): boolean {
+    const open = openLogins.get(this.file());
+    const was = open?.logins.get(id);
+    const mark = f.quiet?.[id];
+    if (!mark) return false;
+    this.forgetQuiet(f, id);
+    if (!open || !was || was.mark !== mark || was.origin !== m.origin || was.username !== m.username) return true;
+    const next = this.quietMark(openAes(memoryKey, open.key), f, id, m);
+    f.quiet = { ...f.quiet, [id]: next };
+    open.logins.set(id, { ...was, mark: next, password: sealAes(memoryKey, Buffer.from(password, "utf8")) });
+    return false;
+  }
+
+  /** True: it was on. */
+  private forgetQuiet(f: Local, id: string): boolean {
+    const open = openLogins.get(this.file())?.logins;
+    for (const mark of [f.quiet?.[id], open?.get(id)?.mark]) if (typeof mark === "string") revoked.add(mark);
+    open?.delete(id);
+    const was = !!f.quiet && id in f.quiet;
+    if (was) delete f.quiet![id];
+    return was;
+  }
+
+  /**
+   * Sign-ins the file says chats may use without asking, that wait for Windows Hello (the app
+   * started again): the card before it names them all, as nothing but you can tell an old file by it.
+   */
+  quietWaiting(): { origin: string; username: string; mark: string }[] {
+    const f = this.vault();
+    if (!f?.quiet || f.lock === "os") return [];
+    const open = openLogins.get(this.file())?.logins;
+    return this.list()
+      .logins.filter((l) => l.quiet && open?.get(l.id)?.mark !== f.quiet![l.id])
+      .map((l) => ({ origin: l.origin, username: l.username, mark: f.quiet![l.id] }));
   }
 
   /**
@@ -788,18 +855,18 @@ export class Vault {
    * Hello hasn't been passed since the app started).
    */
   async openQuietly(id: string, origin: string): Promise<string | null> {
+    this.dropGone();
     const f = this.vault();
     const login = f?.logins[id];
-    const mark = f?.quiet?.[id];
-    if (!f || !login || !mark) return null;
+    if (!f || !login || !f.quiet?.[id] || !quietSite(origin)) return null;
     const m = this.meta(this.listKey(f), login);
     if (!m || m.origin !== origin) return null;
     if (f.lock === "os") {
       const { W, priv } = await this.unlock(f, "");
-      return this.marked(W, f, id, m) ? this.openSecret(priv, login.secret) : null;
+      return this.marked(this.quietKey(W), f, id, m) ? this.openSecret(priv, login.secret) : null;
     }
-    const open = openLogins.get(this.file())?.get(id);
-    if (!open || open.mark !== mark || open.origin !== origin || open.username !== m.username || open.secret !== login.secret) return null;
+    const open = openLogins.get(this.file())?.logins.get(id);
+    if (!open || open.mark !== f.quiet[id] || !markFits(open.mark, login.secret) || open.origin !== origin || open.username !== m.username) return null;
     return openAes(memoryKey, open.password).toString("utf8");
   }
 
@@ -811,17 +878,20 @@ export class Vault {
     if (!f || !login || !m) throw new Error("That password isn't saved any more.");
     if (!on) {
       this.forgetQuiet(f, id);
-      this.write(f);
+      // (No copy from when it was on is kept.)
+      this.write(f, { backup: false });
       return;
     }
+    if (!quietSite(m.origin)) throw new Error("Chats can't sign in to this site without asking.");
     const { W, priv } = await this.unlock(f, reason);
     // Read again after Windows Hello: only what you were asked about is turned on.
     const cur = this.vault();
     const now = cur?.logins[id] && this.meta(this.listKey(cur), cur.logins[id]);
-    if (!cur || !now || cur.w !== f.w || !this.sameKeys(cur, f.keys) || now.origin !== m.origin || now.username !== m.username) throw new Error("The saved passwords changed meanwhile. Try again.");
-    cur.quiet = { ...cur.quiet, [id]: this.quietMark(W, cur, id, now) };
+    if (!cur || !now || cur.w !== f.w || !this.sameKeys(cur, f.keys) || now.origin !== m.origin || now.username !== m.username || cur.logins[id].secret !== login.secret) throw new Error("The saved passwords changed meanwhile. Try again.");
+    const mark = this.quietMark(this.quietKey(W), cur, id, now);
+    cur.quiet = { ...cur.quiet, [id]: mark };
     this.write(cur);
-    this.openMarked(cur, W, priv);
+    this.openMarked(cur, W, priv, [mark]);
   }
 
   async setLock(lock: "hello" | "os"): Promise<void> {
@@ -837,8 +907,8 @@ export class Vault {
     fresh.w = sealAes(next.key, W);
     // Now locked by Windows Hello: a mark made while anything running as you could open them isn't worth
     // your word, so chats ask again until you say so.
-    if (next.lock === "hello") fresh.quiet = {};
-    openLogins.delete(this.file());
+    if (next.lock === "hello") for (const other of Object.keys(fresh.quiet ?? {})) this.forgetQuiet(fresh, other);
+    this.closeOpen();
     // No copy under the old lock is kept.
     this.write(fresh, { backup: false });
   }
@@ -865,10 +935,10 @@ export class Vault {
     if (!f || !f.logins[id]) return false;
     const L = this.listKey(f);
     delete f.logins[id];
-    this.forgetQuiet(f, id);
+    const forgot = this.forgetQuiet(f, id);
     const at = new Date().toISOString();
     f.removed[id] = { id, at, mac: this.sign(L, "removed", id, at) };
-    this.write(f);
+    this.write(f, { backup: !forgot });
     return true;
   }
 
@@ -1096,7 +1166,7 @@ export class Vault {
   }
 
   reset() {
-    openLogins.delete(this.file());
+    this.closeOpen();
     if (!fs.existsSync(this.file())) return fs.rmSync(`${this.file()}.bak`, { force: true });
     let opens = false;
     try {
@@ -1536,7 +1606,7 @@ export class Vault {
     }
     f = cur;
     const next: Local = { ...f, listKey: this.protector.encrypt(L.toString("base64")).toString("base64"), ...lockFields, w: sealAes(lockKey, W), keys, shared: true, logins: {}, removed: {}, never: {}, asking: null, answering: {}, tries: null, quiet: {} };
-    openLogins.delete(this.file());
+    this.closeOpen();
     for (const o of own) next.logins[o.id] = this.sealLogin(next, L, o.id, o.meta, o.password);
     next.secrets = {};
     for (const o of ownKeys) next.secrets[o.id] = this.sealSecret(next, L, o.id, o.meta, o.value);

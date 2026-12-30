@@ -17,7 +17,7 @@ import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { BrowserPreferences } from "../../shared/api";
 import { browserOrigin, browserSiteAccess } from "./preferences";
-import { VaultLocked, type SavedLoginInfo, type Vault } from "./vault";
+import { VaultLocked, type Vault } from "./vault";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
 import { DESCRIBE, FIND, FOCUS_STATE, FORM_SET, HIT_TEST, MARK_UPLOAD, PAGE_TEXT, POINT_TARGET, READ_TREE, SCROLL_AT, SECRET_FILLED, TYPE_ACTIVE } from "./page-script";
 import { CAN_CAPTURE, FILL_LOGIN, HAS_LOGIN_FORM, SENSITIVE_FRAME_HOST, TAKE_LOGIN, WATCH_LOGIN, LOCATE, PREPARE_TARGET, SHOW_ACTION } from "./page-script";
@@ -267,8 +267,6 @@ const OPENAI = /^(gpt-|o\d|codex)/i;
 const MAX_TABS = 12;
 /** Sign-ins to one site without asking in ten minutes, at most (a sign-in over two pages counts twice). */
 const QUIET_SIGN_INS = 8;
-/** Of a site's saved sign-ins, the one a chat uses: one it may use without asking, else the last used. */
-const quietFirst = (logins: SavedLoginInfo[]): SavedLoginInfo | undefined => logins.find((l) => l.quiet) ?? logins[0];
 /** Sign-in popups open at once, at most. */
 const MAX_POPUPS = 3;
 /** Ctrl/Cmd + these reach the app even while a page has the keyboard. */
@@ -999,14 +997,16 @@ export class BrowserPane extends EventEmitter {
     const origin = browserOrigin(wc.getURL());
     const host = origin ? hostOf(origin) : "this site";
     const vault = this.vault();
-    let login: ReturnType<Vault["forOrigin"]>[number] | undefined;
+    let logins: ReturnType<Vault["forOrigin"]>;
     let lock: "hello" | "os" | null = null;
     try {
-      login = origin && vault?.available ? quietFirst(vault.forOrigin(origin)) : undefined;
+      logins = origin && vault?.available ? vault.forOrigin(origin) : [];
       lock = vault?.lock() ?? null;
     } catch {
       throw new AgentRefused("The saved passwords couldn't be opened. Ask the user to sign in.");
     }
+    // The last used; below, one it may use without asking comes first.
+    let login = logins.find((l) => l.quiet) ?? logins[0];
     if (!login || !origin) throw new AgentRefused(`There's no saved password for ${host}. Ask the user to sign in in the browser beside the chat; the app then offers to save it for next time.`);
     await this.freshAfterScript(id, wc, "signing in");
     const who = OPENAI.test(owner.model) ? "Codex" : "Claude";
@@ -1016,15 +1016,29 @@ export class BrowserPane extends EventEmitter {
     // Always asks, on every setting (Auto and "act on any site" included), but for a sign-in you
     // let chats use without asking.
     const mayQuiet = this.quietAllowed(origin);
-    const quiet = mayQuiet ? await vault!.openQuietly(login.id, origin).catch(() => null) : null;
-    if (quiet === null) await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lock === "hello" ? `${wc.getURL()}\n\nWindows Hello asks next.${login.quiet && mayQuiet ? " After that, the sites you let chats sign in to don't ask again until Pigeon restarts." : ""}` : wc.getURL(), why: "Signing in with a saved password always asks. The model never sees the password." });
+    let quiet: string | null = null;
+    if (mayQuiet)
+      for (const l of logins.filter((x) => x.quiet)) {
+        quiet = await vault!.openQuietly(l.id, origin).catch(() => null);
+        if (quiet !== null) {
+          login = l;
+          break;
+        }
+      }
+    // Pigeon started again since you let chats sign in without asking: the card names every site it opens again.
+    const again = quiet === null && lock === "hello" && mayQuiet && login.quiet ? vault!.quietWaiting().slice(0, 12) : [];
+    if (quiet === null) {
+      const lines = [wc.getURL(), ...(login.username ? [`Username: ${login.username}`] : []), ...(lock === "hello" ? ["", "Windows Hello asks next."] : [])];
+      if (again.length) lines.push("", "After that, and until Pigeon restarts, chats sign in here without asking:", ...again.map((a) => `${hostOf(a.origin)}${a.username ? ` (${a.username})` : ""}`));
+      await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lines.join("\n"), why: "Signing in with a saved password always asks. The model never sees the password." });
+    }
     this.stillUsable(key, id, signal);
     let password: string;
     if (quiet !== null) password = quiet;
     else {
       this.agentWaiting(key, true);
       try {
-        password = await vault!.reveal(login.id, `Sign in to ${host} for ${who}`);
+        password = await vault!.reveal(login.id, `Sign in to ${host} for ${who}`, again.map((a) => a.mark));
       } catch (e) {
         throw new AgentRefused(e instanceof VaultLocked ? `${e.message} The app didn't sign in.` : "The saved password couldn't be opened. Ask the user to sign in.");
       } finally {
@@ -1039,6 +1053,8 @@ export class BrowserPane extends EventEmitter {
       password = "";
       await this.freshAfterScript(id, wc, "signing in");
     }
+    // Turned off, or removed, in the meantime.
+    if (quiet !== null && (await vault!.openQuietly(login.id, origin).catch(() => null)) === null) throw new AgentRefused("The user just stopped chats from signing in here without asking, so the app didn't. Try again to ask them.");
     this.blockedNav.delete(id);
     this.guardFill(id, origin, password);
     if (quiet !== null) {

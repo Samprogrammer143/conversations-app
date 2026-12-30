@@ -8,6 +8,7 @@
 //   node test/e2e/browser-tools.e2e.mjs [screenshot folder]
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import os from "node:os";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -15,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
 import { launchEnv } from "../../scripts/dev-sandbox.mjs";
+import { selfSigned } from "../helpers/self-signed.mjs";
 import { wordlist as BIP39 } from "@scure/bip39/wordlists/english.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -66,7 +68,7 @@ const pages = {
   "/login-get": `<!doctype html><title>Get form</title><form method="get" action="/login-get"><input type="email" autocomplete="username"><input type="password"><button type="submit">Sign in</button></form>`,
   "/login-stay": `<!doctype html><title>Stay</title><form id="f"><input id="email" type="email" autocomplete="username"><input id="pw" name="pw" type="password"><button type="submit">Sign in</button></form><button id="show" onclick="document.getElementById('pw').type='text'">Show</button>
     <script>document.getElementById("f").addEventListener("submit", (e) => { e.preventDefault(); document.title = "Tried"; });</script>`,
-  "/login-framed": `<!doctype html><title>Framing</title><iframe id="f" style="width:400px;height:300px"></iframe><script>document.getElementById("f").src = "http://localhost:" + location.port + "/login"</script>`,
+  "/login-framed": `<!doctype html><title>Framing</title><iframe id="f" style="width:400px;height:300px"></iframe><script>document.getElementById("f").src = "https://shop.example:" + location.port + "/login"</script>`,
   "/labels": `<!doctype html><title>Labels</title><button id="danger" aria-label="Cancel" onclick="document.title='deleted'">Delete account</button>
     <input id="card" autocomplete="cc-number" value="4242424242424242" placeholder="Card"><input id="pwd" value="hunter2" placeholder="Code"><input name="card_number" value="5555555555554444" placeholder="Number"><input name="securityCode" value="987" placeholder="CVC"><div id="host"></div>
     <script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = '<input type="password">';</script>`,
@@ -87,7 +89,7 @@ const server = http.createServer((req, res) => {
     return res.end();
   }
   if (req.url === "/login-moved") {
-    res.writeHead(302, { Location: "http://127.0.0.1:" + server.address().port + "/login" });
+    res.writeHead(302, { Location: `https://shop.example.evil.example:${shopServer.address().port}/login` });
     return res.end();
   }
   if (req.url === "/framed") {
@@ -104,6 +106,12 @@ const server = http.createServer((req, res) => {
   res.end(body ?? "nope");
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
+// Pretend https sites on this PC (their names lead here, for this app only).
+const shopServer = https.createServer(selfSigned("shop.example"), server.listeners("request")[0]);
+await new Promise((r) => shopServer.listen(0, "127.0.0.1", r));
+const shopHost = `shop.example:${shopServer.address().port}`;
+const shopSite = `https://${shopHost}`;
+const lookalike = `https://shop.example.evil.example:${shopServer.address().port}`;
 const base = `http://localhost:${server.address().port}`;
 const other = "http://127.0.0.1:" + server.address().port;
 
@@ -130,7 +138,7 @@ const refIn = (tree, role, name) => {
   return undefined;
 };
 
-const app = await electron.launch({ args: [root], cwd: root, env: launchEnv({ CONVERSATIONS_TEST_BROWSER_TOOLS: "1", CONVERSATIONS_TEST_HELLO: "verified" }), colorScheme: "light", timeout: 60_000 });
+const app = await electron.launch({ args: ["--host-resolver-rules=MAP *.example 127.0.0.1", "--ignore-certificate-errors", root], cwd: root, env: launchEnv({ CONVERSATIONS_TEST_BROWSER_TOOLS: "1", CONVERSATIONS_TEST_HELLO: "verified" }), colorScheme: "light", timeout: 60_000 });
 const win = await app.firstWindow();
 win.on("pageerror", (e) => console.log(`[page:error] ${e.message}`));
 const until = async (fn, ms = 10_000) => {
@@ -511,16 +519,31 @@ try {
     check("only Settings can turn signing in without asking on", quiet.tried !== "worked", quiet.tried);
     const toolNames = ((await rpc(signerUrl, "tools/list", {})).body?.result?.tools ?? []).map((t) => t.name);
     check("no tool of the browser turns it on", toolNames.length > 5 && !toolNames.some((n) => /quiet|setting|prefer|configure/i.test(n)), toolNames.join(" "));
-    await go(base + "/login");
-    let cards = await signInCards();
-    await call(signerUrl, "browser_sign_in");
-    check("off: the card asks", (await signInCards()) === cards + 1);
     const settingsOpen = app.waitForEvent("window");
     await win.evaluate(() => window.conversations.app.showSettings("passwords"));
     const sett = await settingsOpen;
     sett.setDefaultTimeout(8000);
-    await sett.locator(".s-body .s-row", { hasText: `localhost:${server.address().port}` }).first().click();
     const quietSwitch = sett.getByRole("switch", { name: "Let chats sign in here without asking" });
+    const pageOf = async (name) => {
+      await sett.evaluate(() => location.reload());
+      await sett.waitForTimeout(500);
+      await win.evaluate(() => window.conversations.app.showSettings("passwords"));
+      await sett.locator(".s-body .s-row", { hasText: name }).first().click();
+      await sett.getByText("Remove password").waitFor();
+    };
+    await pageOf(`localhost:${server.address().port}`);
+    check("a site on this PC itself doesn't offer it (a chat could run it and read the password)", (await quietSwitch.count()) === 0);
+    const onPc = await sett.evaluate(async ([id, host]) => {
+      const l = (await window.conversations.browser.passwords(id)).logins.find((x) => x.origin.includes(host));
+      return window.conversations.browser.quietSignIn(id, l.id, true).then(() => "worked", (e) => e.message);
+    }, [quiet.current, `localhost:${server.address().port}`]);
+    check("…nor takes it", /without asking/.test(onPc), onPc);
+    await sett.evaluate(([id, website]) => window.conversations.browser.savePassword(id, { website, username: "sam@example.com", password: "correct-horse!(1)" }), [quiet.current, shopSite]);
+    await go(shopSite + "/login");
+    let cards = await signInCards();
+    const asking = await call(signerUrl, "browser_sign_in");
+    check("off: the card asks, and names the username", (await signInCards()) === cards + 1 && /Username: sam@example\.com/.test((await askedOf("chat-signin")).at(-1)?.body ?? ""), textOf(asking));
+    await pageOf(shopHost);
     check("its switch is on the password's page, off", (await quietSwitch.getAttribute("aria-checked")) === "false");
     await sett.screenshot({ path: path.join(out, "quiet-off.png") });
     await quietSwitch.click();
@@ -532,22 +555,22 @@ try {
     check("you turn it on there", !!(await until(async () => (await quietSwitch.getAttribute("aria-checked")) === "true")));
     await sett.screenshot({ path: path.join(out, "quiet-on.png") });
     cards = await signInCards();
-    await go(base + "/login");
+    await go(shopSite + "/login");
     await hold("chat-signin"); // Nobody at the PC: a card from here on stays unanswered.
     const quietly = await Promise.race([call(signerUrl, "browser_sign_in"), new Promise((r) => setTimeout(() => r(null), 15_000))]);
     check("on, and nobody at the PC: it signs in, with no card", !!quietly && !quietly.isError && !!(await quietTitle()) && (await signInCards()) === cards, textOf(quietly));
-    check("…says where, and shows it on the tab", JSON.parse(textOf(quietly)).site === `localhost:${server.address().port}` && /Signed in for Claude/.test((await tabOf("chat-signin"))?.notice ?? ""), textOf(quietly));
+    check("…says where, and shows it on the tab", JSON.parse(textOf(quietly)).site === shopHost && /Signed in for Claude/.test((await tabOf("chat-signin"))?.notice ?? ""), textOf(quietly));
     check("…and the model never sees the password", !textOf(quietly).includes("correct-horse"));
     // (Back at the PC: the card that waits is the one for opening a page.)
     let opened = false;
-    const opening = go(base + "/login-elsewhere").then(() => (opened = true));
+    const opening = go(shopSite + "/login-elsewhere").then(() => (opened = true));
     await until(async () => {
       if (!opened && (await app.evaluate(() => !!globalThis.testBrowserPending("chat-signin")))) await answer(true, "chat-signin");
       return opened;
     });
     await opening;
     check("on: a form that sends it to another site still isn't filled", /somewhere other/.test(textOf(await call(signerUrl, "browser_sign_in"))));
-    for (const [what, address] of [["a lookalike address", other + "/login"], ["the site inside another site's frame", other + "/login-framed"], ["a redirect to another site", base + "/login-moved"]]) {
+    for (const [what, address] of [["a lookalike address", lookalike + "/login"], ["the site inside another site's frame", lookalike + "/login-framed"], ["a redirect to another site", shopSite + "/login-moved"]]) {
       await go(address);
       await win.waitForTimeout(300);
       const r = await call(signerUrl, "browser_sign_in");
@@ -555,19 +578,22 @@ try {
       check(`on: ${what} gets nothing`, r?.isError === true && /no saved password/.test(textOf(r)) && !filled && !(await titleOf(signerTab)).includes("Welcome"), `${textOf(r)} ${filled}`);
     }
     await setMode("chat-signin", "plan");
-    await go(base + "/login");
+    await go(shopSite + "/login");
     check("on: Plan still refuses", (await call(signerUrl, "browser_sign_in"))?.isError === true);
     await setMode("chat-signin", "default");
+    await prefs({ setting: "signInForModels", value: false });
+    check("on: with signing in for models off altogether it refuses", /Signing in for models is off/.test(textOf(await call(signerUrl, "browser_sign_in"))));
+    await prefs({ setting: "signInForModels", value: true });
     let quietRuns = 0;
     cards = await signInCards();
     for (; quietRuns < 12 && (await signInCards()) === cards; quietRuns++) {
-      await go(base + "/login");
+      await go(shopSite + "/login");
       await call(signerUrl, "browser_sign_in");
     }
     check("on: over and over, it comes back to asking", quietRuns < 12, String(quietRuns));
     await quietSwitch.click();
     check("off again needs no confirmation", !!(await until(async () => (await quietSwitch.getAttribute("aria-checked")) === "false")));
-    await go(base + "/login");
+    await go(shopSite + "/login");
     cards = await signInCards();
     await call(signerUrl, "browser_sign_in");
     check("off again: the card asks", (await signInCards()) === cards + 1);
@@ -1091,6 +1117,7 @@ try {
 } finally {
   await app.close();
   server.close();
+  shopServer.close();
 }
 console.log(failed ? `\n${failed} failed` : "\nall passed");
 process.exit(failed ? 1 : 0);

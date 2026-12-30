@@ -352,9 +352,13 @@ var GENERATE_IMAGE = "GenerateImage";
 var plural = (n, one, many) => n === 1 ? one : many.replace("#", String(n));
 var cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 var shortLabel = (c, max = 32) => c.label.length <= max ? c.label : null;
+var SIGN_IN = "mcp__conversations_browser__browser_sign_in";
+var signedIn = (c) => c.name === SIGN_IN && !c.isError && !!c.detail?.startsWith("Signed in to ");
 function summariseCalls(calls) {
   const parts = [];
-  const done = calls.filter((c) => !c.denied && !c.interrupted && !c.pending);
+  const signIns = [...new Set(calls.filter(signedIn).map((c) => c.detail))];
+  parts.push(...signIns.map((d, i) => i ? `s${d.slice(1)}` : d));
+  const done = calls.filter((c) => !c.denied && !c.interrupted && !c.pending && !signedIn(c));
   if (done.length) parts.push(summariseDone(done));
   const stopped = calls.filter((c) => c.denied || c.interrupted);
   if (stopped.length === 1) parts.push(stoppedPhrase(stopped[0]));
@@ -663,7 +667,6 @@ function toolKind(name) {
       return "other";
   }
 }
-var SIGN_IN = "mcp__conversations_browser__browser_sign_in";
 function signedInTo(result) {
   try {
     const { site } = JSON.parse(result);

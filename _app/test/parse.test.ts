@@ -56,15 +56,19 @@ describe("parseTranscript", () => {
 
   it("a sign-in by the app says where, only when it signed in", () => {
     const tool = "mcp__conversations_browser__browser_sign_in";
+    let summary = "";
     const row = (text: string, extra: object = {}) => {
       const u = user(null, "Check the site", 0);
       const a = assistant(u.id, [{ type: "tool_use", id: "s1", name: tool, input: {} }], 1);
       const t = toolResult(a.id, "s1", text, 2);
       Object.assign(((t.line as any).message.content as object[])[0], extra);
       const item = parseTranscript(jsonl([u.line, a.line, t.line]), ctx).items.find((i) => i.kind === "tools");
+      if (item?.kind === "tools") summary = item.summary;
       return item?.kind === "tools" ? item.calls[0].detail : undefined;
     };
     expect(row(JSON.stringify({ title: "Admin", site: "www.example.com", signedIn: "The app signed in" }))).toBe("Signed in to www.example.com with your saved password");
+    // Also while the steps are closed.
+    expect(summary).toBe("Signed in to www.example.com with your saved password");
     expect(row("There's no saved password for www.example.com.", { is_error: true })).toBe("browser sign in");
     expect(row(JSON.stringify({ signedIn: "The app entered the saved username." }))).toBe("browser sign in");
   });

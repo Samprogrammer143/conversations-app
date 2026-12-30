@@ -40,7 +40,7 @@ export const CONFIRMS = {
 /** Chats sign in with one saved password without asking. `hello`: these passwords are locked by Windows Hello. */
 export const quietSignIn = (name: string, hello: boolean): Confirm => ({
   title: `Let chats sign in to ${name} without asking?`,
-  why: "Any chat on this PC can then sign in there as you, also while you’re away. A page written to trick a model could get it to sign in there too, so choose this only for sites you’d trust a chat with.",
+  why: "Any chat on this PC can then sign in there as you, also while you’re away. A page written to trick a model could get it to sign in there too, so choose this only for sites you’d trust a chat with. If your chats can also change that site’s own code, code they put there could read the password.",
   box: `Models still never see the password, and it’s filled in only on ${name}.${hello ? " Windows Hello asks you now, and once more at the first sign-in after Pigeon restarts." : ""}`,
   confirm: "Turn on",
   keep: "Keep asking",
