@@ -37,6 +37,7 @@ export interface ParsedInfo {
   cwd: string | null;
   gitBranch: string | null;
   version: string | null;
+  chatImport?: boolean;
   lastPc: string | null;
   pcs: string[];
   /** Only ever run through the SDK or `claude -p`, never in an interactive Claude Code. */
@@ -587,7 +588,10 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
     if (e.type === "ai-title" && e.aiTitle) info.aiTitle = e.aiTitle;
     else if (e.type === "custom-title" && (e.customTitle || e.title)) info.customTitle = String(e.customTitle || e.title);
     else if (e.type === "summary" && e.summary && !summary) summary = e.summary;
-    if (typeof e.version === "string") info.version = e.version;
+    if (typeof e.version === "string") {
+      info.version = e.version;
+      if (e.type === "user" || e.type === "assistant") info.chatImport = e.chatImport === true;
+    }
     // A conversation is headless only if it never ran in an interactive Claude Code.
     // One you started in the terminal and carried on in the app stays visible.
     if (typeof e.entrypoint === "string") {

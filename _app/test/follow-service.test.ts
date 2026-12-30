@@ -106,6 +106,12 @@ it("a project's key files go with the rest of the setup only when that's on, and
   const b = whole("Home", [a.projects[0]], { sharing: true });
   Object.assign(b, { store: a.store });
   const on = new Follow({ ...(a.follow as unknown as { h: ConstructorParameters<typeof Follow>[0] }).h, sharing: () => true });
+  a.projects[0].quiet = true;
+  await on.all();
+  await on.sync(known().id);
+  expect((await a.store.read("project")).size).toBe(0);
+  expect((await a.store.read(`files:${known().id}`)).size).toBe(0);
+  a.projects[0].quiet = false;
   await on.all();
   await on.sync(known().id);
   expect([...(await a.store.read("project")).values()][0].value).toMatchObject({ mode: "own", repo: null });

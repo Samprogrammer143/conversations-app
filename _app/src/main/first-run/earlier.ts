@@ -4,7 +4,7 @@ import type { OtherSource } from "../../shared/chat-import";
 import type { Preview } from "../chat-import/sources";
 import path from "node:path";
 import type { EarlierProject } from "../../shared/types";
-import { claudeChats, codexChats, importChats, previewOther, sameFolder } from "../import-chats";
+import { allowedClaudeChats, claudeChats, codexChats, importChats, previewOther, sameFolder } from "../import-chats";
 import { LEFT_OUT, readLeftOut, writeLeftOut } from "../left-out";
 import { shownPath } from "../projects";
 import { readPrivate } from "../sync/team-read";
@@ -27,8 +27,11 @@ export function earlierChats(a: { blocked?: () => Set<string>; preview?: Preview
     if (!entries) throw new Error("The private chat list couldn't be read.");
     return new Set(Object.keys(entries).map((id) => id.toLowerCase()));
   }
+  // Private here already: the sync never uploads those, and they stay in the list.
+  const keptHere = () => new Set(Object.keys(readPrivate(a.syncHome) ?? {}).map((id) => id.toLowerCase()));
   let issues: OtherSource[] = [];
   let previewedCodex = new Set<string>();
+  let previewedClaude: Set<string> | undefined;
   const idOf = (f: string) => path.basename(f, ".jsonl").toLowerCase();
   return {
     issues: () => issues,
@@ -48,7 +51,11 @@ export function earlierChats(a: { blocked?: () => Set<string>; preview?: Preview
           r.others[kind] = (r.others[kind] ?? 0) + 1;
         }
       };
-      for (const c of claude) if (!blocked.has(idOf(c.file)) && a.isChat(idOf(c.file))) add(c.folder, "claude");
+      previewedClaude = new Set();
+      for (const c of await allowedClaudeChats(claude, blocked)) if (a.isChat(idOf(c.file))) {
+        previewedClaude.add(idOf(c.file));
+        add(c.folder, "claude");
+      }
       // (Not one brought in before.)
       for (const c of codex) if (previewedCodex.has(c.id)) add(c.folder, "codex");
       if (a.preview) {
@@ -58,11 +65,17 @@ export function earlierChats(a: { blocked?: () => Set<string>; preview?: Preview
         for (const c of chats.values()) add(c.folder, c.source);
       }
       const count = (r: EarlierProject) => r.claude + r.codex + Object.values(r.others ?? {}).reduce((n, m) => n + m, 0);
+      // With no import screen there is no later choose() to protect these.
+      if (!rows.length && !issues.length && claude.length && blocked.size) writeLeftOut(file, claude.map((c) => idOf(c.file)).filter((id) => !keptHere().has(id)));
       return rows.sort((x, y) => count(y) - count(x) || x.name.localeCompare(y.name));
     },
     async choose(folders, others = []) {
       const wanted = (f: string) => folders.some((x) => sameFolder(x, f));
-      const left = (await claudeChats(projects)).filter((c) => !wanted(c.folder)).map((c) => idOf(c.file));
+      const existing = await claudeChats(projects);
+      const selected = new Set((await allowedClaudeChats(existing, exclusions()))
+        .filter((c) => wanted(c.folder) && (!previewedClaude || previewedClaude.has(idOf(c.file)))).map((c) => idOf(c.file)));
+      const kept = keptHere();
+      const left = existing.filter((c) => !selected.has(idOf(c.file)) && !(kept.has(idOf(c.file)) && wanted(c.folder))).map((c) => idOf(c.file));
       if (folders.length) await importChats({ toClaudeDir: a.claudeDir, claude: false, codex: true, others, folders, except: exclusions(), onlyCodex: previewedCodex, version: a.version, from: { preview: a.preview, claudeProjects: projects, codexSessions: a.codexSessions } });
       // Last: a start that was cut short asks again.
       writeLeftOut(file, left);

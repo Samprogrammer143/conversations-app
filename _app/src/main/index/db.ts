@@ -40,6 +40,11 @@ function addTeam(db: DatabaseSync) {
 
 /** Projects shared between the PCs, too: what was chosen for a chat, and the projects' own records (whose: a person's id, or nothing). */
 function addProjects(db: DatabaseSync) {
+  if (!(db.prepare("PRAGMA table_info(conversations)").all() as { name: string }[]).some((c) => c.name === "chat_import")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN chat_import INTEGER NOT NULL DEFAULT 0");
+    // (Read again once: one brought in on another PC may have come here before this was looked at.)
+    db.exec("UPDATE conversations SET sig = ''");
+  }
   for (const t of ["edits", "personal"]) if (!(db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).some((c) => c.name === "project")) db.exec(`ALTER TABLE ${t} ADD COLUMN project TEXT`);
   db.exec("CREATE TABLE IF NOT EXISTS project_defs (person TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (person, id)) WITHOUT ROWID");
 }

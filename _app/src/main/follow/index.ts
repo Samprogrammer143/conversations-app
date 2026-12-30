@@ -674,7 +674,7 @@ export class Follow {
   /** Projects with their own repository whose key files (.env) go with the rest of your setup. */
   private async shareKeys() {
     for (const p of this.h.projects()) {
-      if (!p.folder || !p.repo || this.records.has(p.id) || tooWide(p.folder, this.h.home())) continue;
+      if (!p.folder || !p.repo || p.quiet || this.records.has(p.id) || tooWide(p.folder, this.h.home())) continue;
       const v = await this.project(p.id, p.folder).preview("own").catch(() => null);
       if (!v?.files.length) continue;
       const w = await this.h.store.write([{ kind: "project", id: p.id, value: { v: 1, name: p.label, mode: "own", repo: null, choices: {} } satisfies ProjectRecord, expect: 0 }]);

@@ -190,7 +190,7 @@ export class Indexer {
     const changed: string[] = [];
     for (const [id, list] of byId) {
       if (only && !only.has(id)) continue;
-      const sig = list.map((s) => `${s.kind}:${s.path}:${s.size}:${s.mtimeMs}`).sort().join("|");
+      const sig = list.map((s) => `${s.kind}:${s.path}:${s.size}:${s.mtimeMs}${s.meta?.chatImport ? ":import" : ""}`).sort().join("|");
       if (known.get(id) === sig) continue;
       try {
         if (this.reindex(id, list, sig)) changed.push(id);
@@ -363,8 +363,8 @@ export class Indexer {
         .prepare(
           `INSERT OR REPLACE INTO conversations
            (id, sig, primary_path, local_path, repo_dir, folder_key, project_id, project_label, title, first_prompt, last_prompt, preview,
-            started_at, last_at, prompts, bytes, last_pc, pcs, cwd, git_branch, model, version, context_tokens, peak_context_tokens, local_mtime_ms, item_count, indexed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            started_at, last_at, prompts, bytes, last_pc, pcs, cwd, git_branch, model, version, context_tokens, peak_context_tokens, local_mtime_ms, item_count, indexed_at, chat_import)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -394,6 +394,7 @@ export class Indexer {
           local?.mtimeMs ?? null,
           parsed.items.length,
           now,
+          Number(repo?.meta?.chatImport === true || parsed.info.chatImport === true),
         );
       const delSrc = this.db.prepare("DELETE FROM sources WHERE conversation_id = ?");
       delSrc.run(id);

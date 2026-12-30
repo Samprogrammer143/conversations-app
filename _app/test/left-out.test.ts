@@ -42,11 +42,31 @@ describe("Earlier chats", () => {
     expect((await make((id) => id !== C).e.find()).map((p) => p.name)).toEqual(["site"]);
   });
 
+  it("keeps a private Claude chat and its fork out even alongside a chosen chat", async () => {
+    const blocked = new Set<string>();
+    const e = earlierChats({ claudeDir: path.join(dir, ".claude"), codexSessions: path.join(dir, "codex"),
+      syncHome: path.join(dir, "sync"), version: "test", isChat: () => true, changed: vi.fn(), blocked: () => blocked });
+    const fork = path.join(dir, ".claude", "projects", "site", B + ".jsonl");
+    fs.appendFileSync(fork, `{"forkedFrom": { "sessionId": "${C}" }}\n`);
+    await e.find();
+    blocked.add(C);
+    await e.choose([site, old]);
+    expect(readLeftOut(file())).toEqual(new Set([B, C]));
+    // One that is private in this workspace itself stays in the list: the sync never uploads it.
+    fs.writeFileSync(path.join(dir, "sync", "private.json"), JSON.stringify({ chats: { [C]: {} } }));
+    await e.choose([site, old]);
+    expect(readLeftOut(file())).toEqual(new Set([B]));
+    await e.choose([site]);
+    expect(readLeftOut(file())).toEqual(new Set([B, C]));
+  });
+
   it("stay out when you turn their project off, whatever files they're in", async () => {
     const { e, changed } = make();
     expect(e.decided()).toBe(false);
     await e.choose([site]);
     expect(e.decided()).toBe(true);
+    // (Your own Claude Code chats, where they always were: not imports.)
+    expect(fs.existsSync(path.join(dir, "sync", "chat-imports.json"))).toBe(false);
     expect([...readLeftOut(file())!]).toEqual([C]);
     expect(changed).toHaveBeenCalled();
     bringBack(file(), [C]);

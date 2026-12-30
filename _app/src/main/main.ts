@@ -71,7 +71,7 @@ import { personalShelf } from "./setup/shelf-instance";
 import { isOtherSource } from "../shared/chat-import";
 import { locations } from "./chat-import/reader";
 import type { Preview } from "./chat-import/sources";
-import { claudeChats, claudeProjects, codexSessions, importChats, importPlan, sameFolder } from "./import-chats";
+import { allowedClaudeChats, claudeChats, claudeProjects, codexSessions, importChats, claudeImportIds, importPlan, rankedChatFolders, sameFolder } from "./import-chats";
 import { mainRemote } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
@@ -669,24 +669,25 @@ const folders = (): Record<string, string> =>
  * existing folder its conversations here ran in most often (the newest on a tie).
  * A folder you chose, or one set in the sync config, always wins over this.
  */
-let inferred: { at: number; chats: number; map: Record<string, string> } | null = null;
+let inferred: { at: number; chats: number; map: Record<string, string>; chatOnly: Set<string> } | null = null;
 function inferredFolders(): Record<string, string> {
   // (A chat that has just come may be the first in its folder: a project isn't "somewhere else" for a minute.)
   const chats = index.ready ? (index.db.prepare("SELECT COUNT(*) AS n FROM conversations WHERE item_count >= 0 AND cwd IS NOT NULL AND local_path IS NOT NULL").get() as { n: number }).n : -1;
   if (inferred && inferred.chats === chats && Date.now() - inferred.at < 60_000) return inferred.map;
   const map: Record<string, string> = {};
+  const chatOnly = new Set<string>();
   if (index.ready) {
-    const rows = index.db
-      .prepare("SELECT project_id AS p, cwd, COUNT(*) AS n, MAX(last_at) AS last FROM conversations WHERE item_count >= 0 AND cwd IS NOT NULL AND local_path IS NOT NULL GROUP BY project_id, cwd ORDER BY n DESC, last DESC")
-      .all() as { p: string; cwd: string }[];
-    for (const r of rows) {
+    for (const r of rankedChatFolders(index.db, workspaceFolders(currentWorkspace().id).syncHome)) {
       if (map[r.p] || isWaiting(waitingDir(), r.cwd)) continue;
       try {
-        if (fs.statSync(r.cwd).isDirectory()) map[r.p] = r.cwd;
+        if (fs.statSync(r.cwd).isDirectory()) {
+          map[r.p] = r.cwd;
+          if (r.chatOnly) chatOnly.add(r.p);
+        }
       } catch {}
     }
   }
-  inferred = { at: Date.now(), chats, map };
+  inferred = { at: Date.now(), chats, map, chatOnly };
   return map;
 }
 
@@ -1768,7 +1769,7 @@ function startFirstRun() {
       version: `conversations ${APP_VERSION}`,
       // (One the index hasn't come to yet counts as a chat.)
       isChat: (id) => !index.ready || (index.db.prepare("SELECT item_count AS n FROM conversations WHERE id = ?").get(id) as { n?: number } | undefined)?.n !== -1,
-      changed: () => index.scan("chosen"),
+      changed: () => { inferred = null; index.scan("chosen"); },
     }),
     refresh: async () => {
       sdkTriedAt = 0;
@@ -2731,7 +2732,7 @@ function registerIpc() {
   /** Left-out chats of these projects (all: null) are wanted after all; how many. */
   const bringBackLeftOut = async (chosen: string[] | null, added: Set<string>, excluded: Set<string>) => {
     const left = readLeftOut(leftOutFile()) ?? new Set();
-    const ids = !left.size ? [] : (await claudeChats(importSources().claudeProjects)).filter((c) => !chosen || chosen.some((f) => sameFolder(f, c.folder))).map((c) => path.basename(c.file, ".jsonl").toLowerCase()).filter((x) => left.has(x) && !excluded.has(x));
+    const ids = !left.size ? [] : (await allowedClaudeChats(await claudeChats(importSources().claudeProjects), excluded)).filter((c) => !chosen || chosen.some((f) => sameFolder(f, c.folder))).map((c) => path.basename(c.file, ".jsonl").toLowerCase()).filter((x) => left.has(x) && !excluded.has(x));
     bringBack(leftOutFile(), ids);
     for (const id of ids) added.add(id);
     return ids.length;
@@ -2756,7 +2757,7 @@ function registerIpc() {
       const done = await importChats({
         toClaudeDir: workspaceFolders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true,
         folders: chosen, others, version: `conversations ${APP_VERSION}`, from: { ...importSources(), preview: saved?.preview },
-        except, added,
+        except, added, syncHome: workspaceFolders(w.id).syncHome,
       });
       if (typeof o.previewId === "string") previews.delete(o.previewId);
       if (o.claude === true && w.id === "main") done.claude = await bringBackLeftOut(chosen, added, except);
@@ -2780,6 +2781,7 @@ function registerIpc() {
         );
       }
       if (w.id === currentWorkspace().id) {
+        inferred = null;
         index.scan("imported");
         broadcast("index-changed", null);
       }
@@ -3088,10 +3090,17 @@ function registerIpc() {
         // (One that was combined with another keeps its folder, so its files still follow.)
         const at = folders();
         const combined = [...records.values()].filter((r) => r.into && !(at[r.id] && isGenericFolder(at[r.id]))).map((r) => ({ id: r.id, label: projects().labels[r.id] ?? r.id.split("/").pop()!, folder: at[r.id] ?? null }));
-        const shared = new Set(sidebarProjects(true).map((p) => p.id));
+        // (Nor one whose only chats in sight were brought in from elsewhere: one of those sorted into it says nothing about its files.)
+        const shared = new Set((index.ready ? sidebarData(index.db, { ...ctx(true), noImports: claudeImportIds(workspaceFolders(currentWorkspace().id).syncHome) }, [], folders()).projects : []).map((p) => p.id));
+        const explicit = { ...(readSyncConfig()?.folders ?? {}), ...settings.get().folders };
         return [...sidebarProjects().filter((p) => p.kind !== "home" && !p.server), ...combined].map((p) => {
           const r = records.get(p.id);
-          return { id: p.id, label: p.label, folder: placed(p), place: r?.place ?? null, repo: isFolderId(p.id) ? null : (r?.repo ?? `https://${p.id}`), quiet: !shared.has(p.id) && !r?.into };
+          // Don't offer an inferred path from a chat to any file transfer,
+          // including key files or an existing record on a different PC.
+          const chatOnly = !explicit[p.id] && !!inferred?.chatOnly.has(p.id);
+          const folder = chatOnly ? null : placed(p);
+          const quiet = chatOnly || (!shared.has(p.id) && !r?.into);
+          return { id: p.id, label: p.label, folder, place: r?.place ?? null, repo: isFolderId(p.id) ? null : (r?.repo ?? `https://${p.id}`), quiet };
         });
       },
       setFolder: (id, folder) => {

@@ -280,14 +280,21 @@ describe("importing earlier chats", () => {
     claudeChat(projects, "C--work-site", CL1, "C:\\work\\site");
     claudeChat(projects, "C--home", CL2, "C:\\home");
     const before = fs.readFileSync(codexFile, "utf8");
+    const original = path.join(projects, "C--work-site", CL1 + ".jsonl");
+    const bytes = fs.readFileSync(original);
+    const syncHome = path.join(root, "sync");
     const to = path.join(root, "workspace-claude");
     const from = { claudeProjects: projects, codexSessions: sessions };
-    expect(await importChats({ toClaudeDir: to, claude: true, codex: true, folders: ["C:\\work\\site"], version: "t", from })).toEqual({ claude: 1, codex: 1, skipped: 0 });
+    expect(await importChats({ toClaudeDir: to, syncHome, claude: true, codex: true, folders: ["C:\\work\\site"], version: "t", from })).toEqual({ claude: 1, codex: 1, skipped: 0 });
     expect(fs.existsSync(path.join(to, "projects", "C--work-site", `${CL1}.jsonl`))).toBe(true);
     expect(fs.existsSync(path.join(to, "projects", "C--home"))).toBe(false);
     const converted = fs.readdirSync(path.join(to, "projects"), { recursive: true }).map(String).filter((f) => f.endsWith(`${ID1}.jsonl`));
     expect(converted).toHaveLength(1);
+    expect(fs.readFileSync(written(to, ID1), "utf8").trim().split("\n").every((l) => l.includes('"type":"ai-title"') || l.includes('"chatImport":true'))).toBe(true);
     expect(fs.readFileSync(codexFile, "utf8")).toBe(before);
+    expect(fs.readFileSync(original)).toEqual(bytes);
+    expect(fs.readFileSync(written(to, CL1))).toEqual(bytes);
+    expect(JSON.parse(fs.readFileSync(path.join(syncHome, "chat-imports.json"), "utf8")).ids).toEqual([CL1]);
     // Again: nothing new.
     expect(await importChats({ toClaudeDir: to, claude: true, codex: true, folders: null, version: "t", from })).toEqual({ claude: 1, codex: 0, skipped: 0 });
   });

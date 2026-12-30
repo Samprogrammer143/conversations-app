@@ -24,6 +24,7 @@ export interface RemoteSession {
   gitRemote?: string | null;
   updatedAt?: string;
   lastPushedFrom?: string;
+  chatImport?: boolean;
   machines?: Record<string, { cwd?: string; lastPushAt?: string }>;
 }
 

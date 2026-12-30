@@ -9,8 +9,11 @@ import { importId, locations, Reader } from "../src/main/chat-import/reader";
 import type { Preview } from "../src/main/chat-import/sources";
 import { claudeHandover, historyFor, lastReplyModel, readEntries, toTurns } from "../src/main/codex/history";
 import { earlierChats } from "../src/main/first-run/earlier";
-import { importChats, importPlan } from "../src/main/import-chats";
+import { importChats, importPlan, rankedChatFolders, rememberClaudeImports } from "../src/main/import-chats";
 import { parseTranscript } from "../src/main/index/parse";
+import { openDb } from "../src/main/index/db";
+import { Indexer } from "../src/main/index/indexer";
+import { sidebarData } from "../src/main/index/queries";
 import type { OtherSource } from "../src/shared/chat-import";
 
 let home: string;
@@ -420,6 +423,78 @@ describe("Cross-tool chat migrations", () => {
     await earlier.choose([project], ["antigravity"]);
     const f = output("antigravity", "public");
     expect(fs.readdirSync(path.dirname(f))).toEqual([path.basename(f)]);
+  });
+
+  it("does not turn a folder from an imported chat into automatic file sync", async () => {
+    agy("first", "Question");
+    await plan();
+    await run(["antigravity"]);
+    const f = output("antigravity", "first");
+    const { info } = parseTranscript(fs.readFileSync(f), { machineForCwd: () => null, sourcePath: f });
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(`CREATE TABLE conversations (id, cwd, local_path, chat_import, project_id, item_count, last_at);
+        CREATE TABLE edits(conversation_id, private, deleted);
+        INSERT INTO edits VALUES ('personal',1,0),('gone',0,1);`);
+      const add = db.prepare("INSERT INTO conversations VALUES (?, ?, 'file', ?, 'site', 1, 0)");
+      const rows = () => rankedChatFolders(db, home);
+      expect(info.chatImport).toBe(true);
+      add.run("imported", info.cwd, 1);
+      add.run("personal", project, 0);
+      add.run("gone", project, 0);
+      expect(rows()).toEqual([{ p: "site", cwd: project, chatOnly: 1 }]);
+      const cli = "11111111-2222-4333-8444-000000000001";
+      rememberClaudeImports(home, [cli]);
+      add.run(cli, project, 0);
+      expect(rows()[0].chatOnly).toBe(1);
+      add.run("active", project, 0);
+      expect(rows()[0].chatOnly).toBe(0);
+      for (let i = 0; i < 10; i++) add.run("copy" + i, target, 1);
+      expect(rows().map((r) => r.cwd)).toEqual([project, target]);
+      // (Private chats of your own in a folder, and one in sight elsewhere in the project: the folder stays.)
+      db.exec("INSERT INTO edits VALUES ('p2',1,0)");
+      const other = db.prepare("INSERT INTO conversations VALUES (?, ?, 'file', ?, 'two', 1, 0)");
+      other.run("p2", project, 0), other.run("i2", target, 1);
+      expect(rows().filter((r) => r.p === "two").map((r) => r.chatOnly)).toEqual([1, 1]);
+      other.run("own2", home, 0);
+      expect(Object.fromEntries(rows().filter((r) => r.p === "two").map((r) => [r.cwd, r.chatOnly]))).toEqual({ [project]: 0, [home]: 0, [target]: 1 });
+      expect(rows().filter((r) => r.p === "two")[2].cwd).toBe(target);
+      // (A damaged list has a second copy beside it; with both gone, nothing counts as your own.)
+      file("chat-imports.json", "{");
+      expect(rows().some((r) => !r.chatOnly)).toBe(true);
+      file("chat-imports.json.bak", "{");
+      expect(rows().every((r) => r.chatOnly)).toBe(true);
+      expect(() => rememberClaudeImports(home, [cli])).toThrow(/could not be read/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("knows a brought-in chat in the index, also one indexed before that was looked at", async () => {
+    agy("first", "Question");
+    await plan();
+    await run(["antigravity"]);
+    const db = openDb(path.join(home, "index.db"));
+    try {
+      const ix = new Indexer(db, { projectsDir: path.join(target, "projects"), repoDir: path.join(home, "no-repo"), home, thisMachine: "PC" });
+      const flag = () => (ix.scan(), (db.prepare("SELECT chat_import AS n FROM conversations").all() as { n: number }[]).map((r) => r.n));
+      expect(flag()).toEqual([1]);
+      const c = { thisMachine: "PC", now: Date.now(), running: new Set<string>(), pending: new Map() };
+      const chats = (noImports?: string[] | null) => sidebarData(db, { ...c, noImports }, [], {}).projects.reduce((n, p) => n + p.count, 0);
+      expect([chats(), chats([]), chats(null)]).toEqual([1, 0, 0]);
+      // (As an older version left it.)
+      db.exec("UPDATE conversations SET chat_import = 0; ALTER TABLE conversations DROP COLUMN chat_import");
+      db.close();
+      const again = openDb(path.join(home, "index.db"));
+      try {
+        new Indexer(again, { projectsDir: path.join(target, "projects"), repoDir: path.join(home, "no-repo"), home, thisMachine: "PC" }).scan();
+        expect((again.prepare("SELECT chat_import AS n FROM conversations").all() as { n: number }[]).map((r) => r.n)).toEqual([1]);
+      } finally {
+        again.close();
+      }
+    } finally {
+      try { db.close(); } catch {}
+    }
   });
 
   it("reports only newly written chat ids for sync", async () => {

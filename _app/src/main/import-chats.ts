@@ -13,6 +13,7 @@ import { createZstdDecompress } from "node:zlib";
 import { EntryWriter, type Entry } from "./codex/history";
 import { encodeCwd } from "./resume-folder";
 import { log } from "./log";
+import { writeLeftOut } from "./left-out";
 import { importLabels, type ChatSource, type ImportPlan, type ImportCounts, type ImportSelection } from "../shared/chat-import";
 import { runInWorker, scan, type ImportJob, type Preview } from "./chat-import/sources";
 import { localPath, type Chat } from "./chat-import/reader";
@@ -486,7 +487,7 @@ const summary = (items: { folder: string; at: string | number }[]): ChatSource |
 /** What this PC has to bring over (null for a source with nothing). `only`: just these Claude Code chats. */
 export async function importPlan(from: From = {}, only?: Set<string>, except: Except = new Set()): Promise<ImportPlan> {
   const [claude, codex] = await Promise.all([only && !only.size ? [] : claudeChats(from.claudeProjects ?? claudeProjects()), codexChats(from.codexSessions ?? codexSessions())]);
-  const may = await allowed(claude, except);
+  const may = await allowedClaudeChats(claude, except);
   const plan: ImportPlan = { claude: summary(only ? may.filter((c) => only.has(idOf(c))) : may), codex: summary(except ? codex.filter((c) => !except.has(c.id)) : []) };
   if (from.preview && except) {
     const exclude = new Set(except);
@@ -515,12 +516,20 @@ type Except = ReadonlySet<string> | null;
 const idOf = (c: ClaudeChat) => path.basename(c.file, ".jsonl").toLowerCase();
 
 /** The chats that may come along: not the private ones, nor what was branched from them. */
-async function allowed(chats: ClaudeChat[], except: Except): Promise<ClaudeChat[]> {
+export async function allowedClaudeChats(chats: ClaudeChat[], except: Except): Promise<ClaudeChat[]> {
   if (!except) return [];
   if (!except.size) return chats;
   const from = new Map<string, string[]>();
-  for (const c of chats) if (!except.has(idOf(c))) from.set(idOf(c), await forkSources(c.file));
   const secret = new Set(except);
+  for (const c of chats) {
+    const id = idOf(c);
+    if (secret.has(id)) continue;
+    try {
+      from.set(id, [...(from.get(id) ?? []), ...await forkSources(c.file)]);
+    } catch {
+      secret.add(id);
+    }
+  }
   // (A branch of a branch too.)
   for (let more = true; more; ) {
     more = false;
@@ -534,10 +543,14 @@ async function forkSources(file: string): Promise<string[]> {
   const out = new Set<string>();
   try {
     for await (const line of linesOf(textOf(file))) {
-      const m = /"forkedFrom":\{[^{}]*?"sessionId":"([0-9a-f-]{36})"/i.exec(line);
-      if (m) out.add(m[1].toLowerCase());
+      if (!line.includes('"forkedFrom"')) continue;
+      const id = JSON.parse(line)?.forkedFrom?.sessionId;
+      if (typeof id === "string") out.add(id.toLowerCase());
     }
-  } catch {}
+  } catch {
+    // A broken fork reference cannot be proved safe to copy.
+    throw new Error("Unreadable chat ancestry");
+  }
   return [...out];
 }
 
@@ -577,7 +590,7 @@ async function writeTranscript(c: { id: string; title?: string }, dest: string, 
       let batch = c.title ? JSON.stringify(titleEntry(c.id, c.title)) + "\n" : "";
       for await (const e of entries) {
         if (e.type === "user" && typeof e.message?.content === "string") typed = true;
-        batch += JSON.stringify(e) + "\n";
+        batch += JSON.stringify({ ...e, chatImport: true }) + "\n";
         if (batch.length > 1 << 20) {
           await fh.writeFile(batch);
           batch = "";
@@ -638,7 +651,7 @@ async function nameIfUnnamed(file: string, sessionId: string, title: string) {
  * Brings the chosen chats into a workspace's Claude Code folder (`toClaudeDir`). Only the
  * projects in `folders` (all when null). Chats already there are left as they are.
  */
-export async function importChats(opts: ImportSelection & { toClaudeDir: string; version: string; from?: From; except?: Except; added?: Set<string>; onlyCodex?: Set<string> }): Promise<ImportCounts> {
+export async function importChats(opts: ImportSelection & { toClaudeDir: string; version: string; from?: From; except?: Except; added?: Set<string>; syncHome?: string; onlyCodex?: Set<string> }): Promise<ImportCounts> {
   const target = path.join(opts.toClaudeDir, "projects");
   const want = (folder: string) => !opts.folders || opts.folders.some((f) => sameFolder(f, folder));
   const done: ImportCounts = { claude: 0, codex: 0, skipped: 0 };
@@ -651,8 +664,11 @@ export async function importChats(opts: ImportSelection & { toClaudeDir: string;
   const except = opts.except === undefined ? new Set<string>() : opts.except;
   if (!except) throw new Error("The list of private chats can't be read on this PC, so no chats were brought over.");
   if (opts.claude && path.resolve(source).toLowerCase() !== path.resolve(target).toLowerCase()) {
-    for (const c of await allowed(await claudeChats(source), except)) {
-      if (!want(c.folder)) continue;
+    const chosen = (await allowedClaudeChats(await claudeChats(source), except)).filter((c) => want(c.folder));
+    // Record the provenance before any copy is visible to the index.
+    if (opts.syncHome) rememberClaudeImports(opts.syncHome, chosen.filter((c) =>
+      !fs.existsSync(path.join(target, c.project, path.basename(c.file)))).map(idOf));
+    for (const c of chosen) {
       const dest = path.join(target, c.project, path.basename(c.file));
       try {
         await fsp.mkdir(path.dirname(dest), { recursive: true });
@@ -705,6 +721,52 @@ export async function previewOther(preview: Preview, exclude: ReadonlySet<string
   const result = await runImportJob({ roots: preview.roots, exclude }, preview.workerFile);
   preview.chats = result.chats;
   return result;
+}
+
+// Converted transcripts keep their provenance until a new turn is written.
+// Claude transcripts must stay byte-for-byte intact, including when selected
+// in place on first run. Keep just their IDs locally, outside the sync repo.
+function importedClaude(file: string): string[] | null {
+  // (Written twice, like the list of chats left out: a damaged one has a second copy beside it.)
+  const copies = [file, file + ".bak"].filter((f) => fs.existsSync(f));
+  for (const f of copies) {
+    try {
+      const { ids } = JSON.parse(fs.readFileSync(f, "utf8"));
+      if (Array.isArray(ids) && ids.every((id) => typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id))) return ids;
+    } catch {}
+  }
+  return copies.length ? null : [];
+}
+/** The Claude Code chats copied into this workspace from another (null: the list can't be read). */
+export const claudeImportIds = (syncHome: string) => importedClaude(path.join(syncHome, "chat-imports.json"));
+
+export function rememberClaudeImports(syncHome: string, ids: string[]) {
+  if (!ids.length) return;
+  const file = path.join(syncHome, "chat-imports.json");
+  const previous = importedClaude(file);
+  if (!previous) throw new Error("The list of imported chats could not be read. No Claude chats were added.");
+  writeLeftOut(file, [...previous, ...ids]);
+}
+
+// More imported history must never displace the normal working folder of a
+// project. A folder learned only from imports is useful for grouping chats,
+// but isn't a source for file sync, even when the project exists on another PC.
+export function rankedChatFolders(db: DatabaseSync, syncHome: string) {
+  const ids = importedClaude(path.join(syncHome, "chat-imports.json"));
+  return db.prepare(`WITH chats AS (
+    SELECT c.project_id AS p, c.cwd, c.local_path, c.last_at, coalesce(e.private,0) OR coalesce(e.deleted,0) AS hidden,
+      (? OR c.chat_import OR lower(c.id) IN (SELECT value FROM json_each(?))) AS imported
+    FROM conversations c LEFT JOIN edits e ON c.id=e.conversation_id
+    WHERE c.item_count >= 0
+  ), byProject AS (
+    SELECT *, max(imported) OVER (PARTITION BY p) AS hasImport, max(NOT imported AND NOT hidden) OVER (PARTITION BY p) AS hasOwn FROM chats
+  )
+  -- (A folder of chats of your own, in a project that has one in sight, stays as it was: only the private ones may be in it.)
+  SELECT p, cwd, max(hasImport) AND NOT (max(NOT imported AND NOT hidden) OR (max(hasOwn) AND max(NOT imported))) AS chatOnly
+  FROM byProject WHERE local_path IS NOT NULL AND cwd IS NOT NULL GROUP BY p, cwd
+  ORDER BY sum(NOT imported) DESC, max(CASE WHEN NOT imported THEN last_at END) DESC,
+    count(*) DESC, max(last_at) DESC`).all(Number(!ids), JSON.stringify(ids ?? [])) as
+    { p: string; cwd: string; chatOnly: number }[];
 }
 
 function* externalEntries(chat: Chat, version: string): Generator<Entry> {

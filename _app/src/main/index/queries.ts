@@ -69,6 +69,8 @@ export interface QueryContext {
   pulledAs?: (id: string) => number | null;
   /** For a phone: private chats aren't there. */
   noPrivate?: boolean;
+  /** Without chats brought in from elsewhere and not carried on since: these Claude Code ones too (null: nobody can say which, so none at all). */
+  noImports?: string[] | null;
 }
 
 /** A folder with no row of its own in the sidebar (Downloads, a temporary one): its chats aren't in a project. */
@@ -87,7 +89,7 @@ const base = (ctx: QueryContext) => `
   LEFT JOIN personal mine ON mine.person = 'me' AND mine.conversation_id = c.id
   LEFT JOIN senders sn ON sn.conversation_id = c.id
   LEFT JOIN local_state s ON s.conversation_id = c.id
-  WHERE c.item_count >= 0${ctx.noPrivate ? " AND e.private IS NULL" : ""}`;
+  WHERE c.item_count >= 0${ctx.noPrivate ? " AND e.private IS NULL" : ""}${ctx.noImports === undefined ? "" : !ctx.noImports ? " AND 0" : ` AND NOT c.chat_import AND lower(c.id) NOT IN (${ctx.noImports.filter((x) => /^[0-9a-f-]{36}$/i.test(x)).map((x) => `'${x.toLowerCase()}'`).join(",")})`}`;
 /** (Goes into the query as it is: an id, or nothing.) */
 const personOf = (ctx: QueryContext) => (/^[0-9a-f-]{36}$/i.test(ctx.team?.me ?? "") ? ctx.team!.me! : "");
 

@@ -106,6 +106,12 @@ export function isLeftOut(id, left = leftOut()) {
   const s = loadState().sessions[id];
   return !s?.pushedAt && !s?.pulledAt && !findSessionKey(id);
 }
+/** Claude Code chats copied into this workspace from another (the app writes the file: _app's main/import-chats.ts). */
+function importedChats() {
+  const file = path.join(SYNC_DIR, "chat-imports.json");
+  const ids = readJson(file, null)?.ids ?? readJson(`${file}.bak`, null)?.ids;
+  return new Set(Array.isArray(ids) ? ids.map((x) => String(x).toLowerCase()) : []);
+}
 const LEFT_OUT_UNREADABLE = `the list of chats left out of the sync (${LEFT_OUT_PATH}) can't be read, so no new chat is uploaded`;
 
 /**
@@ -3820,6 +3826,8 @@ export function pushSession(args, { hold = false } = {}) {
           createdAt: meta.createdAt ?? now,
           updatedAt: changed ? now : meta.updatedAt ?? now,
           lastPushedFrom: changed ? machine : meta.lastPushedFrom ?? machine,
+          // (Copied in from another workspace on some PC: on no PC does its folder make a project's files follow.)
+          ...(meta.chatImport || importedChats().has(id.toLowerCase()) ? { chatImport: true } : {}),
           machines: { ...(meta.machines || {}), [machine]: { cwd, lastPushAt: now } },
         });
         // The device file rides along with a commit that is being made anyway.
