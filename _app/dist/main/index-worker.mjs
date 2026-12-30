@@ -33,6 +33,10 @@ function addTeam(db2) {
   db2.exec("CREATE TABLE IF NOT EXISTS senders (conversation_id TEXT PRIMARY KEY, sig TEXT NOT NULL, started_by TEXT, sent TEXT NOT NULL, machines TEXT NOT NULL, uploaded_to TEXT, last_by TEXT, last_ts TEXT)");
 }
 function addProjects(db2) {
+  if (!db2.prepare("PRAGMA table_info(conversations)").all().some((c) => c.name === "chat_import")) {
+    db2.exec("ALTER TABLE conversations ADD COLUMN chat_import INTEGER NOT NULL DEFAULT 0");
+    db2.exec("UPDATE conversations SET sig = ''");
+  }
   for (const t of ["edits", "personal"]) if (!db2.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === "project")) db2.exec(`ALTER TABLE ${t} ADD COLUMN project TEXT`);
   db2.exec("CREATE TABLE IF NOT EXISTS project_defs (person TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (person, id)) WITHOUT ROWID");
 }
@@ -909,7 +913,10 @@ function parseTranscript(buf, ctx) {
     if (e.type === "ai-title" && e.aiTitle) info.aiTitle = e.aiTitle;
     else if (e.type === "custom-title" && (e.customTitle || e.title)) info.customTitle = String(e.customTitle || e.title);
     else if (e.type === "summary" && e.summary && !summary) summary = e.summary;
-    if (typeof e.version === "string") info.version = e.version;
+    if (typeof e.version === "string") {
+      info.version = e.version;
+      if (e.type === "user" || e.type === "assistant") info.chatImport = e.chatImport === true;
+    }
     if (typeof e.entrypoint === "string") {
       if (e.entrypoint.startsWith("sdk")) sawSdk = true;
       else sawInteractive = true;
@@ -1259,7 +1266,7 @@ function parseTranscript(buf, ctx) {
   for (let i = path4.length - 1; i >= 0; i--) {
     const m = path4[i].message?.model;
     if (path4[i].type === "assistant" && m && m !== "<synthetic>") {
-      info.model = m;
+      info.model = path4[i].importedFrom ? null : m;
       break;
     }
   }
@@ -1763,7 +1770,7 @@ var Indexer = class {
     const changed = [];
     for (const [id, list] of byId) {
       if (only && !only.has(id)) continue;
-      const sig = list.map((s) => `${s.kind}:${s.path}:${s.size}:${s.mtimeMs}`).sort().join("|");
+      const sig = list.map((s) => `${s.kind}:${s.path}:${s.size}:${s.mtimeMs}${s.meta?.chatImport ? ":import" : ""}`).sort().join("|");
       if (known.get(id) === sig) continue;
       try {
         if (this.reindex(id, list, sig)) changed.push(id);
@@ -1916,8 +1923,8 @@ var Indexer = class {
       this.db.prepare(
         `INSERT OR REPLACE INTO conversations
            (id, sig, primary_path, local_path, repo_dir, folder_key, project_id, project_label, title, first_prompt, last_prompt, preview,
-            started_at, last_at, prompts, bytes, last_pc, pcs, cwd, git_branch, model, version, context_tokens, peak_context_tokens, local_mtime_ms, item_count, indexed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            started_at, last_at, prompts, bytes, last_pc, pcs, cwd, git_branch, model, version, context_tokens, peak_context_tokens, local_mtime_ms, item_count, indexed_at, chat_import)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         id,
         sig,
@@ -1945,7 +1952,8 @@ var Indexer = class {
         parsed.info.peakContextTokens,
         local?.mtimeMs ?? null,
         parsed.items.length,
-        now
+        now,
+        Number(repo?.meta?.chatImport === true || parsed.info.chatImport === true)
       );
       const delSrc = this.db.prepare("DELETE FROM sources WHERE conversation_id = ?");
       delSrc.run(id);
