@@ -5,6 +5,7 @@ import type { ImportPlan } from "../../shared/chat-import";
 import { useChatSelection } from "./useChatSelection";
 import type { WorkspaceInfo } from "../../shared/types";
 import { Button, Toggle } from "../components/controls";
+import { Picker } from "../components/Picker";
 import { api } from "../lib/api";
 import { plural } from "../lib/format";
 import { pcWord } from "../lib/platform";
@@ -28,6 +29,30 @@ export function ImportEarlierChats() {
   );
 }
 
+/** Up to GitHub now, or on this PC for now; with about how much there is to upload. */
+export function UploadChoice({ upload, disabled }: { upload: ReturnType<typeof useChatSelection>["upload"]; disabled: boolean }) {
+  return (
+    <div className="s-dialog-option" data-upload-choice>
+      <div className="s-text">
+        <div className="s-label">After importing</div>
+        <div className="s-detail" role="status">{upload.total}</div>
+      </div>
+      <span className="s-value">
+        <Picker
+          label="After importing"
+          value={upload.keepHere ? "keep" : "sync"}
+          disabled={disabled}
+          options={[
+            { value: "sync", label: "Sync to GitHub" },
+            { value: "keep", label: `Keep on this ${pcWord()} for now` },
+          ]}
+          onChange={(v) => upload.setKeepHere(v === "keep")}
+        />
+      </span>
+    </div>
+  );
+}
+
 /**
  * Bring over earlier chats (Settings > Chats), after setting up: the same choice adding a
  * workspace offers (Figma W2), for this workspace. Nothing is chosen until you choose it.
@@ -35,7 +60,7 @@ export function ImportEarlierChats() {
 export function ImportChatsSheet({ workspace, close }: { workspace: WorkspaceInfo; close: (done?: string) => void }) {
   const [plan, setPlan] = useState<ImportPlan & { id: string; name: string } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const { sources, projects, count, issues, selection, chosen, toggle, reset, left, setLeft } = useChatSelection(plan);
+  const { upload, sources, projects, count, issues, selection, chosen, toggle, reset, left, setLeft } = useChatSelection(plan, workspace.id);
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -77,7 +102,7 @@ export function ImportChatsSheet({ workspace, close }: { workspace: WorkspaceInf
       .then((r) => {
         if (!r.ok) return setFailed(r.err ?? "They couldn't be brought over.");
         const n = (r.claude ?? 0) + (r.codex ?? 0) + (r.other ?? 0);
-        const message = n ? `${plural(n, "chat")} brought over.${plan.syncs ? " Syncing in the background." : ""}` : "Nothing new to bring over.";
+        const message = n ? `${plural(n, "chat")} brought over.${selection.keepHere ? ` They stay on this ${pcWord()} until you sync them from Settings > Sync.` : plan.syncs ? " Syncing in the background." : ""}` : "Nothing new to bring over.";
         const missed = (r.skipped ?? 0) - (r.writeFailures ?? 0);
         close(message + (missed ? ` ${plural(missed, "chat")} changed or couldn’t be read. Scan again to retry.` : "")
           + (r.writeFailures ? ` ${plural(r.writeFailures, "chat")} couldn’t be saved. Check the workspace folder and disk space.` : ""));
@@ -116,16 +141,17 @@ export function ImportChatsSheet({ workspace, close }: { workspace: WorkspaceInf
                     <label title={x.folder}>
                       <input type="checkbox" checked={!left.has(x.key)} disabled={busy} onChange={(e) => setLeft((l) => { const n = new Set(l); if (e.target.checked) n.delete(x.key); else n.add(x.key); return n; })} />
                       <span className="ellipsis">{x.folder.split(/[\\/]/).filter(Boolean).pop() ?? x.folder}</span>
-                      <span className="s-detail">{plural(x.chats, "chat")}</span>
+                      <span className="s-detail">{plural(x.chats, "chat")}{upload.of(x.key) && ` · ${upload.of(x.key)}`}</span>
                     </label>
                   </li>
                 ))}
               </ul>
             )}
+            {!!count && upload.choice && <UploadChoice upload={upload} disabled={busy} />}
             {!!count && <p className="s-detail s-dialog-note">
               {selection.others.length > 0 && "Other coding tools and exports bring messages as text. Attachments and tool logs are left out. "}
               {(selection.claude || selection.codex) && "Claude Code and Codex chats can include pasted content and tool output. "}
-              {plan.syncs && `These chats sync to ${plan.name}’s repository.`}
+              {plan.syncs && !selection.keepHere && `These chats sync to ${plan.name}’s repository.`}
             </p>}
           </>
         )}

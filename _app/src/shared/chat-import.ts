@@ -1,3 +1,5 @@
+import type { LeaveOut, UploadSize } from "./upload-size";
+
 export const importLabels = {
   claude: "Claude Code",
   codex: "Codex",
@@ -37,6 +39,8 @@ export interface ChatSource {
 export interface ImportPlan {
   previewId?: string;
   syncs?: boolean;
+  /** What the workspace's sync leaves out; null when it isn't synced, or its engine can't (nor keep chats back). */
+  leaveOut?: LeaveOut | null;
   claude: ChatSource | null;
   codex: ChatSource | null;
   others?: Partial<Record<OtherSource, ChatSource>>;
@@ -49,6 +53,15 @@ export interface ImportSelection {
   codex: boolean;
   others?: OtherSource[];
   folders: string[] | null;
+  /** Not uploaded until you say so (Settings > Sync). */
+  keepHere?: boolean;
+}
+
+/** About what each project's chats add to GitHub, by folderKey. */
+export type ImportSizes = Record<"claude" | "codex", Record<string, UploadSize>>;
+export interface KeptChats {
+  leaveOut: LeaveOut;
+  projects: { folder: string; chats: number; size: UploadSize }[];
 }
 
 export interface ImportCounts {

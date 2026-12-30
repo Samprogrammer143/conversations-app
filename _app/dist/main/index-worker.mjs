@@ -878,6 +878,7 @@ function collectBranch(start, children) {
   }
   return out;
 }
+var withoutNotes = (text) => text.replace(/\[(Image|Document|Attachment) left out of the synced copy\]/g, "");
 function parseTranscript(buf, ctx) {
   const entries = parseEntries(buf);
   const info = {
@@ -1131,7 +1132,7 @@ function parseTranscript(buf, ctx) {
         items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc, ...copied(e) });
         if (text) fts.push({ seq: seq - 1, role: "prompt", body: text });
         info.prompts++;
-        const one = text.replace(/\s+/g, " ").slice(0, 200);
+        const one = withoutNotes(text).replace(/\s+/g, " ").trim().slice(0, 200);
         if (one) {
           info.firstPrompt ??= one;
           info.lastPrompt = one;
@@ -1206,7 +1207,7 @@ function parseTranscript(buf, ctx) {
         items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc: ctx.machineForCwd(e.cwd), ...copied(e) });
         if (text) fts.push({ seq: seq - 1, role: "prompt", body: text });
         info.prompts++;
-        const one = text.replace(/\s+/g, " ").slice(0, 200);
+        const one = withoutNotes(text).replace(/\s+/g, " ").trim().slice(0, 200);
         if (one) {
           info.firstPrompt ??= one;
           info.lastPrompt = one;

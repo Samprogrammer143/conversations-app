@@ -87,6 +87,7 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       setPaused: (paused) => invoke("sync:setPaused", paused),
       openLog: () => invoke("sync:openLog"),
       setUploadQuiet: (seconds) => invoke("sync:setUploadQuiet", seconds),
+      setLeaveOut: (what, on) => invoke("sync:setLeaveOut", what, on),
     },
     cli: {
       newChat: (projectId) => invoke("cli:newChat", projectId),
@@ -239,6 +240,9 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       codexSignIn: (id) => invoke("workspace:codexSignIn", id),
       codexSignInCancel: (id) => invoke("workspace:codexSignInCancel", id),
       importPlan: (id, pickFiles) => invoke("workspace:importPlan", id, pickFiles),
+      importSizes: (id) => invoke("workspace:importSizes", id),
+      keptChats: (id) => invoke("workspace:keptChats", id),
+      syncKept: (id, folders) => invoke("workspace:syncKept", id, folders),
       importChats: (id, opts) => invoke("workspace:importChats", id, opts),
       signInCode: (id, code) => invoke("workspace:signInCode", id, code),
       signInCancel: (id) => invoke("workspace:signInCancel", id),

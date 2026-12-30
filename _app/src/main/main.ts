@@ -62,6 +62,9 @@ import { browserFolderLook } from "./browser/look";
 import { clockOff } from "./browser/clock";
 import { earlierChats } from "./first-run/earlier";
 import { bringBack, LEFT_OUT, readLeftOut } from "./left-out";
+import { keepHere, keptHere } from "./kept-here";
+import { claudeSize, codexSize } from "./upload-size";
+import { folderKey, type LeaveOut, type UploadSize } from "../shared/upload-size";
 import { ensureParts, partsHere } from "./first-run/parts";
 import { findTool, installTool, TOOLS, useStandIn } from "./first-run/tools";
 import { startRest } from "./setup/rest/host";
@@ -71,7 +74,7 @@ import { personalShelf } from "./setup/shelf-instance";
 import { isOtherSource } from "../shared/chat-import";
 import { locations } from "./chat-import/reader";
 import type { Preview } from "./chat-import/sources";
-import { allowedClaudeChats, claudeChats, claudeProjects, codexSessions, importChats, claudeImportIds, importPlan, rankedChatFolders, sameFolder } from "./import-chats";
+import { allowedClaudeChats, claudeChats, claudeProjects, codexChats, codexSessions, importChats, claudeImportIds, importPlan, rankedChatFolders, sameFolder } from "./import-chats";
 import { mainRemote } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
@@ -2726,13 +2729,82 @@ function registerIpc() {
     const previewId = randomUUID();
     if (previews.size >= 8) previews.delete(previews.keys().next().value!);
     previews.set(previewId, { workspace: w.id, preview });
-    return { ...plan, previewId, syncs: !!(w.remote || (w.id === "main" && mainRemote())) };
+    const syncs = isSynced(w);
+    return { ...plan, previewId, syncs, leaveOut: syncs ? await leavesOut(w.id) : null };
   });
+  const isSynced = (w: { id: string; remote?: string | null }) => !!(w.remote || (w.id === "main" && mainRemote()));
+  const engineFor = (id: string) => {
+    const f = workspaceFolders(id);
+    return { CLAUDE_CONFIG_DIR: f.claudeDir, CLAUDE_SYNC_HOME: f.syncHome };
+  };
+  /** What a workspace's sync leaves out; null when its engine is older and can't (nor keep chats back). */
+  const leavesOut = async (id: string): Promise<LeaveOut | null> => {
+    const r = await runEngine<{ config?: { leaveOutImages?: unknown; leaveOutHelperLogs?: unknown } }>(["config", "--json"], { env: engineFor(id), timeoutMs: 30_000 });
+    const c = r.json?.config;
+    return typeof c?.leaveOutImages === "boolean" && typeof c.leaveOutHelperLogs === "boolean" ? { images: c.leaveOutImages, logs: c.leaveOutHelperLogs } : null;
+  };
+  /** By project: these files' folders, each measured once. */
+  const byFolder = async (chats: { file: string; folder: string }[], measure: (files: string[]) => Promise<UploadSize>) => {
+    const files = new Map<string, string[]>();
+    for (const c of chats) files.set(folderKey(c.folder), [...(files.get(folderKey(c.folder)) ?? []), c.file]);
+    const out: Record<string, UploadSize> = {};
+    for (const [key, list] of files) out[key] = await measure(list);
+    return out;
+  };
+  // About what each project's chats would add to GitHub (asked for after the list is on screen: it takes a while with many).
+  handle("workspace:importSizes", async (id: unknown) => {
+    const w = codexWorkspace(id);
+    if (!w || !isSynced(w)) return null;
+    const except = importExclusions(w.id);
+    const from = importSources();
+    const only = w.id === "main" ? readLeftOut(leftOutFile()) ?? new Set<string>() : null;
+    const claude = only && !only.size ? [] : (await allowedClaudeChats(await claudeChats(from.claudeProjects), except)).filter((c) => !only || only.has(path.basename(c.file, ".jsonl").toLowerCase()));
+    const codex = (await codexChats(from.codexSessions)).filter((c) => !except.has(c.id));
+    return { claude: await byFolder(claude, claudeSize), codex: await byFolder(codex, codexSize) };
+  });
+  /** This workspace's chats kept on this PC for now. */
+  const keptChats = async (id: string) => {
+    const f = workspaceFolders(id);
+    const kept = keptHere(f.syncHome);
+    if (!kept?.size) return [];
+    return (await claudeChats(path.join(f.claudeDir, "projects"))).filter((c) => kept.has(path.basename(c.file, ".jsonl").toLowerCase()));
+  };
+  handle("workspace:keptChats", async (id: unknown) => {
+    const w = codexWorkspace(id);
+    const leaveOut = w && isSynced(w) ? await leavesOut(w.id) : null;
+    if (!w || !leaveOut) return null;
+    const chats = await keptChats(w.id);
+    const sizes = await byFolder(chats, claudeSize);
+    const projects = new Map<string, { folder: string; chats: number; size: UploadSize }>();
+    for (const c of chats) {
+      const key = folderKey(c.folder);
+      const p = projects.get(key) ?? { folder: c.folder, chats: 0, size: sizes[key] };
+      p.chats++;
+      projects.set(key, p);
+    }
+    return { leaveOut, projects: [...projects.values()].sort((a, b) => b.chats - a.chats) };
+  });
+  handle("workspace:syncKept", async (id: unknown, rawFolders: unknown) => {
+    const w = codexWorkspace(id);
+    if (!w || !isSynced(w)) return { ok: false, err: "This workspace isn't synced." };
+    if (!Array.isArray(rawFolders) || !rawFolders.every((f) => typeof f === "string" && f.length < 1000)) return { ok: false, err: "Choose the projects again." };
+    const ids = (await keptChats(w.id)).filter((c) => rawFolders.some((f) => sameFolder(f, c.folder))).map((c) => path.basename(c.file, ".jsonl").toLowerCase());
+    if (ids.length) uploadImported(w.id, ids);
+    return { ok: true, chats: ids.length };
+  });
+  /** Up in the background; whatever isn't finished goes up with the next sync. */
+  const uploadImported = (id: string, ids: string[]) =>
+    void runEngine<{ ok?: boolean; err?: string }>(["upload-imported", "--json"], { env: engineFor(id), input: JSON.stringify(ids), timeoutMs: 30 * 60_000 }).then(
+      (up) => !up.json?.ok && log("app", `upload of imported chats in ${id}: ${up.json?.err ?? up.stderr.slice(0, 200)}`),
+      (e) => log("app", `upload of imported chats in ${id}: ${(e as Error).message}`),
+    );
   const leftOutFile = () => path.join(workspaceFolders("main").syncHome, LEFT_OUT);
   /** Left-out chats of these projects (all: null) are wanted after all; how many. */
-  const bringBackLeftOut = async (chosen: string[] | null, added: Set<string>, excluded: Set<string>) => {
+  const bringBackLeftOut = async (chosen: string[] | null, added: Set<string>, excluded: Set<string>, keep: boolean) => {
     const left = readLeftOut(leftOutFile()) ?? new Set();
     const ids = !left.size ? [] : (await allowedClaudeChats(await claudeChats(importSources().claudeProjects), excluded)).filter((c) => !chosen || chosen.some((f) => sameFolder(f, c.folder))).map((c) => path.basename(c.file, ".jsonl").toLowerCase()).filter((x) => left.has(x) && !excluded.has(x));
+    // (On the one list before it's off the other: at no moment on neither.)
+    if (keep) keepHere(workspaceFolders("main").syncHome, ids);
     bringBack(leftOutFile(), ids);
     for (const id of ids) added.add(id);
     return ids.length;
@@ -2740,7 +2812,7 @@ function registerIpc() {
   const importing = new Set<string>();
   handle("workspace:importChats", async (id: unknown, opts: unknown) => {
     const w = codexWorkspace(id);
-    const o = (opts ?? {}) as { claude?: unknown; codex?: unknown; folders?: unknown; others?: unknown; previewId?: unknown };
+    const o = (opts ?? {}) as { claude?: unknown; codex?: unknown; folders?: unknown; others?: unknown; previewId?: unknown; keepHere?: unknown };
     if (!w) return { ok: false, err: "There's no such workspace" };
     if (importing.has(w.id)) return { ok: false, err: "Already bringing them over." };
     if (o.folders != null && (!Array.isArray(o.folders) || !o.folders.every((f) => typeof f === "string" && f.length < 1000))) {
@@ -2750,6 +2822,10 @@ function registerIpc() {
     const others = Array.isArray(o.others) ? o.others.filter(isOtherSource) : [];
     const saved = typeof o.previewId === "string" ? previews.get(o.previewId) : undefined;
     if (others.length && saved?.workspace !== w.id) return { ok: false, err: "This preview expired. Reopen the importer to scan again." };
+    const keep = o.keepHere === true && isSynced(w);
+    if (keep && !(await leavesOut(w.id))) return { ok: false, err: `Keeping chats on this ${PC} needs the sync engine's update. It updates by itself within ten minutes; try again then.` };
+    if (keep && !keptHere(workspaceFolders(w.id).syncHome)) return { ok: false, err: `The list of chats kept on this ${PC} can't be read, so nothing was brought over.` };
+    if (importing.has(w.id)) return { ok: false, err: "Already bringing them over." };
     importing.add(w.id);
     const added = new Set<string>();
     try {
@@ -2758,9 +2834,10 @@ function registerIpc() {
         toClaudeDir: workspaceFolders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true,
         folders: chosen, others, version: `conversations ${APP_VERSION}`, from: { ...importSources(), preview: saved?.preview },
         except, added, syncHome: workspaceFolders(w.id).syncHome,
+        ...(keep ? { beforeCopy: (ids: string[]) => keepHere(workspaceFolders(w.id).syncHome, ids) } : {}),
       });
       if (typeof o.previewId === "string") previews.delete(o.previewId);
-      if (o.claude === true && w.id === "main") done.claude = await bringBackLeftOut(chosen, added, except);
+      if (o.claude === true && w.id === "main") done.claude = await bringBackLeftOut(chosen, added, except, keep);
       log("app", `imported ${done.claude} Claude Code, ${done.codex} Codex and ${done.other ?? 0} other chats into workspace ${w.id}`);
       return { ok: true, ...done };
     } catch (e) {
@@ -2769,17 +2846,7 @@ function registerIpc() {
       importing.delete(w.id);
       // Earlier sources may have finished even if another reader stopped.
       // Keep the background upload scoped to these successful copies.
-      if (added.size && (w.remote || (w.id === "main" && mainRemote()))) {
-        const target = workspaceFolders(w.id);
-        void runEngine<{ ok?: boolean; err?: string }>(["upload-imported", "--json"], {
-          env: { CLAUDE_CONFIG_DIR: target.claudeDir, CLAUDE_SYNC_HOME: target.syncHome },
-          input: JSON.stringify([...added]),
-          timeoutMs: 30 * 60_000,
-        }).then(
-          (up) => !up.json?.ok && log("app", `upload of imported chats in ${w.id}: ${up.json?.err ?? up.stderr.slice(0, 200)}`),
-          (e) => log("app", `upload of imported chats in ${w.id}: ${(e as Error).message}`),
-        );
-      }
+      if (added.size && !keep && isSynced(w)) uploadImported(w.id, [...added]);
       if (w.id === currentWorkspace().id) {
         inferred = null;
         index.scan("imported");
@@ -3246,6 +3313,7 @@ function registerIpc() {
   handle("sync:signIn", () => (isMac ? macGitHubSignIn() : scheduler.signIn()));
   handle("sync:setPaused", (paused: unknown) => scheduler.setPaused(paused === true));
   handle("sync:openLog", () => shell.openPath(path.join(syncDir(), "sync.log")));
+  handle("sync:setLeaveOut", (what: unknown, on: unknown) => (what === "images" || what === "logs") && typeof on === "boolean" ? scheduler.setLeaveOut(what, on) : { ok: false, err: "No such setting" });
   handle("sync:setUploadQuiet", (seconds: unknown) => scheduler.setUploadQuiet(typeof seconds === "number" ? seconds : NaN));
 
   handle("cli:newChat", async (projectId: unknown) => {

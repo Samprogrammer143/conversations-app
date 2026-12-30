@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { availableSources, type ImportPlan } from "../../shared/chat-import";
+import { UploadChoice } from "./ImportChats";
 import { useChatSelection } from "./useChatSelection";
 import type { PersonSummary, WorkspaceInfo } from "../../shared/types";
 import { AppMark } from "../components/AppMark";
@@ -433,7 +434,7 @@ export function AddWorkspaceSheet() {
   const [codexState, setCodexState] = useState<"done" | "skipped" | null>(null);
   const [waitingCodex, setWaitingCodex] = useState(false);
   const [plan, setPlan] = useState<ImportPlan | null>(null);
-  const { sources, projects, count: chosenCount, issues, selection, chosen, toggle, reset, left, setLeft } = useChatSelection(plan);
+  const { upload, sources, projects, count: chosenCount, issues, selection, chosen, toggle, reset, left, setLeft } = useChatSelection(plan, id);
   const [picking, setPicking] = useState(false);
   const [brought, setBrought] = useState<string | null>(null);
   const [codexStarting, setCodexStarting] = useState(false);
@@ -596,7 +597,7 @@ export function AddWorkspaceSheet() {
     const skipped = (r.skipped ?? 0) - (r.writeFailures ?? 0);
     const missed = (skipped ? ` ${skipped} changed or couldn't be read and ${skipped === 1 ? "was" : "were"} left out.` : "") +
       (r.writeFailures ? ` ${r.writeFailures} couldn't be saved. Check the workspace folder and disk space.` : "");
-    setBrought((n ? `${n} chat${n === 1 ? "" : "s"} brought over. They go up to ${name}'s repository in the background.` : "Nothing new to bring over.") + missed);
+    setBrought((n ? `${n} chat${n === 1 ? "" : "s"} brought over. ${selection.keepHere ? `They stay on this ${pcWord()} for now.` : `They go up to ${name}'s repository in the background.`}` : "Nothing new to bring over.") + missed);
     setStep("ready");
   };
   const switchNow = async (ownWindow = false) => {
@@ -736,7 +737,7 @@ export function AddWorkspaceSheet() {
                               }}
                             />
                             <span className="ellipsis">{folderName(p.folder)}</span>
-                            <span className="n">{p.chats}</span>
+                            <span className="n">{p.chats}{upload.of(p.key) && ` · ${upload.of(p.key)}`}</span>
                           </label>
                         </li>
                       ))}
@@ -754,6 +755,7 @@ export function AddWorkspaceSheet() {
                 </div>
               )}
             </div>
+            {chosenCount > 0 && upload.choice && <UploadChoice upload={upload} disabled={busy} />}
             {error && <p className="ws-error" role="alert">{error}</p>}
             <div className="row-actions">
               <Button kind="primary" disabled={busy || chosenCount === 0} onClick={() => void runImport()}>
@@ -771,7 +773,7 @@ export function AddWorkspaceSheet() {
                 Skip
               </Button>
             </div>
-            <p className="foot">{`They go up to ${name}'s private repository, so your other ${pcWord()}s get them too.`}</p>
+            <p className="foot">{selection.keepHere ? `They stay on this ${pcWord()} until you sync them from Settings > Sync in ${name}'s window.` : `They go up to ${name}'s private repository, so your other ${pcWord()}s get them too.`}</p>
           </>
         ) : (
           <>

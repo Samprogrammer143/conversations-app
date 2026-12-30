@@ -553,6 +553,9 @@ function collectBranch(start: Entry, children: Map<string, Entry[]>): Entry[] {
 
 // ------------------------------------------------------------------ main entry
 
+/** What you typed, without what stands for a picture the sync left out (NOTES in _sync/engine.mjs). */
+const withoutNotes = (text: string) => text.replace(/\[(Image|Document|Attachment) left out of the synced copy\]/g, "");
+
 export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
   const entries = parseEntries(buf);
   const info: ParsedInfo = {
@@ -836,7 +839,7 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
         items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc, ...copied(e) });
         if (text) fts.push({ seq: seq - 1, role: "prompt", body: text });
         info.prompts++;
-        const one = text.replace(/\s+/g, " ").slice(0, 200);
+        const one = withoutNotes(text).replace(/\s+/g, " ").trim().slice(0, 200);
         if (one) {
           info.firstPrompt ??= one;
           info.lastPrompt = one;
@@ -920,7 +923,7 @@ export function parseTranscript(buf: Buffer, ctx: ParseContext): ParseResult {
         items.push({ kind: "user", seq: seq++, uuid: e.uuid ?? "", ts: e.timestamp ?? null, text, images, pc: ctx.machineForCwd(e.cwd), ...copied(e) });
         if (text) fts.push({ seq: seq - 1, role: "prompt", body: text });
         info.prompts++;
-        const one = text.replace(/\s+/g, " ").slice(0, 200);
+        const one = withoutNotes(text).replace(/\s+/g, " ").trim().slice(0, 200);
         if (one) {
           info.firstPrompt ??= one;
           info.lastPrompt = one;

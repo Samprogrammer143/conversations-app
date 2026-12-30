@@ -477,6 +477,8 @@ export interface SyncStatus {
   repoWebUrl: string | null;
   /** Seconds the hooks wait after a reply before uploading; null on an older sync engine. */
   uploadQuietSeconds: number | null;
+  /** What this PC leaves out of its uploads; null on an older sync engine. */
+  leaveOut: { images: boolean; logs: boolean } | null;
   /** The cloud folder (OneDrive or similar) this PC's ~/.claude is synced by, or null when it isn't. */
   cloudSyncedClaudeDir: string | null;
   devices: DeviceSummary[];

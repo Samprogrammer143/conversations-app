@@ -61,6 +61,8 @@ interface EngineStatus {
   sessions: Record<string, { pushedAt?: string; pulledAt?: string; key?: string; skip?: string }>;
   /** How long Claude Code's hooks wait after a reply before uploading (engine v3). */
   uploadQuietSeconds?: number;
+  leaveOutImages?: boolean;
+  leaveOutHelperLogs?: boolean;
   /** The cloud folder (OneDrive and the like) that ~/.claude is synced by, if any. */
   cloudSyncedClaudeDir?: string | null;
 }
@@ -413,6 +415,7 @@ export class SyncScheduler extends EventEmitter {
       repoSizeBytes: this.repoSize,
       repoWebUrl: stripUrlCredentials(e?.webUrl ?? null),
       uploadQuietSeconds: typeof e?.uploadQuietSeconds === "number" ? e.uploadQuietSeconds : null,
+      leaveOut: typeof e?.leaveOutImages === "boolean" && typeof e.leaveOutHelperLogs === "boolean" ? { images: e.leaveOutImages, logs: e.leaveOutHelperLogs } : null,
       cloudSyncedClaudeDir: typeof e?.cloudSyncedClaudeDir === "string" && e.cloudSyncedClaudeDir ? e.cloudSyncedClaudeDir : null,
       devices,
       recent: this.recent,
@@ -427,7 +430,16 @@ export class SyncScheduler extends EventEmitter {
   /** Settings > Sync > Upload after a reply. The hooks read it from the engine's config. */
   async setUploadQuiet(seconds: number): Promise<{ ok: boolean; err?: string }> {
     if (![60, 120, 300].includes(seconds)) return { ok: false, err: "Choose 1, 2 or 5 minutes" };
-    const r = await runEngineSerial<{ ok: boolean; err?: string }>(["config", "--json", "--set", `uploadQuietSeconds=${seconds}`], { timeoutMs: 30_000 });
+    return this.setConfig(`uploadQuietSeconds=${seconds}`);
+  }
+
+  /** Settings > Sync > Leave pictures out, Leave helper logs out. */
+  setLeaveOut(what: "images" | "logs", on: boolean) {
+    return this.setConfig(`${what === "images" ? "leaveOutImages" : "leaveOutHelperLogs"}=${on}`);
+  }
+
+  private async setConfig(pair: string): Promise<{ ok: boolean; err?: string }> {
+    const r = await runEngineSerial<{ ok: boolean; err?: string }>(["config", "--json", "--set", pair], { timeoutMs: 30_000 });
     if (!r.json?.ok) return { ok: false, err: r.json?.err ?? "Couldn't change the setting" };
     await this.refreshEngineStatus();
     this.emitStatus();

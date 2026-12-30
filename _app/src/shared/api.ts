@@ -1,7 +1,7 @@
 // The window's whole view of the app: window.conversations, exposed by the
 // preload script. Requests go through ipcRenderer.invoke; pushes arrive as events.
 
-import type { ImportPlan, ImportSelection, ImportCounts, OtherSource } from "./chat-import";
+import type { ImportPlan, ImportSelection, ImportCounts, ImportSizes, KeptChats, OtherSource } from "./chat-import";
 import type { AppTools, ChatAsk, ConnectedApp, ConnectResult, FoundApp, Suggestions } from "./connections";
 import type { GuideCompany } from "./guide";
 import type { PetInfo, PetSettings } from "../pet/settings.ts";
@@ -173,6 +173,8 @@ export interface ConversationsApi {
     setPaused(paused: boolean): Promise<void>;
     openLog(): Promise<void>;
     setUploadQuiet(seconds: number): Promise<{ ok: boolean; err?: string }>;
+    /** Pictures, or helper logs, left out of what this PC uploads. */
+    setLeaveOut(what: "images" | "logs", on: boolean): Promise<{ ok: boolean; err?: string }>;
   };
   cli: {
     newChat(projectId: string | null): Promise<{ ok: boolean; message: string }>;
@@ -422,6 +424,12 @@ export interface ConversationsApi {
     codexSignInCancel(id: string): Promise<void>;
     /** A preview of local chats, optionally including files from a native picker. */
     importPlan(id: string, pickFiles?: boolean): Promise<ImportPlan>;
+    /** About what each project's chats add to GitHub (null: the workspace isn't synced). */
+    importSizes(id: string): Promise<ImportSizes | null>;
+    /** The chats kept on this PC for now (null: not synced, or its engine is older). */
+    keptChats(id: string): Promise<KeptChats | null>;
+    /** Sends those of these projects to GitHub, in the background. */
+    syncKept(id: string, folders: string[]): Promise<{ ok: boolean; err?: string; chats?: number }>;
     /** Brings them over (only the projects in `folders`; all when null), then uploads them. */
     importChats(id: string, opts: ImportSelection): Promise<{ ok: boolean; err?: string } & Partial<ImportCounts>>;
   };
@@ -676,6 +684,7 @@ export const CHANNELS = [
   "sync:setPaused",
   "sync:openLog",
   "sync:setUploadQuiet",
+  "sync:setLeaveOut",
   "cli:newChat",
   "chat:send",
   "chat:stop",
@@ -815,6 +824,9 @@ export const CHANNELS = [
   "workspace:codexSignIn",
   "workspace:codexSignInCancel",
   "workspace:importPlan",
+  "workspace:importSizes",
+  "workspace:keptChats",
+  "workspace:syncKept",
   "workspace:importChats",
   "keys:list",
   "keys:save",

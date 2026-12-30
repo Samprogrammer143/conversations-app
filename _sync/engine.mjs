@@ -91,11 +91,10 @@ export const STATE_PATH = path.join(SYNC_DIR, "state.json");
  */
 const LEFT_OUT_PATH = path.join(SYNC_DIR, "left-out.json");
 function leftOut() {
-  if (!fs.existsSync(LEFT_OUT_PATH) && !fs.existsSync(`${LEFT_OUT_PATH}.bak`)) return new Set();
-  // (One that's damaged or gone has a second copy beside it.)
-  const ids = readJson(LEFT_OUT_PATH, null)?.ids ?? readJson(`${LEFT_OUT_PATH}.bak`, null)?.ids;
-  // null: the list is there and can't be read, so nobody can say which chats are meant.
-  return Array.isArray(ids) ? new Set(ids.map((x) => String(x).toLowerCase())) : null;
+  // (With those kept on this PC for now: neither goes up by itself.)
+  const lists = [listed(LEFT_OUT_PATH), listed(KEPT_HERE_PATH)];
+  // null: a list is there and can't be read, so nobody can say which chats are meant.
+  return lists.includes(null) ? null : new Set(lists.flatMap((l) => [...l]));
 }
 /**
  * One that isn't to be uploaded by itself. Never one GitHub has already (from before this PC was
@@ -106,13 +105,32 @@ export function isLeftOut(id, left = leftOut()) {
   const s = loadState().sessions[id];
   return !s?.pushedAt && !s?.pulledAt && !findSessionKey(id);
 }
+/**
+ * Chats brought in with "Keep on this PC for now" (the app writes the file: _app's main/kept-here.ts).
+ * Listed like any other, never uploaded by themselves; uploading one yourself (push) ends it.
+ */
+const KEPT_HERE_PATH = path.join(SYNC_DIR, "kept-here.json");
+/** The ids in one of these lists (null: it's there and can't be read). */
+function listed(file) {
+  if (!fs.existsSync(file) && !fs.existsSync(`${file}.bak`)) return new Set();
+  const ids = readJson(file, null)?.ids ?? readJson(`${file}.bak`, null)?.ids;
+  return Array.isArray(ids) ? new Set(ids.map((x) => String(x).toLowerCase())) : null;
+}
+/** Takes these ids off both lists: they are to be uploaded after all. */
+function wantUploaded(ids) {
+  for (const file of [LEFT_OUT_PATH, KEPT_HERE_PATH]) {
+    const list = listed(file);
+    if (!list || ![...list].some((x) => ids.has(x))) continue;
+    for (const p of [file, `${file}.bak`]) writeJson(p, { ids: [...list].filter((x) => !ids.has(x)) });
+  }
+}
 /** Claude Code chats copied into this workspace from another (the app writes the file: _app's main/import-chats.ts). */
 function importedChats() {
   const file = path.join(SYNC_DIR, "chat-imports.json");
   const ids = readJson(file, null)?.ids ?? readJson(`${file}.bak`, null)?.ids;
   return new Set(Array.isArray(ids) ? ids.map((x) => String(x).toLowerCase()) : []);
 }
-const LEFT_OUT_UNREADABLE = `the list of chats left out of the sync (${LEFT_OUT_PATH}) can't be read, so no new chat is uploaded`;
+const LEFT_OUT_UNREADABLE = `the list of chats kept out of the sync (${LEFT_OUT_PATH} or ${KEPT_HERE_PATH}) can't be read, so no new chat is uploaded`;
 
 /**
  * Chats kept private on this PC: nothing of them is ever uploaded, by itself or by hand, and
@@ -750,9 +768,18 @@ export const loadConfig = () => readJson(CONFIG_PATH, null);
 
 // Settings the app may change in config.json, with the values each one accepts.
 export const UPLOAD_QUIET_CHOICES = [60, 120, 300];
+const onOff = (v) => (v === true || v === "true" ? true : v === false || v === "false" ? false : undefined);
 const SETTABLE = {
   uploadQuietSeconds: (v) => (UPLOAD_QUIET_CHOICES.includes(Number(v)) ? Number(v) : undefined),
+  leaveOutImages: onOff,
+  leaveOutHelperLogs: onOff,
 };
+/** The settings above as they are now. Both kinds of leaving out are off unless you turn them on. */
+export const syncSettings = (config = loadConfig()) => ({
+  uploadQuietSeconds: uploadQuietMs(config) / 1000,
+  leaveOutImages: config?.leaveOutImages === true,
+  leaveOutHelperLogs: config?.leaveOutHelperLogs === true,
+});
 
 /** How long the Stop hook waits after a reply before uploading (Settings > Sync, "Upload after a reply"). */
 export function uploadQuietMs(config = loadConfig()) {
@@ -766,11 +793,11 @@ export function setConfigValues(values) {
   for (const [k, raw] of Object.entries(values)) {
     if (!Object.hasOwn(SETTABLE, k)) throw new SyncError(`${k} cannot be set here.`, "usage");
     const v = SETTABLE[k](raw);
-    if (v === undefined) throw new SyncError(`${k} cannot be ${raw}. Allowed: ${UPLOAD_QUIET_CHOICES.join(", ")}.`, "usage");
+    if (v === undefined) throw new SyncError(`${k} cannot be ${raw}. Allowed: ${k === "uploadQuietSeconds" ? UPLOAD_QUIET_CHOICES.join(", ") : "true, false"}.`, "usage");
     patch[k] = v;
   }
   const config = saveConfig(patch);
-  return { uploadQuietSeconds: uploadQuietMs(config) / 1000 };
+  return syncSettings(config);
 }
 
 export function saveConfig(patch) {
@@ -1537,7 +1564,7 @@ export function inspectTranscript(buf) {
     else if (j.type === "ai-title" && j.aiTitle) info.title = j.aiTitle;
     else if (j.type === "summary" && j.summary && !info.title) info.title = j.summary;
     if (j.type === "user" && !j.isMeta && !j.isCompactSummary && !j.isSidechain) {
-      const body = textOf(j.message?.content)?.trimStart() ?? "";
+      const body = withoutNotes(textOf(j.message?.content))?.trimStart() ?? "";
       if (body && !body.startsWith("<") && !body.startsWith("Base directory for this skill")) {
         info.prompts++;
         info.firstPrompt ??= body.trim().replace(/\s+/g, " ").slice(0, 160);
@@ -1659,6 +1686,13 @@ export function missingLines(from, into) {
   // on one PC only). An entry that is already there under its uuid is not added again.
   const wanted = new Set(left.map((l) => l.id).filter(Boolean));
   const seenIds = new Set();
+  // One without a uuid is the same entry with its pictures or with their notes, whichever copy has which.
+  const bare = new Map(left.filter((l) => !l.id && mayHaveLeftOut(l.line)).map((l) => [l, sha(withoutPictures(l.line))]));
+  const seenBare = new Set();
+  if (into && bare.size) for (const [s, e] of lineSpans(into)) {
+    const line = into.subarray(s, e);
+    if (mayHaveLeftOut(line)) seenBare.add(sha(withoutPictures(line)));
+  }
   if (into && wanted.size) {
     for (const text of eachLine(into)) {
       // Only a line that names one of them is parsed (most of a long conversation doesn't).
@@ -1668,7 +1702,12 @@ export function missingLines(from, into) {
     }
   }
   const out = [];
-  for (const { line, id } of left) {
+  for (const l of left) {
+    const { line, id } = l;
+    if (bare.has(l)) {
+      if (seenBare.has(bare.get(l))) continue;
+      seenBare.add(bare.get(l));
+    }
     if (id) {
       if (seenIds.has(id)) continue;
       seenIds.add(id);
@@ -1686,6 +1725,155 @@ export function withLinesAppended(buf, lines) {
   let base = buf ?? Buffer.alloc(0);
   if (base.length && base[base.length - 1] !== NL) base = base.subarray(0, lastNewline(base) + 1); // drop an unfinished line
   return lines.length ? Buffer.concat([base, ...asLines(lines)]) : base;
+}
+
+// ------------------------------------------------- pictures left out of the synced copy
+//
+// With "Leave pictures out" on, what goes up has a note where each picture or embedded document
+// was. Only the copy for GitHub is changed, never this PC's own. An entry keeps its uuid, so every
+// comparison (also an older engine's) knows it for the same one; one without a uuid is compared
+// with its pictures taken out on both sides (missingLines), whatever this PC's setting is.
+
+const NOTES = { image: "[Image left out of the synced copy]", document: "[Document left out of the synced copy]", other: "[Attachment left out of the synced copy]" };
+const NOTE_TEXTS = new Set(Object.values(NOTES));
+/** On an entry with notes in it: the start of each left out one's hash, so two different pictures never pass for one. */
+const LEFT_OUT_MARK = "leftOutOfSync";
+const MARK_BYTES = Buffer.from(`"${LEFT_OUT_MARK}":[`);
+// (Quotes inside a message's text are escaped, so these only ever match an entry's own fields.)
+const PICTURE_BYTES = ['"base64"', '"image_data"', '"blob"', '"mimeType"'].map((s) => Buffer.from(s));
+const mayHavePictures = (line) => PICTURE_BYTES.some((b) => line.includes(b));
+const mayHaveLeftOut = (line) => line.includes(MARK_BYTES) || mayHavePictures(line);
+
+/** A message's text without the notes that stand for pictures (for titles). */
+const withoutNotes = (text) => (typeof text === "string" && text.includes("left out of the synced copy]") ? [...NOTE_TEXTS].reduce((t, n) => t.replaceAll(n, ""), text) : text);
+
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const filled = (v) => typeof v === "string" && v.length > 0;
+const kindOf = (type, media) => (/^image/.test(media ?? "") || type === "image" ? "image" : type === "document" || type === "pdf" || /pdf/.test(media ?? "") ? "document" : "other");
+
+/** A value with every picture and embedded document in it replaced (hashes gets one of each). The same object when there are none. */
+function lean(v, hashes, inList = false) {
+  if (Array.isArray(v)) {
+    let out = v;
+    v.forEach((x, i) => {
+      const y = lean(x, hashes, true);
+      if (y !== x) (out === v ? (out = [...v]) : out)[i] = y;
+    });
+    return out;
+  }
+  if (!isObject(v)) return v;
+  // What Claude gave a tool is the call itself: never changed.
+  if (v.type === "tool_use" || v.type === "server_tool_use" || v.type === "mcp_tool_use") return v;
+  const gone = (data, kind) => {
+    hashes.push(sha(data).slice(0, 16));
+    return NOTES[kind];
+  };
+  const block = (data, kind) => ({ type: "text", text: gone(data, kind) });
+  // A block of a message or of a tool's result.
+  if (isObject(v.source) && v.source.type === "base64" && filled(v.source.data)) {
+    const kind = kindOf(v.type, v.source.media_type);
+    // (A document that is the content of something, not one of a list, has to stay a document.)
+    return v.type === "document" && !inList ? { ...v, source: { type: "text", media_type: "text/plain", data: gone(v.source.data, kind) } } : block(v.source.data, kind);
+  }
+  // As an MCP server returns them.
+  if ((v.type === "image" || v.type === "audio") && filled(v.data)) return block(v.data, kindOf(v.type, v.mimeType));
+  if (v.type === "resource" && filled(v.resource?.blob)) return block(v.resource.blob, kindOf(null, v.resource.mimeType));
+  // A file Claude read (its second copy in toolUseResult, or one you attached): a text file saying so.
+  if ((v.type === "image" || v.type === "pdf") && filled(v.file?.base64)) {
+    return { type: "text", file: { filePath: v.file.filePath ?? "", content: gone(v.file.base64, kindOf(v.type)), numLines: 1, startLine: 1, totalLines: 1 } };
+  }
+  let out = v;
+  const change = () => (out === v ? (out = { ...v }) : out);
+  if (isObject(v.image) && filled(v.image.image_data)) { // a notebook's output
+    const note = gone(v.image.image_data, "image");
+    delete change().image;
+    out.text = filled(v.text) ? `${v.text}\n${note}` : note;
+  }
+  if (filled(v.base64)) {
+    gone(v.base64, "other");
+    change().base64 = "";
+  }
+  for (const [k, x] of Object.entries(out)) {
+    const y = lean(x, hashes);
+    if (y !== x) change()[k] = y;
+  }
+  return out;
+}
+
+/** One transcript line without its pictures (the same bytes when it has none). */
+function withoutPictures(line) {
+  if (!mayHavePictures(line)) return line;
+  let j;
+  try { j = JSON.parse(line.toString("utf8")); } catch { return line; }
+  if (!isObject(j)) return line;
+  const hashes = [];
+  const out = lean(j, hashes);
+  return hashes.length ? Buffer.from(JSON.stringify({ ...out, [LEFT_OUT_MARK]: [...(Array.isArray(j[LEFT_OUT_MARK]) ? j[LEFT_OUT_MARK] : []), ...hashes] }), "utf8") : line;
+}
+
+/** A transcript as it goes up with pictures left out (the buffer itself when it has none). */
+export function leanJsonl(buf) {
+  const pieces = [];
+  let start = 0; // of the run that stays as it is
+  for (const [s, e] of lineSpans(buf)) {
+    const line = buf.subarray(s, e);
+    const out = withoutPictures(line);
+    if (out === line) continue;
+    if (s > start) pieces.push(buf.subarray(start, s));
+    pieces.push(out);
+    start = e; // (its newline goes with what follows)
+  }
+  if (!pieces.length) return buf;
+  if (start < buf.length) pieces.push(buf.subarray(start));
+  return Buffer.concat(pieces);
+}
+
+/** A saved picture or PDF in a chat's own folder. */
+const PICTURE_FILE = /\.(png|jpe?g|gif|webp|bmp|tiff?|heic|heif|avif|ico|pdf)$/i;
+
+/** One of a chat's saved files with pictures left out. */
+function leanFile(file, buf) {
+  if (file.endsWith(".jsonl")) return leanJsonl(buf);
+  if (!/\.(json|txt)$/i.test(file) || !mayHavePictures(buf)) return buf;
+  // A tool's output saved as it came: a list of blocks.
+  try {
+    const hashes = [];
+    const out = lean(JSON.parse(buf.toString("utf8")), hashes);
+    return hashes.length ? Buffer.from(JSON.stringify(out), "utf8") : buf;
+  } catch {
+    return buf;
+  }
+}
+
+/**
+ * This PC's copy `into` with the pictures back in the entries that have only their notes, from
+ * another copy here that still has them; null when it has nothing to give.
+ */
+function withPicturesFrom(into, from) {
+  if (!into.includes(MARK_BYTES)) return null;
+  const wanted = new Map(); // an entry with notes: where it is
+  for (const [s, e] of lineSpans(into)) {
+    const line = into.subarray(s, e);
+    if (line.includes(MARK_BYTES)) wanted.set(lineUuid(line.toString("utf8")) ?? sha(line), [s, e]);
+  }
+  const back = [];
+  for (const [s, e] of lineSpans(from)) {
+    const line = from.subarray(s, e);
+    if (!mayHavePictures(line) || line.includes(MARK_BYTES)) continue;
+    const bare = withoutPictures(line);
+    if (bare === line) continue;
+    const key = lineUuid(line.toString("utf8")) ?? sha(bare);
+    if (wanted.has(key)) back.push([...wanted.get(key), line]);
+    wanted.delete(key);
+  }
+  if (!back.length) return null;
+  const pieces = [];
+  let at = 0;
+  for (const [s, e, line] of back.sort((a, b) => a[0] - b[0])) {
+    pieces.push(into.subarray(at, s), line);
+    at = e;
+  }
+  return Buffer.concat([...pieces, into.subarray(at)]);
 }
 
 // ---------------------------------------------------------------- redaction
@@ -1745,7 +1933,8 @@ function redactValue(v, ctx, key, parent) {
   return v;
 }
 
-export function redactJsonl(buf, ctx) {
+export function redactJsonl(raw, ctx) {
+  const buf = ctx.lean ? leanJsonl(raw) : raw;
   const pieces = chunkAtLines(buf, TEXT_BYTES);
   let changed = false;
   for (let i = 0; i < pieces.length; i++) {
@@ -1779,8 +1968,9 @@ function redactLines(buf, ctx) {
   return changed ? Buffer.from(lines.join("\n"), "utf8") : buf;
 }
 
-export function redactFile(file, buf, ctx) {
-  if (file.endsWith(".jsonl")) return redactJsonl(buf, ctx);
+export function redactFile(file, raw, ctx) {
+  if (file.endsWith(".jsonl")) return redactJsonl(raw, ctx);
+  const buf = ctx.lean ? leanFile(file, raw) : raw;
   if (!TEXT_FILE.test(file)) return buf;
   const text = buf.toString("utf8");
   if (!ANY_SECRET.test(text)) return buf;
@@ -1788,7 +1978,8 @@ export function redactFile(file, buf, ctx) {
   return out === text ? buf : Buffer.from(out, "utf8");
 }
 
-export const newRedactionCtx = (allow) => ({ allow, found: new Map(), hits: 0 });
+/** leanToo: pictures are left out as well (what goes up, when this PC's setting says so). */
+export const newRedactionCtx = (allow, leanToo = false) => ({ allow, found: new Map(), hits: 0, lean: leanToo });
 
 export function redactionSummary(ctx) {
   if (!ctx.found.size) return null;
@@ -2196,6 +2387,7 @@ export function pushFiles(from, to, ctx, dryRun) {
   for (const src of listFiles(from)) {
     if (fs.statSync(src).size > SKIP_FILE_OVER_BYTES) continue;
     const rel = path.relative(from, src);
+    if (ctx.lean && PICTURE_FILE.test(rel)) continue;
     const buf = redactFile(src, fs.readFileSync(src), ctx);
     const dst = path.join(to, rel);
     if (!fs.existsSync(dst)) {
@@ -3580,6 +3772,8 @@ function retireCopy(p, kind) {
   let to = path.join(destDir, path.basename(p));
   const raw = fs.existsSync(to) ? readBig(p) : null; // (a first backup is a move: nothing to read)
   if (raw?.length && raw[raw.length - 1] === NL) {
+    const whole = withPicturesFrom(readBig(to), raw);
+    if (whole) writeNew(to, whole);
     appendLines(to, missingLines(raw, readBig(to)));
     fs.unlinkSync(p);
   } else {
@@ -3661,7 +3855,7 @@ export function pushSession(args, { hold = false } = {}) {
     if (!dryRun) markPending(id, { transcript, cwd, reason: "failed" });
     throw new Error(LEFT_OUT_UNREADABLE);
   }
-  if (!auto && !dryRun && left?.has(id.toLowerCase())) for (const p of [LEFT_OUT_PATH, `${LEFT_OUT_PATH}.bak`]) writeJson(p, { ids: [...left].filter((x) => x !== id.toLowerCase()) });
+  if (!auto && !dryRun && left?.has(id.toLowerCase())) wantUploaded(new Set([id.toLowerCase()]));
 
   sleep(Number(args.after) || 0); // trailing debounce: upload whatever the conversation looks like by then
   if (args.after && keptPrivate()) return auto ? undefined : privateAnswer;
@@ -3724,7 +3918,7 @@ export function pushSession(args, { hold = false } = {}) {
     }
   }
 
-  const ctx = newRedactionCtx(allow);
+  const ctx = newRedactionCtx(allow, config.leaveOutImages === true);
   const local = remembered(() => redactJsonl(raw, ctx));
   raw = null; // (a big conversation: one copy less in memory from here on)
   const localSha = sha(local);
@@ -3778,7 +3972,7 @@ export function pushSession(args, { hold = false } = {}) {
       const remoteOnly = remote ? missingLines(remote, local).length : 0;
 
       const siblingDir = transcript.replace(/\.jsonl$/, "");
-      const changedFiles = fs.existsSync(siblingDir) ? pushFiles(siblingDir, path.join(dir, "files"), ctx, dryRun) : [];
+      const changedFiles = !config.leaveOutHelperLogs && fs.existsSync(siblingDir) ? pushFiles(siblingDir, path.join(dir, "files"), ctx, dryRun) : [];
       const redacted = redactionSummary(ctx);
       const transcriptChanged = remote === null || toAdd.length > 0;
       const merged = remote === null ? wholeLines(local) : withLinesAppended(remote, toAdd);
@@ -4000,7 +4194,8 @@ function uploadCwdFor(transcript, hint = null) {
  */
 function uploadMany(items, { onProgress = () => {}, onWait = () => {}, batchChats = 25, batchBytes = 50 * 1024 * 1024 } = {}) {
   const out = { uploaded: [], tooBig: [], dropped: [], failed: [], stopped: null };
-  const bytesOf = (t) => [t, ...listFiles(t.replace(/\.jsonl$/, ""))].reduce((n, f) => n + Math.max(0, sizeOf(f)), 0);
+  const logs = !loadConfig()?.leaveOutHelperLogs;
+  const bytesOf = (t) => [t, ...(logs ? listFiles(t.replace(/\.jsonl$/, "")) : [])].reduce((n, f) => n + Math.max(0, sizeOf(f)), 0);
   for (let i = 0; i < items.length; ) {
     const start = i;
     const batch = [];
@@ -4184,8 +4379,9 @@ function requeueTooBig() {
  * an excluded project, deleted on another PC) and still waiting; with ok false when it
  * stopped, and why: offline, or code "busy", "auth", "push" or "conflict".
  */
-export function uploadExisting({ onProgress = () => {}, onWait = () => {}, batchChats, batchBytes, only } = {}) {
+export function uploadExisting({ onProgress = () => {}, onWait = () => {}, batchChats, batchBytes, only, chosen = false } = {}) {
   ensureRepo();
+  if (chosen && only) wantUploaded(only); // (asked for by hand: no longer kept back)
   const chats = queueExistingChats(only);
   onProgress({ done: 0, total: chats.length });
   const sizes = { ...(batchChats ? { batchChats } : {}), ...(batchBytes ? { batchBytes } : {}) };
@@ -4250,6 +4446,13 @@ export function pullOne(s, targetDir, allow, { open = openSessions(), known = kn
   for (const other of copies) {
     if (samePath(other, dest)) continue;
     try {
+      const whole = withPicturesFrom(readBig(dest), readBig(other));
+      // (One that is open isn't rewritten: both copies stay as they are until it closes.)
+      if (whole && (allowOpen || inUse)) continue;
+      if (whole) {
+        writeNew(dest, whole);
+        status = "updated";
+      }
       const extra = missingLines(readBig(other), readBig(dest));
       if (extra.length) {
         appendLines(dest, extra);
@@ -4585,7 +4788,7 @@ export function status() {
     failingSince: st.failingSince ?? null,
     busy: lockHolder(),
     cloudSyncedClaudeDir: cloudSyncedClaudeDir(),
-    uploadQuietSeconds: uploadQuietMs(config) / 1000,
+    ...syncSettings(config),
     sessions: st.sessions,
     devices: repoReady ? readDevices() : [],
     config: config ? { exclude: config.exclude || [], folders: config.folders || {}, appVersion: config.appVersion ?? null } : null,

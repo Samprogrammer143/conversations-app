@@ -23,7 +23,7 @@
 //   node sync.mjs upload-existing [--json]     upload this PC's chats that were never uploaded (set-up)
 //   node sync.mjs signin --json               sign in to GitHub (Git Credential Manager's window may open)
 //   node sync.mjs announce --json [--app-version x]  record this PC's versions on GitHub
-//   node sync.mjs config --json [--set uploadQuietSeconds=60|120|300]  read or change a sync setting
+//   node sync.mjs config --json [--set uploadQuietSeconds=60|120|300]  read or change a sync setting (also leaveOutImages, leaveOutHelperLogs: true|false)
 //   node sync.mjs rules [--push] [--json]      the shared rules file (_shared/CLAUDE.md): where it is; upload it now
 //
 // How it behaves:
@@ -67,6 +67,7 @@ import {
   LEGACY_SYNC_DIR,
   RESULT_DIR,
   uploadQuietMs,
+  syncSettings,
   setConfigValues,
   STARTUP_WAIT_MS,
   RESUME_WAIT_MS,
@@ -352,7 +353,7 @@ function doConfig(args) {
     if (i < 1) throw new SyncError("--set takes key=value.", "usage");
     values[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
   }
-  const config = Object.keys(values).length ? setConfigValues(values) : { uploadQuietSeconds: uploadQuietMs() / 1000 };
+  const config = Object.keys(values).length ? setConfigValues(values) : syncSettings();
   printJson({ ok: true, config });
 }
 
@@ -614,7 +615,7 @@ try {
     if (!Array.isArray(ids) || !ids.length || !ids.every((id) => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id))) {
       throw new SyncError("Missing or invalid imported chat ids.", "usage");
     }
-    printJson(uploadExisting({ only: new Set(ids.map((id) => id.toLowerCase())) }));
+    printJson(uploadExisting({ only: new Set(ids.map((id) => id.toLowerCase())), chosen: true }));
   }
   else if (cmd === "announce") doAnnounce(args);
   else if (cmd === "config") doConfig(args);

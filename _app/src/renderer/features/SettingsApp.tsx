@@ -11,6 +11,7 @@ import { reportProblemUrl } from "../../shared/links";
 import { SignInSheet, signInWorkspace } from "./Workspaces";
 import { Picker } from "../components/Picker";
 import { ImportChatsSheet } from "./ImportChats";
+import { KeptChatsRow } from "./KeptChats";
 import { PeoplePage, SharePage } from "./People";
 import { SetupRestSettings } from "./SetupRest";
 import { FollowSettings } from "./setup/Projects";
@@ -607,6 +608,13 @@ export function SettingsApp() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [sync, setSync] = useState<SyncStatus | null>(null);
+  // (On failure the switch goes back to what the engine reports.)
+  const leaveOut = (what: "images" | "logs", on: boolean) => {
+    setSync((s) => s && { ...s, leaveOut: s.leaveOut && { ...s.leaveOut, [what]: on } });
+    void api.sync.setLeaveOut(what, on).catch(() => ({ ok: false })).then((r) => {
+      if (!r.ok) void api.sync.status().then(setSync);
+    });
+  };
   // The Microsoft Store's version sets up sync in a window of its own.
   const [store, setStore] = useState(false);
   useEffect(() => void api.setup.state().then((s) => setStore(!!s)), []);
@@ -784,12 +792,23 @@ export function SettingsApp() {
                     <Value chevron={null}>After 2 minutes of quiet</Value>
                   )}
                 </Row>
+                {sync?.leaveOut && (
+                  <>
+                    <Row label="Leave pictures out" detail={`Uploads from this ${pcWord()} get a short note in place of each picture and PDF. The chat here keeps them. What’s on GitHub already stays.`}>
+                      <Toggle label="Leave pictures out" checked={sync.leaveOut.images} onChange={(v) => leaveOut("images", v)} />
+                    </Row>
+                    <Row label="Leave helper logs out" detail="Uploads skip what subagents wrote and saved tool output. The chat itself still opens and carries on without them.">
+                      <Toggle label="Leave helper logs out" checked={sync.leaveOut.logs} onChange={(v) => leaveOut("logs", v)} />
+                    </Row>
+                  </>
+                )}
                 <Row label="Keep Claude Code’s /resume up to date" detail={`Writes downloaded conversations into each project folder on this ${pcWord()}.`}>
                   <Toggle label="Keep Claude Code’s /resume up to date" checked={settings.keepResumeUpToDate} onChange={(v) => set({ keepResumeUpToDate: v })} />
                 </Row>
               </Group>
               {!elsewhere && ws && (
                 <>
+                  <KeptChatsRow workspace={ws} />
                   <FollowSettings />
                   <SetupRestSettings />
                 </>
