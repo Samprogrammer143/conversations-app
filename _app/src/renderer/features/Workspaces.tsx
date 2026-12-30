@@ -773,7 +773,7 @@ export function AddWorkspaceSheet() {
                 Skip
               </Button>
             </div>
-            <p className="foot">{selection.keepHere ? `They stay on this ${pcWord()} until you sync them from Settings > Sync in ${name}'s window.` : `They go up to ${name}'s private repository, so your other ${pcWord()}s get them too.`}</p>
+            <p className="foot">{selection.keepHere ? `They stay on this ${pcWord()} until you sync them from Settings > Sync & folders in ${name}'s window.` : `They go up to ${name}'s private repository, so your other ${pcWord()}s get them too.`}</p>
           </>
         ) : (
           <>

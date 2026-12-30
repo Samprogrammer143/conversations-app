@@ -651,7 +651,7 @@ async function nameIfUnnamed(file: string, sessionId: string, title: string) {
  * Brings the chosen chats into a workspace's Claude Code folder (`toClaudeDir`). Only the
  * projects in `folders` (all when null). Chats already there are left as they are.
  */
-export async function importChats(opts: ImportSelection & { toClaudeDir: string; version: string; from?: From; except?: Except; added?: Set<string>; syncHome?: string; onlyCodex?: Set<string>; /** The ids about to be new here, before any of them is. */ beforeCopy?: (ids: string[]) => void }): Promise<ImportCounts> {
+export async function importChats(opts: ImportSelection & { toClaudeDir: string; version: string; from?: From; except?: Except; added?: Set<string>; syncHome?: string; onlyCodex?: Set<string>; /** The ids about to be new here, before any of them is. */ beforeCopy?: (ids: string[]) => Promise<void> }): Promise<ImportCounts> {
   const target = path.join(opts.toClaudeDir, "projects");
   const want = (folder: string) => !opts.folders || opts.folders.some((f) => sameFolder(f, folder));
   const done: ImportCounts = { claude: 0, codex: 0, skipped: 0 };
@@ -668,7 +668,7 @@ export async function importChats(opts: ImportSelection & { toClaudeDir: string;
     // Record the provenance before any copy is visible to the index.
     const fresh = chosen.filter((c) => !fs.existsSync(path.join(target, c.project, path.basename(c.file)))).map(idOf);
     if (opts.syncHome) rememberClaudeImports(opts.syncHome, fresh);
-    if (fresh.length) opts.beforeCopy?.(fresh);
+    if (fresh.length) await opts.beforeCopy?.(fresh);
     for (const c of chosen) {
       const dest = path.join(target, c.project, path.basename(c.file));
       try {
@@ -689,7 +689,7 @@ export async function importChats(opts: ImportSelection & { toClaudeDir: string;
   if (opts.codex) {
     const chosen = (await codexChats(opts.from?.codexSessions ?? codexSessions())).filter((c) => want(c.folder) && !except.has(c.id) && (!opts.onlyCodex || opts.onlyCodex.has(c.id)));
     const fresh = chosen.filter((c) => !fs.existsSync(path.join(projectDir(target, c.folder), `${c.id}.jsonl`))).map((c) => c.id);
-    if (fresh.length) opts.beforeCopy?.(fresh);
+    if (fresh.length) await opts.beforeCopy?.(fresh);
     for (const c of chosen) {
       const dest = path.join(projectDir(target, c.folder), `${c.id}.jsonl`);
       // Brought over before (with the start of its first message as its title): its Codex name is added.
@@ -712,7 +712,7 @@ export async function importChats(opts: ImportSelection & { toClaudeDir: string;
   if (preview && others.size) {
     const chosen = new Map([...preview.chats].filter(([, c]) => others.has(c.source) && want(c.folder)));
     const fresh = [...chosen].filter(([id, c]) => !fs.existsSync(path.join(projectDir(target, c.folder), `${id}.jsonl`))).map(([id]) => id);
-    if (fresh.length) opts.beforeCopy?.(fresh);
+    if (fresh.length) await opts.beforeCopy?.(fresh);
     const result = await runImportJob({ roots: preview.roots, exclude: except, write: { target, version: opts.version, chosen } }, preview.workerFile);
     for (const id of result.added) opts.added?.add(id);
     done.other = result.added.length;

@@ -84,6 +84,8 @@ export interface PrivateChat {
   at?: string;
   edits?: Record<string, unknown>;
   people?: unknown;
+  /** Brought in with "Keep on this PC for now": private until you send it to GitHub (Settings > Sync & folders). */
+  kept?: boolean;
 }
 
 /** The chats kept on this PC only, by id in lower case. null: the list is there and can't be read. */

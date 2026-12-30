@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -60,7 +60,7 @@ function world(name, { oldOn = null, env: extra = {} } = {}) {
     };
     ok(["setup", "--remote", REMOTE, "--machine", n]);
     return {
-      work, dir, sync, run, ok,
+      work, dir, sync, run, ok, env,
       file: (id) => path.join(dir, `${id}.jsonl`),
       push: (id) => ok(["push", "--session", id, "--cwd", work]),
       pull: (id) => ok(["pull", id, "--cwd", work]),
@@ -86,8 +86,8 @@ const image = (data) => ({ type: "image", source: { type: "base64", media_type: 
 
 /** Every way a picture or document gets into a Claude Code chat, each with data of its own. */
 function chatWithPictures(id, { secret = "" } = {}) {
-  const data = Array.from({ length: 14 }, () => pic());
-  const [pasted, read, readTwice, pdf, pdfTwice, mcp, mcpTwice, attached, queued, note, blob, loose, loose2, page] = data;
+  const data = Array.from({ length: 15 }, () => pic());
+  const [pasted, read, readTwice, pdf, pdfTwice, mcp, mcpTwice, attached, queued, note, blob, loose, loose2, page, printed] = data;
   const upload = pic();
   const list = [
     entry(id, "user", [image(pasted), { type: "text", text: `What is in this picture? ${secret}` }]),
@@ -102,6 +102,7 @@ function chatWithPictures(id, { secret = "" } = {}) {
     { type: "attachment", uuid: uuid(), sessionId: id, timestamp: new Date((clock += 1000)).toISOString(), attachment: { type: "queued_command", prompt: [{ type: "text", text: "and this" }, image(queued)] } },
     entry(id, "user", [{ type: "tool_result", tool_use_id: "t4", content: "cells" }], { toolUseResult: { type: "notebook", file: { cells: [{ outputs: [{ output_type: "display_data", text: "plot", image: { image_data: note, media_type: "image/png" } }] }] } } }),
     entry(id, "user", [{ type: "tool_result", tool_use_id: "t5", content: "pages" }], { toolUseResult: { type: "parts", file: { pages: [{ base64: page, mediaType: "image/png" }] } } }),
+    entry(id, "user", [{ type: "tool_result", tool_use_id: "t6", content: [image(printed)] }], { toolUseResult: { stdout: `data:image/png;base64,${printed}`, stderr: "", interrupted: false, isImage: true } }),
     // Two entries with no uuid, the same but for their picture.
     { type: "queue-operation", operation: "enqueue", sessionId: id, content: [image(loose)] },
     { type: "queue-operation", operation: "enqueue", sessionId: id, content: [image(loose2)] },
@@ -243,6 +244,44 @@ if (part(4)) {
   fs.writeFileSync(path.join(other, `${id}.jsonl`), w.up(id));
   w.A.pull(id);
   check("  and a copy with only the notes changes nothing", read(w.A.file(id)) === kept);
+
+  // Claude Code adds to the one that stays while it is being rewritten: not a line is lost.
+  const deep = `{"type":"user","uuid":"${uuid()}","base64":${"[".repeat(60_000)}${"]".repeat(60_000)}}\n`;
+  const lost = [];
+  let swaps = 0;
+  for (let round = 0; round < 6; round++) {
+    const id2 = uuid();
+    const { list: l2, data: d2 } = chatWithPictures(id2);
+    const long = Array.from({ length: 12_000 }, (_, i) => text(id2, "assistant", `answer ${i} ${"y".repeat(900)}`));
+    fs.writeFileSync(w.A.file(id2), lines(l2));
+    w.A.push(id2);
+    const file = w.A.file(id2);
+    fs.writeFileSync(file, w.up(id2) + (round ? "" : deep) + lines(long));
+    fs.writeFileSync(path.join(other, `${id2}.jsonl`), lines(l2));
+    const writer = spawn(process.execPath, ["-e", `
+      const fs = require("fs"); let n = 0; const end = Date.now() + 60000;
+      const next = () => { if (Date.now() > end || fs.existsSync(process.argv[2])) { console.log(n); return; }
+        fs.appendFileSync(process.argv[1], JSON.stringify({ type: "user", uuid: "w-" + n, sessionId: "x", message: { role: "user", content: "written meanwhile" } }) + "\\n"); n++; setTimeout(next, 25 + Math.random() * 25); };
+      next();`, file, `${file}.stop`], { stdio: ["ignore", "pipe", "inherit"] });
+    let said = "";
+    writer.stdout.on("data", (x) => (said += x));
+    const ended = new Promise((res) => writer.on("close", res));
+    const pulled = spawn(process.execPath, [path.join(HERE, "sync.mjs"), "pull", id2, "--cwd", w.A.work], { env: w.A.env, stdio: "ignore" });
+    await new Promise((res) => pulled.on("close", res));
+    fs.writeFileSync(`${file}.stop`, "");
+    await ended;
+    fs.rmSync(`${file}.stop`);
+    const n = Number(said);
+    const after = read(file).split("\n").filter(Boolean);
+    const seen = after.filter((x) => x.includes('"uuid":"w-'));
+    if (seen.length !== n || new Set(seen).size !== n || after.length !== l2.length + long.length + n + (round ? 0 : 1)) lost.push(`${seen.length} of ${n}, ${after.length} lines`);
+    if (has(after.join("\n"), d2) === d2.length) swaps++;
+    // Whatever happened, once it's quiet the two become one, with the pictures.
+    w.A.pull(id2);
+    if (has(read(file), d2) !== d2.length || fs.existsSync(path.join(other, `${id2}.jsonl`))) lost.push("not merged");
+  }
+  check(`added to while its pictures go back: nothing lost or twice (${swaps} of 6 went through at the first try)`, !lost.length, lost.join("; "));
+  check("  and no half-done files are left beside it", !fs.readdirSync(w.A.dir).some((f) => /\.(tmp|old|stop)$/.test(f)), fs.readdirSync(w.A.dir).join());
 }
 
 // ------------------------------------------------------------ 5. over GitHub's file limit
@@ -308,24 +347,102 @@ if (part(7)) {
   const w = world("kept");
   const [a, b, c] = [uuid(), uuid(), uuid()];
   for (const id of [a, b, c]) fs.writeFileSync(w.A.file(id), lines([text(id, "user", `chat ${id}`)]));
-  const list = path.join(w.A.sync, "kept-here.json");
-  for (const f of [list, `${list}.bak`]) fs.writeFileSync(f, JSON.stringify({ ids: [a, b, c] }));
-  w.A.ok(["push", "--auto", "--session", a, "--transcript", w.A.file(a), "--cwd", w.A.work]);
-  w.A.ok(["upload-existing", "--json"]);
-  w.A.ok(["push-pending"]);
+  const settings = path.join(path.dirname(path.dirname(w.A.dir)), "settings.json");
+  const list = () => JSON.parse(read(path.join(w.A.sync, "private.json"))).chats;
+  const auto = (id, on = w.A) => on.ok(["push", "--auto", "--session", id, "--transcript", on.file(id), "--cwd", on.work]);
+  const keep = (ids, on = w.A) => JSON.parse(on.run(["keep-here", "--json"], JSON.stringify(ids)).stdout);
+  const send = (ids, on = w.A) => JSON.parse(on.run(["keep-here", "--send", "--json"], JSON.stringify(ids)).stdout);
+  const edit = (id, field, value, on = w.A) => on.ok(["edit", "--json", "--ops", JSON.stringify([{ session: id, field, value }])]);
   const there = () => [a, b, c].filter((id) => w.has(id, "meta.json"));
+  const everything = () => git(["log", "-p", "--all", "--text"], w.REMOTE);
+
+  // Claude Code's own clean-up, which would delete them: this PC has the only copy.
+  fs.writeFileSync(settings, JSON.stringify({ cleanupPeriodDays: 20, theme: "dark" }));
+  let r = keep([a]);
+  check("a short clean-up you chose yourself: nothing is kept, and it says why", !r.ok && /after 20 days/.test(r.err) && !fs.existsSync(path.join(w.A.sync, "private.json")) && JSON.parse(read(settings)).cleanupPeriodDays === 20, JSON.stringify(r));
+  const refused = w.A.run(["config", "--json", "--set", "leaveOutImages=true"]);
+  check("  nor are pictures left out", /after 20 days/.test(refused.stdout) && JSON.parse(w.A.ok(["config", "--json"]).stdout).config.leaveOutImages === false, refused.stdout);
+  fs.writeFileSync(settings, "{ not json");
+  check("  a settings file with a mistake in it is left alone", !keep([a]).ok && read(settings) === "{ not json");
+  fs.writeFileSync(settings, JSON.stringify({ theme: "dark", hooks: { Stop: [] } }));
+  r = keep([a, b, c]);
+  const now = JSON.parse(read(settings));
+  check("otherwise Claude Code is told to keep them, its other settings as they were", r.ok && r.kept === 3 && now.cleanupPeriodDays >= 3650 && now.theme === "dark" && !!now.hooks.Stop, JSON.stringify([r, now]));
+  fs.rmSync(settings);
+  w.A.set("leaveOutImages", true);
+  check("  also where there were no settings yet, for pictures left out", JSON.parse(read(settings)).cleanupPeriodDays >= 3650);
+  w.A.set("leaveOutImages", false);
+
+  auto(a);
+  w.A.ok(["upload-existing", "--json"]);
+  w.A.run(["upload-imported", "--json"], JSON.stringify([a, b, c]));
+  w.A.ok(["push-pending"]);
   check("kept on this PC: no upload by itself, whichever way", there().length === 0, there().join());
-  w.A.ok(["upload-imported", "--json"], JSON.stringify([a]));
-  check("sent to GitHub later: the chosen one goes up, the others stay", there().join() === a && JSON.parse(read(list)).ids.length === 2);
-  w.A.push(b);
-  check("uploading one by hand ends it too", there().length === 2 && JSON.parse(read(list)).ids.join() === c && JSON.parse(read(`${list}.bak`)).ids.join() === c);
+  check("  nor by hand, and it says where to send it from", /Settings > Sync/.test(w.A.run(["push", "--session", b, "--cwd", w.A.work]).stdout + w.A.run(["push", "--session", b, "--cwd", w.A.work]).stderr));
+  edit(a, "title", "Secret name one");
+  edit(b, "title", "Secret name two");
+  edit(a, "tags", ["blue-tag"]);
+  w.A.ok(["push-pending"]);
+  check("renamed or tagged while kept: nothing of that goes up", !/Secret name|blue-tag/.test(everything()) && list()[a].edits.title === "Secret name one");
+  // A branch of one, and the next part of one after /clear.
+  const [branch, next] = [uuid(), uuid()];
+  fs.writeFileSync(w.A.file(branch), lines([text(branch, "user", "branched")].map((e) => ({ ...e, forkedFrom: { sessionId: a, messageUuid: uuid() } }))));
+  auto(branch);
+  w.A.ok(["private", "--json", "--session", next, "--on", "--new", "--from", a]);
+  // One with a message of a kept chat in it, and no word of where it came from.
+  const copy = uuid();
+  fs.writeFileSync(w.A.file(copy), read(w.A.file(c)).replaceAll(c, copy).replace(/"uuid":"[^"]+"/, /"uuid":"[^"]+"/.exec(read(w.A.file(c)))[0]));
+  auto(copy);
+  check("what is made from a kept chat is kept too", !w.has(branch, "meta.json") && !w.has(copy, "meta.json") && [branch, next, copy].every((id) => list()[id]?.kept === true), JSON.stringify(list()));
+
+  r = send([a]);
+  check("sent later: it stops being kept, and waits to go up", r.ok && r.sent === 1 && !list()[a] && list()[b].kept && list()[c].kept, JSON.stringify(r));
+  w.A.ok(["push-pending"]);
+  check("  the chosen one goes up with its name, the others stay", there().join() === a && /Secret name one/.test(everything()) && !/Secret name two/.test(everything()));
   fs.appendFileSync(w.A.file(a), lines([text(a, "assistant", "goes on")]));
-  w.A.ok(["push", "--auto", "--session", a, "--transcript", w.A.file(a), "--cwd", w.A.work]);
-  check("and from then on it syncs like any other", w.up(a).includes("goes on"));
-  fs.writeFileSync(list, "{");
-  fs.writeFileSync(`${list}.bak`, "{");
-  w.A.run(["push", "--auto", "--session", c, "--transcript", w.A.file(c), "--cwd", w.A.work]);
-  check("a list that can't be read: nothing new goes up", there().length === 2);
+  auto(a);
+  check("  and from then on it syncs like any other", w.up(a).includes("goes on"));
+  check("one GitHub has can't be kept back", keep([a]).kept === 0 && !list()[a]);
+  check("sending one that isn't kept does nothing", send([uuid()]).sent === 0);
+
+  // An import that stopped half way: a mark for a chat that never came must not keep it from coming from GitHub.
+  const never = uuid();
+  keep([never]);
+  w.A.ok(["keep-here", "--tidy", "--json"]);
+  check("a mark for a chat that never arrived goes, the others stay", !list()[never] && list()[b].kept && list()[next].kept);
+
+  // An older engine on this same PC (one that knows private chats).
+  const old = olds.find((o) => o.ref === "a6c0e84");
+  if (old) {
+    const e = { ...clean, CLAUDE_CONFIG_DIR: path.dirname(path.dirname(w.A.dir)), CLAUDE_SYNC_HOME: w.A.sync, CLAUDE_SYNC_LIVE_WINDOW_MS: "1" };
+    const oldRun = (args) => spawnSync(process.execPath, [old.tool, ...args], { encoding: "utf8", env: e });
+    oldRun(["push", "--auto", "--session", b, "--transcript", w.A.file(b), "--cwd", w.A.work]);
+    oldRun(["upload-existing", "--json"]);
+    oldRun(["push-pending"]);
+    oldRun(["edit", "--json", "--ops", JSON.stringify([{ session: b, field: "title", value: "Secret name three" }])]);
+    check("an older Pigeon on the same PC doesn't upload it either, nor its name", !w.has(b, "meta.json") && !/Secret name three/.test(everything()) && list()[b].kept === true);
+  }
+
+  // A great many of them: a new chat is still looked at quickly.
+  const many = Array.from({ length: 1000 }, uuid);
+  keep(many);
+  for (const id of many) fs.writeFileSync(w.A.file(id), lines([text(id, "user", "one of many")]));
+  const fresh = uuid();
+  fs.writeFileSync(w.A.file(fresh), lines([text(fresh, "user", "a new chat")]));
+  let t = Date.now();
+  auto(fresh);
+  t = Date.now() - t;
+  check(`a new chat beside 1,000 kept ones goes up as before (${t} ms)`, w.has(fresh, "meta.json") && t < 20_000);
+  t = Date.now();
+  r = send(many);
+  check(`1,000 are let go at once (${Date.now() - t} ms)`, r.sent === 1000 && !many.some((id) => list()[id]));
+
+  // A list nobody can read.
+  for (const f of ["private.json", "private.json.bak"]) fs.writeFileSync(path.join(w.A.sync, f), "{");
+  const last = uuid();
+  fs.writeFileSync(w.A.file(last), lines([text(last, "user", "after")]));
+  w.A.run(["push", "--auto", "--session", last, "--transcript", w.A.file(last), "--cwd", w.A.work]);
+  check("a list that can't be read: nothing new goes up, and nothing is kept or sent", !w.has(last, "meta.json") && !w.has(b, "meta.json") && !keep([last]).ok && !send([b]).ok);
 }
 
 fs.rmSync(T, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

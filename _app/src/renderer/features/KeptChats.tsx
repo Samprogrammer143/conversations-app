@@ -1,4 +1,4 @@
-// Chats brought in with "Keep on this PC for now", and sending them to GitHub (Settings > Sync).
+// Chats brought in with "Keep on this PC for now", and sending them to GitHub (Settings > Sync & folders).
 
 import { useEffect, useRef, useState } from "react";
 import type { KeptChats } from "../../shared/chat-import";

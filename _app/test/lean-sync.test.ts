@@ -6,7 +6,6 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { importChats } from "../src/main/import-chats";
 import { parseTranscript } from "../src/main/index/parse";
-import { KEPT_HERE, keepHere, keptHere } from "../src/main/kept-here";
 import { claudeSize, packedSize } from "../src/main/upload-size";
 import { addSizes, folderKey, uploadBytes } from "../src/shared/upload-size";
 
@@ -20,20 +19,6 @@ const write = (file: string, data: string | Buffer) => {
   return file;
 };
 
-it("keeps a list of chats that stay here, whole or not at all", () => {
-  expect(keptHere(dir)!.size).toBe(0);
-  const [a, b] = [id(), id()];
-  keepHere(dir, [a.toUpperCase()]);
-  keepHere(dir, [b, a]);
-  expect([...keptHere(dir)!].sort()).toEqual([a, b].sort());
-  // Its second copy answers for a damaged one; with both damaged nobody can say.
-  fs.writeFileSync(path.join(dir, KEPT_HERE), "{");
-  expect(keptHere(dir)!.size).toBe(2);
-  fs.writeFileSync(path.join(dir, `${KEPT_HERE}.bak`), "{");
-  expect(keptHere(dir)).toBeNull();
-  expect(() => keepHere(dir, [id()])).toThrow(/can't be read/);
-});
-
 it("says which chats are coming before any of them is there, and never one that is there already", async () => {
   const [a, b] = [id(), id()];
   const from = path.join(dir, "from");
@@ -44,7 +29,8 @@ it("says which chats are coming before any of them is there, and never one that 
   const seen: string[][] = [];
   await importChats({
     toClaudeDir: to, claude: true, codex: false, folders: null, version: "t", from: { claudeProjects: from },
-    beforeCopy: (ids) => {
+    beforeCopy: async (ids) => {
+      await new Promise((r) => setTimeout(r, 30));
       expect(fs.existsSync(path.join(to, "projects", "p", `${a}.jsonl`))).toBe(false);
       seen.push(ids);
     },
@@ -52,7 +38,7 @@ it("says which chats are coming before any of them is there, and never one that 
   expect(seen).toEqual([[a]]);
   // Nothing is brought over when it can't be noted.
   fs.rmSync(path.join(to, "projects", "p", `${a}.jsonl`));
-  await expect(importChats({ toClaudeDir: to, claude: true, codex: false, folders: null, version: "t", from: { claudeProjects: from }, beforeCopy: () => { throw new Error("no"); } })).rejects.toThrow("no");
+  await expect(importChats({ toClaudeDir: to, claude: true, codex: false, folders: null, version: "t", from: { claudeProjects: from }, beforeCopy: async () => { throw new Error("no"); } })).rejects.toThrow("no");
   expect(fs.existsSync(path.join(to, "projects", "p", `${a}.jsonl`))).toBe(false);
 });
 

@@ -102,7 +102,7 @@ export function ImportChatsSheet({ workspace, close }: { workspace: WorkspaceInf
       .then((r) => {
         if (!r.ok) return setFailed(r.err ?? "They couldn't be brought over.");
         const n = (r.claude ?? 0) + (r.codex ?? 0) + (r.other ?? 0);
-        const message = n ? `${plural(n, "chat")} brought over.${selection.keepHere ? ` They stay on this ${pcWord()} until you sync them from Settings > Sync.` : plan.syncs ? " Syncing in the background." : ""}` : "Nothing new to bring over.";
+        const message = n ? `${plural(n, "chat")} brought over.${selection.keepHere ? ` They stay on this ${pcWord()} until you sync them from Settings > Sync & folders.` : plan.syncs ? " Syncing in the background." : ""}` : "Nothing new to bring over.";
         const missed = (r.skipped ?? 0) - (r.writeFailures ?? 0);
         close(message + (missed ? ` ${plural(missed, "chat")} changed or couldn’t be read. Scan again to retry.` : "")
           + (r.writeFailures ? ` ${plural(r.writeFailures, "chat")} couldn’t be saved. Check the workspace folder and disk space.` : ""));

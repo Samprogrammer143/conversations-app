@@ -1,4 +1,4 @@
-// Settings > Sync's two switches, an import kept on this PC, and sending it to GitHub later, in the
+// Settings > Sync & folders: the two switches, an import kept on this PC, and sending it to GitHub later, in the
 // real app. A made-up profile and a local bare repo in place of GitHub. Run from _app after building:
 //   node test/e2e/lean-sync.e2e.mjs [folder for screenshots]
 import assert from "node:assert/strict";
@@ -56,10 +56,10 @@ const env = {
   ...clean, APPDATA: p("roaming"), LOCALAPPDATA: p("local"), TEMP: p("temp"), TMP: p("temp"), USERPROFILE: home, HOME: home,
   GIT_CONFIG_GLOBAL: p("gitconfig"), GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", PIGEON_TEST_GITHUB: "http://127.0.0.1:9",
   CONVERSATIONS_TEST_NO_RELAUNCH: "1", CONVERSATIONS_RELAY_URL: "http://127.0.0.1:9",
-  CODEX_HOME: p("codex"), CLAUDE_CONFIG_DIR: p("claude"), CLAUDE_SYNC_HOME: p("sync"), CONVERSATIONS_DATA_DIR: p("data"), CONVERSATIONS_APP_HOME: p("app"),
+  CODEX_HOME: p("codex"), CLAUDE_CONFIG_DIR: p("claude"), CLAUDE_SYNC_HOME: p("sync"), CONVERSATIONS_DATA_DIR: p("data"), CONVERSATIONS_APP_HOME: p("app"), CONVERSATIONS_ENGINE: path.resolve("../_sync/sync.mjs"),
 };
 const onGitHub = () => git(["ls-tree", "-r", "--name-only", "main"], REMOTE).split("\n").filter((f) => f.endsWith("meta.json")).length;
-const until = async (what, fn, ms = 60_000) => {
+const until = async (what, fn, ms = 20_000) => {
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 250))) if (await fn()) return;
   throw new Error(`never happened: ${what}`);
 };
@@ -79,7 +79,7 @@ try {
   await win.getByRole("menuitem").filter({ hasText: "Bring in earlier chats" }).click();
   const modal = win.getByRole("dialog").filter({ has: win.locator("#import-chats-title") });
   await modal.getByRole("switch", { name: "From Claude Code" }).click();
-  await modal.getByText(/^About \d+ MB to upload\. Settings > Sync can leave out pictures \(about \d+ MB\)/).waitFor();
+  await modal.getByText(/^About \d+ MB to upload\. Settings > Sync & folders can leave out pictures \(about \d+ MB\)/).waitFor();
   assert.match(await modal.getByRole("listitem").filter({ hasText: "site" }).innerText(), /2 chats · about (2[5-9]|3[0-5]) MB/);
   assert.match(await modal.getByRole("listitem").filter({ hasText: "boat" }).innerText(), /1 chat · about 1 KB/);
   assert.match(await modal.locator("[data-upload-choice]").innerText(), /Sync to GitHub/);
@@ -92,18 +92,19 @@ try {
   for (const c of chats) await win.waitForSelector(`[data-id="${c.id}"]`);
   await new Promise((r) => setTimeout(r, 3000));
   assert.equal(onGitHub(), 0);
+  const kept = () => Object.values(JSON.parse(fs.readFileSync(path.join(syncHome, "private.json"), "utf8")).chats).filter((c) => c.kept).length;
+  assert.equal(kept(), 3);
+  assert.ok(JSON.parse(fs.readFileSync(p("claude-other/settings.json"), "utf8")).cleanupPeriodDays >= 3650); // (or Claude Code would delete them)
+  await shot("1b-kept");
   console.log("PASS An import kept on this PC is listed, and nothing of it goes up");
 
-  await win.evaluate(() => window.conversations.app.openSettings?.("sync")).catch(() => {});
-  let set = win;
-  if (!(await win.getByRole("switch", { name: "Leave pictures out" }).count())) {
-    await win.keyboard.press("Control+,");
-    await until("the settings", async () => {
-      for (const w of app.windows()) if (await w.getByRole("tab", { name: /^Sync/ }).or(w.getByRole("button", { name: /^Sync$/ })).count().catch(() => 0)) return !!(set = w);
-      return false;
-    });
-    await set.getByRole("tab", { name: /^Sync/ }).or(set.getByRole("button", { name: /^Sync$/ })).first().click();
-  }
+  await win.keyboard.press("Control+,");
+  let set = null;
+  await until("the settings window", async () => {
+    for (const w of app.windows()) if (await w.getByText("Sync & folders", { exact: true }).count().catch(() => 0)) set = w;
+    return !!set;
+  });
+  await set.getByText("Sync & folders", { exact: true }).first().click();
   set.setDefaultTimeout(15_000);
   const pictures = set.getByRole("switch", { name: "Leave pictures out" });
   const logs = set.getByRole("switch", { name: "Leave helper logs out" });
@@ -128,6 +129,7 @@ try {
   await sheet.waitFor({ state: "hidden" });
   await set.getByText("1 imported chat").waitFor();
   await until("two on GitHub", () => onGitHub() === 2);
+  assert.equal(kept(), 1);
   const file = git(["ls-tree", "-r", "--name-only", "main"], REMOTE).split("\n").find((f) => f.includes(chats[0].id) && f.endsWith("transcript.jsonl"));
   const up = git(["show", `main:${file}`], REMOTE);
   assert.ok(up.includes("[Image left out of the synced copy]") && up.length < 5000);

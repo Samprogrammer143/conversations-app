@@ -9,14 +9,14 @@ const NOTHING_OUT: LeaveOut = { images: false, logs: false };
 /** "About 340 MB", in words that say how rough it is. */
 export const about = (n: number) => `about ${bytes(Math.max(n, 1024))}`;
 
-/** What Settings > Sync could still leave out of these, when that's worth saying. */
+/** What Settings > Sync & folders could still leave out of these, when that's worth saying. */
 export function couldLeaveOut(size: UploadSize, out: LeaveOut) {
   const all = uploadBytes(size, out);
   const save = [
     { what: "pictures", n: all - uploadBytes(size, { ...out, images: true }) },
     { what: "helper logs", n: all - uploadBytes(size, { ...out, logs: true }) },
   ].filter((x) => x.n > 20 * 1024 * 1024 && x.n > all / 10);
-  return save.length ? `Settings > Sync can leave out ${save.map((x) => `${x.what} (${about(x.n)})`).join(" and ")}.` : "";
+  return save.length ? `Settings > Sync & folders can leave out ${save.map((x) => `${x.what} (${about(x.n)})`).join(" and ")}.` : "";
 }
 
 export function useChatSelection(plan: ImportPlan | null, workspaceId?: string | null) {

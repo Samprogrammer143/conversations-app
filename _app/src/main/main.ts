@@ -62,7 +62,6 @@ import { browserFolderLook } from "./browser/look";
 import { clockOff } from "./browser/clock";
 import { earlierChats } from "./first-run/earlier";
 import { bringBack, LEFT_OUT, readLeftOut } from "./left-out";
-import { keepHere, keptHere } from "./kept-here";
 import { claudeSize, codexSize } from "./upload-size";
 import { folderKey, type LeaveOut, type UploadSize } from "../shared/upload-size";
 import { ensureParts, partsHere } from "./first-run/parts";
@@ -1726,7 +1725,8 @@ function importExclusions(destination: string) {
   for (const w of listWorkspaces().workspaces) {
     const list = readPrivate(w.syncHome);
     if (!list) throw new Error("The private chat list couldn't be read.");
-    for (const id of Object.keys(list)) blocked.add(id.toLowerCase());
+    // (One only kept on this PC for now may go where you say: importing it is saying so.)
+    for (const [id, chat] of Object.entries(list)) if (!chat?.kept) blocked.add(id.toLowerCase());
   }
   const repo = path.join(workspaceFolders(destination).syncHome, "repo");
   for (const [id, edits] of readEdits(repo)) if (edits.deleted) blocked.add(id.toLowerCase());
@@ -2295,16 +2295,16 @@ async function saveEdits(id: string, edits: { field: EditField; value: EditValue
  * A chat nobody has seen yet, kept private from its start: only a line in this PC's own list, so
  * neither GitHub nor another sync at work is waited for. False when that couldn't be written.
  */
-async function hideNew(id: string): Promise<boolean> {
-  const r = await runEngine<{ ok: boolean; err?: string }>(["private", "--json", "--session", id, "--on", "--new"], { timeoutMs: 60_000 });
+async function hideNew(id: string, from: string): Promise<boolean> {
+  const r = await runEngine<{ ok: boolean; err?: string }>(["private", "--json", "--session", id, "--on", "--new", "--from", from], { timeoutMs: 60_000 });
   forgetPrivate();
   if (r.ok) index.scan("private");
   else log("sync", `keeping ${id.slice(0, 8)} private failed: ${r.json?.err ?? r.stderr.split("\n")[0]}`);
   return r.ok;
 }
 /** The same for a chat Claude Code has moved on already: tried until it's done, and said at once when it isn't. */
-async function keepHiding(id: string) {
-  for (let i = 0; !(await hideNew(id)); i++) {
+async function keepHiding(id: string, from: string) {
+  for (let i = 0; !(await hideNew(id, from)); i++) {
     if (i === 1) broadcast("toast", { text: "This chat couldn't be kept private yet. Don't go on in it for now; Pigeon keeps trying." });
     await new Promise((res) => setTimeout(res, Math.min(15_000, 1000 * (i + 1))));
   }
@@ -2765,9 +2765,21 @@ function registerIpc() {
   /** This workspace's chats kept on this PC for now. */
   const keptChats = async (id: string) => {
     const f = workspaceFolders(id);
-    const kept = keptHere(f.syncHome);
-    if (!kept?.size) return [];
-    return (await claudeChats(path.join(f.claudeDir, "projects"))).filter((c) => kept.has(path.basename(c.file, ".jsonl").toLowerCase()));
+    const kept = new Set(Object.entries(readPrivate(f.syncHome) ?? {}).filter(([, chat]) => chat?.kept).map(([x]) => x.toLowerCase()));
+    if (!kept.size) return [];
+    const chats = (await claudeChats(path.join(f.claudeDir, "projects"))).filter((c) => kept.has(path.basename(c.file, ".jsonl").toLowerCase()));
+    // (An import that stopped half way left marks for chats that never came.)
+    if (chats.length < kept.size) tidyKept(id);
+    return chats;
+  };
+  const tidyKept = (id: string) => {
+    if (!importing.has(id)) void runEngine(["keep-here", "--tidy", "--json"], { env: engineFor(id), timeoutMs: 60_000 }).catch(() => {});
+  };
+  /** Marked as kept here before any of them is; nothing is brought over when that can't be done. */
+  const keepHere = async (id: string, ids: string[]) => {
+    const r = await runEngine<{ ok?: boolean; err?: string }>(["keep-here", "--json"], { env: engineFor(id), input: JSON.stringify(ids), timeoutMs: 60_000 });
+    if (!r.json?.ok) throw new Error(r.json?.err ?? `They couldn't be marked as kept on this ${PC}, so they weren't brought over.`);
+    if (id === currentWorkspace().id) forgetPrivate();
   };
   handle("workspace:keptChats", async (id: unknown) => {
     const w = codexWorkspace(id);
@@ -2789,8 +2801,19 @@ function registerIpc() {
     if (!w || !isSynced(w)) return { ok: false, err: "This workspace isn't synced." };
     if (!Array.isArray(rawFolders) || !rawFolders.every((f) => typeof f === "string" && f.length < 1000)) return { ok: false, err: "Choose the projects again." };
     const ids = (await keptChats(w.id)).filter((c) => rawFolders.some((f) => sameFolder(f, c.folder))).map((c) => path.basename(c.file, ".jsonl").toLowerCase());
-    if (ids.length) uploadImported(w.id, ids);
-    return { ok: true, chats: ids.length };
+    if (!ids.length) return { ok: true, chats: 0 };
+    const r = await runEngine<{ ok?: boolean; sent?: number; err?: string }>(["keep-here", "--send", "--json"], { env: engineFor(w.id), input: JSON.stringify(ids), timeoutMs: 5 * 60_000 });
+    if (w.id === currentWorkspace().id) {
+      forgetPrivate();
+      index.scan("private");
+    }
+    if (!r.json?.ok) return { ok: false, err: r.json?.err ?? "They couldn't be sent. Try again." };
+    // Up in the background; whatever isn't finished goes up with the next sync.
+    void runEngine<{ ok?: boolean; err?: string }>(["push-pending", "--json"], { env: engineFor(w.id), timeoutMs: 60 * 60_000 }).then(
+      (up) => !up.json?.ok && log("app", `upload of kept chats in ${w.id}: ${up.json?.err ?? up.stderr.slice(0, 200)}`),
+      (e) => log("app", `upload of kept chats in ${w.id}: ${(e as Error).message}`),
+    );
+    return { ok: true, chats: r.json.sent ?? 0 };
   });
   /** Up in the background; whatever isn't finished goes up with the next sync. */
   const uploadImported = (id: string, ids: string[]) =>
@@ -2804,7 +2827,7 @@ function registerIpc() {
     const left = readLeftOut(leftOutFile()) ?? new Set();
     const ids = !left.size ? [] : (await allowedClaudeChats(await claudeChats(importSources().claudeProjects), excluded)).filter((c) => !chosen || chosen.some((f) => sameFolder(f, c.folder))).map((c) => path.basename(c.file, ".jsonl").toLowerCase()).filter((x) => left.has(x) && !excluded.has(x));
     // (On the one list before it's off the other: at no moment on neither.)
-    if (keep) keepHere(workspaceFolders("main").syncHome, ids);
+    if (keep && ids.length) await keepHere("main", ids);
     bringBack(leftOutFile(), ids);
     for (const id of ids) added.add(id);
     return ids.length;
@@ -2824,7 +2847,6 @@ function registerIpc() {
     if (others.length && saved?.workspace !== w.id) return { ok: false, err: "This preview expired. Reopen the importer to scan again." };
     const keep = o.keepHere === true && isSynced(w);
     if (keep && !(await leavesOut(w.id))) return { ok: false, err: `Keeping chats on this ${PC} needs the sync engine's update. It updates by itself within ten minutes; try again then.` };
-    if (keep && !keptHere(workspaceFolders(w.id).syncHome)) return { ok: false, err: `The list of chats kept on this ${PC} can't be read, so nothing was brought over.` };
     if (importing.has(w.id)) return { ok: false, err: "Already bringing them over." };
     importing.add(w.id);
     const added = new Set<string>();
@@ -2834,7 +2856,7 @@ function registerIpc() {
         toClaudeDir: workspaceFolders(w.id).claudeDir, claude: o.claude === true && w.id !== "main", codex: o.codex === true,
         folders: chosen, others, version: `conversations ${APP_VERSION}`, from: { ...importSources(), preview: saved?.preview },
         except, added, syncHome: workspaceFolders(w.id).syncHome,
-        ...(keep ? { beforeCopy: (ids: string[]) => keepHere(workspaceFolders(w.id).syncHome, ids) } : {}),
+        ...(keep ? { beforeCopy: (ids: string[]) => keepHere(w.id, ids) } : {}),
       });
       if (typeof o.previewId === "string") previews.delete(o.previewId);
       if (o.claude === true && w.id === "main") done.claude = await bringBackLeftOut(chosen, added, except, keep);
@@ -2844,6 +2866,7 @@ function registerIpc() {
       return { ok: false, err: (e as Error).message.slice(0, 300) };
     } finally {
       importing.delete(w.id);
+      if (keep) tidyKept(w.id);
       // Earlier sources may have finished even if another reader stopped.
       // Keep the background upload scoped to these successful copies.
       if (added.size && !keep && isSynced(w)) uploadImported(w.id, [...added]);
@@ -3573,7 +3596,7 @@ function registerIpc() {
       if (!source) throw new Error("There's nothing in this chat to copy yet");
       // (Its original is private: so is the copy, before there is anything of it to upload.)
       const next = randomUUID();
-      if (isSecret(id) && !(await hideNew(next))) throw new Error("The copy couldn't be kept private, so it wasn't made. Try again in a moment.");
+      if (isSecret(id) && !(await hideNew(next, id))) throw new Error("The copy couldn't be kept private, so it wasn't made. Try again in a moment.");
       const made = copyTranscript(source, id, projectsDir(), folder, next);
       index.own(made.id, folder);
       void markAppOwned(made.id);
@@ -4763,7 +4786,7 @@ void app.whenReady().then(async () => {
     const mode = composer.mode(before);
     if (mode) keepMode(after, mode);
     // Private stays private: before anything of the new file can go up.
-    if (isSecret(before)) void keepHiding(after);
+    if (isSecret(before)) void keepHiding(after, before);
     broadcast("index-changed", [before, after]);
     if (shownId !== before) return;
     // Opened once the index has it (Claude Code writes the new file a moment later), for up to 15 s.

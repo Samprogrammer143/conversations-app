@@ -21,6 +21,7 @@
 //   node sync.mjs folders --json [--refresh]  which folder each project lives in on this PC
 //   node sync.mjs push-pending --json         upload commits made while offline
 //   node sync.mjs upload-existing [--json]     upload this PC's chats that were never uploaded (set-up)
+//   node sync.mjs keep-here [--send|--tidy]    chats kept on this PC for now (ids on stdin): keep them; let them go up; forget those not here
 //   node sync.mjs signin --json               sign in to GitHub (Git Credential Manager's window may open)
 //   node sync.mjs announce --json [--app-version x]  record this PC's versions on GitHub
 //   node sync.mjs config --json [--set uploadQuietSeconds=60|120|300]  read or change a sync setting (also leaveOutImages, leaveOutHelperLogs: true|false)
@@ -114,6 +115,9 @@ import {
   isLeftOut,
   isPrivate,
   goesWithPrivate,
+  keepHere,
+  sendKept,
+  tidyKept,
   setPrivate,
   teamStatus,
   setTeam,
@@ -593,7 +597,7 @@ try {
   else if (cmd === "edit") doEdit(args);
   else if (cmd === "private") {
     if (!args.on === !args.off) throw new SyncError("private takes --on or --off.", "usage");
-    printJson(setPrivate(argText(args.session), !!args.on, { evenIfUploaded: !!args["even-if-uploaded"], isNew: !!args.new }));
+    printJson(setPrivate(argText(args.session), !!args.on, { evenIfUploaded: !!args["even-if-uploaded"], isNew: !!args.new, from: argText(args.from) }));
   } else if (cmd === "team") {
     let data = null;
     if (args.data) {
@@ -615,7 +619,16 @@ try {
     if (!Array.isArray(ids) || !ids.length || !ids.every((id) => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id))) {
       throw new SyncError("Missing or invalid imported chat ids.", "usage");
     }
-    printJson(uploadExisting({ only: new Set(ids.map((id) => id.toLowerCase())), chosen: true }));
+    printJson(uploadExisting({ only: new Set(ids.map((id) => id.toLowerCase())) }));
+  }
+  // Chats kept on this PC for now: marked before they are copied in, sent to GitHub later.
+  else if (cmd === "keep-here") {
+    if (args.tidy) printJson(tidyKept());
+    else {
+      const ids = readStdin();
+      if (!Array.isArray(ids) || !ids.length || !ids.every((id) => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id))) throw new SyncError("Missing or invalid chat ids.", "usage");
+      printJson(args.send ? sendKept(ids) : keepHere(ids));
+    }
   }
   else if (cmd === "announce") doAnnounce(args);
   else if (cmd === "config") doConfig(args);

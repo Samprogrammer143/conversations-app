@@ -609,10 +609,14 @@ export function SettingsApp() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [sync, setSync] = useState<SyncStatus | null>(null);
   // (On failure the switch goes back to what the engine reports.)
+  const [leaveOutFailed, setLeaveOutFailed] = useState<string | null>(null);
   const leaveOut = (what: "images" | "logs", on: boolean) => {
+    setLeaveOutFailed(null);
     setSync((s) => s && { ...s, leaveOut: s.leaveOut && { ...s.leaveOut, [what]: on } });
-    void api.sync.setLeaveOut(what, on).catch(() => ({ ok: false })).then((r) => {
-      if (!r.ok) void api.sync.status().then(setSync);
+    void api.sync.setLeaveOut(what, on).catch(() => ({ ok: false, err: undefined })).then((r) => {
+      if (r.ok) return;
+      setLeaveOutFailed(r.err ?? "That couldn’t be changed. Try again.");
+      void api.sync.status().then(setSync);
     });
   };
   // The Microsoft Store's version sets up sync in a window of its own.
@@ -794,12 +798,13 @@ export function SettingsApp() {
                 </Row>
                 {sync?.leaveOut && (
                   <>
-                    <Row label="Leave pictures out" detail={`Uploads from this ${pcWord()} get a short note in place of each picture and PDF. The chat here keeps them. What’s on GitHub already stays.`}>
+                    <Row label="Leave pictures out" detail={`Uploads from this ${pcWord()} get a short note in place of each picture and PDF. The chat here keeps them, and Claude Code no longer deletes old chats on this ${pcWord()}. What’s on GitHub already stays.`}>
                       <Toggle label="Leave pictures out" checked={sync.leaveOut.images} onChange={(v) => leaveOut("images", v)} />
                     </Row>
                     <Row label="Leave helper logs out" detail="Uploads skip what subagents wrote and saved tool output. The chat itself still opens and carries on without them.">
                       <Toggle label="Leave helper logs out" checked={sync.leaveOut.logs} onChange={(v) => leaveOut("logs", v)} />
                     </Row>
+                    {leaveOutFailed && <p className="s-detail s-wrong" role="alert">{leaveOutFailed}</p>}
                   </>
                 )}
                 <Row label="Keep Claude Code’s /resume up to date" detail={`Writes downloaded conversations into each project folder on this ${pcWord()}.`}>

@@ -91,10 +91,11 @@ export const STATE_PATH = path.join(SYNC_DIR, "state.json");
  */
 const LEFT_OUT_PATH = path.join(SYNC_DIR, "left-out.json");
 function leftOut() {
-  // (With those kept on this PC for now: neither goes up by itself.)
-  const lists = [listed(LEFT_OUT_PATH), listed(KEPT_HERE_PATH)];
-  // null: a list is there and can't be read, so nobody can say which chats are meant.
-  return lists.includes(null) ? null : new Set(lists.flatMap((l) => [...l]));
+  if (!fs.existsSync(LEFT_OUT_PATH) && !fs.existsSync(`${LEFT_OUT_PATH}.bak`)) return new Set();
+  // (One that's damaged or gone has a second copy beside it.)
+  const ids = readJson(LEFT_OUT_PATH, null)?.ids ?? readJson(`${LEFT_OUT_PATH}.bak`, null)?.ids;
+  // null: the list is there and can't be read, so nobody can say which chats are meant.
+  return Array.isArray(ids) ? new Set(ids.map((x) => String(x).toLowerCase())) : null;
 }
 /**
  * One that isn't to be uploaded by itself. Never one GitHub has already (from before this PC was
@@ -105,38 +106,19 @@ export function isLeftOut(id, left = leftOut()) {
   const s = loadState().sessions[id];
   return !s?.pushedAt && !s?.pulledAt && !findSessionKey(id);
 }
-/**
- * Chats brought in with "Keep on this PC for now" (the app writes the file: _app's main/kept-here.ts).
- * Listed like any other, never uploaded by themselves; uploading one yourself (push) ends it.
- */
-const KEPT_HERE_PATH = path.join(SYNC_DIR, "kept-here.json");
-/** The ids in one of these lists (null: it's there and can't be read). */
-function listed(file) {
-  if (!fs.existsSync(file) && !fs.existsSync(`${file}.bak`)) return new Set();
-  const ids = readJson(file, null)?.ids ?? readJson(`${file}.bak`, null)?.ids;
-  return Array.isArray(ids) ? new Set(ids.map((x) => String(x).toLowerCase())) : null;
-}
-/** Takes these ids off both lists: they are to be uploaded after all. */
-function wantUploaded(ids) {
-  for (const file of [LEFT_OUT_PATH, KEPT_HERE_PATH]) {
-    const list = listed(file);
-    if (!list || ![...list].some((x) => ids.has(x))) continue;
-    for (const p of [file, `${file}.bak`]) writeJson(p, { ids: [...list].filter((x) => !ids.has(x)) });
-  }
-}
 /** Claude Code chats copied into this workspace from another (the app writes the file: _app's main/import-chats.ts). */
 function importedChats() {
   const file = path.join(SYNC_DIR, "chat-imports.json");
   const ids = readJson(file, null)?.ids ?? readJson(`${file}.bak`, null)?.ids;
   return new Set(Array.isArray(ids) ? ids.map((x) => String(x).toLowerCase()) : []);
 }
-const LEFT_OUT_UNREADABLE = `the list of chats kept out of the sync (${LEFT_OUT_PATH} or ${KEPT_HERE_PATH}) can't be read, so no new chat is uploaded`;
+const LEFT_OUT_UNREADABLE = `the list of chats left out of the sync (${LEFT_OUT_PATH}) can't be read, so no new chat is uploaded`;
 
 /**
  * Chats kept private on this PC: nothing of them is ever uploaded, by itself or by hand, and
  * nothing on GitHub changes them. Their pins, titles and tags stay in this file too, instead of
- * the edit log every PC reads. { chats: { <id>: { at, edits: { <field>: value } } } }, by id in
- * lower case. null: the file is there and can't be read, so nobody can say which chats are
+ * the edit log every PC reads. { chats: { <id>: { at, edits: { <field>: value }, kept? } } }, by id
+ * in lower case. kept: brought in with "Keep on this PC for now", to be sent up later (sendKept). null: the file is there and can't be read, so nobody can say which chats are
  * meant, and no chat is uploaded until it can.
  */
 const PRIVATE_PATH = path.join(SYNC_DIR, "private.json");
@@ -149,6 +131,7 @@ export function privateChats() {
   return null;
 }
 export const isPrivate = (id, chats = privateChats()) => !chats || Object.hasOwn(chats, String(id).toLowerCase());
+const KEPT_MESSAGE = "This chat is kept on this PC for now. Send it to GitHub from Settings > Sync & folders in Pigeon, or with Share it on the chat.";
 const PRIVATE_UNREADABLE = `the list of private chats (${PRIVATE_PATH}) can't be read, so no chat is uploaded`;
 /**
  * A chat carried over from a private one here is private too: a branch made in Claude Code (each
@@ -164,7 +147,7 @@ export function goesWithPrivate(id, transcript, chats = privateChats(), { mark =
   const from = cameFrom(id, transcript, 0);
   if (!from) return false;
   if (!mark) return true;
-  changePrivate((c) => { c[id.toLowerCase()] ??= { at: new Date().toISOString(), from }; });
+  changePrivate((c) => { c[id.toLowerCase()] ??= { at: new Date().toISOString(), from, ...(c[from]?.kept ? { kept: true } : {}) }; });
   log(`${id} is private: it was made from ${from}, which is`);
   return true;
 
@@ -182,16 +165,64 @@ export function goesWithPrivate(id, transcript, chats = privateChats(), { mark =
       const up = copies.length ? cameFrom(x, biggest(copies), depth + 1) : null;
       if (up) return up;
     }
+    // (Its own first message: what a private copy has from the chat it was made from isn't secret.
+    // There can be a thousand of them, kept here for now: each is looked for once, in one pass here.)
+    const has = messageIds(raw);
+    const at = secret.some((x) => !firstOwns.has(x)) ? transcriptsById(known) : null;
     for (const x of secret) {
-      const copies = ownedLocalTranscripts(x, known);
-      if (!copies.length) continue;
-      let theirs;
-      try { theirs = readBig(biggest(copies)); } catch { continue; }
-      // (Its own first message: what a private copy has from the chat it was made from isn't secret.)
-      const own = firstOwn(theirs);
-      if (own && raw.includes(own)) return x;
+      if (!firstOwns.has(x)) {
+        const copies = at.get(x);
+        if (!copies) continue;
+        let own = null;
+        try { own = firstOwnOf(biggest(copies)); } catch {}
+        if (!own) continue;
+        firstOwns.set(x, own);
+      }
+      if (has.has(firstOwns.get(x))) return x;
     }
     return null;
+  }
+}
+const firstOwns = new Map(); // a private chat's first own message, by its id: it never changes
+/** This PC's own transcripts, by chat (in lower case). */
+function transcriptsById(known) {
+  const out = new Map();
+  let dirs = [];
+  try { dirs = fs.readdirSync(PROJECTS_DIR, { withFileTypes: true }); } catch {}
+  for (const d of dirs) {
+    const dir = path.join(PROJECTS_DIR, d.name);
+    if (!d.isDirectory() || !ownsProjectDir(dir, known)) continue;
+    let files = [];
+    try { files = fs.readdirSync(dir); } catch {}
+    for (const f of files) {
+      if (!f.endsWith(".jsonl")) continue;
+      const id = f.slice(0, -".jsonl".length).toLowerCase();
+      out.set(id, [...(out.get(id) ?? []), path.join(dir, f)]);
+    }
+  }
+  return out;
+}
+/** Every message a transcript's lines name as their own. */
+function messageIds(raw) {
+  const out = new Set();
+  for (let at = raw.indexOf(UUID_MARK); at >= 0; at = raw.indexOf(UUID_MARK, at + UUID_MARK.length)) out.add(raw.toString("latin1", at, at + UUID_MARK.length + 37));
+  return out;
+}
+/** firstOwn of a file, reading no more of it than it takes. */
+function firstOwnOf(file) {
+  for (let size = 1 << 16; ; size *= 16) {
+    const fd = fs.openSync(file, "r");
+    let head;
+    try {
+      const total = fs.fstatSync(fd).size;
+      if (size >= total) return firstOwn(readBig(file));
+      head = Buffer.allocUnsafeSlow(size);
+      head = head.subarray(0, fs.readSync(fd, head, 0, size, 0));
+    } finally {
+      fs.closeSync(fd);
+    }
+    const own = firstOwn(head.subarray(0, head.lastIndexOf(10) + 1)); // whole lines only
+    if (own) return own;
   }
 }
 /** The first message a transcript didn't have from another chat, as its line names it. */
@@ -202,7 +233,7 @@ function firstOwn(raw) {
     const line = raw.subarray(at, end);
     at = end + 1;
     const u = line.includes(FORK_MARK) ? -1 : line.indexOf(UUID_MARK);
-    if (u >= 0) return line.subarray(u, u + UUID_MARK.length + 37);
+    if (u >= 0) return line.toString("latin1", u, u + UUID_MARK.length + 37);
   }
   return null;
 }
@@ -795,6 +826,11 @@ export function setConfigValues(values) {
     const v = SETTABLE[k](raw);
     if (v === undefined) throw new SyncError(`${k} cannot be ${raw}. Allowed: ${k === "uploadQuietSeconds" ? UPLOAD_QUIET_CHOICES.join(", ") : "true, false"}.`, "usage");
     patch[k] = v;
+  }
+  // (Without its pictures on GitHub, a chat's copy here is the only whole one.)
+  if (patch.leaveOutImages) {
+    const safe = keepOldChats();
+    if (!safe.ok) throw new SyncError(safe.err, safe.code);
   }
   const config = saveConfig(patch);
   return syncSettings(config);
@@ -1740,7 +1776,8 @@ const NOTE_TEXTS = new Set(Object.values(NOTES));
 const LEFT_OUT_MARK = "leftOutOfSync";
 const MARK_BYTES = Buffer.from(`"${LEFT_OUT_MARK}":[`);
 // (Quotes inside a message's text are escaped, so these only ever match an entry's own fields.)
-const PICTURE_BYTES = ['"base64"', '"image_data"', '"blob"', '"mimeType"'].map((s) => Buffer.from(s));
+const PICTURE_BYTES = ['"base64"', '"image_data"', '"blob"', '"mimeType"', '"data:'].map((s) => Buffer.from(s));
+const DATA_URL = /^\s*data:(image\/[\w.+-]+|application\/pdf);base64,[A-Za-z0-9+/=\s]+$/;
 const mayHavePictures = (line) => PICTURE_BYTES.some((b) => line.includes(b));
 const mayHaveLeftOut = (line) => line.includes(MARK_BYTES) || mayHavePictures(line);
 
@@ -1794,8 +1831,11 @@ function lean(v, hashes, inList = false) {
     change().base64 = "";
   }
   for (const [k, x] of Object.entries(out)) {
-    const y = lean(x, hashes);
+    // A whole picture as a data: URL (a command that printed one). Never a message's own words.
+    const url = typeof x === "string" && k !== "text" && k !== "content" && k !== "thinking" && x.slice(0, 40).includes("data:") ? DATA_URL.exec(x) : null;
+    const y = url ? gone(x, kindOf(null, url[1])) : lean(x, hashes);
     if (y !== x) change()[k] = y;
+    if (url && out.isImage === true) out.isImage = false;
   }
   return out;
 }
@@ -1807,8 +1847,13 @@ function withoutPictures(line) {
   try { j = JSON.parse(line.toString("utf8")); } catch { return line; }
   if (!isObject(j)) return line;
   const hashes = [];
-  const out = lean(j, hashes);
-  return hashes.length ? Buffer.from(JSON.stringify({ ...out, [LEFT_OUT_MARK]: [...(Array.isArray(j[LEFT_OUT_MARK]) ? j[LEFT_OUT_MARK] : []), ...hashes] }), "utf8") : line;
+  try {
+    const out = lean(j, hashes);
+    return hashes.length ? Buffer.from(JSON.stringify({ ...out, [LEFT_OUT_MARK]: [...(Array.isArray(j[LEFT_OUT_MARK]) ? j[LEFT_OUT_MARK] : []), ...hashes] }), "utf8") : line;
+  } catch (e) {
+    if (!(e instanceof RangeError)) throw e;
+    return line; // (nested too deep to go through: it stays as it is)
+  }
 }
 
 /** A transcript as it goes up with pictures left out (the buffer itself when it has none). */
@@ -2353,6 +2398,37 @@ function writeNew(dst, buf) {
   const tmp = `${dst}.${process.pid}.tmp`;
   writeBig(tmp, buf);
   fs.renameSync(tmp, dst);
+}
+
+/**
+ * Puts a rewritten copy of a transcript in place of one Claude Code may add to at any moment
+ * (was: as it was read). False, with nothing changed, when it has been added to since. What is
+ * added while the two change places is carried over, and the one replaced goes to the backup folder.
+ */
+function replaceCopy(dst, buf, was) {
+  if (was[was.length - 1] !== NL) return false; // (a line still being written)
+  const tmp = `${dst}.${process.pid}.tmp`;
+  const old = `${dst}.${process.pid}.old`;
+  try {
+    writeBig(tmp, buf);
+    fs.linkSync(dst, old); // the same file under a second name: what's written to it still shows there
+    if (fs.statSync(old).size !== was.length) throw new Error("it was added to meanwhile");
+    fs.renameSync(tmp, dst);
+  } catch (e) {
+    for (const p of [tmp, old]) try { fs.rmSync(p, { force: true }); } catch {}
+    log(`left ${dst} as it is for now: ${e.message}`);
+    return false;
+  }
+  let now = readBig(old);
+  for (let i = 0; i < 20 && now[now.length - 1] !== NL; i++) { // (a line still being written)
+    sleep(25);
+    now = readBig(old);
+  }
+  if (now.length > was.length) appendLines(dst, missingLines(now.subarray(was.length), readBig(dst)));
+  const to = path.join(BACKUP_DIR, "replaced", path.basename(path.dirname(dst)), path.basename(dst));
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  move(old, uniquePath(to));
+  return true;
 }
 
 function appendLines(dst, lines) {
@@ -3490,7 +3566,7 @@ export function appendStateOps(ops, { push = true, writtenBy = null, evenPrivate
  * was committed here and never left goes from the waiting commits too.
  * isNew: one that is only being made now, by the caller: it is marked, and there's nothing to ask GitHub.
  */
-export function setPrivate(id, on, { evenIfUploaded = false, isNew = false } = {}) {
+export function setPrivate(id, on, { evenIfUploaded = false, isNew = false, from = null } = {}) {
   if (!isUuid(id)) return { ok: false, code: "usage", err: "That isn't a chat." };
   ensureRepo();
   const at = String(id).toLowerCase();
@@ -3504,7 +3580,9 @@ export function setPrivate(id, on, { evenIfUploaded = false, isNew = false } = {
     // goes on under a new id after /clear.)
     const seen = loadState().sessions[id];
     if (!ownedLocalTranscripts(id).length && (findSessionKey(id) || seen?.pushedAt || seen?.pulledAt)) return { ok: false, code: "not-here", err: "This chat isn't on this PC yet, so it can't be kept private here." };
-    changePrivate((c) => { c[at] = { at: new Date().toISOString() }; });
+    // (The next part of one kept here for now is kept for now as well.)
+    const forNow = isNew && !!chats[String(from).toLowerCase()]?.kept;
+    changePrivate((c) => { c[at] = { at: new Date().toISOString(), ...(forNow ? { kept: true, from: String(from).toLowerCase() } : {}) }; });
     if (isNew && !seen?.pushedAt && !seen?.pulledAt && !repoFoldersOf(id).length) return { ok: true, wasUploaded: false };
     let r;
     try {
@@ -3646,13 +3724,10 @@ export function setPrivate(id, on, { evenIfUploaded = false, isNew = false } = {
 
   function share() {
     if (!Object.hasOwn(chats, at)) return { ok: true, nothing: true };
-    const { edits = {}, people = null } = chats[at] ?? {};
+    const { people = null } = chats[at] ?? {};
     // Still marked as private while its edits go up: were it not, a delete made when it was taken
     // off GitHub would send this PC's only copy to the backup folder.
-    // (Nothing where there was something, a name taken away say, is an edit as well.)
-    const { sessions } = readStateLogs();
-    const ops = Object.entries(edits).filter(([f, v]) => f !== "deleted" && (v !== null || f === "project" || (sessions.get(id)?.[f]?.value ?? null) !== null) && (STATE_FIELDS.has(f) || PROJECT_FIELDS.has(f) || (PERSONAL_FIELDS.has(f) && loadConfig()?.person))).map(([field, value]) => ({ session: id, field, value }));
-    if (mergedState()[at]?.goneOnGitHub) ops.unshift({ session: id, field: "deleted", value: false });
+    const ops = heldEdits(id, chats[at], readStateLogs().sessions, mergedState());
     if (ops.length) {
       const r = appendStateOps(ops, { evenPrivate: true });
       if (!r.ok) return r;
@@ -3665,6 +3740,128 @@ export function setPrivate(id, on, { evenIfUploaded = false, isNew = false } = {
     log(`${id} is shared again`);
     return { ok: true };
   }
+}
+
+/** What was changed on a private chat while it was one, as edits for everybody. */
+function heldEdits(id, chat, sessions, merged) {
+  const person = loadConfig()?.person;
+  // (Nothing where there was something, a name taken away say, is an edit as well.)
+  const ops = Object.entries(chat?.edits ?? {}).filter(([f, v]) => f !== "deleted" && (v !== null || f === "project" || (sessions.get(id)?.[f]?.value ?? null) !== null) && (STATE_FIELDS.has(f) || PROJECT_FIELDS.has(f) || (PERSONAL_FIELDS.has(f) && person))).map(([field, value]) => ({ session: id, field, value }));
+  if (merged[id.toLowerCase()]?.goneOnGitHub) ops.unshift({ session: id, field: "deleted", value: false });
+  return ops;
+}
+
+// ------------------------------------------------- kept on this PC for now
+//
+// Chats brought in with "Keep on this PC for now" are private ones (so nothing of them goes up,
+// whatever happens to them here, and no PC's older engine sends them either) that are to be sent
+// to GitHub later, many at once.
+
+/** Marks chats as kept here, before they are copied in. One GitHub has already isn't. */
+export function keepHere(ids) {
+  ensureRepo();
+  if (!privateChats()) return { ok: false, code: "private-unreadable", err: `Couldn't keep them on this PC: ${PRIVATE_UNREADABLE}.` };
+  const safe = keepOldChats();
+  if (!safe.ok) return safe;
+  const st = loadState().sessions;
+  const there = new Set();
+  for (const d of fs.readdirSync(REPO_DIR, { withFileTypes: true })) if (d.isDirectory() && isProjectFolder(d.name)) for (const f of fs.readdirSync(path.join(REPO_DIR, d.name))) there.add(f.toLowerCase());
+  const mine = [...new Set(ids.map((x) => x.toLowerCase()))].filter((id) => !there.has(id) && !st[id]?.pushedAt && !st[id]?.pulledAt);
+  const at = new Date().toISOString();
+  if (mine.length) changePrivate((c) => { for (const id of mine) c[id] ??= { at, kept: true, edits: {} }; });
+  return { ok: true, kept: mine.length };
+}
+
+/**
+ * Takes the mark off those that never arrived (an import that stopped half way), so they can still
+ * come from GitHub. (Not off one made from another kept here: its first line may be on its way.)
+ */
+export function tidyKept() {
+  const kept = Object.entries(privateChats() ?? {}).filter(([, v]) => v?.kept && !v.from && !Object.keys(v.edits ?? {}).length).map(([id]) => id);
+  if (!kept.length) return { ok: true, dropped: 0 };
+  const here = localChatIds();
+  const gone = kept.filter((id) => !here.has(id));
+  if (gone.length) changePrivate((c) => { for (const id of gone) if (c[id]?.kept) delete c[id]; });
+  return { ok: true, dropped: gone.length };
+}
+/** Every chat with a file here (ids in lower case). A folder that can't be read is an error, not an empty one. */
+function localChatIds() {
+  const out = new Set();
+  if (!fs.existsSync(PROJECTS_DIR)) return out;
+  for (const d of fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })) if (d.isDirectory()) for (const f of fs.readdirSync(path.join(PROJECTS_DIR, d.name))) if (f.endsWith(".jsonl")) out.add(f.slice(0, -".jsonl".length).toLowerCase());
+  return out;
+}
+
+/**
+ * Chats kept here are to go to GitHub: from now on they are like any other, and wait to be uploaded
+ * (pushPending, or the next sync). An id that isn't one of them is left alone.
+ */
+export function sendKept(ids) {
+  ensureRepo();
+  const secret = privateChats();
+  if (!secret) return { ok: false, code: "private-unreadable", err: `Couldn't send them: ${PRIVATE_UNREADABLE}.` };
+  const wanted = new Set(ids.map((x) => x.toLowerCase()).filter((id) => secret[id]?.kept && secret[id].edits?.deleted !== true));
+  const found = existingLocalChats(wanted, { evenKept: true });
+  // Their names and tags first, while they are still marked: see setPrivate's share.
+  const { sessions } = readStateLogs();
+  const merged = mergedState();
+  const ops = found.flatMap((c) => heldEdits(c.id, secret[c.id.toLowerCase()], sessions, merged));
+  if (ops.length) {
+    const r = appendStateOps(ops, { evenPrivate: true });
+    if (!r.ok) return r;
+  }
+  // Waiting to go up before they stop being marked: at no moment neither.
+  let chats = [];
+  withStateLock(() => {
+    chats = queueExistingChats(new Set(found.map((c) => c.id.toLowerCase())), { evenKept: true });
+    changePrivate((c) => { for (const x of chats) delete c[x.id.toLowerCase()]; });
+  });
+  const at = new Date().toISOString();
+  updateState((s) => { for (const c of chats) s.sessions[c.id] = { ...s.sessions[c.id], sharedAt: at }; });
+  const left = leftOut();
+  if (left && chats.some((c) => left.has(c.id.toLowerCase()))) {
+    const sent = new Set(chats.map((c) => c.id.toLowerCase()));
+    for (const p of [LEFT_OUT_PATH, `${LEFT_OUT_PATH}.bak`]) writeJson(p, { ids: [...left].filter((x) => !sent.has(x)) });
+  }
+  log(`${chats.length} chat(s) kept on this PC go to GitHub`);
+  return { ok: true, sent: chats.length };
+}
+
+const CLAUDE_SETTINGS = path.join(CLAUDE_DIR, "settings.json");
+const KEEP_DAYS = 3650;
+/**
+ * Claude Code deletes chats nobody has used for 30 days, by its own setting (cleanupPeriodDays).
+ * Where this PC has the only whole copy (a chat kept here, one whose pictures don't go up), that
+ * is set to ten years, in this workspace's own Claude settings. A number you chose stays: with a
+ * short one the answer is no, and why.
+ */
+export function keepOldChats() {
+  const no = (err) => ({ ok: false, code: "clean-up", err });
+  let raw = null;
+  let settings = {};
+  try {
+    raw = fs.readFileSync(CLAUDE_SETTINGS, "utf8");
+  } catch (e) {
+    if (e.code !== "ENOENT") return no(`Claude Code's settings (${CLAUDE_SETTINGS}) can't be read, so it can't be told to keep old chats.`);
+  }
+  if (raw?.trim()) {
+    try { settings = JSON.parse(raw); } catch { settings = null; }
+    if (!isObject(settings)) return no(`Claude Code's settings (${CLAUDE_SETTINGS}) have a mistake in them, so it can't be told to keep old chats. Mend the file first.`);
+  }
+  const days = settings.cleanupPeriodDays;
+  if (typeof days === "number" && days >= 365) return { ok: true };
+  if (days !== undefined && days !== null) return no(`Claude Code is set to delete chats on this PC after ${days} days, and these would be their only full copies. Take cleanupPeriodDays out of ${CLAUDE_SETTINGS} first.`);
+  try {
+    fs.mkdirSync(CLAUDE_DIR, { recursive: true });
+    if (raw !== null) try { fs.writeFileSync(`${CLAUDE_SETTINGS}.backup-before-keeping-chats`, raw, { flag: "wx" }); } catch (e) { if (e.code !== "EEXIST") throw e; }
+    let to = CLAUDE_SETTINGS;
+    try { to = fs.realpathSync(CLAUDE_SETTINGS); } catch {} // (a link stays one)
+    writeJson(to, { ...settings, cleanupPeriodDays: KEEP_DAYS });
+  } catch (e) {
+    return no(`Claude Code's settings (${CLAUDE_SETTINGS}) couldn't be changed, so it can't be told to keep old chats: ${e.message}`);
+  }
+  log(`Claude Code keeps chats for ${KEEP_DAYS} days now (${CLAUDE_SETTINGS})`);
+  return { ok: true, changed: true };
 }
 
 /**
@@ -3841,7 +4038,7 @@ export function pushSession(args, { hold = false } = {}) {
     if (!dryRun && loadState().sessions[id]?.pending) clearPending(id);
     return true;
   };
-  const privateAnswer = { ok: false, auto, id, private: true, code: "private", msg: PRIVATE_MESSAGE };
+  const privateAnswer = { ok: false, auto, id, private: true, code: "private", msg: privateChats()?.[id.toLowerCase()]?.kept ? KEPT_MESSAGE : PRIVATE_MESSAGE };
   if (keptPrivate()) return auto ? undefined : privateAnswer;
   // (The app, at the end of a reply others may be waiting for: only a chat they can have. Any other
   // goes up as a hook's upload does, with its skips and its wait.)
@@ -3855,7 +4052,7 @@ export function pushSession(args, { hold = false } = {}) {
     if (!dryRun) markPending(id, { transcript, cwd, reason: "failed" });
     throw new Error(LEFT_OUT_UNREADABLE);
   }
-  if (!auto && !dryRun && left?.has(id.toLowerCase())) wantUploaded(new Set([id.toLowerCase()]));
+  if (!auto && !dryRun && left?.has(id.toLowerCase())) for (const p of [LEFT_OUT_PATH, `${LEFT_OUT_PATH}.bak`]) writeJson(p, { ids: [...left].filter((x) => x !== id.toLowerCase()) });
 
   sleep(Number(args.after) || 0); // trailing debounce: upload whatever the conversation looks like by then
   if (args.after && keptPrivate()) return auto ? undefined : privateAnswer;
@@ -4292,11 +4489,11 @@ export function drainPendingUploads() {
  * The chats on this PC that have never been uploaded or downloaded, oldest first. With
  * ~/.claude in a cloud folder, only this PC's own project folders: the rest are other PCs'.
  */
-export function existingLocalChats(only) {
+export function existingLocalChats(only, { evenKept = false } = {}) {
   const known = loadState().sessions || {};
-  const left = leftOut();
+  const left = evenKept ? new Set() : leftOut();
   if (!left) throw new Error(LEFT_OUT_UNREADABLE);
-  const secret = privateChats();
+  const secret = evenKept ? {} : privateChats();
   if (!secret) throw new Error(PRIVATE_UNREADABLE);
   const owned = cloudSyncedClaudeDir() ? knownOwnedNames() : null;
   const copies = new Map();
@@ -4327,8 +4524,8 @@ export function existingLocalChats(only) {
  * Marks every chat existingLocalChats finds as waiting to upload, in one write, and clears
  * set-up's note that this is due: from then on any sync on this PC uploads them.
  */
-function queueExistingChats(only) {
-  const chats = existingLocalChats(only);
+function queueExistingChats(only, opts) {
+  const chats = existingLocalChats(only, opts);
   if (chats.length) {
     const at = new Date().toISOString();
     updateState((s) => {
@@ -4379,9 +4576,8 @@ function requeueTooBig() {
  * an excluded project, deleted on another PC) and still waiting; with ok false when it
  * stopped, and why: offline, or code "busy", "auth", "push" or "conflict".
  */
-export function uploadExisting({ onProgress = () => {}, onWait = () => {}, batchChats, batchBytes, only, chosen = false } = {}) {
+export function uploadExisting({ onProgress = () => {}, onWait = () => {}, batchChats, batchBytes, only } = {}) {
   ensureRepo();
-  if (chosen && only) wantUploaded(only); // (asked for by hand: no longer kept back)
   const chats = queueExistingChats(only);
   onProgress({ done: 0, total: chats.length });
   const sizes = { ...(batchChats ? { batchChats } : {}), ...(batchBytes ? { batchBytes } : {}) };
@@ -4446,13 +4642,11 @@ export function pullOne(s, targetDir, allow, { open = openSessions(), known = kn
   for (const other of copies) {
     if (samePath(other, dest)) continue;
     try {
-      const whole = withPicturesFrom(readBig(dest), readBig(other));
-      // (One that is open isn't rewritten: both copies stay as they are until it closes.)
-      if (whole && (allowOpen || inUse)) continue;
-      if (whole) {
-        writeNew(dest, whole);
-        status = "updated";
-      }
+      const was = readBig(dest);
+      const whole = withPicturesFrom(was, readBig(other));
+      // (One that is open, or written to right now, isn't rewritten: both copies stay as they are until the next time.)
+      if (whole && (allowOpen || inUse || !replaceCopy(dest, whole, was))) continue;
+      if (whole) status = "updated";
       const extra = missingLines(readBig(other), readBig(dest));
       if (extra.length) {
         appendLines(dest, extra);
