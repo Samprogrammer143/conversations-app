@@ -225,7 +225,11 @@ export function query({ prompt, options = {} }) {
       const c = m?.message?.content;
       const note = (b) => b.type === "text" && b.text.startsWith("<system-reminder>");
       if (Array.isArray(c) && c.some(note)) await handle(textOf(c.filter((b) => !note(b))), c);
-      else await handle(textOf(c));
+      else {
+        const pictures = Array.isArray(c) ? c.filter((b) => b.type === "image") : [];
+        const text = textOf(c);
+        await handle(text, pictures.length ? [...pictures, { type: "text", text }] : text);
+      }
     }
     out.end();
   })().catch(() => out.end());

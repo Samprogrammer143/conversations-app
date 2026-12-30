@@ -631,6 +631,10 @@
 }
 
 /* Toasts: over the bar. */
+/* (Over the photos and the words that wait to go, not on them.) */
+body:has(.ph-pill .photos) .toasts {
+  translate: 0 -88px;
+}
 body:has(.ph-app) .toasts {
   bottom: calc(var(--bottom) + var(--bar) + 76px);
 }
@@ -733,4 +737,13 @@ body:has(.ph-app) .scrim > :is(.sheet, .s-dialog) .btn {
 }
 .ph-tab .agent-panel .agent-row:hover:not(:active) {
   background: none;
+}
+/* (A picture is taken off with a finger: more to hit than there is to see.) */
+.ph-tab .attach-chip .remove {
+  position: relative;
+}
+.ph-tab .attach-chip .remove::after {
+  content: "";
+  position: absolute;
+  inset: -13px;
 }

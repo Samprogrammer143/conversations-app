@@ -46711,6 +46711,8 @@ var REMOTE_CHANNELS = /* @__PURE__ */ new Set([
   "percy:brief",
   "percy:set",
   "percy:write",
+  // The pictures you sent him, for his chat.
+  "percy:image",
   "percy:react",
   "percy:retry",
   "percy:decide",

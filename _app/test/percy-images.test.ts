@@ -227,8 +227,8 @@ describe("what the window hands over", () => {
     expect(validAttachments(Array.from({ length: 10 }, () => red))!.length).toBe(10);
     expect(validAttachments(Array.from({ length: 11 }, () => red))).toBeNull();
   });
-  it("a phone can write to him, and isn't sent the pictures", () => {
+  it("a phone can write to him with pictures, and sees the ones you sent", () => {
     expect(REMOTE_CHANNELS.has("percy:write")).toBe(true);
-    expect(REMOTE_CHANNELS.has("percy:image")).toBe(false);
+    expect(REMOTE_CHANNELS.has("percy:image")).toBe(true);
   });
 });

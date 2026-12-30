@@ -905,21 +905,38 @@ export function Bubble({ m, s, typed, more, newest = false }: { m: Message; s: P
 
 /**
  * The pictures you sent with a message. They are files on the PC you wrote on: there they show, and
- * open whole; on another PC, or your phone, it says how many there were.
+ * open whole, on your phone too; on another PC it says how many there were.
  */
-let notSent = false; // a phone isn't sent them: after its first no, it doesn't ask again
-const smallImage = (id: string) => (notSent ? Promise.resolve(null) : api.percy.image(id).catch(() => ((notSent = true), null)));
+const small = new Map<string, string>(); // (read once: to a phone each comes over its connection)
+/** null: it isn't on this PC. undefined: the PC couldn't be asked (no connection, or an older Pigeon). */
+const smallImage = async (id: string) => {
+  const src = small.get(id) ?? (await api.percy.image(id).catch(() => undefined));
+  if (src) small.set(id, src);
+  return src;
+};
 function SentImages({ images }: { images: ImageRef[] }) {
-  const [srcs, setSrcs] = useState<(string | null)[] | null>(null);
+  const [srcs, setSrcs] = useState<(string | null | undefined)[] | null>(null);
   const [open, setOpen] = useState<ShownImage | null>(null);
+  const [again, setAgain] = useState(0);
   const ids = images.map((i) => i.id).join();
   useEffect(() => {
     let alive = true;
-    void Promise.all(images.map((i) => smallImage(i.id))).then((r) => alive && setSrcs(r));
+    // (Over a phone's connection they take a moment: until then it says how many.)
+    const slow = setTimeout(() => setSrcs((now) => now ?? images.map(() => null)), 400);
+    void Promise.all(images.map((i) => smallImage(i.id))).then((r) => (clearTimeout(slow), alive && setSrcs(r)));
     return () => {
       alive = false;
+      clearTimeout(slow);
     };
-  }, [ids]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ids, again]); // eslint-disable-line react-hooks/exhaustive-deps
+  // (A phone that has its PC back.)
+  const unasked = !!srcs?.includes(undefined);
+  useEffect(() => {
+    if (!unasked) return;
+    const back = () => setAgain((n) => n + 1);
+    window.addEventListener("app:resync-chat", back);
+    return () => window.removeEventListener("app:resync-chat", back);
+  }, [unasked]);
   if (!srcs) return null;
   const away = srcs.filter((s) => !s).length;
   const show = (i: number, src: string) => void api.percy.image(images[i].id, true).catch(() => null).then((whole) => setOpen({ ref: { mediaType: images[i].mediaType }, src: whole ?? src, digest: images[i].id, label: `Image you sent: ${images[i].name}` }));

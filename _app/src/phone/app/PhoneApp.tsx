@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "../../renderer/components/Icon";
 import { Detail } from "../../renderer/features/Detail";
 import { Toasts } from "../../renderer/features/Overlays";
+import { PhotoSheet } from "./PhotoSheet";
 import { PrivacySheet } from "../../renderer/features/People";
 
 import { useStore } from "../../renderer/lib/store";
@@ -431,6 +432,7 @@ export function PhoneApp() {
       <Sheets />
       <JoiningSheet />
       <AskNotify />
+      <PhotoSheet />
       <Toasts />
       <PrivacySheet />
     </>
