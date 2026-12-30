@@ -1028,8 +1028,12 @@ export class BrowserPane extends EventEmitter {
     // Pigeon started again since you let chats sign in without asking: the card names every site it opens again.
     const again = quiet === null && lock === "hello" && mayQuiet && login.quiet ? vault!.quietWaiting().slice(0, 12) : [];
     if (quiet === null) {
-      const lines = [wc.getURL(), ...(login.username ? [`Username: ${login.username}`] : []), ...(lock === "hello" ? ["", "Windows Hello asks next."] : [])];
+      // (The page's address comes last and short: a long one would push the names out of sight.)
+      const page = `${origin}${new URL(wc.getURL()).pathname}`;
+      const lines = [...(login.username ? [`Username: ${login.username}`] : []), ...(lock === "hello" ? ["Windows Hello asks next."] : [])];
       if (again.length) lines.push("", "After that, and until Pigeon restarts, chats sign in here without asking:", ...again.map((a) => `${hostOf(a.origin)}${a.username ? ` (${a.username})` : ""}`));
+      if (lines.length) lines.push("");
+      lines.push(page.length > 120 ? `${page.slice(0, 119)}…` : page);
       await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lines.join("\n"), why: "Signing in with a saved password always asks. The model never sees the password." });
     }
     this.stillUsable(key, id, signal);
@@ -1038,7 +1042,7 @@ export class BrowserPane extends EventEmitter {
     else {
       this.agentWaiting(key, true);
       try {
-        password = await vault!.reveal(login.id, `Sign in to ${host} for ${who}`, again.map((a) => a.mark));
+        password = await vault!.reveal(login.id, `Sign in to ${host} for ${who}`, again);
       } catch (e) {
         throw new AgentRefused(e instanceof VaultLocked ? `${e.message} The app didn't sign in.` : "The saved password couldn't be opened. Ask the user to sign in.");
       } finally {

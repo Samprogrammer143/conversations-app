@@ -249,6 +249,13 @@ const MAX_ANSWERS = 3;
 
 const SAME_LOGIN = "That website and username are saved already. Edit that one instead.";
 
+/** A sign-in that waits for Windows Hello, as the card before it names it: its mark counts only with that name. */
+export interface QuietWaiting {
+  origin: string;
+  username: string;
+  mark: string;
+}
+
 /** A password open in the app's memory, for a sign-in you let chats use without asking: only as it was when it was opened. */
 interface OpenLogin {
   mark: string;
@@ -737,7 +744,7 @@ export class Vault {
   }
 
   /** `alsoOpen`: the sign-ins chats may use without asking that its card named (`quietWaiting`), opened with it. */
-  async reveal(id: string, reason: string, alsoOpen: string[] = []): Promise<string> {
+  async reveal(id: string, reason: string, alsoOpen: QuietWaiting[] = []): Promise<string> {
     const f = this.vault();
     const login = f?.logins[id];
     if (!f || !login) throw new VaultUnavailable("That saved password is gone.");
@@ -763,8 +770,8 @@ export class Vault {
     return quietSite(m.origin) && markFits(mark, f.logins[id].secret) && eq(mark, this.quietMark(key, f, id, m, mark.split("|")[0])) ? mark : null;
   }
 
-  /** Just unlocked (you confirmed): of the marks given, those that are real stay open in memory. */
-  private openMarked(was: Local, W: Buffer, priv: Buffer, marks: string[]) {
+  /** Just unlocked (you confirmed): of the ones named, those whose mark is real, for that very site and username, stay open in memory. */
+  private openMarked(was: Local, W: Buffer, priv: Buffer, named: QuietWaiting[]) {
     // Read again: one may have been turned off while Windows Hello asked.
     const f = this.vault();
     if (!f?.quiet || f.lock === "os" || f.w !== was.w || !this.sameKeys(f, was.keys)) return;
@@ -774,7 +781,7 @@ export class Vault {
       const login = f.logins[id];
       const m = login && this.meta(L, login);
       const mark = m && this.marked(key, f, id, m);
-      if (!mark || !marks.includes(mark)) continue;
+      if (!mark || !named.some((n) => n.mark === mark && n.origin === m.origin && n.username === m.username)) continue;
       try {
         const password = sealAes(memoryKey, Buffer.from(this.openSecret(priv, login.secret), "utf8"));
         this.opened(sealAes(memoryKey, key)).set(id, { mark, origin: m.origin, username: m.username, password });
@@ -840,13 +847,19 @@ export class Vault {
    * Sign-ins the file says chats may use without asking, that wait for Windows Hello (the app
    * started again): the card before it names them all, as nothing but you can tell an old file by it.
    */
-  quietWaiting(): { origin: string; username: string; mark: string }[] {
+  quietWaiting(): QuietWaiting[] {
+    // (One read of the file: the names and the marks belong together.)
     const f = this.vault();
     if (!f?.quiet || f.lock === "os") return [];
+    const L = this.listKey(f);
     const open = openLogins.get(this.file())?.logins;
-    return this.list()
-      .logins.filter((l) => l.quiet && open?.get(l.id)?.mark !== f.quiet![l.id])
-      .map((l) => ({ origin: l.origin, username: l.username, mark: f.quiet![l.id] }));
+    const waiting: QuietWaiting[] = [];
+    for (const [id, mark] of Object.entries(f.quiet)) {
+      const login = f.logins[id];
+      const m = login && this.meta(L, login);
+      if (m && quietSite(m.origin) && markFits(mark, login.secret) && open?.get(id)?.mark !== mark) waiting.push({ origin: m.origin, username: m.username, mark });
+    }
+    return waiting;
   }
 
   /**
@@ -891,7 +904,7 @@ export class Vault {
     const mark = this.quietMark(this.quietKey(W), cur, id, now);
     cur.quiet = { ...cur.quiet, [id]: mark };
     this.write(cur);
-    this.openMarked(cur, W, priv, [mark]);
+    this.openMarked(cur, W, priv, [{ mark, origin: now.origin, username: now.username }]);
   }
 
   async setLock(lock: "hello" | "os"): Promise<void> {

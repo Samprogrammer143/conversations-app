@@ -199,7 +199,7 @@ describe("sign-ins chats may use without asking", () => {
     h.asked.length = 0;
     const waiting = again.quietWaiting();
     expect(waiting.map((w) => w.origin).sort()).toEqual([site, "https://b.example"]);
-    expect(await again.reveal(a.id, "sign in", waiting.map((w) => w.mark))).toBe("pw-a");
+    expect(await again.reveal(a.id, "sign in", waiting)).toBe("pw-a");
     expect(again.quietWaiting()).toEqual([]);
     expect(await again.openQuietly(a.id, site)).toBe("pw-a");
     expect(await again.openQuietly(b.id, "https://b.example")).toBe("pw-b");
@@ -214,7 +214,10 @@ describe("sign-ins chats may use without asking", () => {
     for (const forged of [f.quiet[a.id], "x", createHash("sha256").update("guess").digest("base64"), true]) {
       fs.writeFileSync(fileOf(d), JSON.stringify({ ...f, quiet: { ...f.quiet, [b.id]: forged } }));
       expect(await v.openQuietly(b.id, "https://b.example")).toBeNull();
-      await v.reveal(a.id, "t", [String(forged), f.quiet[a.id]]);
+      await v.reveal(a.id, "t", [
+        { origin: "https://b.example", username: "sam", mark: String(forged) },
+        { origin: site, username: "sam", mark: f.quiet[a.id] },
+      ]);
       expect(await v.openQuietly(b.id, "https://b.example")).toBeNull();
     }
     // Another site or username under the marked sign-in: its mark no longer counts.
@@ -237,7 +240,7 @@ describe("sign-ins chats may use without asking", () => {
       const again = await restarted(d, hello().sign);
       for (const x of [v, again]) {
         expect(await x.openQuietly(a.id, site)).toBeNull();
-        await x.reveal(b.id, "t", [m, ...x.quietWaiting().map((w) => w.mark)]);
+        await x.reveal(b.id, "t", [{ origin: site, username: "sam", mark: m }, ...x.quietWaiting()]);
         expect(await x.openQuietly(a.id, site)).toBeNull();
       }
     }
@@ -252,7 +255,7 @@ describe("sign-ins chats may use without asking", () => {
     fs.writeFileSync(fileOf(d), old);
     expect(v.list().logins.some((l) => l.quiet)).toBe(false);
     expect(await v.openQuietly(a.id, site)).toBeNull();
-    await v.reveal(b.id, "t", [onDisk(d).quiet[a.id]]);
+    await v.reveal(b.id, "t", [{ origin: site, username: "sam", mark: onDisk(d).quiet[a.id] }]);
     expect(await v.openQuietly(a.id, site)).toBeNull();
     const again = await restarted(d, hello().sign);
     expect(await again.openQuietly(a.id, site)).toBeNull();
@@ -262,6 +265,23 @@ describe("sign-ins chats may use without asking", () => {
     expect(await v.openQuietly(a.id, site)).toBe("pw-a");
     fs.writeFileSync(fileOf(d), old);
     expect(await v.openQuietly(a.id, site)).toBeNull();
+  });
+
+  it("names swapped in the file while the card is up open nothing the card didn't name", async () => {
+    const { d, v, a, b } = await made();
+    const c = await v.save("https://c.example", "sam", "pw-c", true);
+    await v.setQuiet(a.id, true, "t");
+    await v.setQuiet(c.id, true, "t");
+    const old = onDisk(d);
+    await v.setQuiet(a.id, false, "");
+    const again = await restarted(d, hello().sign);
+    fs.writeFileSync(fileOf(d), JSON.stringify({ ...old, logins: { ...old.logins, [a.id]: { ...old.logins[a.id], meta: old.logins[b.id].meta } } }));
+    const named = again.quietWaiting();
+    expect(named.map((w) => w.origin)).not.toContain(site);
+    fs.writeFileSync(fileOf(d), JSON.stringify(old));
+    expect(await again.reveal(c.id, "t", named)).toBe("pw-c");
+    expect(await again.openQuietly(c.id, "https://c.example")).toBe("pw-c");
+    expect(await again.openQuietly(a.id, site)).toBeNull();
   });
 
   it("one taken away in another window is gone in this one for good", async () => {
@@ -277,7 +297,7 @@ describe("sign-ins chats may use without asking", () => {
 
   it("never for a site on this PC itself, nor without https", async () => {
     const { v } = await made();
-    for (const o of ["http://localhost:3000", "https://localhost", "https://app.localhost:8443", "https://127.0.0.1", "https://127.1.2.3:44", "https://[::1]:3000", "http://a.example"]) {
+    for (const o of ["http://localhost:3000", "https://localhost", "https://app.localhost:8443", "https://127.0.0.1", "https://127.1.2.3:44", "https://192.168.1.20", "https://my-pc", "https://my-pc.local", "https://[::1]:3000", "http://a.example"]) {
       const l = await v.save(o, "sam", "pw", true);
       await expect(v.setQuiet(l.id, true, "t")).rejects.toThrow(/without asking/);
       expect(await v.openQuietly(l.id, o)).toBeNull();
@@ -319,7 +339,7 @@ describe("sign-ins chats may use without asking", () => {
     const f = onDisk(d);
     fs.writeFileSync(fileOf(d), JSON.stringify({ ...f, logins: { ...f.logins, [a.id]: { ...f.logins[a.id], secret: f.logins[other.id].secret } } }));
     expect(await v.openQuietly(a.id, site)).toBeNull();
-    expect(await v.reveal(a.id, "t", v.quietWaiting().map((w) => w.mark))).toBe("pw-from-there");
+    expect(await v.reveal(a.id, "t", v.quietWaiting())).toBe("pw-from-there");
     expect(await v.openQuietly(a.id, site)).toBeNull();
   });
 

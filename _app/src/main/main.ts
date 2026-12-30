@@ -1079,8 +1079,23 @@ function registerBrowser() {
     await googleSignOut(settingsWorkspace(event, id).id);
     return true;
   });
+  // Another workspace's own window keeps the sign-ins chats may use without asking in its memory:
+  // those are changed there only, so what you take away is gone at once.
+  const otherWindow = (id: string) => id !== currentWorkspace().id;
+  const openFirst = (name: string) => `Chats may sign in without asking there. Open ${name} in Pigeon first, then change this in its Settings.`;
+  /** (A file that can't be read has none, and can still be started again.) */
+  const quietOnes = (vault: Vault): string[] => {
+    try {
+      return vault.list().logins.filter((l) => l.quiet).map((l) => l.id);
+    } catch {
+      return [];
+    }
+  };
   ipcMain.handle("browser:resetPasswords", (event, id: unknown) => {
-    vaultFor(settingsWorkspace(event, id).dataDir).reset();
+    const workspace = settingsWorkspace(event, id);
+    const vault = vaultFor(workspace.dataDir);
+    if (otherWindow(workspace.id) && quietOnes(vault).length) throw new Error(openFirst(workspace.name));
+    vault.reset();
     return true;
   });
   // Typed in by you (H8), or changed (H9: no password: the one that is there stays).
@@ -1093,11 +1108,16 @@ function registerBrowser() {
     const username = typeof o.username === "string" ? o.username.trim().slice(0, 500) : "";
     const password = typeof o.password === "string" ? o.password.slice(0, 5000) : "";
     const vault = vaultFor(workspace.dataDir);
+    const quiet = quietOnes(vault);
+    const same = (l: { id: string; origin: string; username: string }) => (typeof o.id === "string" ? l.id === o.id : l.origin === origin && l.username === username);
+    if (otherWindow(workspace.id) && vault.list().logins.some((l) => same(l) && quiet.includes(l.id))) throw new Error(openFirst(workspace.name));
     if (typeof o.id === "string") vault.edit(o.id.slice(0, 64), { origin, username, password: password || null });
     else if (!password) throw new Error("Type the password.");
     else await vault.add(origin, username, password, readBrowserPreferences(workspace.dataDir).helloFirst);
     if (workspace.id === currentWorkspace().id) passwordSync?.schedule();
-    return true;
+    // (It was on, and what changed turned it off.)
+    const left = quietOnes(vault);
+    return { asksAgain: quiet.some((x) => !left.includes(x)) };
   });
   // Chats sign in with it without asking (only you, only here in Settings; turning it on asks Windows Hello).
   ipcMain.handle("browser:quietSignIn", async (event, id: unknown, loginId: unknown, on: unknown) => {
@@ -1160,7 +1180,10 @@ function registerBrowser() {
     return (await phoneLink?.removePhone(phone)) ?? { ok: false, err: "The phones couldn't be reached just now." };
   });
   ipcMain.handle("browser:forgetPassword", (event, id: unknown, loginId: unknown) => {
-    const removed = typeof loginId === "string" && loginId.length <= 64 && vaultFor(settingsWorkspace(event, id).dataDir).remove(loginId);
+    const workspace = settingsWorkspace(event, id);
+    const vault = vaultFor(workspace.dataDir);
+    if (otherWindow(workspace.id) && quietOnes(vault).includes(String(loginId))) throw new Error(openFirst(workspace.name));
+    const removed = typeof loginId === "string" && loginId.length <= 64 && vault.remove(loginId);
     if (removed) passwordSync?.schedule();
     return removed;
   });

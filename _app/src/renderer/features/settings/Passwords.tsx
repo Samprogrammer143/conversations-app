@@ -292,7 +292,7 @@ function EditPassword({ workspace, login, close }: { workspace: WorkspaceInfo; l
   const [username, setUsername] = useState(login.username);
   const [password, setPassword] = useState("");
   const { busy, error, setError, run } = useSaving();
-  const save = () => website.trim() && run(() => api.browser.savePassword(workspace.id, { id: login.id, website, username, password }), () => close("Saved."));
+  const save = () => website.trim() && run(() => api.browser.savePassword(workspace.id, { id: login.id, website, username, password }), (r) => close(r.asksAgain ? "Saved. Chats ask again before signing in here." : "Saved."));
   return (
     <Dialog title="Edit password" busy={busy} close={() => close()} onSubmit={() => void save()} buttons={<SaveButtons busy={busy} ready={!!website.trim()} label="Save" cancel={() => close()} />}>
       <Field label="Website" value={website} onChange={(v) => (setWebsite(v), setError(null))} />

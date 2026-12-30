@@ -497,7 +497,8 @@ export interface ConversationsApi {
     /** Chats on this PC sign in with it without asking (turning it on asks Windows Hello once). Settings only. */
     quietSignIn(workspaceId: string, id: string, on: boolean): Promise<boolean>;
     /** One you type in yourself, or a change to a saved one (`id`; no password: the one it has stays). */
-    savePassword(workspaceId: string, login: { id?: string; website: string; username: string; password: string }): Promise<boolean>;
+    /** `asksAgain`: chats could sign in with it without asking, and what changed turned that off. */
+    savePassword(workspaceId: string, login: { id?: string; website: string; username: string; password: string }): Promise<{ asksAgain: boolean }>;
     /** The offer to save a password you just signed in with (B6): save it, never for this site, or not now. */
     answerSave(tabId: number, answer: "save" | "never" | "dismiss"): Promise<{ ok: boolean; err?: string }>;
     open(url: string): Promise<boolean>;
@@ -993,11 +994,11 @@ export interface SavedLoginInfo {
   quiet?: boolean;
 }
 
-/** Sites chats may sign in to without asking: https, and never this PC itself (a chat could run the site there, and read the password). */
+/** Sites chats may sign in to without asking: https, with a real name, never this PC itself or one beside it (a chat could run the site there, and read the password). */
 export const quietSite = (origin: string) => {
   if (!/^https:\/\//.test(origin)) return false;
   const host = new URL(origin).hostname.replace(/\.$/, "");
-  return !/^(localhost|.*\.localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\]|\[::ffff:.*\])$/i.test(host);
+  return host.includes(".") && !/^\d+(\.\d+){3}$|\.(localhost|local|lan|internal|home\.arpa)$/i.test(host);
 };
 
 export type BrowserPreferenceChange =

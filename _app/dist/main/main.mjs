@@ -24476,7 +24476,7 @@ var CHANNELS = [
 var quietSite = (origin) => {
   if (!/^https:\/\//.test(origin)) return false;
   const host = new URL(origin).hostname.replace(/\.$/, "");
-  return !/^(localhost|.*\.localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\]|\[::ffff:.*\])$/i.test(host);
+  return host.includes(".") && !/^\d+(\.\d+){3}$|\.(localhost|local|lan|internal|home\.arpa)$/i.test(host);
 };
 
 // src/main/browser/vault.ts
@@ -24941,8 +24941,8 @@ var Vault = class {
     const mark = f.quiet?.[id];
     return quietSite(m.origin) && markFits(mark, f.logins[id].secret) && eq(mark, this.quietMark(key3, f, id, m, mark.split("|")[0])) ? mark : null;
   }
-  /** Just unlocked (you confirmed): of the marks given, those that are real stay open in memory. */
-  openMarked(was, W, priv, marks) {
+  /** Just unlocked (you confirmed): of the ones named, those whose mark is real, for that very site and username, stay open in memory. */
+  openMarked(was, W, priv, named) {
     const f = this.vault();
     if (!f?.quiet || f.lock === "os" || f.w !== was.w || !this.sameKeys(f, was.keys)) return;
     const L = this.listKey(f);
@@ -24951,7 +24951,7 @@ var Vault = class {
       const login2 = f.logins[id];
       const m = login2 && this.meta(L, login2);
       const mark = m && this.marked(key3, f, id, m);
-      if (!mark || !marks.includes(mark)) continue;
+      if (!mark || !named.some((n) => n.mark === mark && n.origin === m.origin && n.username === m.username)) continue;
       try {
         const password = sealAes(memoryKey, Buffer.from(this.openSecret(priv, login2.secret), "utf8"));
         this.opened(sealAes(memoryKey, key3)).set(id, { mark, origin: m.origin, username: m.username, password });
@@ -25015,8 +25015,15 @@ var Vault = class {
   quietWaiting() {
     const f = this.vault();
     if (!f?.quiet || f.lock === "os") return [];
+    const L = this.listKey(f);
     const open2 = openLogins.get(this.file())?.logins;
-    return this.list().logins.filter((l) => l.quiet && open2?.get(l.id)?.mark !== f.quiet[l.id]).map((l) => ({ origin: l.origin, username: l.username, mark: f.quiet[l.id] }));
+    const waiting3 = [];
+    for (const [id, mark] of Object.entries(f.quiet)) {
+      const login2 = f.logins[id];
+      const m = login2 && this.meta(L, login2);
+      if (m && quietSite(m.origin) && markFits(mark, login2.secret) && open2?.get(id)?.mark !== mark) waiting3.push({ origin: m.origin, username: m.username, mark });
+    }
+    return waiting3;
   }
   /**
    * The password of a sign-in you let chats use without asking, only for the site you said it for.
@@ -25057,7 +25064,7 @@ var Vault = class {
     const mark = this.quietMark(this.quietKey(W), cur, id, now);
     cur.quiet = { ...cur.quiet, [id]: mark };
     this.write(cur);
-    this.openMarked(cur, W, priv, [mark]);
+    this.openMarked(cur, W, priv, [{ mark, origin: now.origin, username: now.username }]);
   }
   async setLock(lock) {
     const f = this.vault();
@@ -27222,8 +27229,11 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
       }
     const again = quiet3 === null && lock === "hello" && mayQuiet && login2.quiet ? vault.quietWaiting().slice(0, 12) : [];
     if (quiet3 === null) {
-      const lines = [wc.getURL(), ...login2.username ? [`Username: ${login2.username}`] : [], ...lock === "hello" ? ["", "Windows Hello asks next."] : []];
+      const page = `${origin}${new URL(wc.getURL()).pathname}`;
+      const lines = [...login2.username ? [`Username: ${login2.username}`] : [], ...lock === "hello" ? ["Windows Hello asks next."] : []];
       if (again.length) lines.push("", "After that, and until Pigeon restarts, chats sign in here without asking:", ...again.map((a) => `${hostOf(a.origin)}${a.username ? ` (${a.username})` : ""}`));
+      if (lines.length) lines.push("");
+      lines.push(page.length > 120 ? `${page.slice(0, 119)}\u2026` : page);
       await this.approve(key3, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lines.join("\n"), why: "Signing in with a saved password always asks. The model never sees the password." });
     }
     this.stillUsable(key3, id, signal);
@@ -27232,7 +27242,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     else {
       this.agentWaiting(key3, true);
       try {
-        password = await vault.reveal(login2.id, `Sign in to ${host} for ${who}`, again.map((a) => a.mark));
+        password = await vault.reveal(login2.id, `Sign in to ${host} for ${who}`, again);
       } catch (e) {
         throw new AgentRefused(e instanceof VaultLocked ? `${e.message} The app didn't sign in.` : "The saved password couldn't be opened. Ask the user to sign in.");
       } finally {
@@ -47568,8 +47578,20 @@ function registerBrowser() {
     await googleSignOut(settingsWorkspace(event, id).id);
     return true;
   });
+  const otherWindow = (id) => id !== currentWorkspace().id;
+  const openFirst = (name) => `Chats may sign in without asking there. Open ${name} in Pigeon first, then change this in its Settings.`;
+  const quietOnes = (vault) => {
+    try {
+      return vault.list().logins.filter((l) => l.quiet).map((l) => l.id);
+    } catch {
+      return [];
+    }
+  };
   ipcMain3.handle("browser:resetPasswords", (event, id) => {
-    vaultFor(settingsWorkspace(event, id).dataDir).reset();
+    const workspace = settingsWorkspace(event, id);
+    const vault = vaultFor(workspace.dataDir);
+    if (otherWindow(workspace.id) && quietOnes(vault).length) throw new Error(openFirst(workspace.name));
+    vault.reset();
     return true;
   });
   ipcMain3.handle("browser:savePassword", async (event, id, input) => {
@@ -47581,11 +47603,15 @@ function registerBrowser() {
     const username = typeof o.username === "string" ? o.username.trim().slice(0, 500) : "";
     const password = typeof o.password === "string" ? o.password.slice(0, 5e3) : "";
     const vault = vaultFor(workspace.dataDir);
+    const quiet3 = quietOnes(vault);
+    const same9 = (l) => typeof o.id === "string" ? l.id === o.id : l.origin === origin && l.username === username;
+    if (otherWindow(workspace.id) && vault.list().logins.some((l) => same9(l) && quiet3.includes(l.id))) throw new Error(openFirst(workspace.name));
     if (typeof o.id === "string") vault.edit(o.id.slice(0, 64), { origin, username, password: password || null });
     else if (!password) throw new Error("Type the password.");
     else await vault.add(origin, username, password, readBrowserPreferences(workspace.dataDir).helloFirst);
     if (workspace.id === currentWorkspace().id) passwordSync?.schedule();
-    return true;
+    const left = quietOnes(vault);
+    return { asksAgain: quiet3.some((x) => !left.includes(x)) };
   });
   ipcMain3.handle("browser:quietSignIn", async (event, id, loginId, on2) => {
     const workspace = settingsWorkspace(event, id);
@@ -47642,7 +47668,10 @@ function registerBrowser() {
     return await phoneLink?.removePhone(phone) ?? { ok: false, err: "The phones couldn't be reached just now." };
   });
   ipcMain3.handle("browser:forgetPassword", (event, id, loginId) => {
-    const removed = typeof loginId === "string" && loginId.length <= 64 && vaultFor(settingsWorkspace(event, id).dataDir).remove(loginId);
+    const workspace = settingsWorkspace(event, id);
+    const vault = vaultFor(workspace.dataDir);
+    if (otherWindow(workspace.id) && quietOnes(vault).includes(String(loginId))) throw new Error(openFirst(workspace.name));
+    const removed = typeof loginId === "string" && loginId.length <= 64 && vault.remove(loginId);
     if (removed) passwordSync?.schedule();
     return removed;
   });
