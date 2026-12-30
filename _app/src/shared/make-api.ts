@@ -30,6 +30,8 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       restart: () => invoke("app:restart"),
       showSettings: (section) => invoke("app:showSettings", section),
       phoneAsking: () => invoke("phone:asking"),
+      phones: () => invoke("phone:list"),
+      getPhoneApp: () => invoke("phone:getApp"),
       phoneAnswer: (id, yes) => invoke("phone:answer", id, yes),
       showMain: (conversationId) => invoke("app:showMain", conversationId),
       toggleFlyout: () => invoke("app:toggleFlyout"),

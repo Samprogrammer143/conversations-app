@@ -17,6 +17,7 @@ import { ctrlLabel, keyLabel, mod } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { SentBubble, Transcript } from "./Transcript";
 import { ChatAppCard } from "./AppCards";
+import { PhoneChatCard, usePhoneOffer } from "./PhoneApp";
 import { ResumeBanner, useResume } from "./Resume";
 import { GoalBar } from "./Goal";
 import { McpPanel } from "./McpPanel";
@@ -1405,6 +1406,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
   const sent = useStore((s) => (detail ? s.sent[detail.row.id] : undefined));
   // Carrying on by itself at a usage limit's reset (its card replaces the limit's error).
   const resumeWait = useResume(detail?.row.id ?? "");
+  const phoneOffered = usePhoneOffer(detail?.row.id ?? "");
   const [scroll, setScroll] = useState({ scrolled: false, atBottom: true });
   const [newCount, setNewCount] = useState(0);
   const footer = useRef<HTMLDivElement>(null);
@@ -1530,7 +1532,9 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
         running={running}
         settled={statusLoaded && !running && !status?.queued.length}
         tail={
-          liveAgents.length || status?.permission ? (
+          !running && phoneOffered ? (
+            <PhoneChatCard />
+          ) : liveAgents.length || status?.permission ? (
             <>
               {liveAgents.map((a) => (
                 <LiveAgentCard key={a.id} conversationId={row.id} a={a} />
@@ -1539,7 +1543,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
             </>
           ) : null
         }
-        tailKey={[...liveAgents.map((a) => a.id), status?.permission?.requestId ?? ""].join(",") || null}
+        tailKey={(!running && phoneOffered && "phone") || [...liveAgents.map((a) => a.id), status?.permission?.requestId ?? ""].join(",") || null}
         marks={copyMark(copy) ? [copyMark(copy)!] : []}
         away={status?.away ? { ...status.away, who: ENGINE_OF[companyFor(status.model ?? row.model)] } : null}
       />

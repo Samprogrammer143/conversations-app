@@ -131,7 +131,7 @@ export function SearchField({ label, value, onChange }: { label: string; value: 
 }
 
 /** A sheet over the page: Tab stays in it, Escape and a click beside it close it (not while it's busy). */
-export function Dialog({ title, busy, close, onSubmit, children, buttons }: { title: string; busy?: boolean; close: () => void; onSubmit?: () => void; children: ReactNode; buttons: ReactNode }) {
+export function Dialog({ title, busy, close, onSubmit, children, buttons, className }: { title: string; className?: string; busy?: boolean; close: () => void; onSubmit?: () => void; children: ReactNode; buttons?: ReactNode }) {
   const box = useRef<HTMLFormElement>(null);
   const id = useId();
   const now = useRef({ busy, close });
@@ -161,10 +161,10 @@ export function Dialog({ title, busy, close, onSubmit, children, buttons }: { ti
   };
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && !busy && close()}>
-      <form className="s-dialog" role="dialog" aria-modal="true" aria-labelledby={id} ref={box} tabIndex={-1} onKeyDown={trap} onSubmit={(e) => (e.preventDefault(), !busy && onSubmit?.())}>
+      <form className={className ? `s-dialog ${className}` : "s-dialog"} role="dialog" aria-modal="true" aria-labelledby={id} ref={box} tabIndex={-1} onKeyDown={trap} onSubmit={(e) => (e.preventDefault(), !busy && onSubmit?.())}>
         <h2 id={id}>{title}</h2>
         {children}
-        <div className="s-actions-row">{buttons}</div>
+        {buttons && <div className="s-actions-row">{buttons}</div>}
       </form>
     </div>
   );

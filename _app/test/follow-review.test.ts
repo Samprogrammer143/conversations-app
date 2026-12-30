@@ -22,7 +22,7 @@ function whole(name: string, files: Record<string, string> | null) {
   const projects = [known(files && at)];
   for (const [f, s] of Object.entries(files ?? {})) w(path.join(at, f), s);
   const follow = new Follow({
-    dir: p.dir, store: p.store, gh: p.gh, projects: () => projects, setFolder: (id, f) => (projects.find((x) => x.id === id)!.folder = f), working: () => [], pc: () => name, otherPc: () => null, safe: () => true, keys: async () => {}, sharing: () => false, connected: () => true,
+    dir: p.dir, store: p.store, gh: p.gh, projects: () => projects, setFolder: (id, f) => (projects.find((x) => x.id === id)!.folder = f), working: () => [], pc: () => name, otherPc: () => null, safe: () => true, keys: async () => {}, sharing: () => false, connected: () => true, settled: () => true,
     home: () => p.home, documents: () => path.join(p.home, "Documents"), shown: (f) => f, changed: () => {}, tell: () => {}, log: () => {},
   });
   const fresh = () => ((p.store as unknown as { freshAt: number }).freshAt = 0, follow.refresh(true));

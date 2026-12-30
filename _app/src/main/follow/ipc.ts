@@ -14,6 +14,7 @@ function choices<T extends null | never>(v: unknown, nulls: boolean): Record<str
 
 export function registerFollow(d: { handle: (channel: string, fn: (...args: any[]) => unknown) => void; follow: Follow; pickFolder: (title: string) => Promise<string | null>; open: (project: string | null) => void }) {
   const { handle, follow } = d;
+  const picked = (list: unknown) => (Array.isArray(list) ? list : []).filter((x) => isId(x?.id)).map((x) => ({ id: x.id as string, choices: choices<never>(x.choices, false) }));
   /** Whatever goes wrong is said, in words. */
   const said = (channel: string, fn: (...args: any[]) => Promise<{ ok: boolean; err?: string }> | { ok: boolean; err?: string }) =>
     handle(channel, async (...args: unknown[]) => {
@@ -27,7 +28,7 @@ export function registerFollow(d: { handle: (channel: string, fn: (...args: any[
   handle("follow:count", () => void follow.count());
   handle("follow:look", (id: unknown, c: unknown) => (isId(id) ? follow.look(id, choices<never>(c, false)) : { err: NO.err }));
   said("follow:add", (list: unknown) => {
-    const all = (Array.isArray(list) ? list : []).filter((x) => isId(x?.id)).map((x) => ({ id: x.id as string, choices: choices<never>(x.choices, false) }));
+    const all = picked(list);
     return all.length ? follow.add(all) : NO;
   });
   said("follow:stop", (id: unknown) => (isId(id) ? follow.stopSaving(id) : NO));
@@ -53,6 +54,9 @@ export function registerFollow(d: { handle: (channel: string, fn: (...args: any[
   });
   said("follow:bring", (ids: unknown) => follow.bring((Array.isArray(ids) ? ids : []).filter(isId)));
   said("follow:askOther", (id: unknown) => (isId(id) ? follow.askOther(id) : NO));
+  said("follow:cancelAsk", (id: unknown) => (isId(id) ? follow.cancelAsk(id) : NO));
+  said("follow:everyday", (yes: unknown, list: unknown) => follow.setEveryday(yes === true, picked(list)));
+  said("follow:leave", (id: unknown) => (isId(id) ? follow.leave(id) : NO));
   handle("follow:kept", (id: unknown) => (isId(id) ? follow.keptOf(id).slice(0, 500) : []));
   said("follow:putBack", (id: unknown) => (typeof id === "string" && /^\d{13}-[0-9a-f]{8}$/.test(id) ? follow.putBack(id) : NO));
   handle("follow:open", (id: unknown) => d.open(isId(id) ? id : null));

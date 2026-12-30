@@ -82,6 +82,8 @@ export function DevicesSettings({ workspace }: { workspace: WorkspaceInfo }) {
 
 function Front({ workspace, list, sync, setSync, busy, act }: { workspace: WorkspaceInfo; list: DeviceList; sync: PasswordSyncStatus | null; setSync: (s: PasswordSyncStatus) => void; busy: boolean; act: (work: () => Promise<unknown>, done?: string) => void }) {
   const nav = useNav();
+  const [phonePage, setPhonePage] = useState<string | null>(null);
+  useEffect(() => void api.app.info().then((i) => setPhonePage(i.phonePage), () => {}), []);
   const [sheet, setSheet] = useState<"join" | "phrase-new" | "phrase-use" | { request: string } | null>(null);
   if (list.elsewhere || sync?.elsewhere) return <div className="s-detail" role="note">{`${workspace.name}’s PCs and phones are in its own window: open that one to see them.`}</div>;
   if (list.removed)
@@ -128,7 +130,7 @@ function Front({ workspace, list, sync, setSync, busy, act }: { workspace: Works
         {[...list.phones].sort((a, b) => Number(b.online) - Number(a.online) || b.allowedAt.localeCompare(a.allowedAt)).map((x) => (
           <LinkRow key={x.id} icon={<Icon name="smartphone" />} label={x.name} value={x.online ? "On now" : `Added ${lower(when(x.allowedAt))}`} onClick={() => nav.open(`phone:${x.id}`)} />
         ))}
-        {!list.phones.length && <Row label={<span className="s-none">None yet</span>} />}
+        {!list.phones.length && <Row label={<span className="s-none">None yet</span>}>{phonePage && <Button onClick={() => void api.app.getPhoneApp()}>Get the phone app</Button>}</Row>}
       </Group>
       {sync?.joined && !sync.tampered && (
         <Group title="If you lose every PC" note={sync.offline ? "GitHub can’t be reached just now: the next sync tries again." : undefined}>

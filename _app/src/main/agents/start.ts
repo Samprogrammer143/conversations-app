@@ -132,6 +132,8 @@ export interface AgentsConfig {
   /** An agent moved: said to the user. */
   moved: (text: string) => void;
   /** A chat's model needs an app: a card in that chat. */
+  /** Shows "Get the phone app" in the chat (null: there's nowhere to get it yet). */
+  phoneApp?: ((conversationId: string | null) => ToolAnswer) | null;
   connect: (conversationId: string | null, by: "claude" | "chatgpt" | "gemini" | null, app: unknown) => Promise<ToolAnswer>;
 }
 
@@ -417,6 +419,16 @@ export async function connectApp(key: string, app: unknown): Promise<ToolAnswer>
   if (!link || !host) return refuse("There is no active chat for this request.");
   if (link.depth > 0) return refuse("An agent can't ask the user for an app. Say in your answer that it isn't connected.");
   return config.connect(host.conversationId, host.by ?? null, app);
+}
+
+/** get_phone_app. */
+export const offersPhone = () => !!config.phoneApp;
+export function phoneApp(key: string): ToolAnswer {
+  const link = links.get(key);
+  const host = link?.host() ?? null;
+  if (!link || !host || !config.phoneApp) return refuse("There is no active chat for this request.");
+  if (link.depth > 0) return refuse("An agent can't show the user a button. Say it in your answer.");
+  return config.phoneApp(host.conversationId);
 }
 
 /** start_agent. */

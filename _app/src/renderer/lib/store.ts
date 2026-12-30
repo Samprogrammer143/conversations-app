@@ -110,6 +110,9 @@ interface State {
   newProject: boolean;
   /** The sheet with the projects that follow you, at one of them (id) or all. */
   following: { id: string | null } | null;
+  /** "Get the phone app" is open; and the chats it was asked for in. */
+  phoneApp: boolean;
+  phoneOffers: string[];
   importingChats: boolean;
   /** Sorting the chats that aren't in a project (Figma P3): its sheet. */
   sorting: boolean;
@@ -252,6 +255,8 @@ export const useStore = create<State>((set, get) => ({
   serverAsks: [],
   newProject: false,
   following: null,
+  phoneApp: false,
+  phoneOffers: [],
   importingChats: false,
   sorting: false,
   tidying: false,
@@ -450,6 +455,7 @@ export const useStore = create<State>((set, get) => ({
     });
     api.on("toast", (t) => void get().toast({ text: t.text }));
     api.on("follow-said", (t) => void get().toast({ text: t.text, ...(t.project ? { actionLabel: "See", onAction: () => set({ following: { id: t.project } }), durationMs: 20_000 } : {}) }));
+    api.on("get-phone-app", (o) => set(o.chat ? { phoneOffers: [...get().phoneOffers.filter((x) => x !== o.chat), o.chat] } : { phoneApp: true }));
     api.on("follow-open", (t) => set({ following: { id: t.project } }));
     api.on("sort-chats", () => get().openSort());
     // The app moved a chat to another model (a usage limit): the model chip follows.

@@ -97,6 +97,10 @@ export interface ConversationsApi {
     showSettings(section?: string): Promise<void>;
     /** A phone that waits to be let in on this PC, and your answer. (No phone can ask either.) */
     phoneAsking(): Promise<PhoneAsking | null>;
+    /** The phones that are let in. */
+    phones(): Promise<{ id: string; name: string; online: boolean }[]>;
+    /** Opens "Get the phone app" in the main window. */
+    getPhoneApp(): Promise<void>;
     phoneAnswer(id: string, yes: boolean): Promise<void>;
     showMain(conversationId?: string): Promise<void>;
     toggleFlyout(): Promise<void>;
@@ -594,6 +598,8 @@ export interface ConversationsApi {
   on(event: "guide-accounts", cb: (s: GuideAccount[]) => void): () => void;
   on(event: "pairing", cb: (s: Pairing) => void): () => void;
   /** A phone asks to be let in (null: it was answered). */
+  on(event: "phones", cb: (all: { id: string; name: string; online: boolean }[]) => void): () => void;
+  on(event: "get-phone-app", cb: (o: { chat: string | null }) => void): () => void;
   on(event: "phone-asking", cb: (q: PhoneAsking | null) => void): () => void;
   on(event: "chat-status", cb: (s: ChatStatus) => void): () => void;
   /** Messages Claude never read (Stop called them off, or its session ended): for the chat's message box. */
@@ -885,7 +891,7 @@ export const CHANNELS = [
 
 export type Channel = (typeof CHANNELS)[number];
 
-export const EVENTS = ["phone-asking", "mode-switched", "index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "settings-section", "pet-changed", "percy", "percy-brief", "open-percy", "connections", "new-chat", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut", "setup", "servers", "server-ask", "server-asked", "server-signed-in", "sort-chats", "chats-sorted", "team-changed", "follow", "follow-said", "follow-open", "guide", "guide-accounts", "pairing"] as const;
+export const EVENTS = ["phone-asking", "phones", "get-phone-app", "mode-switched", "index-changed", "sync-status", "chat-status", "chat-returned", "open-conversation", "settings-changed", "settings-section", "pet-changed", "percy", "percy-brief", "open-percy", "connections", "new-chat", "toast", "window-state", "chat-pending", "update-ready", "usage", "workspaces-changed", "signin-finished", "alert", "codex-account", "workspace-codex", "codex-usage", "agy-account", "chat-resume", "model-switched", "copy-changed", "automations-changed", "browser-state", "browser-shortcut", "setup", "servers", "server-ask", "server-asked", "server-signed-in", "sort-chats", "chats-sorted", "team-changed", "follow", "follow-said", "follow-open", "guide", "guide-accounts", "pairing"] as const;
 
 /** What you set for an automation (the app adds its id, PC and times). */
 export type AutomationInput = Omit<Automation, "id" | "createdAt" | "lastAt" | "machine">;

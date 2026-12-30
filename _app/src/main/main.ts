@@ -89,7 +89,9 @@ import { sweepPidFiles } from "./chat/shell";
 import { clearApproval, notifyApproval, parseProtocolArgs, pruneApprovals, registerProtocol } from "./chat/notify";
 import { isOpenInTerminal, readRegistry, sessionProcesses, thisPidDomain } from "./chat/terminals";
 import { NEEDS_FOLDER, NO_FOLDER, NOT_HERE, OPEN_ON_THIS_PC } from "./handover";
-import { encodeCwd, folderForTranscript } from "./resume-folder";
+import { cwdMatchesFolder, encodeCwd, folderForTranscript } from "./resume-folder";
+import { PHONE_PAGE } from "../shared/phone-app";
+import { bringMade, isWaiting, waitingFolder, waitingFor, waitingRoot } from "./follow/waiting";
 import { displayRemote } from "./remote-display";
 import { isAgentId } from "./chat/agents";
 import { checkEdit, isDecision, isEffort, isModelName, openableSignIn, isPermissionMode, isRequestId, isStartingMode, isUuid, type PermissionMode } from "./validate";
@@ -248,6 +250,8 @@ function localTranscript(id: string): string | null {
   if (!index.ready) return null;
   const p = (index.db.prepare("SELECT local_path FROM conversations WHERE id = ?").get(id) as { local_path?: string } | undefined)?.local_path ?? null;
   if (p && fs.existsSync(p)) return p;
+  const settled = settledAt.get(id);
+  if (settled && fs.existsSync(settled)) return settled;
   // Its own copy was merged or discarded: the transcript moved to the project's folder (before the index saw it).
   const c = copyFor(id);
   const moved = c ? path.join(projectsDir(), encodeCwd(c.repo), `${id}.jsonl`) : null;
@@ -255,7 +259,79 @@ function localTranscript(id: string): string | null {
 }
 
 /** Every folder a chat on this PC ran in. */
-const chatFolders = () => (index.ready ? (index.db.prepare("SELECT DISTINCT cwd FROM conversations WHERE cwd IS NOT NULL AND local_path IS NOT NULL").all() as { cwd: string }[]).map((r) => r.cwd) : []);
+const chatFolders = () => (index.ready ? (index.db.prepare("SELECT DISTINCT cwd FROM conversations WHERE cwd IS NOT NULL AND local_path IS NOT NULL").all() as { cwd: string }[]).map((r) => r.cwd).filter((f) => !isWaiting(waitingDir(), f)) : []);
+
+/** Where chats work while their project's files are still on another PC (Figma F1). */
+const waitingDir = () => waitingRoot(currentWorkspace().dataDir);
+/** Chats that went on in the project's own folder since: where their transcripts are now (the index hears a moment later). */
+const settledAt = new Map<string, string>();
+/** Chats that haven't been told yet that the files are here. */
+const toldFile = () => path.join(waitingDir(), "arrived.json");
+function arrivedChats(change?: (m: Record<string, true>) => void): Record<string, true> {
+  let m: Record<string, true> = {};
+  try {
+    m = JSON.parse(fs.readFileSync(toldFile(), "utf8")) ?? {};
+  } catch {}
+  if (change) {
+    change(m);
+    fs.mkdirSync(waitingDir(), { recursive: true });
+    fs.writeFileSync(toldFile(), JSON.stringify(m));
+  }
+  return m;
+}
+const settling = new Map<string, Promise<void>>();
+/** The other PC of each project, as last worked out ("*": all their names). */
+const otherPcs = new Map<string, { at: number; pc: string | null; names?: string[] }>();
+/**
+ * The project's folder is here: its chats that worked in its empty stand-in go on in the folder
+ * itself, and what was made meanwhile goes with them. One that is answering now follows when it's done.
+ */
+function settleWaiting(projectId: string): Promise<void> {
+  const root = waitingDir();
+  const own = waitingFor(root, projectId);
+  if (!fs.existsSync(own)) return Promise.resolve();
+  const was = settling.get(projectId);
+  if (was) return was;
+  const run = (async () => {
+    const folder = folders()[projectId];
+    if (!folder || !fs.existsSync(folder) || isWaiting(root, folder)) return;
+    let left = false;
+    for (const name of fs.readdirSync(own)) {
+      const from = path.join(own, name);
+      const kept = path.join(projectsDir(), encodeCwd(from));
+      const ids = fs.existsSync(kept) ? fs.readdirSync(kept).filter((f) => f.endsWith(".jsonl")).map((f) => f.slice(0, -".jsonl".length)).filter(isUuid) : [];
+      for (const id of ids) {
+        if (chat.isRunning(id) || copySending.has(id)) {
+          left = true;
+          continue;
+        }
+        await chat.release(id, { onlyIdle: true });
+        moveTranscriptHome(id, { path: from, repo: folder } as OwnCopy);
+        const now = path.join(projectsDir(), encodeCwd(folder), `${id}.jsonl`);
+        if (!fs.existsSync(now)) continue;
+        settledAt.set(id, now);
+        arrivedChats((m) => (m[id] = true));
+      }
+    }
+    if (left) return;
+    const n = bringMade(root, projectId, folder);
+    if (n) log("projects", `${n} files made while waiting are in the project now`);
+    index.scan("project");
+  })()
+    .catch((e: Error) => log("projects", `moving chats to their project: ${e.message}`))
+    .finally(() => settling.delete(projectId));
+  settling.set(projectId, run);
+  return run;
+}
+/** Every project whose folder has come. */
+const settleAll = () => {
+  if (fs.existsSync(waitingDir())) for (const [id, f] of Object.entries(folders())) if (fs.existsSync(waitingFor(waitingDir(), id)) && fs.existsSync(f)) void settleWaiting(id);
+};
+/** A folder to go on in without the project's files (null: they aren't on another PC, so you're asked where the project is). */
+function standIn(projectId: string, label: string): string | null {
+  if (!follow || projectId === NO_PROJECT || folders()[projectId] || servers.projects()[projectId] || !devices().some((d) => !d.isThisPc)) return null;
+  return waitingFolder(waitingDir(), projectId, label);
+}
 
 /** What a chat's file was like when the last download from GitHub wrote it (its time, ms), as the engine remembers it. */
 let pulls: { at: number; sessions: Record<string, { pulledAs?: string }> } = { at: -1, sessions: {} };
@@ -275,6 +351,9 @@ function recordedCwdOnThisPc(id: string): string | null {
   if (!index.ready) return null;
   const cwd = (index.db.prepare("SELECT cwd FROM conversations WHERE id = ?").get(id) as { cwd?: string | null } | undefined)?.cwd ?? null;
   try {
+    // (A stand-in it worked in before its project's files came isn't its folder any more.)
+    const at = cwd && isWaiting(waitingDir(), cwd) ? localTranscript(id) : null;
+    if (at && !cwdMatchesFolder(cwd!, path.basename(path.dirname(at)))) return null;
     return cwd && fs.statSync(cwd).isDirectory() ? cwd : null;
   } catch {
     return null;
@@ -577,7 +656,7 @@ function inferredFolders(): Record<string, string> {
       .prepare("SELECT project_id AS p, cwd, COUNT(*) AS n, MAX(last_at) AS last FROM conversations WHERE item_count >= 0 AND cwd IS NOT NULL AND local_path IS NOT NULL GROUP BY project_id, cwd ORDER BY n DESC, last DESC")
       .all() as { p: string; cwd: string }[];
     for (const r of rows) {
-      if (map[r.p]) continue;
+      if (map[r.p] || isWaiting(waitingDir(), r.cwd)) continue;
       try {
         if (fs.statSync(r.cwd).isDirectory()) map[r.p] = r.cwd;
       } catch {}
@@ -1299,6 +1378,13 @@ function registerBrowser() {
     // At a usage limit an agent moves on as a chat does, by the same switch.
     switchOnLimit: switchesOnLimit,
     signedIn: (company, cwd) => signedInAt(company, remoteFor(cwd)),
+    phoneApp: phonePage()
+      ? (id) => {
+          if (!id) return { text: "This chat can't show a button yet. Tell the user it's under Devices in the sidebar: Get the phone app.", isError: true };
+          broadcast("get-phone-app", { chat: id });
+          return { text: "The user now sees a button in this chat that opens a code to scan. Say in one short sentence that they can get the app with it, and end your turn. Don't explain the steps.", isError: false };
+        }
+      : null,
     connect: async (id, by, app) => (id && remoteOf(id) ? { text: "This chat works on a server, and the user’s apps are only used on their own PC. Say so in a few words.", isError: true } : appAsks.ask(id, app, by)),
     moved: (text) => {
       log("agents", text);
@@ -2060,6 +2146,8 @@ async function claudeSignedIn(c: { path: string | null; signedIn: boolean | null
   return (await authStatus(currentWorkspace(), c.path, fresh))?.loggedIn ?? null;
 }
 
+// (Tests see the screens with an address of their own; never a packaged app.)
+const phonePage = () => PHONE_PAGE ?? ((!app.isPackaged && process.env.CONVERSATIONS_TEST_PHONE_PAGE) || null);
 async function appInfo(): Promise<AppInfo> {
   const claude = await refreshClaude();
   const cfg = readSyncConfig();
@@ -2074,6 +2162,7 @@ async function appInfo(): Promise<AppInfo> {
     repo: displayRemote(cfg?.remote),
     firstRun: !settings.get().welcomed,
     windowsTerminal: hasWindowsTerminal(),
+    phonePage: phonePage(),
   };
 }
 
@@ -2198,6 +2287,7 @@ function handle(channel: string, fn: (...args: any[]) => unknown) {
 
 // The phone link (remote/phone-link.ts): off until there is a relay to use.
 let phoneLink: PhoneLink | null = null;
+const phonesHere = () => (phoneLink?.current().phones ?? []).map((p) => ({ id: p.id, name: p.name, online: p.online }));
 // What your phone is told about (remote/phone-news.ts), and what happens here that it hears of.
 let phoneNews: PhoneNewsBox | null = null;
 let phoneTeller: PhoneTeller | null = null;
@@ -2355,6 +2445,12 @@ imageShrink.fn = (data) => (decodable(data) ? smaller(nativeImage.createFromBuff
 
 function registerIpc() {
   handle("app:info", appInfo);
+  handle("phone:list", () => phonesHere());
+  handle("phone:getApp", () => {
+    if (!phonePage()) return;
+    showMain();
+    mainWin?.webContents.send("event:get-phone-app", { chat: null });
+  });
   handle("app:openExternal", (url: unknown) => (typeof url === "string" && /^https?:\/\//.test(url) ? shell.openExternal(url) : undefined));
   // Folders only ("Show in folder"): opening a file would run it.
   handle("app:openPath", (p: unknown) => {
@@ -2913,19 +3009,34 @@ function registerIpc() {
         // (One that was combined with another keeps its folder, so its files still follow.)
         const at = folders();
         const combined = [...records.values()].filter((r) => r.into && !(at[r.id] && isGenericFolder(at[r.id]))).map((r) => ({ id: r.id, label: projects().labels[r.id] ?? r.id.split("/").pop()!, folder: at[r.id] ?? null }));
+        const shared = new Set(sidebarProjects(true).map((p) => p.id));
         return [...sidebarProjects().filter((p) => p.kind !== "home" && !p.server), ...combined].map((p) => {
           const r = records.get(p.id);
-          return { id: p.id, label: p.label, folder: placed(p), place: r?.place ?? null, repo: isFolderId(p.id) ? null : (r?.repo ?? `https://${p.id}`) };
+          return { id: p.id, label: p.label, folder: placed(p), place: r?.place ?? null, repo: isFolderId(p.id) ? null : (r?.repo ?? `https://${p.id}`), quiet: !shared.has(p.id) && !r?.into };
         });
       },
       setFolder: (id, folder) => {
         setSettings({ folders: { ...settings.get().folders, [id]: folder } });
         projectsChanged();
+        void settleWaiting(id);
       },
+      settled: () => !needsWelcome() && !guideOpen,
       savedChanged: projectsChanged,
       working: () => [...chat.workingIds()].flatMap((id) => chat.folderOf(id) ?? []),
       pc: thisMachine,
-      otherPc: () => devices().find((d) => !d.isThisPc)?.name ?? null,
+      otherPc: (id) => {
+        // (Asked for every project at once, each time the list is drawn: worked out now and then.)
+        const was = otherPcs.get(id ?? "");
+        if (was && Date.now() - was.at < 10_000) return was.pc;
+        const found = (pc: string | null) => (otherPcs.set(id ?? "", { at: Date.now(), pc }), pc);
+        // (Only PCs that say themselves they're here: a name from an old chat may be no PC any more.)
+        const all = otherPcs.get("*");
+        const others = all && Date.now() - all.at < 10_000 ? all.names! : devices().filter((d) => !d.isThisPc && d.engine !== null).map((d) => d.name);
+        otherPcs.set("*", { at: all?.names === others ? all.at : Date.now(), pc: null, names: others });
+        // The one its newest chat elsewhere ran on: with three PCs, that's where its files are.
+        const pcs = id && index.ready ? (index.db.prepare("SELECT last_pc AS pc FROM conversations WHERE project_id = ? AND last_pc IS NOT NULL ORDER BY last_at DESC").all(id) as { pc: string }[]).map((r) => r.pc) : [];
+        return found(pcs.find((pc) => others.includes(pc)) ?? others[0] ?? null);
+      },
       sharing: rest.sharing,
       home: () => app.getPath("home"),
       documents: () => app.getPath("documents"),
@@ -2937,6 +3048,8 @@ function registerIpc() {
       },
     });
     app.on("will-quit", () => follow?.stop());
+    // (Closed before the chats of a project that had just come went on there.)
+    setTimeout(settleAll, 15_000).unref();
   };
   shareRest = () => {
     // (Turned off by you once: letting a PC in doesn't turn it on again.)
@@ -3079,7 +3192,13 @@ function registerIpc() {
     const at = folders();
     const about = id ? (its?.runsIn && (at[its.runsIn] || its.folder !== at[its.row.projectId]) ? its.runsIn : (its?.row.projectId ?? null)) : typeof opts?.folder !== "string" && isProjectId(opts?.projectId) ? opts.projectId : null;
     const wait = about && about !== NO_PROJECT && !(id && chat.isRunning(id)) ? await follow?.ready(about) : null;
-    if (wait) return { ok: false, err: wait.err };
+    if (about && about !== NO_PROJECT) {
+      follow?.seen(about);
+      if (!(id && chat.isRunning(id))) await settleWaiting(about);
+    }
+    // (They couldn't be downloaded just now: the chat goes on without them, as before you asked for them.)
+    const without = () => (about && about !== NO_PROJECT && !(typeof opts?.folder === "string") ? standIn(about, its?.row.projectLabel ?? projects().labels[about] ?? about.split("/").pop()!.replace(/^folder:/, "")) : null);
+    if (wait && !without()) return { ok: false, err: wait.err };
     // What a linked chat says goes into this one, and this one may go up to GitHub.
     if (!(id && isSecret(id)) && refsIn(value, id).some(isSecret)) return { ok: false, err: "That links to a private chat, and what's in it would go into this one. Share that chat first, or take the link out." };
     let cwd: string | null = null;
@@ -3101,10 +3220,11 @@ function registerIpc() {
       }
       if (!cwd || !fs.existsSync(cwd)) {
         if (!d) return { ok: false, err: `That conversation isn't on this ${PC} yet` };
-        cwd = await chooseFolder(mainWin, d.row.projectLabel);
+        const empty = without();
+        cwd = empty ?? (await chooseFolder(mainWin, d.row.projectLabel));
         if (!cwd) return { ok: false, err: `Chat needs a folder to work in on this ${PC}` };
         pickedFolder = { id, folder: cwd, at: Date.now() };
-        if (!isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [d.runsIn ?? d.row.projectId]: cwd } });
+        if (!empty && !isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [d.runsIn ?? d.row.projectId]: cwd } });
       }
     } else if (typeof opts?.folder === "string" && isUsableFolder(opts.folder)) {
       // A folder you picked for this chat.
@@ -3115,9 +3235,10 @@ function registerIpc() {
       cwd = pid ? folders()[pid] ?? null : null;
       if (!cwd && pid && pid !== NO_PROJECT) {
         // (Also a folder project whose folder is only on another PC: never a chat in your home folder instead.)
-        cwd = await chooseFolder(mainWin, projects().labels[pid] ?? pid.split("/").pop() ?? "the project", false);
+        const empty = without();
+        cwd = empty ?? (await chooseFolder(mainWin, projects().labels[pid] ?? pid.split("/").pop() ?? "the project", false));
         if (!cwd) return { ok: false, err: `Chat needs a folder to work in on this ${PC}` };
-        if ( !isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [pid]: cwd } });
+        if (!empty && !isGenericFolder(cwd)) settings.set({ folders: { ...settings.get().folders, [pid]: cwd } });
       }
       // Its folder was moved or deleted: said, never a chat somewhere else instead.
       if (cwd && !fs.existsSync(cwd)) return { ok: false, err: `The folder ${cwd} isn’t there any more. Choose another with Change folder.` };
@@ -3171,6 +3292,11 @@ function registerIpc() {
     } catch (e) {
       log("chat", `chat links: ${(e as Error).message}`);
     }
+    // Its project's files are on another PC, or have come since its last message: Claude is told.
+    const inWaiting = isWaiting(waitingDir(), cwd);
+    const cameNow = !!id && !inWaiting && !!arrivedChats()[id];
+    if (inWaiting) context = [context, `<system-reminder>\nThe files of this project aren't on this computer yet: they are on ${(await follow?.view())?.projects.find((p) => p.id === about)?.files.pc ?? "the user's other computer"}. The folder you are in is an empty stand-in. Don't recreate the project's files or guess what is in them. Do what can be done without them; when you need them, say so, and that "Bring them here" above the message box gets them. What you make here is moved into the project when it comes, never over its own files.\n</system-reminder>`].filter(Boolean).join("\n\n");
+    else if (cameNow) context = [context, `<system-reminder>\nThe files of this project are on this computer now, in ${cwd}. The empty stand-in folder this chat worked in before is no longer used; what was made in it is in the project's folder (beside a file of the same name, with "(made while waiting)" in its name).\n</system-reminder>`].filter(Boolean).join("\n\n");
     // A merge or discard may have started while this one was getting ready: it waits for that.
     if (id && copyBusy.has(id)) return { ok: false, err: COPY_BUSY };
     // In a team, one person at a time: someone else's reply in this chat finishes first.
@@ -3199,6 +3325,8 @@ function registerIpc() {
     } finally {
       if (id) copySending.delete(id);
     }
+    if (id && sent.ok && cameNow) arrivedChats((m) => delete m[id]);
+    if (id && sent.ok && inWaiting && about && projectIdForCwd(cwd, app.getPath("home")).projectId !== about) sharedProjects.putChats([{ chatId: id, to: about }]);
     // A new chat in a project whose folder here has another name is that project's all the same.
     if (!id && sent.ok && sent.conversationId && isProjectId(opts?.projectId) && !there && opts.projectId !== NO_PROJECT && projectIdForCwd(cwd, app.getPath("home")).projectId !== opts.projectId) sharedProjects.putChats([{ chatId: sent.conversationId, to: opts.projectId }]);
     if (copy) {
@@ -4350,6 +4478,7 @@ void app.whenReady().then(async () => {
   startPhoneNews();
   phoneLink = new PhoneLink({
     handlers,
+    onStatus: () => tellWindows("phones", phonesHere()),
     askAllow: askAllowPhone,
     shared: () => team().on && team().people.size > 1,
     someoneElses: (pc) => {
@@ -4446,7 +4575,8 @@ void app.whenReady().then(async () => {
     // A reply just finished: its project is saved, and the meters moved.
     for (const x of lastBusy) if (!busy.has(x)) {
       const folder = chat.folderOf(x);
-      if (folder) follow?.replied(folder);
+      if (folder && isWaiting(waitingDir(), folder)) settleAll();
+      else if (folder) follow?.replied(folder);
     }
     if ([...lastBusy].some((x) => !busy.has(x))) {
       autoSort?.soon(4_000);

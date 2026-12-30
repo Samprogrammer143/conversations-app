@@ -20,7 +20,7 @@ export interface FollowProject {
   /** When it was last the same as on GitHub. */
   at: string | null;
   /** Its files (null: not counted yet). */
-  size: { files: number; bytes: number; private: number; big: number; minutes: number } | null;
+  size: { files: number; bytes: number; private: number; big: number; minutes: number; /** Hours of upload: asked about first. */ huge: boolean } | null;
   /** Why it can't be added. */
   cannot: string | null;
   /** On its way: how far (0 to 1) and about how many seconds still, when that's known. */
@@ -42,8 +42,25 @@ export interface FollowProject {
   beside: string[];
   /** Work on another PC that its own repository doesn't have yet. */
   unsaved: { pc: string; changed: number; ahead: number } | null;
+  /** Its files are on this PC and nowhere else you'd reach them from (never without another PC, or GitHub). */
+  onlyHere: boolean;
+  /** One whose files aren't here (F1, F2), or have just come (F3). */
+  files: {
+    /** The PC that has them, as far as is known. */
+    pc: string | null;
+    /** You asked for them here: they come by themselves. */
+    asked: boolean;
+    /** The other PC is sending them now. */
+    sending: boolean;
+    /** That PC can't send them before you've said so there. */
+    no: "big" | "wide" | null;
+    /** They're here: how many. */
+    came: number | null;
+  };
 }
 export interface FollowView {
+  /** "Keep your projects on every PC?" (K1): offered once, when there is something to keep. */
+  everyday: { answer: "yes" | "no" | null; offer: boolean };
   /** no-keys: this PC has to be let in first (or there are no keys yet at all). */
   state: "ready" | "no-keys" | "no-store" | "offline";
   problem: string | null;
@@ -109,12 +126,18 @@ export interface FollowApi {
   /** Asks for a folder: for one project (the one it's in already, or where it goes), or for all of them (null). */
   bringPick(id: string | null): Promise<BringRow[] | null>;
   bring(ids: string[]): Said;
-  /** Asks the PC that has it to add it. */
+  /** "Bring them here": downloads them, or asks the PC that has them; then they come by themselves. */
   askOther(id: string): Said;
+  /** Not any more. */
+  cancelAsk(id: string): Said;
+  /** Your answer to K1: these, and new ones from now on; or not now. */
+  everyday(yes: boolean, list: { id: string; choices: Record<string, FollowChoice> }[]): Said;
+  /** A new project you want on this PC only. */
+  leave(id: string): Said;
   kept(id: string): Promise<KeptFile[]>;
   putBack(keptId: string): Said;
   open(id?: string): Promise<void>;
 }
-const NAMES = ["view", "count", "look", "add", "stop", "choose", "answer", "allowGone", "confirm", "mend", "sync", "bringList", "bringPick", "bring", "askOther", "kept", "putBack", "open"] as const satisfies readonly (keyof FollowApi)[];
+const NAMES = ["view", "count", "look", "add", "stop", "choose", "answer", "allowGone", "confirm", "mend", "sync", "bringList", "bringPick", "bring", "askOther", "cancelAsk", "everyday", "leave", "kept", "putBack", "open"] as const satisfies readonly (keyof FollowApi)[];
 export const FOLLOW_CHANNELS = NAMES.map((n) => `follow:${n}` as const);
 export const followApi = (invoke: (channel: string, ...args: unknown[]) => Promise<any>) => Object.fromEntries(NAMES.map((n) => [n, (...args: unknown[]) => invoke(`follow:${n}`, ...args)])) as unknown as FollowApi;

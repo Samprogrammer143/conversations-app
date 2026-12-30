@@ -52,13 +52,15 @@ const unsavedText = (u: NonNullable<BringRow["unsaved"]>) => `${u.changed ? plur
 
 /** "Your projects come too" on a PC that joins; on a first PC, which of its projects should follow you. */
 export function ProjectsStep(p: StepProps) {
-  return p.state.why === "new" ? <Which done={p.next} later={p.skip} back={p.back} /> : <Bring {...p} />;
+  return p.state.why === "new" ? <Keep done={p.next} later={p.skip} back={p.back} /> : <Bring {...p} />;
 }
 
 function Bring({ next, skip, back }: StepProps) {
   const view = useFollow();
   const [rows, setRows] = useState<BringRow[] | null>(null);
   const { busy, error, run, setError } = useWork();
+  // (Not now: they don't come by themselves either.)
+  const later = () => (void api.follow.everyday(false, []).catch(() => {}), skip());
   useEffect(() => void api.follow.bringList().then(setRows, () => setError(failed)), [view?.state, view?.projects.length]);
   const other = view?.otherPc ?? `your other ${pcWord()}`;
   const go = rows?.filter((r) => r.from === "git" || r.from === "saved") ?? [];
@@ -103,7 +105,7 @@ function Bring({ next, skip, back }: StepProps) {
               {`Download ${plural(go.length, "project")}`}
             </Button>
             <Button kind="plain" disabled={!!busy} onClick={() => pick(null)}>One folder for all…</Button>
-            <Button kind="plain" disabled={!!busy} onClick={skip}>Not now</Button>
+            <Button kind="plain" disabled={!!busy} onClick={later}>Not now</Button>
           </>
         ) : (
           <Button kind="primary" onClick={() => (void api.guide.mark("projects", "done"), next())}>Continue</Button>
@@ -134,6 +136,82 @@ const standing = (p: FollowProject): string => {
   if (p.held.length) return `Saved, but ${plural(p.held.length, "file")} couldn’t go yet`;
   return p.at ? `Saved for your other PCs ${ago(p.at)}` : "Saved for your other PCs";
 };
+
+const long = (minutes: number) => (minutes >= 100 ? `about ${plural(Math.round(minutes / 60), "hour")}` : minutes >= 5 ? `about ${minutes} minutes` : null);
+/** "84 GB, so about 11 hours to upload" */
+const much = (s: NonNullable<FollowProject["size"]>) => (s.bytes > 2e9 ? sizeOf(s.bytes) : plural(s.files, "file"));
+
+/** "Keep your projects on every PC?" (K1): asked once. All are ticked, but for a very big one. */
+function Keep({ done, later, back }: { done: () => void; later: () => void; back?: () => void }) {
+  const view = useFollow();
+  /** What you changed: ticked or not, and what you chose about its files. */
+  const [ticks, setTicks] = useState<Record<string, boolean>>({});
+  const [choices, setChoices] = useState<Record<string, Record<string, FollowChoice>>>({});
+  const [open, setOpen] = useState<string | null>(null);
+  const { busy, error, run } = useWork();
+  useEffect(() => void api.follow.count(), []);
+  if (!view) return <p className="lede" role="status"><Spinner size={14} /> Looking at your projects.</p>;
+  const here = view.projects.filter((p) => p.folder);
+  const off = here.filter((p) => p.state === "off" && (p.cannot || !p.size || p.size.files));
+  const already = here.filter((p) => p.state !== "off").map((p) => p.label);
+  const opened = open ? off.find((p) => p.id === open) : null;
+  if (opened)
+    return <GoesUp project={opened} start={choices[opened.id] ?? {}} back={() => setOpen(null)} add={(c) => (setChoices({ ...choices, [opened.id]: c }), setTicks({ ...ticks, [opened.id]: true }), setOpen(null))} />;
+  const can = (p: FollowProject) => !p.cannot && !!p.size;
+  const on = (p: FollowProject) => can(p) && (ticks[p.id] ?? !p.size!.huge);
+  const chosen = off.filter(on);
+  const counting = off.some((p) => !p.cannot && !p.size);
+  const detail = (p: FollowProject) => {
+    if (p.cannot) return "It holds more than one project, so it can’t be kept whole.";
+    if (!p.size) return "Counting its files…";
+    if (p.size.huge) return `${much(p.size)}${long(p.size.minutes) ? `, so ${long(p.size.minutes)} to upload` : ""}. Keep it too?`;
+    const locked = p.size.private;
+    return [plural(p.size.files, "file"), sizeOf(p.size.bytes), locked ? `${locked} ${locked === 1 ? "is private, so it’s" : "are private, so they’re"} locked` : null, p.syncedBy ? `also in ${p.syncedBy}` : null].filter(Boolean).join(" · ");
+  };
+  const bytes = chosen.reduce((s, p) => s + p.size!.bytes, 0);
+  return (
+    <>
+      <Heading title={ours("Keep your projects on every PC?").replace("every PC", `every ${pcWord()}`)}>Their files come with you, like your chats.</Heading>
+      <div className="checklist scroll keep">
+        {off.map((p) => (
+          <div key={p.id} className="check-row with-action">
+            <button type="button" role="checkbox" className="tick" aria-checked={on(p)} aria-label={`Keep ${p.label}`} disabled={!can(p) || !!busy} onClick={() => setTicks({ ...ticks, [p.id]: !on(p) })}>
+              {on(p) && <Icon name="check" size={12} />}
+            </button>
+            <div className="text">
+              <div className="t1">{p.label}</div>
+              <div className="t2">{detail(p)}</div>
+            </div>
+            {can(p) && <Button kind="plain" disabled={!!busy} aria-label={`See the files of ${p.label}`} onClick={() => setOpen(p.id)}>See files</Button>}
+          </div>
+        ))}
+        {already.length > 0 && <Row icon="check" title={already.length > 6 ? `${already.slice(0, 6).join(", ")} and ${already.length - 6} more` : already.join(", ")} detail={already.length === 1 ? "It already comes with you. Nothing to do." : "These already come with you. Nothing to do."} />}
+        {!off.length && !already.length && <Row icon="folder" title="No projects yet" detail="Make one with the + beside Projects." />}
+      </div>
+      {!view.safe && chosen.some((p) => p.size!.private) && <p className="lede small">Private files wait on this {pcWord()} until you’ve saved a recovery phrase, or a second PC has your keys.</p>}
+      {bytes > LOT && <p className="lede small">{`That’s ${sizeOf(bytes)}. GitHub is not made for this much: it may ask you to use less.`}</p>}
+      <Problem text={error} />
+      <GuideActions back={back}>
+        {off.length ? (
+          <>
+            <Button
+              kind="primary"
+              disabled={!!busy || counting || !chosen.length}
+              onClick={() => void run("keep", () => api.follow.everyday(true, chosen.map((p) => ({ id: p.id, choices: choices[p.id] ?? {} })))).then((ok) => ok && done())}
+            >
+              {busy === "keep" && <Spinner size={14} />}
+              {busy === "keep" ? "Starting…" : `Keep ${plural(chosen.length, "project")}`}
+            </Button>
+            <Button kind="plain" disabled={!!busy} onClick={() => (void api.follow.everyday(false, []).catch(() => {}), later())}>Not now</Button>
+          </>
+        ) : (
+          <Button kind="primary" disabled={!!busy} onClick={() => void run("keep", () => (view.everyday.answer === "yes" || !back ? Promise.resolve() : api.follow.everyday(true, []))).then((ok) => ok && done())}>Continue</Button>
+        )}
+      </GuideActions>
+      <Foot>Saved online in your own GitHub account. Only you can see them. New projects come too.</Foot>
+    </>
+  );
+}
 
 /** Which projects should follow you (P5). Nothing is ticked, and nothing goes up before Continue. */
 function Which({ done, later, back, first }: { done: () => void; later: () => void; back?: () => void; first?: string }) {
@@ -450,12 +528,28 @@ function Manage({ project: p, safe, back }: { project: FollowProject; safe: bool
 /** The same in the main window, over the chats (from a project's menu, or "Put them on GitHub"). */
 export function FollowSheet() {
   const asked = useStore((s) => s.following);
-  return asked ? <Sheet key={asked.id ?? ""} id={asked.id} /> : null;
+  const view = useFollow();
+  // K1 comes by itself, once, and never over something else.
+  const offer = !!view?.everyday.offer;
+  useEffect(() => {
+    if (!offer) return;
+    const look = () => !useStore.getState().following && !document.querySelector(".scrim, [role=menu], [role=dialog]") && useStore.setState({ following: { id: null } });
+    const t = setTimeout(look, 1500);
+    const again = setInterval(look, 5000);
+    return () => (clearTimeout(t), clearInterval(again));
+  }, [offer]);
+  return asked && view ? <Sheet key={asked.id ?? ""} id={asked.id} everyday={!asked.id && view.everyday.answer !== "yes" && view.projects.some((p) => p.folder && p.state === "off")} /> : null;
 }
-function Sheet({ id }: { id: string | null }) {
+function Sheet({ id, everyday }: { id: string | null; everyday: boolean }) {
+  // (Which of the two it is stays as it was when it opened.)
+  const [keep] = useState(everyday);
   const label = useId();
   const box = useRef<HTMLDivElement>(null);
-  const close = () => useStore.setState({ following: null });
+  const close = () => {
+    // (Closing the question is "Not now": it isn't asked twice. A project's menu, and Settings, still have it.)
+    if (keep) void api.follow.view().then((v) => (v.everyday.offer ? api.follow.everyday(false, []) : undefined)).catch(() => {});
+    useStore.setState({ following: null });
+  };
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
@@ -480,13 +574,13 @@ function Sheet({ id }: { id: string | null }) {
   };
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div ref={box} className="s-dialog follow-sheet welcome-window first-run guide" role="dialog" aria-modal="true" aria-label="Which projects should follow you?" id={label} onKeyDown={trap}>
+      <div ref={box} className="s-dialog follow-sheet welcome-window first-run guide" role="dialog" aria-modal="true" aria-label={keep ? `Keep your projects on every ${pcWord()}?` : "Which projects should follow you?"} id={label} onKeyDown={trap}>
         <div className="fitted">
           <IconButton icon="x" label="Close" className="close" onClick={close} />
           <div className="welcome-icon">
             <AppMark size={72} />
           </div>
-          <Which done={close} later={close} first={id ?? undefined} />
+          {keep ? <Keep done={close} later={close} /> : <Which done={close} later={close} first={id ?? undefined} />}
         </div>
       </div>
     </div>
@@ -501,10 +595,9 @@ const left = (s: number) => (s < 60 ? "less than a minute left" : `about ${plura
 export function ProjectCard({ projectId }: { projectId: string | null }) {
   const view = useFollow();
   const { busy, error, run } = useWork();
-  const [asked, setAsked] = useState(false);
   const p = projectId ? view?.projects.find((x) => x.id === projectId) : undefined;
-  if (!view || !p || p.folder) return null;
-  const other = view.otherPc ?? `your other ${pcWord()}`;
+  if (!view || !p || (p.folder && p.files.came === null)) return null;
+  const other = p.files.pc ?? view.otherPc ?? `your other ${pcWord()}`;
   // (On a phone: that PC by its name, no folders to choose from, and another PC to use.)
   const here = slots.here?.();
   const mine = (s: string) => (here ? s.replace(/\bthis PC\b/g, here).replace(/\bThis PC\b/g, here) : ours(s));
@@ -529,17 +622,21 @@ export function ProjectCard({ projectId }: { projectId: string | null }) {
   );
   if (p.state === "coming")
     return card(<Spinner size={14} />, mine(`Getting ${p.label} ready on this PC`), `Downloading its files${p.progress?.left != null ? ` · ${left(p.progress.left)}` : ""}. You can write your message now.`, choose("I already have it…"));
+  if (p.folder) return card(<Icon name="check" size={18} />, "The files are here", `${plural(p.files.came!, "file")} from ${other}. Claude can use ${p.files.came === 1 ? "it" : "them"} now.`, null);
   if (p.state === "waiting") return card(<Icon name="triangle-alert" size={18} />, `${p.label} isn’t here yet`, mine(p.why ?? "It didn’t finish."), <>{choose("Choose a folder…")}<Button kind="primary" disabled={!!busy} onClick={() => void run("bring", () => api.follow.bring([p.id]))}>Try again</Button></>);
-  if (p.state === "away")
-    return card(<Icon name="cloud-download" size={18} />, mine(`${p.label} isn’t on this PC yet`), p.unsaved ? unsavedText(p.unsaved) : "Its files are on GitHub.", <>{choose("I already have it…")}<Button kind="primary" disabled={!!busy} onClick={() => void run("bring", () => api.follow.bring([p.id]))}>Download it</Button></>);
+  if (p.files.asked) {
+    const cancel = <Button kind="plain" disabled={!!busy} onClick={() => void run("cancel", () => api.follow.cancelAsk(p.id))}>Cancel</Button>;
+    if (p.files.no === "wide") return card(<Icon name="triangle-alert" size={18} />, "This folder can’t come", `On ${other} it holds more than one project, so it can’t be kept whole.`, cancel);
+    if (p.files.no === "big") return card(<Icon name="monitor" size={18} />, `${other} asks you there first`, "The files are very big. Right-click the project there to keep it on every PC.", cancel);
+    if (p.files.sending) return card(<Spinner size={14} />, "The files are on their way", `${other} is sending them. There’s nothing to press.`, cancel);
+    return card(<Icon name="clock" size={18} />, `The files come when ${other} is on`, "Turn it on and open Pigeon there. There’s nothing to press.", cancel);
+  }
+  const online = p.state === "away" && !p.files.sending;
   return card(
     <Icon name="monitor" size={18} />,
-    `The ${p.label} folder is only on ${other}`,
-    asked ? `${other} asks you there the next time it’s on. Then its files come here.` : "It isn’t on GitHub, so Pigeon can’t download it.",
-    <>
-      {choose("Choose a folder…")}
-      {!asked && <Button kind="primary" disabled={!!busy} onClick={() => void run("ask", () => api.follow.askOther(p.id)).then((ok) => ok && setAsked(true))}>Put them on GitHub</Button>}
-    </>,
+    online ? mine("These files aren’t on this PC yet") : `These files are still on ${other}`,
+    online && p.unsaved ? unsavedText(p.unsaved) : "You can chat already. Bring them here when Claude needs them.",
+    <Button kind="primary" disabled={!!busy} onClick={() => void run("bring", () => api.follow.askOther(p.id))}>Bring them here</Button>,
   );
 }
 

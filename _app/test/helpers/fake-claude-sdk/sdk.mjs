@@ -6,6 +6,7 @@
 //                                     conversations_agents server) and says what came back
 //   "write <path> <text>"             asks to write the file (canUseTool), then writes it
 //   "draw <path>"                     writes a PNG there with Write (canUseTool), and says where
+//   "phone app"                       calls Pigeon's get_phone_app tool and says what came back
 //   "slow"                            works until interrupted
 //   "tool stream <n>"                 says a sentence, reads a file, then as "stream <n>"
 //   "stream <n>"                      writes n paragraphs bit by bit, in bursts as Claude's arrive
@@ -85,7 +86,7 @@ export function query({ prompt, options = {} }) {
   };
   const ask = async (toolName, input, id, signal) => (options.canUseTool ? options.canUseTool(toolName, input, { signal, toolUseID: id, suggestions: [] }) : { behavior: "allow", updatedInput: input });
 
-  async function handle(text) {
+  async function handle(text, content = text) {
     const abort = new AbortController();
     let release;
     const stopped = new Promise((r) => (release = r));
@@ -95,7 +96,7 @@ export function query({ prompt, options = {} }) {
       if (!options.resume) await sleep(Number(process.env.FAKE_CLAUDE_START_MS) || 0);
       out.push({ type: "system", subtype: "init", session_id: sessionId, model, permissionMode: options.permissionMode ?? "default", capabilities: [] });
     }
-    write("user", { role: "user", content: text });
+    write("user", { role: "user", content });
     let answer = "";
     try {
       await sleep(30);
@@ -153,6 +154,9 @@ export function query({ prompt, options = {} }) {
           toolResult(id, "The user denied this.", true);
           answer = `I wasn't allowed to draw ${f}.`;
         }
+      } else if (text === "phone app") {
+        const r = await callTool(options.mcpServers?.conversations_agents?.url, "get_phone_app", {}, abort.signal);
+        answer = `Pigeon said: ${r.content?.[0]?.text ?? ""}`;
       } else if (text.startsWith("write ")) {
         const [, f, ...words] = text.split(" ");
         const full = path.isAbsolute(f) ? f : path.join(cwd, f);
@@ -217,7 +221,11 @@ export function query({ prompt, options = {} }) {
         out.push({ type: "result", subtype: "success", num_turns: 0, session_id: sessionId });
         continue;
       }
-      await handle(textOf(m?.message?.content));
+      // (What the app adds for Claude is a block of its own, kept as Claude Code keeps it.)
+      const c = m?.message?.content;
+      const note = (b) => b.type === "text" && b.text.startsWith("<system-reminder>");
+      if (Array.isArray(c) && c.some(note)) await handle(textOf(c.filter((b) => !note(b))), c);
+      else await handle(textOf(c));
     }
     out.end();
   })().catch(() => out.end());

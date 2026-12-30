@@ -36,6 +36,8 @@ export interface ProjectRecord {
   by?: string;
   /** All of those first files are up. Until then no other PC has it whole. */
   whole?: boolean;
+  /** Very big: another PC gets it only when you ask there. */
+  huge?: boolean;
   /** Saved again in this repository after the one before was gone: the versions of those before that the PC which did it had, newest first (their ids, cut short). */
   after?: string[];
 }
@@ -293,6 +295,14 @@ export class Project {
     const dirs: string[] = [];
     for (const p of r.out.toString("utf8").split("\0")) if (p.endsWith("/")) dirs.push(p); else if (p) files.add(p);
     return (p) => files.has(p) || dirs.some((d) => p.startsWith(d));
+  }
+
+  /** How many files it has and how big they are, without reading them. */
+  async measure(): Promise<{ files: number; bytes: number }> {
+    const w = await walk(this.h.folder);
+    const ignored = await this.ignored();
+    const files = w.files.filter((f) => !ignored(f.path) || keyFile(f.path));
+    return { files: files.length, bytes: files.reduce((s, f) => s + f.size, 0) };
   }
 
   /**

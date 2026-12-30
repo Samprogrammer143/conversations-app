@@ -1,5 +1,7 @@
 import { SetupCard } from "./setup/Card";
 import { useEffect, useRef, useState } from "react";
+import type { FollowProject } from "../../shared/follow";
+import { useFollow } from "./setup/Projects";
 import type { ListQuery, PlanUsage, ProjectSummary, SyncStatus } from "../../shared/types";
 import { Icon } from "../components/Icon";
 import { IconButton, Kbd, Spinner, Tile } from "../components/controls";
@@ -8,6 +10,7 @@ import { api } from "../lib/api";
 import { keyLabel } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { ProjectRenameInput, groupsOf } from "./Projects";
+import { PhoneLines } from "./PhoneApp";
 import { PercyItem } from "./Percy";
 import { WorkspaceSwitcher } from "./Workspaces";
 import { TagDot, TagRenameInput } from "./Tags";
@@ -261,21 +264,23 @@ const closedGroups = (): string[] => {
   }
 };
 
-function ProjectItem({ p }: { p: ProjectSummary }) {
+function ProjectItem({ p, files }: { p: ProjectSummary; files?: FollowProject }) {
   const renaming = useStore((s) => s.renamingProject === p.id);
   const home = p.kind === "home";
   return (
     <Item
       scope={{ kind: "project", id: p.id }}
       label={p.label}
-      className={[p.group && "in-group", p.away && "away"].filter(Boolean).join(" ") || undefined}
+      className={p.group ? "in-group" : undefined}
       // (Where its folder is only on pointing at it: under every name it was clutter.)
-      title={p.where ?? undefined}
+      title={files?.onlyHere ? [p.where, `Only on this ${pcWord()}. Its chats are on your other PCs, its files aren’t.`].filter(Boolean).join("\n") : p.away && files?.state === "only" ? undefined : (p.where ?? undefined)}
       lead={home ? <Icon name="messages-square" className="lead-plain" /> : <Tile size={16} glyphSize={13} glyph={p.folder || p.onThisPc || p.away ? "folder" : "folder-git-2"} />}
       trail={
-        p.away && p.canDownload ? (
-          <span className="sb-away">
-            <Icon name="cloud-download" size={14} />
+        p.away && !p.server && !p.path ? (
+          <span className="sb-away">{files?.state === "coming" ? "Coming" : `On ${files?.files.pc ?? `your other ${pcWord()}`}`}</span>
+        ) : files?.onlyHere ? (
+          <span className="sb-only">
+            <Icon name="monitor" size={14} />
             {p.count || null}
           </span>
         ) : (
@@ -294,6 +299,8 @@ function ProjectItem({ p }: { p: ProjectSummary }) {
 /** The projects (Figma P1, P4): those in no group, then each group under its name, then the chats in none. */
 function ProjectList({ projects }: { projects: ProjectSummary[] }) {
   const [closed, setClosed] = useState(closedGroups);
+  const view = useFollow();
+  const files = (id: string) => view?.projects.find((x) => x.id === id);
   const toggle = (name: string) => {
     const next = closed.includes(name) ? closed.filter((x) => x !== name) : [...closed, name];
     setClosed(next);
@@ -303,7 +310,7 @@ function ProjectList({ projects }: { projects: ProjectSummary[] }) {
   };
   return (
     <>
-      {projects.filter((p) => !p.group && p.kind !== "home").map((p) => <ProjectItem key={p.id} p={p} />)}
+      {projects.filter((p) => !p.group && p.kind !== "home").map((p) => <ProjectItem key={p.id} p={p} files={files(p.id)} />)}
       {groupsOf(projects).map((g) => {
         const open = !closed.includes(g.name);
         return (
@@ -315,7 +322,7 @@ function ProjectList({ projects }: { projects: ProjectSummary[] }) {
               <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
               <span className="ellipsis">{g.name}</span>
             </button>
-            {open && g.projects.map((p) => <ProjectItem key={p.id} p={p} />)}
+            {open && g.projects.map((p) => <ProjectItem key={p.id} p={p} files={files(p.id)} />)}
           </div>
         );
       })}
@@ -482,6 +489,8 @@ export function Sidebar({ overlay = false }: { overlay?: boolean }) {
             }}
           />
         ))}
+
+        {!!sidebar?.devices.length && <PhoneLines />}
 
         {!!sidebar?.tags.length && <div className="sb-header">Tags</div>}
         {sidebar?.tags.map((t) => (

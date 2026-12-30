@@ -267,6 +267,14 @@ const OPENAI = /^(gpt-|o\d|codex)/i;
 const MAX_TABS = 12;
 /** Sign-ins to one site without asking in ten minutes, at most (a sign-in over two pages counts twice). */
 const QUIET_SIGN_INS = 8;
+/** On a card: one short line, whatever is in it. */
+export const oneLine = (s: string) => ((t) => (t.length > 60 ? `${t.slice(0, 59)}…` : t))(s.replace(/[\p{C}\p{Z}]+/gu, " ").trim());
+/** The sign-ins a card can name so that you see each: this one first, the same site and username once, five at most. */
+export function namedOnce<T extends { origin: string; username: string }>(all: T[], origin: string, username: string): T[] {
+  const mine = (a: T) => a.origin === origin && a.username === username;
+  const seen = new Set<string>();
+  return [...all.filter(mine), ...all.filter((a) => !mine(a))].filter((a) => ((k) => !seen.has(k) && !!seen.add(k))(`${a.origin} ${oneLine(a.username)}`)).slice(0, 5);
+}
 /** Sign-in popups open at once, at most. */
 const MAX_POPUPS = 3;
 /** Ctrl/Cmd + these reach the app even while a page has the keyboard. */
@@ -1026,12 +1034,12 @@ export class BrowserPane extends EventEmitter {
         }
       }
     // Pigeon started again since you let chats sign in without asking: the card names every site it opens again.
-    const again = quiet === null && lock === "hello" && mayQuiet && login.quiet ? vault!.quietWaiting().slice(0, 12) : [];
+    const again = quiet === null && lock === "hello" && mayQuiet && login.quiet ? namedOnce(vault!.quietWaiting(), origin, login.username) : [];
     if (quiet === null) {
       // (The page's address comes last and short: a long one would push the names out of sight.)
       const page = `${origin}${new URL(wc.getURL()).pathname}`;
-      const lines = [...(login.username ? [`Username: ${login.username}`] : []), ...(lock === "hello" ? ["Windows Hello asks next."] : [])];
-      if (again.length) lines.push("", "After that, and until Pigeon restarts, chats sign in here without asking:", ...again.map((a) => `${hostOf(a.origin)}${a.username ? ` (${a.username})` : ""}`));
+      const lines = [...(login.username ? [`Username: ${oneLine(login.username)}`] : []), ...(lock === "hello" ? ["Windows Hello asks next."] : [])];
+      if (again.length) lines.push("", "After that, and until Pigeon restarts, chats sign in here without asking:", ...again.map((a) => `${hostOf(a.origin)}${a.username ? ` (${oneLine(a.username)})` : ""}`));
       if (lines.length) lines.push("");
       lines.push(page.length > 120 ? `${page.slice(0, 119)}…` : page);
       await this.approve(key, owner, signal, { title: `Sign in to ${host} with your saved password?`, body: lines.join("\n"), why: "Signing in with a saved password always asks. The model never sees the password." });

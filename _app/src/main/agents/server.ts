@@ -6,8 +6,8 @@
 
 import http from "node:http";
 import { randomBytes } from "node:crypto";
-import { CONNECT_TOOL, START_TOOL, RESULT_TOOL } from "../../shared/agent-call";
-import { agentResult, connectApp, hasKey, movesAtLimit, startAgent, startableModels, MAX_RUNNING, type ToolAnswer } from "./start";
+import { CONNECT_TOOL, PHONE_TOOL, START_TOOL, RESULT_TOOL } from "../../shared/agent-call";
+import { agentResult, connectApp, hasKey, movesAtLimit, offersPhone, phoneApp, startAgent, startableModels, MAX_RUNNING, type ToolAnswer } from "./start";
 
 export interface AgentToolServer {
   urlFor(key: string): string;
@@ -74,6 +74,16 @@ export async function agentTools() {
       inputSchema: { type: "object", properties: { app: { type: "string", description: "The app's name, such as \"Notion\"." } }, required: ["app"], additionalProperties: false },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
+    ...(offersPhone()
+      ? [
+          {
+            name: PHONE_TOOL,
+            description: "Show the user a button to get Pigeon's phone app (their chats on their Android phone; there is no iPhone app yet). Use it when they ask for Pigeon, or these chats, on their phone. It opens a code to scan and the steps, so don't explain them.",
+            inputSchema: { type: "object", properties: {}, additionalProperties: false },
+            annotations: { readOnlyHint: true, openWorldHint: false },
+          },
+        ]
+      : []),
   ];
 }
 
@@ -83,6 +93,7 @@ async function callTool(key: string, name: string, args: Record<string, unknown>
   if (name === START_TOOL) return startAgent(key, args, signal);
   if (name === RESULT_TOOL) return agentResult(key, args, signal);
   if (name === CONNECT_TOOL) return connectApp(key, args.app);
+  if (name === PHONE_TOOL && offersPhone()) return phoneApp(key);
   return { text: `No tool called ${name}`, isError: true };
 }
 

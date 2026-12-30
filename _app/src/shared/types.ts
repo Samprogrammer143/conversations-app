@@ -495,6 +495,8 @@ export interface AppInfo {
   repo: string | null;
   firstRun: boolean;
   windowsTerminal: boolean;
+  /** The page a phone gets the app from (null: it isn't public yet, so nothing offers it). */
+  phonePage: string | null;
 }
 
 export interface Settings {

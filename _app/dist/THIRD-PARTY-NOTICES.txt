@@ -2122,6 +2122,10 @@ punycode.js 2.3.1 (MIT)
 ----------------------------------------
 Licensed under MIT.
 
+qrcode-generator 2.0.4 (MIT)
+----------------------------------------
+Licensed under MIT.
+
 react-dom 19.3.0 (MIT)
 ----------------------------------------
 MIT License

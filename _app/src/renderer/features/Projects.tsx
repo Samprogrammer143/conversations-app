@@ -2,6 +2,7 @@
 // menu, and the New project sheet. A project shows as soon as it's added, before its first chat.
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { FollowProject } from "../../shared/follow";
 import type { ProjectSummary, TidyChoice } from "../../shared/types";
 import { Icon } from "../components/Icon";
 import { Button, Toggle } from "../components/controls";
@@ -10,7 +11,8 @@ import { isMac } from "../lib/keys";
 import { pcWord } from "../lib/platform";
 import { useStore } from "../lib/store";
 import { openServerFolder } from "./Servers";
-import { useFollow } from "./setup/Projects";
+import { sizeOf, useFollow } from "./setup/Projects";
+import { plural } from "../lib/format";
 import { undo } from "./SortChats";
 import { useDismiss } from "./Tags";
 
@@ -53,6 +55,7 @@ export function ProjectMenu() {
   const menu = useStore((s) => s.projectMenu);
   const project = useStore((s) => (s.projectMenu?.id ? s.sidebar?.projects.find((p) => p.id === s.projectMenu!.id) : undefined));
   const all = useStore((s) => s.sidebar?.projects);
+  const view = useFollow();
   const servers = useStore((s) => s.servers);
   const close = useMemo(() => () => useStore.setState({ projectMenu: null }), []);
   const row = useStore((s) => (s.projectMenu?.chat ? (s.list?.rows.find((r) => r.id === s.projectMenu!.chat) ?? (s.detail?.row.id === s.projectMenu.chat ? s.detail.row : undefined)) : undefined));
@@ -60,7 +63,7 @@ export function ProjectMenu() {
   if (menu.chat) return <PopMenu key={menu.chat} label="Move to a project" items={chatItems(row!, all ?? [])} x={menu.x} y={menu.y} close={close} />;
   if (menu.group) return <PopMenu key={menu.group} label={menu.group} items={groupItems(menu.group)} x={menu.x} y={menu.y} close={close} />;
   const onServers = (servers ?? []).map((s): MenuItem => ({ icon: "hard-drive", title: `Open a folder on ${s.name}…`, hint: "Its chats work on that server", run: () => openServerFolder(s) }));
-  return <PopMenu key={menu.id ?? "add"} label={project ? project.label : "Add a project"} items={project ? projectItems(project, all ?? []) : [...ADD.slice(0, 2), ...onServers, ...ADD.slice(2)]} x={menu.x} y={menu.y} close={close} />;
+  return <PopMenu key={menu.id ?? "add"} label={project ? project.label : "Add a project"} items={project ? projectItems(project, all ?? [], view?.projects.find((x) => x.id === project.id)) : [...ADD.slice(0, 2), ...onServers, ...ADD.slice(2)]} x={menu.x} y={menu.y} close={close} />;
 }
 
 const heightOf = (items: MenuItem[]) => items.reduce((h, it) => h + (it.hint ? 44 : 28), 10);
@@ -287,7 +290,14 @@ function groupItems(group: string): MenuItem[] {
   ];
 }
 
-function projectItems(p: ProjectSummary, all: ProjectSummary[]): MenuItem[] {
+/** "84 GB, about 11 hours to upload" */
+function uploadHint(f: FollowProject): string {
+  if (!f.size) return "See what goes up first";
+  const { files, bytes, minutes } = f.size;
+  return [files > 20_000 && bytes < 2e9 ? plural(files, "file") : sizeOf(bytes), minutes >= 100 ? `about ${plural(Math.round(minutes / 60), "hour")} to upload` : minutes >= 5 ? `about ${minutes} minutes to upload` : null].filter(Boolean).join(", ");
+}
+
+function projectItems(p: ProjectSummary, all: ProjectSummary[], files?: FollowProject): MenuItem[] {
   const failed = (r: { ok: boolean; err?: string }) => void (!r.ok && useStore.getState().toast({ text: r.err ?? "It couldn’t be changed.", icon: "alert" }));
   if (p.kind === "home")
     return [
@@ -302,8 +312,10 @@ function projectItems(p: ProjectSummary, all: ProjectSummary[]): MenuItem[] {
   const group = (name: string | null) => void api.project.group(p.id, name).then(failed);
   const others = groups.map((g) => g.name);
   const into = p.server ? [] : all.filter((x) => x.kind !== "home" && !x.server && x.id !== p.id);
+  const keep = !!files && files.state === "off" && !files.cannot;
   return [
-    { icon: "square-pen", title: "New chat here", hint: p.server ? `Starts in its folder on ${p.server.name}` : p.away ? `Asks for its folder on this ${pcWord()}` : "Starts in its folder", run: () => useStore.getState().startDraft(p.id) },
+    ...(keep ? [{ icon: "cloud-upload", title: `Keep it on every ${pcWord()}…`, hint: uploadHint(files!), run: () => useStore.setState({ following: { id: p.id } }) }] : []),
+    { icon: "square-pen", title: "New chat here", hint: p.server ? `Starts in its folder on ${p.server.name}` : p.away ? "You can chat before its files are here" : "Starts in its folder", run: () => useStore.getState().startDraft(p.id) },
     // (A server's folder is this PC's own to list: no group on the others.)
     ...(p.server
       ? []
@@ -330,7 +342,21 @@ function projectItems(p: ProjectSummary, all: ProjectSummary[]): MenuItem[] {
     ...(at > 0 ? [{ icon: "arrow-up", title: "Move up", run: () => void api.project.move(p.id, -1) }] : []),
     ...(at >= 0 && at < beside.length - 1 ? [{ icon: "arrow-down", title: "Move down", run: () => void api.project.move(p.id, 1) }] : []),
     ...(here ? [{ icon: "folder-open", title: isMac() ? "Show in Finder" : "Show in File Explorer", run: () => void showProjectFolder(p.id) }] : []),
-    ...(p.server ? [] : [{ icon: "cloud-upload", title: "Files on every PC…", hint: "What goes up, and what stays here", run: () => useStore.setState({ following: { id: p.id } }) }]),
+    ...(p.away && !p.server
+      ? [
+          {
+            icon: "folder-open",
+            title: `It’s already on this ${pcWord()}…`,
+            hint: "Choose its folder",
+            run: () =>
+              void api.follow.bringPick(p.id).then((r) => {
+                const at = r?.find((x) => x.id === p.id);
+                if (at?.from === "git" || at?.from === "saved") void api.follow.bring([p.id]);
+              }, (e) => useStore.getState().toast({ text: errorText(e), icon: "alert" })),
+          },
+        ]
+      : []),
+    ...(p.server || keep || p.away ? [] : [{ icon: "cloud-upload", title: `Files on every ${pcWord()}…`, hint: "What goes up, and what stays here", run: () => useStore.setState({ following: { id: p.id } }) }]),
     ...(p.count && !p.server
       ? [
           { icon: "archive", title: "Archive", hint: `Its ${count(p.count)} can still be searched`, run: () => void change({ archive: [p.id] }, `Archived ${p.label}`) },
@@ -423,6 +449,7 @@ function Sheet() {
       }
       close();
       const made = r.id;
+      if (!everywhere) void api.follow.leave(made).catch(() => {});
       if (canSave && everywhere) void api.follow.add([{ id: made, choices: {} }]).then((a) => !a.ok && useStore.getState().toast({ text: a.err ?? "Its files stay on this computer for now.", icon: "alert", actionLabel: "See", onAction: () => useStore.setState({ following: { id: made } }) }), () => {});
       await useStore.getState().openProject(made, null);
     } catch (e) {

@@ -4,7 +4,7 @@
 var import_electron = require("electron");
 
 // src/shared/follow.ts
-var NAMES = ["view", "count", "look", "add", "stop", "choose", "answer", "allowGone", "confirm", "mend", "sync", "bringList", "bringPick", "bring", "askOther", "kept", "putBack", "open"];
+var NAMES = ["view", "count", "look", "add", "stop", "choose", "answer", "allowGone", "confirm", "mend", "sync", "bringList", "bringPick", "bring", "askOther", "cancelAsk", "everyday", "leave", "kept", "putBack", "open"];
 var FOLLOW_CHANNELS = NAMES.map((n) => `follow:${n}`);
 var followApi = (invoke) => Object.fromEntries(NAMES.map((n) => [n, (...args) => invoke(`follow:${n}`, ...args)]));
 
@@ -31,6 +31,8 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       restart: () => invoke("app:restart"),
       showSettings: (section) => invoke("app:showSettings", section),
       phoneAsking: () => invoke("phone:asking"),
+      phones: () => invoke("phone:list"),
+      getPhoneApp: () => invoke("phone:getApp"),
       phoneAnswer: (id, yes) => invoke("phone:answer", id, yes),
       showMain: (conversationId) => invoke("app:showMain", conversationId),
       toggleFlyout: () => invoke("app:toggleFlyout"),

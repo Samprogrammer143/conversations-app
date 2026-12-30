@@ -14,7 +14,7 @@ function whole(name: string, projects: KnownProject[], o: Parameters<typeof pc>[
   const make = () =>
     new Follow({
       dir: p.dir, store: p.store, gh: p.gh, projects: () => projects, setFolder: (id, f) => (projects.find((x) => x.id === id)!.folder = f), working: () => working,
-      pc: () => name, otherPc: () => null, safe: () => true, keys: async () => {}, sharing: () => !!o.sharing, connected: () => true, home: () => p.home, documents: () => path.join(p.home, "Documents"), shown: (f) => path.relative(p.home, f), changed: () => {}, tell: (t) => said.push(t), log: () => {},
+      pc: () => name, otherPc: () => null, safe: () => true, keys: async () => {}, sharing: () => !!o.sharing, connected: () => true, settled: () => true, home: () => p.home, documents: () => path.join(p.home, "Documents"), shown: (f) => path.relative(p.home, f), changed: () => {}, tell: (t) => said.push(t), log: () => {},
     });
   return { ...p, projects, said, working, follow: make(), again: make };
 }

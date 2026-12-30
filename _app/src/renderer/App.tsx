@@ -7,6 +7,7 @@ import { Detail } from "./features/Detail";
 import { AutomationDetail, AutomationList } from "./features/Automations";
 import { PercyDetail } from "./features/Percy";
 import { PairingCard } from "./features/setup/PairingCard";
+import { PhoneAppSheet } from "./features/PhoneApp";
 import { PhoneAsk } from "./features/PhoneAsk";
 import { ContextMenu, SearchResults, ShortcutOverlay, SyncPopover, Toasts, Welcome, copyResumeCommand } from "./features/Overlays";
 import { AddWorkspaceSheet, DisconnectWorkspaceSheet, RenameWorkspaceSheet, SignInSheet, SwitchingOverlay, switchWorkspace } from "./features/Workspaces";
@@ -244,6 +245,7 @@ export function App() {
       <ProjectMenu />
       <NewProjectSheet />
       <FollowSheet />
+      <PhoneAppSheet />
       <SortChats />
       <TidyProjects />
       <ServerMenu />

@@ -9,6 +9,7 @@ import { Bare, run } from "./bare";
 import { BIG, hashOf, type OutWhy, type PrivateWhy } from "./classify";
 import { Kept } from "./kept";
 import { sameName } from "./compare";
+import { type Everyday, EverydayFile, hugeProject } from "./everyday";
 import { clearPieces } from "./pieces";
 import { planPlaces, syncedBy, tooWide, type Place } from "./places";
 import { NOT_SURE, nothing, type Outcome, Project, projectKey, type ProjectRecord, SENDING, thisPc, WRITTEN_TO } from "./project";
@@ -24,6 +25,8 @@ export interface KnownProject {
   place: Place | null;
   /** The address of its own repository. */
   repo: string | null;
+  /** Only private chats are in it: it's nobody's business, so it's never added by itself. */
+  quiet?: boolean;
 }
 export interface FollowHost {
   dir: string;
@@ -35,7 +38,8 @@ export interface FollowHost {
   /** Where chats are working now. */
   working(): string[];
   pc(): string;
-  otherPc(): string | null;
+  /** Your other PC: the one this project's chats were on, or the one last seen. */
+  otherPc(project?: string): string | null;
   /** There are two ways to the keys: a recovery phrase, or a second PC. */
   safe(): boolean;
   /** The keys files are locked with, made if this workspace has none yet. Throws with why not. */
@@ -48,6 +52,8 @@ export interface FollowHost {
   documents(): string;
   shown(folder: string): string;
   changed(): void;
+  /** The welcome and the setup are behind you. */
+  settled(): boolean;
   tell(text: string, project: string | null): void;
   log(s: string): void;
   /** Tests: sooner. */
@@ -70,6 +76,8 @@ interface Bringing {
   from: "git" | "saved";
   /** It stopped, in words. */
   err: string | null;
+  /** It came by itself: no word about it. */
+  quiet?: boolean;
 }
 type Unsaved = { changed: number; ahead: number; at: string };
 
@@ -87,6 +95,8 @@ const WHY_OUT: Record<OutWhy, string> = {
   unreadable: "It couldn’t be read",
   name: "Its name can’t be used on every PC",
 };
+/** What the other PC said to being asked. */
+const noOf = (v: unknown): "big" | "wide" | null => ((n) => (n === "big" || n === "wide" ? n : null))((v as { no?: unknown } | null)?.no);
 const under = (p: string, dir: string) => {
   const rel = path.relative(path.resolve(dir), path.resolve(p));
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -99,6 +109,13 @@ export class Follow {
   private repos: Repos;
   private now = new Map<string, Now>();
   private records = new Map<string, ProjectRecord>();
+  /** The PC that wrote each of them last. */
+  private recordPc = new Map<string, string>();
+  /** What was asked of another PC, and what it said. */
+  private wanted = new Map<string, { pc: string; no: "big" | "wide" | null }>();
+  private everyday: EverydayFile;
+  /** Another of your PCs said yes to all of them. */
+  private everywhere = false;
   private unsaved = new Map<string, { pc: string } & Unsaved>();
   private state: FollowView["state"] = "offline";
   private asked = false;
@@ -121,15 +138,16 @@ export class Follow {
   constructor(private h: FollowHost) {
     this.kept = new Kept(path.join(h.dir, "kept"), h.store);
     this.repos = new Repos(h.gh);
+    this.everyday = new EverydayFile(path.join(h.dir, "everyday.json"));
     try {
-      for (const [id, b] of Object.entries(JSON.parse(fs.readFileSync(this.bringFile(), "utf8")) as Record<string, Bringing>)) if (typeof b.to === "string") this.bringing.set(id, { to: b.to, from: b.from === "git" ? "git" : "saved", err: null, part: null, left: null });
+      for (const [id, b] of Object.entries(JSON.parse(fs.readFileSync(this.bringFile(), "utf8")) as Record<string, Bringing>)) if (typeof b.to === "string") this.bringing.set(id, { to: b.to, from: b.from === "git" ? "git" : "saved", err: null, quiet: b.quiet === true, part: null, left: null });
     } catch {}
   }
   private bringFile = () => path.join(this.h.dir, "bringing.json");
   private keepBringing() {
     fs.mkdirSync(this.h.dir, { recursive: true });
     const tmp = `${this.bringFile()}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries([...this.bringing].map(([id, b]) => [id, { to: b.to, from: b.from, err: b.err }]))));
+    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries([...this.bringing].map(([id, b]) => [id, { to: b.to, from: b.from, err: b.err, quiet: b.quiet }]))));
     fs.renameSync(tmp, this.bringFile());
   }
 
@@ -143,7 +161,7 @@ export class Follow {
       if (now && !was) go();
       was = now;
     };
-    this.timers.push(setTimeout(go, 20_000), setInterval(go, this.h.everyMs ?? EVERY), setInterval(look, 3000));
+    this.timers.push(setTimeout(go, 20_000), setInterval(go, this.h.everyMs ?? EVERY), setInterval(look, 3000), setInterval(() => void this.often(), this.h.everyMs ? 1000 : 30_000));
     for (const t of this.timers) t.unref?.();
     // (Cut off by a restart: it goes on.)
     for (const id of this.bringing.keys()) void this.fetchOne(id);
@@ -175,7 +193,11 @@ export class Follow {
     this.state = await this.h.store.state(now);
     this.asked = true;
     if (this.state !== "ready") return this.state;
-    this.records = new Map([...(await this.h.store.read("project"))].map(([id, e]) => [id, e.value as ProjectRecord]));
+    const read = await this.h.store.read("project");
+    this.records = new Map([...read].map(([id, e]) => [id, e.value as ProjectRecord]));
+    this.recordPc = new Map([...read].map(([id, e]) => [id, e.pc]));
+    this.wanted = new Map([...(await this.h.store.read("wanted"))].map(([id, e]) => [id, { pc: e.pc, no: noOf(e.value) }]));
+    this.everywhere = ((await this.h.store.read("everyday")).get("answer")?.value as { yes?: boolean } | undefined)?.yes === true;
     const names: string[] = [];
     let files = 0;
     for (const [id, r] of this.records) {
@@ -196,7 +218,7 @@ export class Follow {
 
   async view(): Promise<FollowView> {
     if (!this.asked) await this.refresh().catch(() => undefined);
-    return { state: this.state, problem: this.h.store.problem, lost: this.state === "offline" ? this.h.store.lost : null, projects: this.h.projects().map((p) => this.one(p)), safe: this.h.safe(), otherPc: this.h.otherPc(), canSaveNew: this.h.connected() && (this.state === "ready" || this.state === "no-store"), keyFiles: this.keyFiles };
+    return { state: this.state, problem: this.h.store.problem, lost: this.state === "offline" ? this.h.store.lost : null, projects: this.h.projects().map((p) => this.one(p)), everyday: { answer: this.everyday.get().answer, offer: this.offer() }, safe: this.h.safe(), otherPc: this.h.otherPc(), canSaveNew: this.h.connected() && (this.state === "ready" || this.state === "no-store"), keyFiles: this.keyFiles };
   }
 
   private one(p: KnownProject): FollowProject {
@@ -226,7 +248,15 @@ export class Follow {
       held: [...(o?.waiting ?? []), ...(o?.cant ?? []), ...(o?.coming ?? []).map((c) => ({ path: c.path, why: `It’s very big, and still on its way from ${c.pc}.` }))].slice(0, 200),
       beside: o?.beside ?? [],
       unsaved: this.unsavedOf(p.id),
+      onlyHere: state === "off" && !!this.h.otherPc(),
+      files: this.filesOf(p.id, saved ? rec! : null),
     };
+  }
+  private filesOf(id: string, saved: ProjectRecord | null): FollowProject["files"] {
+    const e = this.everyday.get();
+    const w = this.wanted.get(id);
+    const came = e.came[id];
+    return { pc: came?.pc ?? (saved ? this.recordPc.get(id) : w?.no ? w.pc : null) ?? this.h.otherPc(id), asked: !!e.asked[id], sending: !!saved && !saved.whole, no: e.asked[id] && !saved ? (w?.no ?? null) : null, came: came?.files ?? null };
   }
   /** The projects whose files Pigeon keeps. */
   saved = () => new Set([...this.records].filter(([, r]) => r.mode === "saved" && !r.off).map(([id]) => id));
@@ -242,9 +272,15 @@ export class Follow {
       if (!p.folder || p.repo || n.size || n.counting || this.one(p).cannot) continue;
       n.counting = true;
       try {
+        // (Every file of 84 GB isn't read only to say how much it is.)
+        const m = await this.project(p.id, p.folder).measure();
+        if (hugeProject(m)) {
+          n.size = { ...m, private: 0, big: 0, minutes: Math.round(m.bytes / PER_SECOND / 60), huge: true };
+          continue;
+        }
         const v = await this.project(p.id, p.folder).preview("saved");
         const bytes = v.files.reduce((s, f) => s + f.size, 0);
-        n.size = { files: v.files.length, bytes, private: v.files.filter((f) => f.why).length, big: v.files.filter((f) => f.kind === "big").length, minutes: Math.round(bytes / PER_SECOND / 60) };
+        n.size = { files: v.files.length, bytes, private: v.files.filter((f) => f.why).length, big: v.files.filter((f) => f.kind === "big").length, minutes: Math.round(bytes / PER_SECOND / 60), huge: false };
       } catch (e) {
         this.h.log(`counting ${projectKey(p.id)}: ${(e as Error).message}`);
       } finally {
@@ -339,7 +375,7 @@ export class Follow {
       const was = mode === "saved" && repo ? await proj.sameAsHere(true) : "nothing-there";
       if (was === "another") return `Another project called ${p.label} was saved before. Rename this one’s folder, then add it.`;
       if (mode === "saved") repo ??= await this.makeRepo(p);
-      const w = await this.h.store.write([{ kind: "project", id: p.id, value: { v: 1, name: p.label, mode, repo: mode === "saved" ? repo : null, choices: { ...(got?.rec.choices ?? {}), ...choices }, by: thisPc(this.h.dir), ...(repo && repo.id === got?.rec.repo?.id && got?.rec.whole ? { whole: true } : {}) } satisfies ProjectRecord, expect: got?.rev ?? 0 }]);
+      const w = await this.h.store.write([{ kind: "project", id: p.id, value: { v: 1, name: p.label, mode, repo: mode === "saved" ? repo : null, choices: { ...(got?.rec.choices ?? {}), ...choices }, by: thisPc(this.h.dir), ...(repo && repo.id === got?.rec.repo?.id && got?.rec.whole ? { whole: true } : {}), ...(mode === "saved" && this.get(p.id).size?.huge ? { huge: true } : {}) } satisfies ProjectRecord, expect: got?.rev ?? 0 }]);
       if (w.ok) {
         if (was !== "unsure" && was !== "part") proj.claim(was === "nothing-there");
         fs.rmSync(this.madeFile(p.id), { force: true });
@@ -421,6 +457,10 @@ export class Follow {
 
   /** Everything, one after another. */
   async all(): Promise<void> {
+    await this.everything();
+    void this.countForOffer();
+  }
+  private async everything(): Promise<void> {
     try {
       // (You don't use this yet: GitHub is asked now and then only, for what another PC began.)
       if (this.asked && this.state === "no-store" && Date.now() - this.lookedAt < 60 * 60_000) return;
@@ -435,11 +475,158 @@ export class Follow {
         this.cleaned = Date.now();
         await this.clean();
       }
-      await this.askedHere();
+      await this.inTurn(async () => {
+        await this.askedHere();
+        await this.fetchAsked();
+        await this.everyone();
+      });
     } catch (e) {
       this.h.log(`projects: ${(e as Error).message}`);
     }
     this.h.changed();
+  }
+
+  // ------------------------------------------------------------ every project, by itself (K1)
+
+  private turns: Promise<void> = Promise.resolve();
+  /** One look at a time adds projects: two would make two of one. */
+  private inTurn(fn: () => Promise<void>): Promise<void> {
+    const run = this.turns.then(fn);
+    this.turns = run.catch(() => undefined);
+    return run;
+  }
+  private looking = false;
+  private counted = false;
+  /** Between the looks at everything: what's asked of this PC, and what this PC waits for. */
+  private async often() {
+    if (this.looking || this.stopping.signal.aborted || !this.h.connected()) return;
+    const waits = Object.keys(this.everyday.get().asked).length > 0;
+    const gap = this.h.everyMs ? 1000 : waits ? 60_000 : this.state === "ready" ? 2 * 60_000 : 5 * 60_000;
+    if (Date.now() - this.lookedAt < gap) return;
+    this.looking = true;
+    try {
+      const was = this.state;
+      if ((await this.refresh()) !== "ready") return;
+      if (was !== "ready") return void this.all();
+      await this.inTurn(async () => {
+        await this.askedHere();
+        await this.fetchAsked();
+      });
+    } catch (e) {
+      this.h.log(`projects: ${(e as Error).message}`);
+    } finally {
+      this.looking = false;
+      this.h.changed();
+    }
+  }
+
+  /** Those that could be kept and aren't yet. */
+  private candidates() {
+    const { left } = this.everyday.get();
+    return this.h.projects().filter((p) => p.folder && !p.repo && !p.quiet && !this.records.has(p.id) && !left.includes(p.id) && !this.bringing.has(p.id));
+  }
+  private can = (p: KnownProject) => !tooWide(p.folder!, this.h.home());
+  private mayOffer = () => this.asked && this.h.settled() && this.h.connected() && (this.state === "ready" || this.state === "no-store");
+  private offer(): boolean {
+    if (this.everyday.get().answer || !this.mayOffer()) return false;
+    // (Once all are counted: a list that grows while you read it is no question.)
+    return this.counted && this.candidates().some((p) => this.can(p) && !!this.get(p.id).size?.files);
+  }
+  private async countForOffer() {
+    if (this.everyday.get().answer || !this.mayOffer() || !this.candidates().some(this.can)) return;
+    await this.count();
+    this.counted = true;
+    this.h.changed();
+  }
+  /** Your answer (K1). */
+  async setEveryday(yes: boolean, list: { id: string; choices: Record<string, FollowChoice> }[]): Promise<{ ok: boolean; err?: string }> {
+    if (!yes) {
+      this.everyday.set({ answer: "no" });
+      this.h.changed();
+      return { ok: true };
+    }
+    const ids = list.map((x) => x.id);
+    // (An empty one had no tick to take away: it's new once there is something in it.)
+    const all = this.candidates().filter((p) => !!this.get(p.id).size?.files).map((p) => p.id);
+    if (ids.length) {
+      const r = await this.add(list);
+      if (!r.ok) return r;
+    } else {
+      const err = await this.prepare();
+      if (err) return { ok: false, err };
+    }
+    const had = this.everyday.get().left;
+    this.everyday.set({ answer: "yes", left: [...new Set([...had, ...all.filter((id) => !ids.includes(id))])] });
+    // (For your other PCs: what follows you comes there by itself.)
+    const e = (await this.h.store.read("everyday")).get("answer");
+    if ((e?.value as { yes?: boolean } | undefined)?.yes !== true) await this.h.store.write([{ kind: "everyday", id: "answer", value: { yes: true }, expect: e?.rev ?? 0 }]);
+    this.h.changed();
+    return { ok: true };
+  }
+  /** A new one that stays on this PC. */
+  leave(id: string): { ok: boolean } {
+    this.everyday.set({ left: [...new Set([...this.everyday.get().left, id])] });
+    return { ok: true };
+  }
+  /** After your yes: new projects are added, and those of your other PCs come. */
+  private async everyone() {
+    const e = this.everyday.get();
+    // (Yes on your other PC, and nothing here to ask about.)
+    if (!e.answer && this.everywhere && this.mayOffer() && !this.candidates().some(this.can)) this.everyday.set({ answer: "yes" });
+    const { answer } = this.everyday.get();
+    const had = new Set(this.everyday.get().had);
+    for (const p of this.h.projects()) if (p.folder && this.records.get(p.id)?.mode === "saved") had.add(p.id);
+    if (had.size !== e.had.length) this.everyday.set({ had: [...had] });
+    if (!this.h.settled()) return;
+    if (answer === "yes" || (!answer && this.everywhere)) {
+      const come = this.h.projects().filter((p) => {
+        const r = this.records.get(p.id);
+        return !p.folder && !p.quiet && r?.mode === "saved" && !r.off && r.whole && !r.huge && !had.has(p.id) && !this.bringing.has(p.id);
+      });
+      if (come.length && (await this.room())) this.bring(come.map((p) => p.id), true);
+    }
+    if (answer !== "yes" || !this.h.connected()) return;
+    for (const p of this.candidates()) {
+      if (this.stopping.signal.aborted) return;
+      if (!this.can(p)) continue;
+      const n = this.get(p.id);
+      const m = await this.project(p.id, p.folder!).measure().catch(() => null);
+      if (!m?.files) continue;
+      if (hugeProject(m)) {
+        n.size = { ...m, private: 0, big: 0, minutes: Math.round(m.bytes / PER_SECOND / 60), huge: true };
+        const { told } = this.everyday.get();
+        if (told.includes(p.id)) continue;
+        this.everyday.set({ told: [...told, p.id] });
+        this.h.tell(`${p.label} is very big, so it stays only on this PC. Right-click it to keep it on every PC.`, p.id);
+        continue;
+      }
+      await this.addQuietly(p);
+    }
+  }
+  /** One added without you there: nothing opens, and why it couldn't is said once. */
+  private async addQuietly(p: KnownProject): Promise<boolean> {
+    let err: string | null;
+    try {
+      err = await this.addOne(p, {});
+    } catch (e) {
+      err = (e as Error).message;
+    }
+    if (err) {
+      this.h.log(`adding a project: ${err}`);
+      return false;
+    }
+    await this.refresh();
+    this.nudge(p.id, 0);
+    return true;
+  }
+  /** Files that come by themselves never fill the disk. */
+  private async room(): Promise<boolean> {
+    try {
+      const s = await fs.promises.statfs(this.h.home());
+      return s.bavail * s.bsize > 10e9;
+    } catch {
+      return false;
+    }
   }
   /** Projects with their own repository whose key files (.env) go with the rest of your setup. */
   private async shareKeys() {
@@ -643,10 +830,10 @@ export class Follow {
   }
 
   /** "Download 2 projects": each by itself, and on after a restart. */
-  bring(ids: string[]): { ok: boolean; err?: string } {
+  bring(ids: string[], quiet = false): { ok: boolean; err?: string } {
     for (const r of this.bringList()) {
       if (!ids.includes(r.id) || !r.to || (r.from !== "git" && r.from !== "saved")) continue;
-      this.bringing.set(r.id, { to: r.to, from: r.from, err: null, part: null, left: null });
+      this.bringing.set(r.id, { to: r.to, from: r.from, err: null, quiet, part: null, left: null });
     }
     this.keepBringing();
     for (const id of ids) void this.fetchOne(id);
@@ -742,10 +929,12 @@ export class Follow {
       t.unref?.();
       this.timers.push(t);
     }
+    const b = this.bringing.get(id);
     this.bringing.delete(id);
     this.chosen.delete(id);
     this.keepBringing();
     if (folder) this.h.setFolder(id, folder);
+    this.here(id, folder && (!b?.quiet || !!this.everyday.get().asked[id]) ? folder : null);
     this.h.changed();
   }
 
@@ -773,23 +962,115 @@ export class Follow {
 
   // ------------------------------------------------------------ asked of another PC
 
-  /** "Put them on GitHub", from a PC that hasn't got the folder: the one that has it is asked. */
+  /**
+   * "Bring them here" (F1). On GitHub: downloaded. Otherwise the PC that has them is asked, and sends
+   * them the next time Pigeon is open there; then they come here by themselves, also after a restart.
+   */
   async askOther(id: string): Promise<{ ok: boolean; err?: string }> {
+    const p = this.known(id);
+    if (p?.folder) return { ok: true };
     const st = await this.h.store.make();
-    if (st !== "ready") return { ok: false, err: st === "no-keys" ? "Let this PC in from your other PC first." : (this.h.store.problem ?? "GitHub couldn’t be reached.") };
+    if (st !== "ready" && !p?.repo) return { ok: false, err: st === "no-keys" ? "Let this PC in from your other PC first, in Settings > PCs & phones." : (this.h.store.problem ?? "GitHub couldn’t be reached. Try again in a moment.") };
+    await this.refresh();
+    const rec = this.records.get(id);
+    const saved = rec?.mode === "saved" && !rec.off;
+    if (saved ? rec.whole : p?.repo) return this.bring([id]);
+    if (!saved) {
+      const err = await this.ask(id);
+      if (err) return { ok: false, err };
+    }
+    this.everyday.set({ asked: { ...this.everyday.get().asked, [id]: new Date().toISOString() } });
+    await this.refresh();
+    this.h.changed();
+    return { ok: true };
+  }
+  private async ask(id: string): Promise<string | null> {
     const had = (await this.h.store.read("wanted")).get(id);
     const w = await this.h.store.write([{ kind: "wanted", id, value: { at: new Date().toISOString() }, expect: had?.rev ?? 0 }]);
-    return w.ok ? { ok: true } : { ok: false, err: w.err };
+    return w.ok ? null : w.err;
   }
+  /** Not any more: neither this PC nor the other one does anything about it. */
+  async cancelAsk(id: string): Promise<{ ok: boolean; err?: string }> {
+    const { [id]: was, ...asked } = this.everyday.get().asked;
+    if (was) this.everyday.set({ asked });
+    this.h.changed();
+    const e = (await this.h.store.read("wanted")).get(id);
+    if (e && (e.pc === this.h.pc() || noOf(e.value))) await this.h.store.write([{ kind: "wanted", id, value: null, expect: e.rev }]);
+    await this.refresh().catch(() => undefined);
+    this.h.changed();
+    return { ok: true };
+  }
+  /** What this PC waits for: here as soon as all of it is on GitHub. */
+  private async fetchAsked() {
+    for (const [id, at] of Object.entries(this.everyday.get().asked)) {
+      const p = this.known(id);
+      if (!p || this.bringing.has(id)) continue;
+      if (p.folder) {
+        const { [id]: _, ...asked } = this.everyday.get().asked;
+        this.everyday.set({ asked });
+        continue;
+      }
+      const rec = this.records.get(id);
+      if (rec?.mode === "saved" && !rec.off) {
+        if (rec.whole) this.bring([id]);
+      } else if (!this.wanted.has(id) && Date.now() - Date.parse(at) > DAY) {
+        // (An older Pigeon there only told you, and took the note away: once a day it's asked again.)
+        if (!(await this.ask(id))) this.everyday.set({ asked: { ...this.everyday.get().asked, [id]: new Date().toISOString() } });
+      }
+    }
+  }
+  /** What your other PCs asked of this one: you pressed the button there, so it goes, locked where it's private. */
   private async askedHere() {
     for (const [id, e] of await this.h.store.read("wanted")) {
       const p = this.known(id);
       const rec = this.records.get(id);
-      if (!p?.folder || e.pc === this.h.pc()) continue;
-      if (!rec || rec.off) this.h.tell(`${e.pc} needs the files of ${p.label}. Add it, and they go there.`, id);
-      // Said once.
-      await this.h.store.write([{ kind: "wanted", id, value: null, expect: e.rev }]);
+      if (!p?.folder || e.pc === this.h.pc() || noOf(e.value)) continue;
+      const done = (value: { at: string; no: "big" | "wide" } | null) => this.h.store.write([{ kind: "wanted", id, value, expect: e.rev }]);
+      const now = new Date().toISOString();
+      if (p.repo || (rec && !rec.off)) {
+        await done(null);
+        continue;
+      }
+      if (!this.can(p)) {
+        await done({ at: now, no: "wide" });
+        this.h.tell(`${e.pc} needs the files of ${p.label}, but that folder holds more than one project, so it can’t go whole.`, id);
+        continue;
+      }
+      const m = await this.project(id, p.folder).measure().catch(() => null);
+      if (!m) continue; // (its folder can't be read just now: the next look)
+      if (hugeProject(m)) {
+        this.get(id).size = { ...m, private: 0, big: 0, minutes: Math.round(m.bytes / PER_SECOND / 60), huge: true };
+        await done({ at: now, no: "big" });
+        this.h.tell(`${e.pc} needs the files of ${p.label}. They’re very big, so right-click it here to keep it on every PC.`, id);
+        continue;
+      }
+      if (!(await this.addQuietly(p))) continue;
+      this.everyday.set({ left: this.everyday.get().left.filter((x) => x !== id) });
+      await done(null);
+      this.h.tell(`The files of ${p.label} are going to ${e.pc}, as you asked there.`, id);
     }
+  }
+  /** Just come (F3): said in its chats until your next message. */
+  private here(id: string, folder: string | null) {
+    const e = this.everyday.get();
+    const { [id]: _, ...asked } = e.asked;
+    this.everyday.set({ asked, had: [...new Set([...e.had, id])] });
+    if (!folder) return;
+    const pc = this.filesOf(id, this.records.get(id) ?? null).pc;
+    void this.project(id, folder).measure().then(
+      ({ files }) => {
+        this.everyday.set({ came: { ...this.everyday.get().came, [id]: { files, pc } } });
+        this.h.changed();
+      },
+      () => {},
+    );
+  }
+  /** Your next message in one of its chats: no more to say. */
+  seen(id: string) {
+    const { [id]: was, ...came } = this.everyday.get().came;
+    if (!was) return;
+    this.everyday.set({ came });
+    this.h.changed();
   }
 
   // ------------------------------------------------------------ kept copies

@@ -1,4 +1,4 @@
-// Your projects on every PC (Figma P1 to P5b, S4b, S4c) with two real apps and two pretend PCs of one
+// Your projects on every PC (Figma P5b, S4b, S4c, K1, F1 to F3) with two real apps and two pretend PCs of one
 // person: "Home PC", which has the projects, and "New laptop", new. The stand-in for GitHub is the
 // tests' own (test/helpers/fake-github.ts), over http; each PC has a pretend home folder.
 // Nothing of yours is read or touched.
@@ -182,9 +182,12 @@ try {
   const item = (w, label) => w.locator(".sidebar .sb-item, .sb-item").filter({ hasText: label }).first();
   need("both projects are in the sidebar", await until(async () => (await item(a.win, "Garden plans").count()) && (await item(a.win, "Tax return").count()), 20_000), await a.win.locator("body").innerText());
 
-  // P5, from the project's menu: this one's files are shown first.
-  await item(a.win, "Garden plans").click({ button: "right" });
-  await a.win.getByRole("menuitem", { name: /Files on every PC/ }).click();
+  // K1: asked once, by itself, with everything ticked; what goes up can be seen first.
+  need("every project is asked about, by itself (K1)", !!(await title(a.win, "Keep your projects on every PC?", 40_000)), await text(a.win) + home.log());
+  const k1 = await text(a.win);
+  check("...ticked, with the private file said", (await a.win.locator('.keep [role=checkbox][aria-checked="true"]').count()) === 2 && k1.includes("1 is private, so it’s locked") && k1.includes("Keep 2 projects"), k1);
+  await shot(a.win, "K1-keep");
+  await press(a.win, "See the files of Garden plans");
   need("what goes up is seen first", !!(await title(a.win, "What goes up from Garden plans")) && !!(await until(async () => (await text(a.win)).includes("2 ordinary files"))), await text(a.win));
   const up = await text(a.win);
   check("...with the private file apart, and node_modules left out", up.includes("1 private file") && /\d+ left out/.test(up), up);
@@ -192,12 +195,11 @@ try {
   const made = () => hub.repos.filter((r) => r.name !== "my-pigeon-chats").map((r) => r.name);
   check("nothing went anywhere yet", made().length === 0, made().join());
   await press(a.win, "Add project");
-  await title(a.win, "Which projects should follow you?");
-  await until(async () => /Tax return/.test(await text(a.win)));
-  await shot(a.win, "P5-which");
+  await title(a.win, "Keep your projects on every PC?");
+  await a.win.getByRole("checkbox", { name: "Keep Tax return" }).click();
   check("...nor by adding it to the list", made().length === 0, made().join());
-  await press(a.win, "Continue");
-  need("it's saved, but for its private file: that waits for a second way in", !!(await until(async () => /recovery phrase/.test((await state(a.win, "Garden plans"))?.why ?? ""), 60_000)), JSON.stringify(await state(a.win, "Garden plans")) + home.log());
+  await press(a.win, "Keep 1 project");
+  need("it's saved, but for its private file: that waits for a second way in", !!(await until(async () => /recovery phrase/.test((await state(a.win, "Garden plans"))?.why ?? ""), 60_000)), (await text(a.win)) + JSON.stringify(await state(a.win, "Garden plans")) + home.log());
   const repoName = made().find((n) => n !== "pigeon-private");
   const files = hub.files(repoName);
   check("its ordinary files are in a private repository of its own", hub.repo(repoName).private && files.includes("beds.md") && files.includes("notes/seeds.txt") && !files.some((f) => /node_modules|\.env/.test(f)), files.join());
@@ -235,6 +237,11 @@ try {
 
   // ---------------------------------------------------------------- the new laptop
   const laptop = pc("new-laptop", "New laptop", { welcomed: false });
+  // (Claude Code is there as far as Pigeon looks; the chats run on the stand-in.)
+  if (process.platform === "win32") {
+    fs.mkdirSync(path.join(laptop.home, ".local", "bin"), { recursive: true });
+    fs.copyFileSync(path.join(sys, "where.exe"), path.join(laptop.home, ".local", "bin", "claude.exe"));
+  }
   const b = await open(laptop);
   await b.win.getByText("I already use it on another PC").click();
   await b.win.getByRole("button", { name: "Use my-pigeon-chats" }).waitFor({ timeout: 30_000 });
@@ -280,36 +287,79 @@ try {
   need("...and into the app", !!main, await text(b.win));
   await b.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900));
 
-  // P2b: a chat whose folder is only on Home PC.
+  // F1: a chat whose files are only on Home PC. No grey folder, and you can go on right away.
   await main.waitForSelector(`[data-id="${inTax}"]`, { timeout: 40_000 });
   await main.locator(`[data-id="${inTax}"]`).click();
   const over = main.locator(".project-card");
-  check("a chat whose folder is elsewhere says so over the message box", !!(await until(async () => (await over.innerText()).includes("The Tax return folder is only on Home PC"), 20_000)), await over.innerText().catch(() => "no card"));
-  await shot(main, "P2b-only-there");
+  const says = (t, ms = 20_000) => until(async () => (await over.innerText({ timeout: 1000 })).includes(t), ms);
+  check("a chat whose files are elsewhere says so over the message box (F1)", !!(await says("These files are still on Home PC")), await over.innerText().catch(() => "no card"));
+  check("...the unticked project stayed on Home PC", !made().some((n) => /tax/i.test(n)) && (await state(a.win, "Tax return")).state === "off", made().join());
+  check("...and its line in the sidebar says where, not grey", /Home PC/.test(await item(main, "Tax return").innerText()) && Number(await item(main, "Tax return").evaluate((e) => getComputedStyle(e).opacity)) === 1, await item(main, "Tax return").innerText());
+  await shot(main, "F1-still-there");
   await main.locator(`[data-id="${inGarden}"]`).click();
-  check("...one that's here says nothing", !!(await until(async () => (await over.count()) === 0, 10_000)), await over.innerText().catch(() => ""));
-
-  // Asked from here: Home PC is told, and once it's added there it can be downloaded here (P2).
+  check("...one that's here says nothing of it", !!(await until(async () => !/still on Home PC/.test((await over.count()) ? await over.innerText() : ""), 10_000)), await over.innerText().catch(() => ""));
   await main.locator(`[data-id="${inTax}"]`).click();
-  await press(over, "Put them on GitHub");
-  check("Home PC will ask", !!(await until(async () => (await over.innerText()).includes("asks you there"), 20_000)), await over.innerText().catch(() => ""));
-  await a.win.evaluate(() => window.conversations.follow.sync());
-  check("...and does", !!(await until(async () => /Tax return/.test(await a.win.locator("body").innerText()) && (await a.win.getByRole("button", { name: "See" }).count()) > 0, 40_000)), home.log());
-  await shot(a.win, "asked-toast");
-  const added = await a.win.evaluate(() => window.conversations.follow.view().then((v) => window.conversations.follow.add([{ id: v.projects.find((p) => p.label === "Tax return").id, choices: {} }])));
-  check("it's added there", added.ok, JSON.stringify(added));
-  await until(async () => (await state(a.win, "Tax return"))?.state === "saved", 40_000);
-  await main.evaluate(() => window.conversations.follow.sync());
-  check("then it can be downloaded here (P2)", !!(await until(async () => (await over.innerText()).includes("isn’t on this PC yet"), 40_000)), await over.innerText().catch(() => ""));
-  await shot(main, "P2-download");
-  await press(over, "Download it");
-  check("...and is", !!(await until(() => fs.existsSync(path.join(laptop.docs, "Tax return", "2026.csv")), 40_000)), laptop.log());
-  check("...and the card goes", !!(await until(async () => (await over.count()) === 0, 15_000)), await over.innerText().catch(() => ""));
+  // Home PC goes off. (Its folders are on this same disk: out of sight, or the chat would find them.)
+  await a.app.close();
+  apps.delete(a.app);
+  await until(() => (fs.renameSync(home.docs, `${home.docs} off`), true));
+  const send = (t) => main.evaluate(([id, t]) => window.conversations.chat.send(id, t), [inTax, t]);
+  const stand = () => fs.readdirSync(path.join(laptop.data, "follow", "waiting"), { recursive: true }).map(String);
+  const sent = await send("write draft.txt from the laptop");
+  check("you can chat before they're here", sent.ok !== false, JSON.stringify(sent) + laptop.log());
+  const ask = main.getByRole("button", { name: /^(Allow|Allow once|Yes)$/ }).first();
+  await ask.click({ timeout: 15_000 }).catch(() => {});
+  check("...and what Claude makes meanwhile is kept apart", !!(await until(() => stand().some((f) => f.endsWith("draft.txt")), 15_000)) && !fs.existsSync(path.join(laptop.docs, "Tax return")), JSON.stringify([stand()]) + laptop.log());
+  await until(async () => !(await main.evaluate((id) => window.conversations.chat.status(id), inTax))?.permission, 10_000);
+  await send("write 2026.csv not yours");
+  await ask.click({ timeout: 8_000 }).catch(() => {});
+  check("...also one with the name of a real file", !!(await until(() => stand().some((f) => f.endsWith("2026.csv")), 15_000)), JSON.stringify(stand()));
+
+  // F2: asked while Home PC is off, cancelled, asked again; the laptop is closed and opened meanwhile.
+  await press(over, "Bring them here");
+  check("asked while Home PC is off (F2)", !!(await says("The files come when Home PC is on", 30_000)), await over.innerText().catch(() => ""));
+  await shot(main, "F2-when-on");
+  await press(over, "Cancel");
+  check("...cancelled, as it was", !!(await says("These files are still on Home PC", 30_000)), await over.innerText().catch(() => ""));
+  await press(over, "Bring them here");
+  need("...asked again", !!(await says("The files come when Home PC is on", 30_000)), await over.innerText().catch(() => ""));
+  await b.app.close();
+  apps.delete(b.app);
+  // (With no list of open terminals, as here, a chat written to a moment ago counts as open in one.)
+  for (const f of fs.readdirSync(path.join(laptop.claude, "projects"), { recursive: true }).filter((f) => f.endsWith(`${inTax}.jsonl`))) fs.utimesSync(path.join(laptop.claude, "projects", f), new Date(Date.now() - 600_000), new Date(Date.now() - 600_000));
+  const b2 = await open(laptop);
+  const main2 = (await windowOf(b2.app, "main")) ?? b2.win;
+  await b2.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900));
+  await main2.waitForSelector(`[data-id="${inTax}"]`, { timeout: 40_000 });
+  await main2.locator(`[data-id="${inTax}"]`).click();
+  const over2 = main2.locator(".project-card");
+  const says2 = (t, ms = 20_000) => until(async () => (await over2.innerText({ timeout: 1000 })).includes(t), ms);
+  check("...still asked after the laptop was closed", !!(await says2("The files come when Home PC is on", 30_000)), await over2.innerText().catch(() => ""));
+
+  // Home PC comes on: nothing to press there, and the files come (F3).
+  fs.renameSync(`${home.docs} off`, home.docs);
+  const a2 = await open(home);
+  await a2.win.waitForSelector(".row", { timeout: 40_000 });
+  check("Home PC sends them by itself", !!(await until(async () => (await state(a2.win, "Tax return"))?.state === "saved", 60_000)), JSON.stringify(await state(a2.win, "Tax return")) + home.log());
+  check("...and K1 isn't asked twice", (await a2.win.locator(".follow-sheet").count()) === 0);
+  await main2.evaluate(() => window.conversations.follow.sync());
+  const taxHere = path.join(laptop.docs, "Tax return");
+  need("...and they come by themselves", !!(await until(() => fs.existsSync(path.join(taxHere, "2026.csv")), 100_000)), laptop.log());
+  check("...and it says so (F3)", !!(await says2("The files are here", 30_000)) && /1 file from Home PC\. Claude can use it now/.test(await over2.innerText()), await over2.innerText().catch(() => ""));
+  await shot(main2, "F3-here");
+  const again = await main2.evaluate((id) => window.conversations.chat.send(id, "hello again"), inTax);
+  check("the chat goes on in the real folder", again.ok !== false && !!(await until(() => fs.readFileSync(path.join(laptop.claude, "projects", taxHere.replace(/[^A-Za-z0-9]/g, "-"), `${inTax}.jsonl`), "utf8").includes("hello again"), 20_000)), JSON.stringify(again) + laptop.log());
+  check("...with what was made meanwhile", !!(await until(() => fs.readFileSync(path.join(taxHere, "draft.txt"), "utf8") === "from the laptop", 15_000)), fs.readdirSync(taxHere).join());
+  check("...and the real file is as it was, the other one beside it", fs.readFileSync(path.join(taxHere, "2026.csv"), "utf8") === "a,b\n1,2\n" && fs.readdirSync(taxHere).some((f) => /made while waiting/.test(f)), fs.readdirSync(taxHere).join());
+  check("...and the card goes", !!(await until(async () => (await over2.count()) === 0, 15_000)), await over2.innerText().catch(() => ""));
+
+  // The phone app isn't public: nothing offers it.
+  check("nothing about a phone app shows yet", (await main2.getByText("Get the phone app").count()) === 0 && (await main2.evaluate(() => window.conversations.app.info())).phonePage === null);
 
   // Changed on one, there on the other.
   write(path.join(there, "beds.md"), "three beds\n");
-  await main.evaluate((id) => window.conversations.follow.sync(id), (await state(main, "Garden plans")).id);
-  await a.win.evaluate((id) => window.conversations.follow.sync(id), (await state(a.win, "Garden plans")).id);
+  await main2.evaluate((id) => window.conversations.follow.sync(id), (await state(main2, "Garden plans")).id);
+  await a2.win.evaluate((id) => window.conversations.follow.sync(id), (await state(a2.win, "Garden plans")).id);
   check("a change on the laptop is on Home PC", !!(await until(() => fs.readFileSync(path.join(garden, "beds.md"), "utf8") === "three beds\n", 40_000)), home.log());
   check("nothing of GitHub's sign-in is written down", !laptop.log().includes("made-up-token") && !home.log().includes("made-up-token"));
 } catch (e) {

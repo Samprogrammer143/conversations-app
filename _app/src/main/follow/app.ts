@@ -32,8 +32,9 @@ export interface FollowApp {
   setFolder(id: string, folder: string): void;
   working(): string[];
   pc(): string;
-  otherPc(): string | null;
+  otherPc(project?: string): string | null;
   sharing(): boolean;
+  settled(): boolean;
   home(): string;
   documents(): string;
   shown(folder: string): string;
@@ -54,7 +55,7 @@ export function startFollow(a: FollowApp): Follow {
   let was = "";
   const follow: Follow = new Follow({
     dir, store, gh, log: say,
-    projects: a.projects, setFolder: a.setFolder, working: a.working, pc: a.pc, otherPc: a.otherPc, sharing: a.sharing, home: a.home, documents: a.documents, shown: a.shown, connected: a.connected,
+    projects: a.projects, setFolder: a.setFolder, working: a.working, pc: a.pc, otherPc: a.otherPc, sharing: a.sharing, settled: a.settled, home: a.home, documents: a.documents, shown: a.shown, connected: a.connected,
     safe: () => {
       const s = a.passwords.status();
       return (!!s.recovery && s.recoveryOk !== false) || (!a.team() && s.joined && !s.tampered && new Set(s.pcs).size > 1);

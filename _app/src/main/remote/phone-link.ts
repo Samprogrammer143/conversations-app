@@ -138,6 +138,7 @@ export const REMOTE_CHANNELS = new Set([
   "follow:stop",
   "follow:bring",
   "follow:askOther",
+  "follow:cancelAsk",
   "follow:sync",
   // Another PC wants to join: you say so on the phone, with your fingerprint (Figma C1 to C5).
   "guide:pairing",
