@@ -930,7 +930,7 @@ try {
   // His own tab in the built-in browser, for real, on a page of the test's own.
   const letterRow = (n) => `<div style="content-visibility:auto;contain-intrinsic-size:40px"><div role="link" tabindex="0">Letter ${n} about a bowl</div></div>`;
   const letterPages = {
-    "/letters": `<!doctype html><title>Letters</title><a href="/off" target="_blank">Stop these letters</a><a href="/long?${"x".repeat(500)}">A long way</a><button onclick="window.open('/off?by-script')">By script</button><button onclick="for (let i = 0; i < 9; i++) window.open('/off?' + i)">Many</button><div style="height:3000px"></div><main>${[1, 2, 3].map(letterRow).join("")}</main>`,
+    "/letters": `<!doctype html><title>Letters</title><a href="/off" target="_blank">Stop these letters</a><a href="/long?${"x".repeat(500)}">A long way</a><button onclick="window.open('/off?by-script')">By script</button><button onclick="document.title = 'Reason: ' + prompt('Why stop?')">Say why</button><button onclick="for (let i = 0; i < 9; i++) window.open('/off?' + i)">Many</button><div style="height:3000px"></div><main>${[1, 2, 3].map(letterRow).join("")}</main>`,
     "/off": `<!doctype html><title>Stopped</title><p>No more letters.</p>`,
   };
   // (And one with a sign-in, all of it made up: a cookie is what being signed in is.)
@@ -999,6 +999,10 @@ try {
   check("rows that aren't drawn yet have their words all the same", [1, 2, 3].every((n) => letters.parts.includes(`link "Letter ${n} about a bowl"`)) && letters.found.includes('"Letter 1 about a bowl"') && letters.text.includes("Letter 3 about a bowl"), letters);
   check("an address too long to show says that it is cut off", /A long way" \[ref_\d+\] href="[^"]*…" \(cut off: click it instead\)/.test(letters.parts), letters.parts);
   const at = (name) => new RegExp(`"${name}" \\[(ref_\\d+)\\]`).exec(letters.parts)?.[1];
+  const why = await yes([{ do: "click", ref: at("Say why") }]);
+  check("a page that asks in a pop-up box: he is told what", why.title === "Reason: null" && why.result.includes("“Why stop?”"), why);
+  const told = await yes([{ do: "click", ref: at("Say why"), answer: "Too many", asks: "Why stop?" }]);
+  check("and can answer it with the same click", told.state === "done" && told.title === "Reason: Too many", told);
   const mine = () => web((s) => s.core.ports.browser.tabs());
   const first = (await mine())[0].id;
   const link = await yes([{ do: "click", ref: at("Stop these letters") }]);

@@ -1,13 +1,13 @@
 // The built-in browser (Figma: "Browser (for review)" B1-B12): web pages beside the chat, in a
 // WebContentsView over the main window. One browser per workspace: its own profile
 // (persist:browser-<workspace>), so sign-ins never mix between workspaces. The pages get nothing
-// of the app: no preload, sandboxed, no device permissions, only http(s) pages.
+// of the app but an answer to prompt() (src/preload/page.ts), sandboxed, no device permissions, only http(s) pages.
 //
 // The window draws the browser's toolbar and a placeholder; it tells this module where the
 // placeholder is (setBounds), and the page goes exactly there. null hides it (collapsed, another
 // view, or a menu or sheet over that spot: a native view always draws above the window's DOM).
 
-import { app, BrowserWindow, WebContentsView, session as electronSession, type Session, type WebContents } from "electron";
+import { app, BaseWindow, BrowserWindow, WebContentsView, session as electronSession, type Session, type WebContents } from "electron";
 import { EventEmitter } from "node:events";
 import { log } from "../log";
 import { appDataDir } from "../paths";
@@ -71,7 +71,7 @@ export interface AgentOwner {
   name?: string;
   /** Its tab never opens the browser beside the chat by itself (it works out of sight). */
   quiet?: boolean;
-  /** So many tabs at most, its own and those its clicks open. (Not said: a page that wants a new tab is refused.) */
+  /** So many tabs at most, its own and those its clicks open (not said: OWN_TABS). */
   tabs?: number;
   signal: AbortSignal;
   confirm: (request: BrowserApproval, signal: AbortSignal) => Promise<boolean>;
@@ -265,6 +265,14 @@ export class AgentRefused extends Error {}
 const OPENAI = /^(gpt-|o\d|codex)/i;
 /** Tabs at most (each is a renderer process). */
 const MAX_TABS = 12;
+/** A model's tabs at most: its own, and those its clicks opened. */
+const OWN_TABS = 4;
+/** A tab a model works in goes on being drawn this long after its last step. */
+const AWAKE_MS = 20_000;
+/** Resolves once the page has been drawn (twice: the first can be the one under way). */
+const DRAWN_TWICE = "new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok(true))))";
+/** Notes, in the app's own world of the page, that real input reached it. */
+const LISTEN = `(() => { window.__cvCame = false; for (const t of ["pointerdown", "mousedown", "keydown"]) addEventListener(t, (e) => { if (e.isTrusted) window.__cvCame = true; }, { capture: true, once: true }); return true; })()`;
 /** Sign-ins to one site without asking in ten minutes, at most (a sign-in over two pages counts twice). */
 const QUIET_SIGN_INS = 8;
 /** On a card: one short line, whatever is in it. */
@@ -275,6 +283,8 @@ export function namedOnce<T extends { origin: string; username: string }>(all: T
   const seen = new Set<string>();
   return [...all.filter(mine), ...all.filter((a) => !mine(a))].filter((a) => ((k) => !seen.has(k) && !!seen.add(k))(`${a.origin} ${oneLine(a.username)}`)).slice(0, 5);
 }
+/** What a press of a model's leads to comes within this long. */
+const PRESS_MS = 5000;
 /** Sign-in popups open at once, at most. */
 const MAX_POPUPS = 3;
 /** Ctrl/Cmd + these reach the app even while a page has the keyboard. */
@@ -402,9 +412,11 @@ export class BrowserPane extends EventEmitter {
     workspaceId: string,
     private preferences: () => BrowserPreferences,
     private vault: () => Vault | null = () => null,
+    pageBridge?: string,
   ) {
     super();
     this.session = electronSession.fromPartition(`persist:browser-${workspaceId}`);
+    if (pageBridge) this.session.registerPreloadScript({ type: "frame", filePath: pageBridge });
     this.session.webRequest.onBeforeRequest((request, done) => {
       const id = request.webContentsId;
       const owner = id != null ? this.owners.get(id) : undefined;
@@ -456,12 +468,13 @@ export class BrowserPane extends EventEmitter {
   }
 
   /** A new tab with this address, made the active one (unless background), and the pane shown (unless show is false). */
-  open(url: string, opts: { show?: boolean; background?: boolean; agent?: { key: string; owner: AgentOwner } } = {}): number | null {
-    // (A model may also have an empty tab: its chat's own, before it opens a page.)
+  open(url: string, opts: { show?: boolean; background?: boolean; agent?: { key: string; owner: AgentOwner }; made?: WebContents } = {}): number | null {
+    // (A model may also have an empty tab: its chat's own, before it opens a page. `made`: the page itself,
+    // which another one of its tabs opened, with whatever that one sends it.)
     if (!(isWebUrl(url) || (opts.agent && url === "about:blank")) || this.tabs.size >= MAX_TABS) return null;
     // A model's tab: its site checked before anything is made, so a refusal leaves nothing behind.
     if (opts.agent && url !== "about:blank") this.requireSite(url);
-    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
+    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true }, ...(opts.made ? { webContents: opts.made } : {}) });
     view.setBorderRadius?.(0);
     // A size from the start: a page out of the window (collapsed to the chip, a model working in
     // it) still lays out, so it can be read and clicked.
@@ -481,7 +494,9 @@ export class BrowserPane extends EventEmitter {
     wc.on("did-navigate", (_e, u) => {
       tab.url = u;
       // A new document: nothing a script left behind is in it, nor in a popup that could reach it.
-      if (this.scripted.delete(id)) for (const w of this.popupsOf.get(id) ?? []) if (!w.isDestroyed()) w.destroy();
+      // (A tab that is tied to this one could still reach it: then it stays marked.)
+      if (!this.tiedTo(id).length && this.scripted.delete(id)) for (const w of this.popupsOf.get(id) ?? []) if (!w.isDestroyed()) w.destroy();
+      this.boxes.delete(id);
       this.changed();
     });
     wc.on("did-navigate-in-page", (_e, u) => ((tab.url = u), this.changed()));
@@ -491,7 +506,11 @@ export class BrowserPane extends EventEmitter {
       tab.title = `Couldn't open ${hostOf(u)} (${desc})`;
       this.changed();
     });
+    // A page can close a window it opened.
+    wc.once("destroyed", () => this.tabs.has(id) && this.close(id));
+    this.popUps(id, wc);
     wc.on("render-process-gone", () => {
+      this.boxes.delete(id);
       tab.loading = false;
       tab.title = "This page stopped working. Reload it.";
       this.changed();
@@ -540,7 +559,7 @@ export class BrowserPane extends EventEmitter {
     wc.on("did-stop-loading", () => {
       if (this.candidate.has(id)) this.lookForLogin(id, 800, false);
     });
-    void wc.loadURL(url).catch(() => {});
+    if (!opts.made) void wc.loadURL(url).catch(() => {});
     if (!opts.background || this.activeId == null) this.select(id);
     else this.changed();
     if (opts.show !== false) this.setShown(true);
@@ -568,12 +587,9 @@ export class BrowserPane extends EventEmitter {
       if (d.reason !== "clean-exit" && d.reason !== "killed" && crashes.length <= 2 && !wc.isDestroyed()) setTimeout(() => !wc.isDestroyed() && wc.reload(), 500);
     });
     wc.on("unresponsive", () => log("browser", "a tab's page isn't responding"));
-    wc.setWindowOpenHandler(({ url, disposition }) => {
+    wc.setWindowOpenHandler(({ url, disposition, postBody }) => {
       const owner = this.owners.get(wc.id);
-      if (owner && !this.yoursNow(wc.id)) {
-        this.opensForModel(wc.id, url);
-        return { action: "deny" };
-      }
+      if (owner && !this.yoursNow(wc.id)) return this.opensForModel(wc.id, url, !!postBody);
       if (!isPageUrl(url)) return { action: "deny" };
       // A real popup (a sign-in window that reports back to the page): a small window of its
       // own, same profile, nothing of the app; a few at most.
@@ -604,6 +620,7 @@ export class BrowserPane extends EventEmitter {
       child.webContents.on("did-navigate", titled);
       titled();
       child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      child.webContents.ipc.on("page:prompt", (e) => (e.returnValue = null));
       this.guardNavigation(child.webContents);
       const mine = this.popupsOf.get(wc.id) ?? new Set<BrowserWindow>();
       mine.add(child);
@@ -621,27 +638,140 @@ export class BrowserPane extends EventEmitter {
   /** When a model last pressed something in a tab: the one new tab that may come of it is its own. */
   private pressedAt = new Map<number, number>();
   /**
-   * A page in a model's tab wants a new one. If a press of the model's led to it, and it may have more
-   * than one, that is a tab of its own, with the same rules, and the one it works in from then on.
+   * A page in a model's tab wants a new one. If a press of the model's led to it, that is a tab of its
+   * own, with the same rules, and the one it works in from then on. It is the very window the page asked
+   * for (what it sends there goes along, and one opened empty can be filled in later). Anything that
+   * doesn't open is said to the model: a press never just comes to nothing.
    */
-  private opensForModel(from: number, url: string) {
-    const o = this.owners.get(from);
-    if (!o?.owner.tabs || Date.now() - (this.pressedAt.get(from) ?? 0) > 5000) return;
+  private opensForModel(from: number, url: string, sends: boolean): Electron.WindowOpenHandlerResponse {
+    const no = { action: "deny" } as const;
+    const o = this.owners.get(from)!;
+    const at = url && url !== "about:blank" ? this.redact(from, url).slice(0, 300) : "an empty page";
+    if (Date.now() - (this.pressedAt.get(from) ?? 0) > PRESS_MS) {
+      this.say(from, `The page tried to open a new tab by itself (${at}). Only one that follows from a press of yours opens, so it was blocked.`);
+      return no;
+    }
     this.pressedAt.delete(from);
-    if (!isWebUrl(url)) return;
-    if (!this.allowedForModel(url)) return void this.blockedNav.set(from, url);
+    if (url && url !== "about:blank" && !isWebUrl(url)) {
+      this.say(from, `The page tried to open ${at} in a new tab, which isn't a web page, so it was blocked.`);
+      return no;
+    }
+    if (!this.allowedForModel(url || "about:blank")) return void this.blockedNav.set(from, url), no;
     const { key } = o;
-    setImmediate(() => {
-      if (this.owners.get(from)?.key !== key) return;
-      // (The oldest it isn't using goes.)
-      const mine = this.ownTabs(key);
-      if (mine.length >= o.owner.tabs!) this.close(mine.find((id) => id !== from)!);
-      const id = this.open(url, { show: false, background: true, agent: { key, owner: o.owner } });
-      if (id == null) return;
+    const mine = this.ownTabs(key);
+    // Too many: the oldest it isn't in goes, but never one you have been in yourself.
+    const oldest = mine.length >= (o.owner.tabs ?? OWN_TABS) ? mine.find((id) => id !== from && !this.lastInput.has(id)) : undefined;
+    if (this.tabs.size >= MAX_TABS || (oldest === undefined && mine.length >= (o.owner.tabs ?? OWN_TABS))) {
+      this.say(from, `The page tried to open a new tab (${at}), but there are too many open, so it was blocked. Ask the user to close some.`);
+      return no;
+    }
+    const opened = (id: number) => {
+      const guard = this.fillGuards.get(from);
+      if (guard) this.fillGuards.set(id, guard);
       this.current.set(key, id);
+      this.say(from, `That opened a new tab: tabId ${id} (${at}). The page it was opened from is still there, in tabId ${from}.`);
+      this.wake(id);
       this.agentState(id, "idle");
+      if (oldest !== undefined) setImmediate(() => this.tabs.has(oldest) && this.close(oldest));
+    };
+    // In front only where you were looking at the one it came from.
+    const how = { show: false, background: !!o.owner.quiet || this.activeId !== from, agent: { key, owner: o.owner } };
+    // A page a script ran in must not hold on to another: that one is opened afresh, by its address.
+    if (this.scripted.has(from)) {
+      if (sends || !isWebUrl(url)) {
+        this.say(from, `The page tried to open a new tab (${at}), which isn't possible after a script has run in it, so it was blocked. Load the page again and press it once more.`);
+        return no;
+      }
+      setImmediate(() => {
+        const id = this.owners.get(from)?.key === key ? this.open(url, how) : null;
+        if (id != null) opened(id);
+      });
+      return no;
+    }
+    return {
+      action: "allow",
+      outlivesOpener: true,
+      createWindow: (options) => {
+        const made = (options as { webContents?: WebContents }).webContents;
+        const id = this.open(isWebUrl(url) ? url : "about:blank", { ...how, ...(made ? { made } : {}) })!;
+        this.tied.set(id, from);
+        opened(id);
+        return this.tabs.get(id)!.view.webContents;
+      },
+    };
+  }
+  /** Which tab each was opened by: those two can reach each other. */
+  private tied = new Map<number, number>();
+  /** The tabs a tab can be reached from, through those that opened each other. */
+  private tiedTo(id: number): number[] {
+    const all = new Set([id]);
+    for (let n = 0; n !== all.size; ) {
+      n = all.size;
+      for (const [a, b] of this.tied) if (all.has(a) || all.has(b)) all.add(a).add(b);
+    }
+    return [...all].filter((x) => x !== id && this.tabs.has(x));
+  }
+  /** What a model is told with its next answer, by tab. */
+  private said = new Map<number, string[]>();
+  private say(id: number, text: string) {
+    this.said.set(id, [...(this.said.get(id) ?? []), text].slice(-4));
+  }
+  /** What there is to say about a tab, once. */
+  takeSaid(id: number): string {
+    const all = this.said.get(id) ?? [];
+    this.said.delete(id);
+    return all.join(" ");
+  }
+
+  // ------------------------------------------------------------ a page's pop-up boxes
+
+  /** The last question a page asked in a box of its own (prompt), by tab, and the page it was on. */
+  private question = new Map<number, { text: string; url: string }>();
+  /** A model's answer to it, for the press it was approved with. */
+  private reply = new Map<number, { question: string; text: string; until: number }>();
+  /** The box a page is showing you now (confirm, alert): until you answer, the page does nothing else. */
+  private boxes = new Map<number, string>();
+  private popUps(id: number, wc: WebContents) {
+    wc.ipc.on("page:prompt", (e, message: unknown, preset: unknown) => {
+      e.returnValue = this.prompted(id, String(message ?? "").slice(0, 2000), String(preset ?? "").slice(0, 2000));
+    });
+    wc.ipc.on("page:box", (_e, open: unknown, message: unknown) => {
+      if (open === true) this.boxes.set(id, String(message ?? "").slice(0, 500));
+      else this.boxes.delete(id);
     });
   }
+  private prompted(id: number, text: string, preset: string): string | null {
+    const asked = `“${text.replace(/\s+/g, " ").trim().slice(0, 300)}”`;
+    if (!this.owners.has(id) || this.yoursNow(id)) {
+      this.notify(id, `This page asked ${asked} in a pop-up box. Pigeon can't show those yet, so it was cancelled.`);
+      return null;
+    }
+    const reply = this.reply.get(id);
+    this.reply.delete(id);
+    // Only the very question it was given for.
+    if (reply && reply.until > Date.now() && reply.question === text) {
+      this.say(id, `The page asked ${asked} and was given your answer.`);
+      return reply.text;
+    }
+    this.question.set(id, { text, url: this.tabs.get(id)?.view.webContents.getURL() ?? "" });
+    this.say(id, `The page asked for text in a pop-up box: ${asked}${preset ? ` (it suggests “${preset.slice(0, 200)}”)` : ""}. The box can't be shown here, so it was cancelled, as pressing Cancel would. To answer it, do the same press again and give your answer with it (prompt_answer).`);
+    return null;
+  }
+  /** The question a page in this tab asked, if it is still the page it was asked on. */
+  private questionOn(id: number): string | null {
+    const q = this.question.get(id);
+    return q && q.url === this.tabs.get(id)?.view.webContents.getURL() ? q.text : null;
+  }
+  /** The question an answer would be given to (null: none was asked on this page). */
+  agentQuestion(key: string, owner: AgentOwner): string | null {
+    const id = this.ownTab(key, owner);
+    return id == null ? null : this.questionOn(id);
+  }
+  private boxNote(id: number): string {
+    const text = this.boxes.get(id);
+    return text === undefined ? "" : `The page is showing the user a box: “${text.replace(/\s+/g, " ").trim().slice(0, 300)}”. It waits for them to answer it on their screen, and does nothing else until then. Tell them.`;
+  }
+
   private ownTabs(key: string): number[] {
     return this.order.filter((id) => this.owners.get(id)?.key === key);
   }
@@ -687,9 +817,17 @@ export class BrowserPane extends EventEmitter {
   close(id: number) {
     const t = this.tabs.get(id);
     if (!t) return;
-    this.win()?.contentView.removeChildView(t.view);
-    t.view.webContents.close();
+    this.putDown(id);
+    const win = this.win();
+    if (win?.contentView.children.includes(t.view)) win.contentView.removeChildView(t.view);
+    // (Off the list before anything looks through it: a page that closed itself has nothing left to place.)
     this.tabs.delete(id);
+    this.sleep(id);
+    // (A page that closed itself is gone already.)
+    if (t.view.webContents && !t.view.webContents.isDestroyed()) t.view.webContents.close();
+    this.tied.delete(id);
+    for (const [a, b] of this.tied) if (b === id) this.tied.delete(a);
+    for (const m of [this.said, this.question, this.reply, this.boxes]) m.delete(id);
     this.scripted.delete(id);
     this.popupsOf.delete(id);
     this.pressedAt.delete(id);
@@ -814,6 +952,7 @@ export class BrowserPane extends EventEmitter {
     for (const { view } of this.tabs.values()) {
       if (win.contentView.children.includes(view)) win.contentView.removeChildView(view);
     }
+    for (const id of this.awake.keys()) this.putDown(id);
     this.place(true);
     for (const { view } of this.tabs.values()) view.webContents.invalidate();
   }
@@ -831,22 +970,25 @@ export class BrowserPane extends EventEmitter {
     const away = !win.isVisible() || win.isMinimized();
     for (const { view } of this.tabs.values()) view.webContents.audioMuted = away;
     for (const [id, { view }] of this.tabs) {
-      const on = id === this.activeId && this.shown && !!this.bounds;
+      // (In a hidden window nothing is drawn: a tab a model works in is better off out of it.)
+      const on = id === this.activeId && this.shown && !!this.bounds && !(this.awake.has(id) && !win.isVisible());
       if (on) {
+        this.putDown(id);
         const joining = !win.contentView.children.includes(view);
         if (joining) win.contentView.addChildView(view);
-        // Still where a screenshot put it, out of sight past the edge: drawn again as it moves in.
-        const fromOffstage = view.getBounds().x < 0;
         const b = this.bounds!;
         view.setBounds({ x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.round(b.width * zoom), height: Math.round(b.height * zoom) });
         view.setVisible(true);
         // A page out of sight a while can have let its last picture go: drawn again as it comes back
         // (otherwise it shows white until something on it changes).
-        if (joining || redraw || fromOffstage) view.webContents.invalidate();
-      } else if (!this.capturing.has(id) && win.contentView.children.includes(view)) {
-        view.setVisible(false);
-        win.contentView.removeChildView(view);
-        view.setBounds(this.offstage());
+        if (joining || redraw) view.webContents.invalidate();
+      } else {
+        if (win.contentView.children.includes(view)) {
+          view.setVisible(false);
+          win.contentView.removeChildView(view);
+          view.setBounds(this.offstage());
+        }
+        if (this.awake.has(id)) this.putUp(id);
       }
     }
   }
@@ -892,6 +1034,10 @@ export class BrowserPane extends EventEmitter {
     this.youActed.delete(id);
     const signal = AbortSignal.any([owner.signal, o.control.signal]);
     this.stillUsable(key, id, signal);
+    // (While it shows a box, nothing on the page answers: not even a look at it.)
+    const box = this.boxNote(id);
+    if (box) throw new AgentRefused(box);
+    this.wake(id);
     return { id, wc: this.tabs.get(id)!.view.webContents, signal };
   }
 
@@ -1156,7 +1302,8 @@ export class BrowserPane extends EventEmitter {
   private result(id: number, wc: WebContents) {
     const blocked = this.blockedNav.get(id);
     this.blockedNav.delete(id);
-    return { url: this.redact(id, wc.getURL()), title: this.redact(id, wc.getTitle()), ...(blocked ? { stopped: `The page tried to go to ${this.redact(id, blocked)}, which is blocked for models in this workspace, so it stayed here.` } : {}) };
+    const note = [this.takeSaid(id), this.boxNote(id)].filter(Boolean).join(" ");
+    return { url: this.redact(id, wc.getURL()), title: this.redact(id, wc.getTitle()), ...(blocked ? { stopped: `The page tried to go to ${this.redact(id, blocked)}, which is blocked for models in this workspace, so it stayed here.` } : {}), ...(note ? { note } : {}) };
   }
 
   /** An address or title as a model may see it: a password just filled in never in it (a stopped request's address can still show). */
@@ -1306,8 +1453,8 @@ export class BrowserPane extends EventEmitter {
   // ------------------------------------------------------------ tabs
 
   /**
-   * Refused unless tabId is this chat's own tab (each chat has one here; another chat's, or one
-   * of yours, is never acted on).
+   * Refused unless tabId is a tab of this chat's own: the one it has here, or one its clicks opened
+   * (another chat's, or one of yours, is never acted on). That is then the one it works in.
    */
   requireTab(key: string, owner: AgentOwner, tabId: unknown) {
     if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
@@ -1316,8 +1463,9 @@ export class BrowserPane extends EventEmitter {
     if (own == null) throw new AgentRefused(NO_TAB);
     const asked = typeof tabId === "string" && /^\d+$/.test(tabId) ? Number(tabId) : tabId;
     if (asked === own) return;
+    if (typeof asked === "number" && this.ownTabs(key).includes(asked)) return void this.current.set(key, asked);
     throw new AgentRefused(typeof asked === "number"
-      ? `Tab ${asked} isn't this chat's tab: each chat has one tab of its own in the Pigeon browser. Use tabId ${own} (from tabs_context_mcp).`
+      ? `Tab ${asked} isn't this chat's tab: each chat has its own in the Pigeon browser. Use tabId ${own} (from tabs_context_mcp).`
       : `tabId is required: this chat's tab is ${own} (from tabs_context_mcp).`);
   }
 
@@ -1344,7 +1492,8 @@ export class BrowserPane extends EventEmitter {
     if (id == null && !createIfEmpty) return { availableTabs: [], note: "This chat has no tab yet. Call tabs_context_mcp with createIfEmpty: true (or tabs_create_mcp) to open one." };
     if (id == null) id = this.openBlank(key, owner);
     this.stillUsable(key, id, owner.signal);
-    return { availableTabs: [this.tabInfo(id)], note: "Each chat has one tab of its own in the Pigeon browser (beside the chat): use this tabId with the other tools." };
+    const more = this.ownTabs(key).filter((x) => x !== id);
+    return { availableTabs: [id, ...more].map((x) => this.tabInfo(x)), note: "Each chat has a tab of its own in the Pigeon browser (beside the chat): use its tabId with the other tools." + (more.length ? " The others were opened by pages in it." : "") };
   }
 
   /**
@@ -1580,14 +1729,23 @@ export class BrowserPane extends EventEmitter {
 
   /** The aim again right before input: the same element, at the same place, nothing covering it. */
   private async reaim(id: number, wc: WebContents, how: { ref?: number; coordinate?: number[] }, ref: number) {
-    const aim = await this.aim(id, wc, how);
-    if (aim.ref !== ref) throw new AgentRefused("The browser target changed after approval. Read the page again.");
-    await this.perform(wc, HIT_TEST(ref, aim.point.x, aim.point.y));
-    return aim;
+    // Something that is fading away over it (a page's own "loading" sheet) gets a moment to be gone.
+    for (const until = Date.now() + 2000; ; await this.pause(200)) {
+      const aim = await this.aim(id, wc, how).catch((e) => e as Error);
+      const over = !(aim instanceof Error) && aim.ref !== ref;
+      try {
+        if (aim instanceof Error) throw aim;
+        if (over) throw new AgentRefused("The browser target changed after approval. Read the page again.");
+        await this.perform(wc, HIT_TEST(ref, aim.point.x, aim.point.y));
+        return aim;
+      } catch (e) {
+        if (Date.now() > until || !/is covering the approved element/.test((e as Error).message)) throw e;
+      }
+    }
   }
 
   /** left_click, right_click, double_click, triple_click: real mouse input at an element or a point. */
-  async agentClick(key: string, owner: AgentOwner, how: { ref?: number; coordinate?: number[]; button: "left" | "right"; count: number; modifiers: Modifier[] }) {
+  async agentClick(key: string, owner: AgentOwner, how: { ref?: number; coordinate?: number[]; button: "left" | "right"; count: number; modifiers: Modifier[]; answer?: string }) {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireReadable(wc);
     this.notInPlan(key, owner);
@@ -1599,12 +1757,14 @@ export class BrowserPane extends EventEmitter {
     // Inside a frame: never a payment, sign-in or blocked site's, and asked for in every mode (its label can't be read).
     const frame = target.frame ? this.frameSite(wc, target) : null;
     const url = wc.getURL();
+    const asks = this.answering(id, how.answer);
     const verb = how.button === "right" ? "Right-click" : ["Click", "Double-click", "Triple-click"][how.count - 1];
     const what = frame ? `inside the frame from ${frame}` : first.canvas ? `the canvas at ${Math.round(how.coordinate![0])}, ${Math.round(how.coordinate![1])}` : target.name || "the " + target.type.toLowerCase();
-    await this.gate(key, owner, signal, { title: `${verb} ${what} on ${hostOf(url)}?`, body: target.destination ? url + "\n" + target.destination : url, ...(frame ? { why: `It's a page from ${frame} inside this one: what's there can't be checked, so clicking in it always asks.` } : {}) }, { url, label: target.name, destination: target.destination, ...(frame ? { kind: "frame" as const } : {}) });
+    await this.gate(key, owner, signal, { title: `${verb} ${what} on ${hostOf(url)}?`, body: (target.destination ? url + "\n" + target.destination : url) + asks.words, ...(frame ? { why: `It's a page from ${frame} inside this one: what's there can't be checked, so clicking in it always asks.` } : {}) }, { url, label: `${target.name} ${asks.question}`.trim(), destination: target.destination, ...(frame ? { kind: "frame" as const } : {}) });
     this.stillUsable(key, id, signal);
     this.requireReadable(wc);
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    await this.drawing(wc);
     await this.show(id, wc, first.box, verb.toLowerCase().replace(/k$/, "king"), first.name || target.name);
     this.stillUsable(key, id, signal);
     // The last check, then the presses at once: nothing waits between them.
@@ -1615,14 +1775,33 @@ export class BrowserPane extends EventEmitter {
     const at = this.inputPoint(wc, aim.point);
     const modifiers = how.modifiers;
     // (A double or triple click is one gesture, as a mouse sends it: its presses aren't checked again in between.)
-    for (let clickCount = 1; clickCount <= how.count; clickCount++) {
-      this.press(id, wc, { type: "mouseDown", ...at, button: how.button, clickCount, modifiers });
-      wc.sendInputEvent({ type: "mouseUp", ...at, button: how.button, clickCount, modifiers });
-    }
+    asks.arm();
+    await this.handOver(wc, () => {
+      for (let clickCount = 1; clickCount <= how.count; clickCount++) {
+        this.press(id, wc, { type: "mouseDown", ...at, button: how.button, clickCount, modifiers });
+        wc.sendInputEvent({ type: "mouseUp", ...at, button: how.button, clickCount, modifiers });
+      }
+    });
     await this.pause(400);
     await this.settled(wc);
     this.stillUsable(key, id, signal);
     return this.cameTo(key, id, wc);
+  }
+
+  /**
+   * An answer a model gives along with a press, for the question the page asked in a box the last time:
+   * only to one that was asked, which is what is shown for approval, and only once.
+   */
+  private answering(id: number, answer: string | undefined): { question: string; words: string; arm: () => void } {
+    this.reply.delete(id);
+    if (answer === undefined) return { question: "", words: "", arm: () => {} };
+    const question = this.questionOn(id);
+    if (question === null) throw new AgentRefused("The page hasn't asked anything in a pop-up box, so there is nothing to answer (prompt_answer). Press without it first: if it asks, you are told what.");
+    return {
+      question,
+      words: `\n\nThe page then asks “${question.replace(/\s+/g, " ").trim().slice(0, 300)}”, and gets this answer:\n${answer}`,
+      arm: () => this.reply.set(id, { question, text: answer, until: Date.now() + PRESS_MS }),
+    };
   }
 
   /** What a press ended on: this tab, or the new one it opened. */
@@ -1631,7 +1810,11 @@ export class BrowserPane extends EventEmitter {
     if (now === id || now == null) return this.result(id, wc);
     const next = this.tabs.get(now)!.view.webContents;
     await this.settled(next);
-    return { ...this.result(now, next), newTab: true };
+    // (What was said about the first tab is about this press.)
+    const said = this.takeSaid(id);
+    const r = this.result(now, next);
+    const note = [said, r.note].filter(Boolean).join(" ");
+    return { tabId: now, ...r, newTab: true, ...(note ? { note } : {}) };
   }
 
   /** hover: the pointer over an element or a point (menus and tooltips that open on hover). */
@@ -1650,10 +1833,9 @@ export class BrowserPane extends EventEmitter {
     const aim = await this.aim(id, wc, how);
     if (aim.ref !== first.ref) throw new AgentRefused("The browser target changed after approval. Read the page again.");
     this.agentState(id, "working", "pointing");
-    await this.drawn(id, async () => {
-      wc.sendInputEvent({ type: "mouseMove", ...this.inputPoint(wc, aim.point) });
-      await this.pause(300);
-    });
+    await this.drawing(wc);
+    wc.sendInputEvent({ type: "mouseMove", ...this.inputPoint(wc, aim.point) });
+    await this.pause(300);
     this.stillUsable(key, id, signal);
     return this.result(id, wc);
   }
@@ -1687,8 +1869,10 @@ export class BrowserPane extends EventEmitter {
     await this.perform(wc, HIT_TEST(src.ref, a.x, a.y));
     this.agentState(id, "working", "dragging");
     const at = (p: { x: number; y: number }) => this.inputPoint(wc, p);
-    wc.sendInputEvent({ type: "mouseMove", ...at(a), modifiers });
-    this.press(id, wc, { type: "mouseDown", ...at(a), button: "left", clickCount: 1, modifiers });
+    await this.handOver(wc, () => {
+      wc.sendInputEvent({ type: "mouseMove", ...at(a), modifiers });
+      this.press(id, wc, { type: "mouseDown", ...at(a), button: "left", clickCount: 1, modifiers });
+    });
     // (Moves with the button held say so, as a mouse's do: a page sees a drag.)
     const held: Electron.MouseInputEvent["modifiers"] = [...modifiers, "leftbuttondown"];
     for (let i = 1; i <= 10; i++) {
@@ -1725,7 +1909,7 @@ export class BrowserPane extends EventEmitter {
   }
 
   /** key: keys and shortcuts ("Backspace Delete", "ctrl+a"), repeated, as real key presses. */
-  async agentKey(key: string, owner: AgentOwner, text: string, repeat: number) {
+  async agentKey(key: string, owner: AgentOwner, text: string, repeat: number, answer?: string) {
     const { id, wc, signal } = this.usable(key, owner);
     this.requireReadable(wc);
     this.notInPlan(key, owner);
@@ -1739,10 +1923,11 @@ export class BrowserPane extends EventEmitter {
     const destination = activates ? focus.destination : "";
     if (destination) this.requireSite(destination);
     const url = wc.getURL();
+    const asks = this.answering(id, answer);
     await this.gate(key, owner, signal, {
       title: "Press " + text.trim() + (repeat > 1 ? ` ${repeat} times` : "") + " on " + hostOf(url) + (focus.name ? " in " + focus.name : "") + "?",
-      body: [url, destination].filter(Boolean).join("\n"),
-    }, { url, label: activates ? `${focus.name} ${focus.formWords}` : "", destination });
+      body: [url, destination].filter(Boolean).join("\n") + asks.words,
+    }, { url, label: `${activates ? `${focus.name} ${focus.formWords}` : ""} ${asks.question}`.trim(), destination });
     this.stillUsable(key, id, signal);
     this.requireReadable(wc);
     this.agentState(id, "working", "pressing " + text.trim().slice(0, 40));
@@ -1751,6 +1936,8 @@ export class BrowserPane extends EventEmitter {
     // looked at, and asked for, again (Tab then Enter lands on another control).
     let on = JSON.stringify([focus.name, focus.destination, focus.type]);
     let sent = 0;
+    asks.arm();
+    await this.drawing(wc);
     for (let i = 0; i < repeat; i++) {
       for (const c of combos) {
         if (sent > 0 && (c.code === "Enter" || c.code === "Space")) {
@@ -1777,7 +1964,9 @@ export class BrowserPane extends EventEmitter {
           if (now.frame) throw new AgentRefused(FRAME_REFUSAL);
         }
         this.stillUsable(key, id, signal);
-        this.sendKey(id, wc, c);
+        // (Only the first can find the page not drawn yet.)
+        if (sent === 0) await this.handOver(wc, () => this.sendKey(id, wc, c));
+        else this.sendKey(id, wc, c);
         sent++;
       }
       if (repeat > 1) await this.pause(10);
@@ -1805,8 +1994,11 @@ export class BrowserPane extends EventEmitter {
    */
   private async freshAfterScript(id: number, wc: WebContents, what: string) {
     if (!this.scripted.has(id)) return;
+    const tied = this.tiedTo(id);
+    if (tied.some((x) => this.lastInput.has(x))) throw new AgentRefused(`A script ran in a page that is tied to another tab the user has been in, so nothing of theirs is given to it (${what}). Ask them to do it themselves.`);
     this.scripted.delete(id);
-    // Its popups first: one could put the script's watcher back into the fresh page.
+    // What it is tied to, and its popups, first: one could put the script's watcher back into the fresh page.
+    for (const x of tied) this.close(x);
     for (const w of this.popupsOf.get(id) ?? []) if (!w.isDestroyed()) w.destroy();
     await wc.loadURL(wc.getURL()).catch(() => {});
     await this.settled(wc);
@@ -1931,7 +2123,8 @@ export class BrowserPane extends EventEmitter {
     if ((await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false)) !== true) throw new AgentRefused("The page now shows a sign-in or payment field, so the script didn't run.");
     if ((await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SECRET_FILLED }]).catch(() => true)) !== false) throw new AgentRefused("A password, code or card field on the page now holds something, so the script didn't run.");
     // Marked before it runs: a sign-in or upload called alongside it waits for a fresh page.
-    this.scripted.add(id);
+    // (And whatever it can reach from here.)
+    for (const x of [id, ...this.tiedTo(id)]) this.scripted.add(x);
     this.agentState(id, "working", "running a script");
     let t: NodeJS.Timeout | undefined;
     let timedOut = false;
@@ -2136,28 +2329,24 @@ export class BrowserPane extends EventEmitter {
       this.requireReadable(wc);
     };
     await canCapture();
-    const view = this.tabs.get(id)!.view;
-    const win = this.win();
-    const inWindow = !!win?.contentView.children.includes(view);
+    await this.drawing(wc);
     // Nothing may hang a model's call.
     const timeout = <T,>(p: Promise<T>): Promise<T> => {
       let t: NodeJS.Timeout | undefined;
       return Promise.race([p, new Promise<never>((_, no) => (t = setTimeout(() => no(new Error("the page didn't draw in time")), 10_000)))]).finally(() => clearTimeout(t));
     };
-    // A page with no picture to hand ("UnknownVizError" after a while out of sight) is asked to
-    // draw again, and tried once more.
+    // A page with no picture to hand ("UnknownVizError": it has just been put where it is drawn) is
+    // asked to draw again, and tried once more.
     const grab = async () => {
       try {
         const first = await timeout(wc.capturePage());
         if (!first.isEmpty()) return first;
-      } catch (e) {
-        if (/didn't draw in time/.test((e as Error).message)) throw e;
-      }
+      } catch {}
       wc.invalidate();
       await this.pause(250);
       return await timeout(wc.capturePage());
     };
-    const raw = inWindow || !win ? await grab() : await this.drawn(id, grab);
+    const raw = await grab();
     await canCapture();
     const frame = raw.getSize().width > 1280 ? raw.resize({ width: 1280 }) : raw;
     const seen = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: VIEW_STATE }]).catch(() => "")) as string;
@@ -2165,31 +2354,71 @@ export class BrowserPane extends EventEmitter {
   }
 
   /**
-   * Runs `fn` with a tab that is out of the window drawn just past the window's left edge, where
-   * you can't see it, then out again: a tab out of the window paints nothing (capturePage would
-   * wait for ever, and pointer moves wait for a frame that never comes).
+   * A tab out of the window draws nothing: a page just opened there takes no clicks or keys (they are
+   * lost, without a word), what fades or moves on it stands still, and there is no picture of it. So a
+   * tab a model works in is drawn all the same, for as long as it works in it: in a window of its own
+   * that is one see-through point, which nobody sees and no click or key can land in.
    */
-  private async drawn<T>(id: number, fn: () => Promise<T>): Promise<T> {
-    const view = this.tabs.get(id)!.view;
-    const win = this.win();
-    if (!win || win.isDestroyed() || win.contentView.children.includes(view)) return fn();
-    const size = this.offstage();
-    this.capturing.add(id);
-    win.contentView.addChildView(view, 0);
-    view.setBounds({ x: -size.width - 50, y: 0, width: size.width, height: size.height });
-    view.setVisible(true);
-    try {
-      await this.pause(150);
-      return await fn();
-    } finally {
-      this.capturing.delete(id);
-      // Unless you opened it meanwhile, back out of the window.
-      if (this.tabs.has(id) && !win.isDestroyed() && !(id === this.activeId && this.shown && this.bounds)) {
-        view.setVisible(false);
-        win.contentView.removeChildView(view);
-        view.setBounds(size);
-      } else this.place(true);
+  private awake = new Map<number, NodeJS.Timeout>();
+  private stage: BaseWindow | null = null;
+  private wake(id: number) {
+    if (!this.tabs.has(id)) return;
+    clearTimeout(this.awake.get(id));
+    const joins = !this.awake.has(id);
+    this.awake.set(id, setTimeout(() => this.sleep(id), AWAKE_MS));
+    if (joins) this.place();
+  }
+  private sleep(id: number) {
+    clearTimeout(this.awake.get(id));
+    if (!this.awake.delete(id)) return;
+    this.putDown(id);
+    if (!this.awake.size) {
+      this.stage?.destroy();
+      this.stage = null;
     }
+    this.place();
+  }
+  private putUp(id: number) {
+    const { view } = this.tabs.get(id)!;
+    const win = this.win();
+    if (!win) return;
+    if (!this.stage || this.stage.isDestroyed()) {
+      // (On the screen the app is on: another one can have another scale, and the page would change size.)
+      const { x, y } = win.getNormalBounds();
+      this.stage = new BaseWindow({ x, y, width: 1, height: 1, show: false, frame: false, focusable: false, skipTaskbar: true, resizable: false, hasShadow: false, opacity: 0 });
+      this.stage.setIgnoreMouseEvents(true);
+      if (process.platform === "darwin") this.stage.setHiddenInMissionControl(true);
+      this.stage.showInactive();
+    }
+    if (this.stage.contentView.children.includes(view)) return;
+    this.stage.contentView.addChildView(view);
+    view.setBounds(this.offstage());
+    view.setVisible(true);
+    view.webContents.invalidate();
+  }
+  private putDown(id: number) {
+    const view = this.tabs.get(id)?.view;
+    if (!view || !this.stage || this.stage.isDestroyed() || !this.stage.contentView.children.includes(view)) return;
+    view.setVisible(false);
+    this.stage.contentView.removeChildView(view);
+  }
+
+  /** Waits until the page has really been drawn (false: it wasn't, in all that time). */
+  private async drawing(wc: WebContents, ms = 3000): Promise<boolean> {
+    return Promise.race([wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: DRAWN_TWICE }]).then(() => true, () => false), this.pause(ms).then(() => false)]);
+  }
+
+  /** Real input, once the page is drawn. If it wasn't (a locked screen, say), whether the input came to it is looked at after: it is never lost unsaid. */
+  private async handOver(wc: WebContents, send: () => void | Promise<void>) {
+    const url = wc.getURL();
+    const drawn = await this.drawing(wc);
+    if (!drawn) await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: LISTEN }]).catch(() => {});
+    await send();
+    if (drawn) return;
+    await this.pause(500);
+    if (wc.isDestroyed() || wc.getURL() !== url || wc.isLoading()) return;
+    const came = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: "window.__cvCame" }]).catch(() => undefined);
+    if (came === false) throw new AgentRefused("The page isn't being drawn at the moment, and it didn't take that: nothing was pressed. Try again in a moment.");
   }
 
   /** screenshot: the frame (whose pixels every coordinate is in), returned scaled down if asked. */

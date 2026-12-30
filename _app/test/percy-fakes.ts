@@ -40,6 +40,8 @@ export interface FakePage {
   tab?: number;
   /** The ref that has the keyboard. */
   focus?: string | null;
+  /** What it asked in a pop-up box the last time. */
+  asks?: string;
 }
 /** A PNG of one colour all over, as base64. */
 export function square(r: number, g: number, b: number, size = 64): string {
@@ -341,7 +343,7 @@ export class Pc {
             const { click: _click, opens: _opens, stops: _stops, ...rest } = t;
             return { role: "button", secret: false, goes: "", form: "", frame: false, ...rest };
           };
-          return { url: page.url, title: page.title, targets: refs.map((r) => one(r === null ? page.focus : r)) };
+          return { url: page.url, title: page.title, targets: refs.map((r) => one(r === null ? page.focus : r)), asks: page.asks ?? null };
         },
         tabs: (to = {}) => {
           // (A tab's number is its place in the order they were opened.)

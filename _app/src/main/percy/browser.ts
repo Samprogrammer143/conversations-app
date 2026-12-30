@@ -24,7 +24,10 @@ export async function pageDeed(web: BrowserPort, steps: AskedStep[]): Promise<Pa
     }
     const on = seen.targets[i];
     if (!on) return `There is no ${s.ref} on the page now. Read the page again.`;
-    out.push({ ...s, on });
+    if (s.do === "click" && s.answer !== undefined) {
+      if (typeof seen.asks !== "string") return `Step ${i + 1}: the page hasn’t asked anything in a pop-up box, so there is nothing to answer. Click first: if it asks, you are told what.`;
+      out.push({ ...s, on, asks: seen.asks });
+    } else out.push({ ...s, on } as PageStep);
     at = on;
   }
   return { url: seen.url, title: seen.title, steps: out };
@@ -48,8 +51,9 @@ export async function actOn(web: BrowserPort, p: PageDeed): Promise<{ ok: boolea
     // (An earlier step may have changed the page under the later ones.)
     const now = await web.targets([s.do === "key" ? null : s.ref]);
     if (typeof now === "string") return stopped(now);
+    if (s.do === "click" && s.answer !== undefined && now.asks !== s.asks) return stopped(PAGE_CHANGED);
     if (!same(now.targets[0], s.on)) return stopped(s.do === "key" ? "The keyboard isn’t where it was expected to be, so no key was pressed." : PAGE_CHANGED);
-    let r = s.do === "set" ? await web.call("form_input", { ref: s.ref, value: s.value }) : s.do === "key" ? await web.call("computer", { action: "key", text: s.keys }) : await web.call("computer", { action: "left_click", ref: s.ref });
+    let r = s.do === "set" ? await web.call("form_input", { ref: s.ref, value: s.value }) : s.do === "key" ? await web.call("computer", { action: "key", text: s.keys }) : await web.call("computer", { action: "left_click", ref: s.ref, ...(s.do === "click" && s.answer !== undefined ? { prompt_answer: s.answer } : {}) });
     if (s.do === "type" && !r.isError) {
       // (The click must have put the keyboard into that very field.)
       const at = await web.targets([null]);
@@ -58,7 +62,8 @@ export async function actOn(web: BrowserPort, p: PageDeed): Promise<{ ok: boolea
     }
     if (r.isError) return stopped(r.text);
     try {
-      held = String((JSON.parse(r.text) as { stopped?: unknown }).stopped ?? "") || held;
+      const told = JSON.parse(r.text) as { stopped?: unknown; note?: unknown };
+      held = [told.stopped, told.note].filter(Boolean).join(" ").replace("do the same press again and give your answer with it (prompt_answer)", "do the same click again with your answer") || held;
     } catch {}
     done++;
   }

@@ -23,9 +23,9 @@ export interface PageTarget {
   /** Another site's page inside this one. */
   frame: boolean;
 }
-/** `on`: what it is done to. A key: what has the keyboard then (none: the page itself). */
+/** `on`: what it is done to. `answer`: what the page is told when the click makes it ask in a pop-up box, and `asks`: what it asked there the last time (read by the app). A key: what has the keyboard then (none: the page itself). */
 export type PageStep =
-  | { do: "click"; ref: string; on: PageTarget }
+  | { do: "click"; ref: string; on: PageTarget; answer?: string; asks?: string }
   | { do: "set"; ref: string; value: string | number | boolean; on: PageTarget }
   | { do: "type"; ref: string; text: string; on: PageTarget }
   | { do: "key"; keys: string; on?: PageTarget };
@@ -36,7 +36,7 @@ export interface PageDeed {
   steps: PageStep[];
 }
 /** A step as he gives it: the refs are his, what they stand for is not. */
-export type AskedStep = { do: "click"; ref: string } | { do: "set"; ref: string; value: string | number | boolean } | { do: "type"; ref: string; text: string } | { do: "key"; keys: string };
+export type AskedStep = { do: "click"; ref: string; answer?: string } | { do: "set"; ref: string; value: string | number | boolean } | { do: "type"; ref: string; text: string } | { do: "key"; keys: string };
 
 const REF = /^ref_\d{1,6}$/;
 /** His steps, if they are steps; otherwise why not. */
@@ -49,7 +49,10 @@ export function stepsOf(v: unknown): AskedStep[] | string {
     const n = `Step ${i + 1}`;
     const ref = typeof o.ref === "string" ? o.ref.trim() : "";
     if (o.do !== "key" && !REF.test(ref)) return `${n} needs a ref from read_page or find_on_page (such as "ref_12").`;
-    if (o.do === "click") out.push({ do: "click", ref });
+    if (o.do === "click") {
+      if (o.answer !== undefined && (typeof o.answer !== "string" || o.answer.length > 2000)) return `${n}: an answer is text, at most 2,000 letters.`;
+      out.push({ do: "click", ref, ...(o.answer !== undefined ? { answer: o.answer as string } : {}) });
+    }
     else if (o.do === "set") {
       if (typeof o.value !== "string" && typeof o.value !== "number" && typeof o.value !== "boolean") return `${n} needs a value.`;
       if (typeof o.value === "string" && o.value.length > 10_000) return `${n}: at most 10,000 letters.`;
@@ -87,7 +90,7 @@ function stepWords(s: PageStep, site: string): string {
   const leads = (t: PageTarget) => (t.goes && siteOf(t.goes) !== site ? `, which leads to ${siteOf(t.goes)}` : "");
   switch (s.do) {
     case "click":
-      return `Click ${targetWords(s.on)}${leads(s.on)}`;
+      return `Click ${targetWords(s.on)}${leads(s.on)}${s.answer !== undefined ? `, and when the page then asks “${one(s.asks ?? "", 300)}”, answer ${JSON.stringify(s.answer)}` : ""}`;
     case "set":
       return `Set ${targetWords(s.on)} to ${typeof s.value === "boolean" ? (s.value ? "ticked" : "not ticked") : JSON.stringify(s.value)}`;
     case "type":
@@ -108,15 +111,16 @@ export function pageOf(v: unknown): PageDeed | null {
   if (typeof o.url !== "string" || typeof o.title !== "string" || !Array.isArray(o.steps) || !o.steps.length || o.steps.length > MOST_STEPS) return null;
   const asked = stepsOf(o.steps);
   if (typeof asked === "string") return null;
+  if (o.steps.some((s) => s.do === "click" && (s.answer === undefined) !== (typeof s.asks !== "string"))) return null;
   return o.steps.every((s) => (s.do === "key" ? s.on === undefined || target(s.on) : target(s.on))) ? (o as PageDeed) : null;
 }
 
 /** The words of what a step sets off: what is clicked, or what has the keyboard when Enter or Space is pressed (Enter in a field sends its form). null: it sets nothing off. */
-export const setsOff = (s: PageStep): string | null => (s.do === "click" ? s.on.name : s.do === "key" && pressesIt(s.keys) && s.on ? `${s.on.name} ${s.on.form}` : null);
+export const setsOff = (s: PageStep): string | null => (s.do === "click" ? `${s.on.name} ${s.asks ?? ""}`.trim() : s.do === "key" && pressesIt(s.keys) && s.on ? `${s.on.name} ${s.on.form}` : null);
 /** What the browser itself looks at before a step: the words of what it lands on, and where that leads. */
-export const landsOn = (s: PageStep): { label: string; goes: string } => (s.do === "key" ? { label: setsOff(s) ?? "", goes: pressesIt(s.keys) ? (s.on?.goes ?? "") : "" } : { label: s.on.name, goes: s.do === "set" ? "" : s.on.goes });
+export const landsOn = (s: PageStep): { label: string; goes: string } => (s.do === "key" ? { label: setsOff(s) ?? "", goes: pressesIt(s.keys) ? (s.on?.goes ?? "") : "" } : { label: s.do === "click" ? setsOff(s)! : s.on.name, goes: s.do === "set" ? "" : s.on.goes });
 /** What must be in your own words for it to be exactly what you asked for: what each step is done to, and what it types or presses. */
-export const inWords = (p: PageDeed) => p.steps.map((s) => `${s.on ? s.on.name || s.on.role : ""} ${s.do === "set" ? (typeof s.value === "boolean" ? "" : s.value) : s.do === "type" ? s.text : s.do === "key" ? s.keys : ""}`).join(" ");
+export const inWords = (p: PageDeed) => p.steps.map((s) => `${s.on ? s.on.name || s.on.role : ""} ${s.do === "set" ? (typeof s.value === "boolean" ? "" : s.value) : s.do === "type" ? s.text : s.do === "key" ? s.keys : (s.answer ?? "")}`).join(" ");
 
 /** How he is told that the browser itself holds something back. */
 export const KEPT = "The browser keeps that for the user to do themself";

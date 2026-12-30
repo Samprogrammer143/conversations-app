@@ -43,6 +43,9 @@ await esbuild({
   logLevel: "warning",
 });
 
+// What a web page in the built-in browser gets: its pop-up boxes, nothing else.
+await esbuild({ absWorkingDir: root, entryPoints: ["src/preload/page.ts"], outfile: "dist/preload/page.cjs", bundle: true, platform: "node", format: "cjs", target: "chrome140", external: ["electron"], logLevel: "warning" });
+
 // Percy, the desktop pet (src/pet): a page and a bridge of his own.
 fs.rmSync(path.join(dist, "pet"), { recursive: true, force: true });
 await esbuild({

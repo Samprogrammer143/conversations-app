@@ -4,7 +4,7 @@
 // cards), and what a ref stands for is read from the page again right before anything is done. The
 // browser is made up here (percy-fakes.ts): pages with a few named parts.
 import { afterEach, describe, expect, it } from "vitest";
-import { PAGE_CHANGED, pageDeed } from "../src/main/percy/browser.ts";
+import { actOn, PAGE_CHANGED, pageDeed } from "../src/main/percy/browser.ts";
 import { NO_PICTURE, startToolHost } from "../src/main/percy/server.ts";
 import { toolsFor, type Mode } from "../src/main/percy/tools.ts";
 import { boundsText } from "../src/percy/bounds.ts";
@@ -356,6 +356,39 @@ describe("acting", () => {
     expect(pageOf({ ...p, steps: [{ do: "click", ref: "ref_1" }] })).toBeNull();
     expect(pageWords(p).details.split("\n").slice(2)).toEqual(["1. Set “Closing time” (textbox) to ticked", '2. Press Enter in “Closing time” (textbox), whose form has the buttons "Save"']);
     expect(fixed({ kind: "browser", page: null }, { level: "full", apps: {} })).toEqual({ go: "never", why: "It isn’t clear what would be done on the page." });
+  });
+});
+
+describe("a page that asks in a pop-up box", () => {
+  const click = (answer: string) => [{ do: "click", ref: "ref_1", answer }];
+  it("gets an answer only to what it asked, which the check and the Log are shown", async () => {
+    const { pc } = desk("full");
+    expect(await deed(click("Too late"), pc)).toMatch(/^Step 1: the page hasn’t asked anything/);
+    expect(typeof stepsOf([{ do: "click", ref: "ref_1", answer: 3 }])).toBe("string");
+    pc.page!.asks = "Why is it closed?";
+    const p = await deed(click("Too late"), pc);
+    expect(pageWords(p).details).toContain("and when the page then asks “Why is it closed?”, answer \"Too late\"");
+    expect(pageOf(JSON.parse(JSON.stringify(p)))).toEqual(p);
+    expect(pageOf({ ...p, steps: p.steps.map(({ asks: _asks, ...s }: any) => s) })).toBeNull();
+    expect((await actOn(pc.core.ports.browser, p)).ok).toBe(true);
+    expect(pc.webCalls.at(-1)?.args).toMatchObject({ action: "left_click", ref: "ref_1", prompt_answer: "Too late" });
+    // (It asks something else now.)
+    const n = pc.webCalls.length;
+    pc.page!.asks = "Shall it be deleted?";
+    expect((await actOn(pc.core.ports.browser, p)).ok).toBe(false);
+    expect(pc.webCalls.length).toBe(n);
+  });
+  it("is held to the same limits as anything he types or presses", async () => {
+    const { pc } = desk("full");
+    pc.page!.asks = "Your password?";
+    expect(pageNever(await deed(click("something"), pc))).not.toBeNull();
+    pc.page!.asks = "Pay now?";
+    expect(pageNever(await deed(click("yes"), pc))).not.toBeNull();
+    pc.page!.asks = "Type delete to go on";
+    expect(pageForGood(await deed(click("delete"), pc))).not.toBeNull();
+    pc.page!.asks = "Any note?";
+    const plain = await deed(click("None"), pc);
+    expect([pageNever(plain), pageForGood(plain)]).toEqual([null, null]);
   });
 });
 

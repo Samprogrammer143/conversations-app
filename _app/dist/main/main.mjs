@@ -4213,8 +4213,10 @@ function stepsOf(v) {
     const n = `Step ${i + 1}`;
     const ref = typeof o.ref === "string" ? o.ref.trim() : "";
     if (o.do !== "key" && !REF.test(ref)) return `${n} needs a ref from read_page or find_on_page (such as "ref_12").`;
-    if (o.do === "click") out.push({ do: "click", ref });
-    else if (o.do === "set") {
+    if (o.do === "click") {
+      if (o.answer !== void 0 && (typeof o.answer !== "string" || o.answer.length > 2e3)) return `${n}: an answer is text, at most 2,000 letters.`;
+      out.push({ do: "click", ref, ...o.answer !== void 0 ? { answer: o.answer } : {} });
+    } else if (o.do === "set") {
       if (typeof o.value !== "string" && typeof o.value !== "number" && typeof o.value !== "boolean") return `${n} needs a value.`;
       if (typeof o.value === "string" && o.value.length > 1e4) return `${n}: at most 10,000 letters.`;
       out.push({ do: "set", ref, value: o.value });
@@ -4244,7 +4246,7 @@ function stepWords(s, site) {
   const leads = (t) => t.goes && siteOf(t.goes) !== site ? `, which leads to ${siteOf(t.goes)}` : "";
   switch (s.do) {
     case "click":
-      return `Click ${targetWords(s.on)}${leads(s.on)}`;
+      return `Click ${targetWords(s.on)}${leads(s.on)}${s.answer !== void 0 ? `, and when the page then asks \u201C${one(s.asks ?? "", 300)}\u201D, answer ${JSON.stringify(s.answer)}` : ""}`;
     case "set":
       return `Set ${targetWords(s.on)} to ${typeof s.value === "boolean" ? s.value ? "ticked" : "not ticked" : JSON.stringify(s.value)}`;
     case "type":
@@ -4263,10 +4265,11 @@ function pageOf(v) {
   if (typeof o.url !== "string" || typeof o.title !== "string" || !Array.isArray(o.steps) || !o.steps.length || o.steps.length > MOST_STEPS) return null;
   const asked = stepsOf(o.steps);
   if (typeof asked === "string") return null;
+  if (o.steps.some((s) => s.do === "click" && s.answer === void 0 !== (typeof s.asks !== "string"))) return null;
   return o.steps.every((s) => s.do === "key" ? s.on === void 0 || target2(s.on) : target2(s.on)) ? o : null;
 }
-var setsOff = (s) => s.do === "click" ? s.on.name : s.do === "key" && pressesIt(s.keys) && s.on ? `${s.on.name} ${s.on.form}` : null;
-var landsOn = (s) => s.do === "key" ? { label: setsOff(s) ?? "", goes: pressesIt(s.keys) ? s.on?.goes ?? "" : "" } : { label: s.on.name, goes: s.do === "set" ? "" : s.on.goes };
+var setsOff = (s) => s.do === "click" ? `${s.on.name} ${s.asks ?? ""}`.trim() : s.do === "key" && pressesIt(s.keys) && s.on ? `${s.on.name} ${s.on.form}` : null;
+var landsOn = (s) => s.do === "key" ? { label: setsOff(s) ?? "", goes: pressesIt(s.keys) ? s.on?.goes ?? "" : "" } : { label: s.do === "click" ? setsOff(s) : s.on.name, goes: s.do === "set" ? "" : s.on.goes };
 var KEPT = "The browser keeps that for the user to do themself";
 var SEARCH = "https://html.duckduckgo.com/html/?q=";
 var searchUrl = (query2) => SEARCH + encodeURIComponent(query2);
@@ -4447,8 +4450,8 @@ function pageNever(p) {
   for (const s of p.steps) {
     if (s.on?.secret) return "Percy never touches a password, code, card or file field.";
     if (s.on?.frame) return "Percy never does anything inside another site\u2019s page within a page.";
-    const text4 = s.do === "set" ? String(s.value) : s.do === "type" ? s.text : null;
-    if (text4 !== null && (hideSecrets(text4) !== text4 || SECRET.test(nameWords(s.on.name).join(" ")))) return NO_TYPING;
+    const text4 = s.do === "set" ? String(s.value) : s.do === "type" ? s.text : s.do === "click" ? s.answer ?? null : null;
+    if (text4 !== null && (hideSecrets(text4) !== text4 || SECRET.test(nameWords(`${s.on.name} ${s.do === "click" && s.asks || ""}`).join(" ")))) return NO_TYPING;
     const label = setsOff(s);
     if (label === null) continue;
     if (pays(nameWords(label)) || PAY_LABEL.test(label)) return NO_PAY;
@@ -7004,7 +7007,10 @@ async function pageDeed(web, steps2) {
     }
     const on2 = seen2.targets[i];
     if (!on2) return `There is no ${s.ref} on the page now. Read the page again.`;
-    out.push({ ...s, on: on2 });
+    if (s.do === "click" && s.answer !== void 0) {
+      if (typeof seen2.asks !== "string") return `Step ${i + 1}: the page hasn\u2019t asked anything in a pop-up box, so there is nothing to answer. Click first: if it asks, you are told what.`;
+      out.push({ ...s, on: on2, asks: seen2.asks });
+    } else out.push({ ...s, on: on2 });
     at2 = on2;
   }
   return { url: seen2.url, title: seen2.title, steps: out };
@@ -7023,8 +7029,9 @@ async function actOn(web, p) {
   for (const s of p.steps) {
     const now2 = await web.targets([s.do === "key" ? null : s.ref]);
     if (typeof now2 === "string") return stopped(now2);
+    if (s.do === "click" && s.answer !== void 0 && now2.asks !== s.asks) return stopped(PAGE_CHANGED);
     if (!same4(now2.targets[0], s.on)) return stopped(s.do === "key" ? "The keyboard isn\u2019t where it was expected to be, so no key was pressed." : PAGE_CHANGED);
-    let r = s.do === "set" ? await web.call("form_input", { ref: s.ref, value: s.value }) : s.do === "key" ? await web.call("computer", { action: "key", text: s.keys }) : await web.call("computer", { action: "left_click", ref: s.ref });
+    let r = s.do === "set" ? await web.call("form_input", { ref: s.ref, value: s.value }) : s.do === "key" ? await web.call("computer", { action: "key", text: s.keys }) : await web.call("computer", { action: "left_click", ref: s.ref, ...s.do === "click" && s.answer !== void 0 ? { prompt_answer: s.answer } : {} });
     if (s.do === "type" && !r.isError) {
       const at2 = await web.targets([null]);
       if (typeof at2 === "string" || !same4(at2.targets[0], s.on)) return stopped("The click didn\u2019t put the keyboard into that field, so nothing was typed.");
@@ -7032,7 +7039,8 @@ async function actOn(web, p) {
     }
     if (r.isError) return stopped(r.text);
     try {
-      held = String(JSON.parse(r.text).stopped ?? "") || held;
+      const told2 = JSON.parse(r.text);
+      held = [told2.stopped, told2.note].filter(Boolean).join(" ").replace("do the same press again and give your answer with it (prompt_answer)", "do the same click again with your answer") || held;
     } catch {
     }
     done++;
@@ -7602,6 +7610,7 @@ ${ways(x.goes_ahead === true, allowed3).replace(/^(?=.)/gm, "   ")}   ${task}`);
               ref: S("What it is done to: its ref, from read_page or find_on_page. Not with key."),
               value: { type: ["string", "number", "boolean"], description: "With set: the value." },
               text: S("With type: the text."),
+              answer: S("With click: what to answer when the page asks for text in a pop-up box, once it has asked there and you were told what."),
               keys: S("With key: the keys.")
             },
             required: ["do"],
@@ -21962,7 +21971,7 @@ function claudeApps(d) {
 }
 
 // src/main/browser/pane.ts
-import { app as app2, WebContentsView, session as electronSession } from "electron";
+import { app as app2, BaseWindow, WebContentsView, session as electronSession } from "electron";
 import { EventEmitter as EventEmitter11 } from "node:events";
 import fs47 from "node:fs";
 import os22 from "node:os";
@@ -26666,6 +26675,10 @@ var AgentRefused = class extends Error {
 };
 var OPENAI = /^(gpt-|o\d|codex)/i;
 var MAX_TABS = 12;
+var OWN_TABS = 4;
+var AWAKE_MS = 2e4;
+var DRAWN_TWICE = "new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok(true))))";
+var LISTEN = `(() => { window.__cvCame = false; for (const t of ["pointerdown", "mousedown", "keydown"]) addEventListener(t, (e) => { if (e.isTrusted) window.__cvCame = true; }, { capture: true, once: true }); return true; })()`;
 var QUIET_SIGN_INS = 8;
 var oneLine3 = (s) => ((t) => t.length > 60 ? `${t.slice(0, 59)}\u2026` : t)(s.replace(/[\p{C}\p{Z}]+/gu, " ").trim());
 function namedOnce(all, origin, username) {
@@ -26673,6 +26686,7 @@ function namedOnce(all, origin, username) {
   const seen2 = /* @__PURE__ */ new Set();
   return [...all.filter(mine), ...all.filter((a) => !mine(a))].filter((a) => ((k) => !seen2.has(k) && !!seen2.add(k))(`${a.origin} ${oneLine3(a.username)}`)).slice(0, 5);
 }
+var PRESS_MS = 5e3;
 var MAX_POPUPS = 3;
 var APP_KEYS = /* @__PURE__ */ new Set(["b", "k", "n", "f", "m", "1", "2", "3", ",", "w"]);
 var IDLE_AFTER_MS = 4e3;
@@ -26745,12 +26759,13 @@ function parseKeys(text4, platform = process.platform) {
   });
 }
 var BrowserPane = class _BrowserPane extends EventEmitter11 {
-  constructor(win, workspaceId, preferences2, vault = () => null) {
+  constructor(win, workspaceId, preferences2, vault = () => null, pageBridge) {
     super();
     this.win = win;
     this.preferences = preferences2;
     this.vault = vault;
     this.session = electronSession.fromPartition(`persist:browser-${workspaceId}`);
+    if (pageBridge) this.session.registerPreloadScript({ type: "frame", filePath: pageBridge });
     this.session.webRequest.onBeforeRequest((request2, done) => {
       const id = request2.webContentsId;
       const owner = id != null ? this.owners.get(id) : void 0;
@@ -26825,7 +26840,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   open(url, opts = {}) {
     if (!(isWebUrl(url) || opts.agent && url === "about:blank") || this.tabs.size >= MAX_TABS) return null;
     if (opts.agent && url !== "about:blank") this.requireSite(url);
-    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true } });
+    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true }, ...opts.made ? { webContents: opts.made } : {} });
     view.setBorderRadius?.(0);
     view.setBounds(this.offstage());
     const wc = view.webContents;
@@ -26842,9 +26857,10 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     wc.on("did-stop-loading", () => (tab.loading = false, this.changed()));
     wc.on("did-navigate", (_e, u) => {
       tab.url = u;
-      if (this.scripted.delete(id)) {
+      if (!this.tiedTo(id).length && this.scripted.delete(id)) {
         for (const w of this.popupsOf.get(id) ?? []) if (!w.isDestroyed()) w.destroy();
       }
+      this.boxes.delete(id);
       this.changed();
     });
     wc.on("did-navigate-in-page", (_e, u) => (tab.url = u, this.changed()));
@@ -26854,7 +26870,10 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
       tab.title = `Couldn't open ${hostOf(u)} (${desc})`;
       this.changed();
     });
+    wc.once("destroyed", () => this.tabs.has(id) && this.close(id));
+    this.popUps(id, wc);
     wc.on("render-process-gone", () => {
+      this.boxes.delete(id);
       tab.loading = false;
       tab.title = "This page stopped working. Reload it.";
       this.changed();
@@ -26899,7 +26918,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     wc.on("did-stop-loading", () => {
       if (this.candidate.has(id)) this.lookForLogin(id, 800, false);
     });
-    void wc.loadURL(url).catch(() => {
+    if (!opts.made) void wc.loadURL(url).catch(() => {
     });
     if (!opts.background || this.activeId == null) this.select(id);
     else this.changed();
@@ -26924,12 +26943,9 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
       if (d.reason !== "clean-exit" && d.reason !== "killed" && crashes.length <= 2 && !wc.isDestroyed()) setTimeout(() => !wc.isDestroyed() && wc.reload(), 500);
     });
     wc.on("unresponsive", () => log("browser", "a tab's page isn't responding"));
-    wc.setWindowOpenHandler(({ url, disposition }) => {
+    wc.setWindowOpenHandler(({ url, disposition, postBody }) => {
       const owner = this.owners.get(wc.id);
-      if (owner && !this.yoursNow(wc.id)) {
-        this.opensForModel(wc.id, url);
-        return { action: "deny" };
-      }
+      if (owner && !this.yoursNow(wc.id)) return this.opensForModel(wc.id, url, !!postBody);
       if (!isPageUrl(url)) return { action: "deny" };
       const now = Date.now();
       if (disposition === "new-window" && !this.scripted.has(wc.id) && this.popups < MAX_POPUPS && now - this.lastPopup > 1e3) {
@@ -26954,6 +26970,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
       child.webContents.on("did-navigate", titled);
       titled();
       child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      child.webContents.ipc.on("page:prompt", (e) => e.returnValue = null);
       this.guardNavigation(child.webContents);
       const mine = this.popupsOf.get(wc.id) ?? /* @__PURE__ */ new Set();
       mine.add(child);
@@ -26970,25 +26987,132 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   /** When a model last pressed something in a tab: the one new tab that may come of it is its own. */
   pressedAt = /* @__PURE__ */ new Map();
   /**
-   * A page in a model's tab wants a new one. If a press of the model's led to it, and it may have more
-   * than one, that is a tab of its own, with the same rules, and the one it works in from then on.
+   * A page in a model's tab wants a new one. If a press of the model's led to it, that is a tab of its
+   * own, with the same rules, and the one it works in from then on. It is the very window the page asked
+   * for (what it sends there goes along, and one opened empty can be filled in later). Anything that
+   * doesn't open is said to the model: a press never just comes to nothing.
    */
-  opensForModel(from, url) {
+  opensForModel(from, url, sends) {
+    const no = { action: "deny" };
     const o = this.owners.get(from);
-    if (!o?.owner.tabs || Date.now() - (this.pressedAt.get(from) ?? 0) > 5e3) return;
+    const at2 = url && url !== "about:blank" ? this.redact(from, url).slice(0, 300) : "an empty page";
+    if (Date.now() - (this.pressedAt.get(from) ?? 0) > PRESS_MS) {
+      this.say(from, `The page tried to open a new tab by itself (${at2}). Only one that follows from a press of yours opens, so it was blocked.`);
+      return no;
+    }
     this.pressedAt.delete(from);
-    if (!isWebUrl(url)) return;
-    if (!this.allowedForModel(url)) return void this.blockedNav.set(from, url);
+    if (url && url !== "about:blank" && !isWebUrl(url)) {
+      this.say(from, `The page tried to open ${at2} in a new tab, which isn't a web page, so it was blocked.`);
+      return no;
+    }
+    if (!this.allowedForModel(url || "about:blank")) return void this.blockedNav.set(from, url), no;
     const { key: key3 } = o;
-    setImmediate(() => {
-      if (this.owners.get(from)?.key !== key3) return;
-      const mine = this.ownTabs(key3);
-      if (mine.length >= o.owner.tabs) this.close(mine.find((id2) => id2 !== from));
-      const id = this.open(url, { show: false, background: true, agent: { key: key3, owner: o.owner } });
-      if (id == null) return;
+    const mine = this.ownTabs(key3);
+    const oldest = mine.length >= (o.owner.tabs ?? OWN_TABS) ? mine.find((id) => id !== from && !this.lastInput.has(id)) : void 0;
+    if (this.tabs.size >= MAX_TABS || oldest === void 0 && mine.length >= (o.owner.tabs ?? OWN_TABS)) {
+      this.say(from, `The page tried to open a new tab (${at2}), but there are too many open, so it was blocked. Ask the user to close some.`);
+      return no;
+    }
+    const opened = (id) => {
+      const guard = this.fillGuards.get(from);
+      if (guard) this.fillGuards.set(id, guard);
       this.current.set(key3, id);
+      this.say(from, `That opened a new tab: tabId ${id} (${at2}). The page it was opened from is still there, in tabId ${from}.`);
+      this.wake(id);
       this.agentState(id, "idle");
+      if (oldest !== void 0) setImmediate(() => this.tabs.has(oldest) && this.close(oldest));
+    };
+    const how = { show: false, background: !!o.owner.quiet || this.activeId !== from, agent: { key: key3, owner: o.owner } };
+    if (this.scripted.has(from)) {
+      if (sends || !isWebUrl(url)) {
+        this.say(from, `The page tried to open a new tab (${at2}), which isn't possible after a script has run in it, so it was blocked. Load the page again and press it once more.`);
+        return no;
+      }
+      setImmediate(() => {
+        const id = this.owners.get(from)?.key === key3 ? this.open(url, how) : null;
+        if (id != null) opened(id);
+      });
+      return no;
+    }
+    return {
+      action: "allow",
+      outlivesOpener: true,
+      createWindow: (options3) => {
+        const made2 = options3.webContents;
+        const id = this.open(isWebUrl(url) ? url : "about:blank", { ...how, ...made2 ? { made: made2 } : {} });
+        this.tied.set(id, from);
+        opened(id);
+        return this.tabs.get(id).view.webContents;
+      }
+    };
+  }
+  /** Which tab each was opened by: those two can reach each other. */
+  tied = /* @__PURE__ */ new Map();
+  /** The tabs a tab can be reached from, through those that opened each other. */
+  tiedTo(id) {
+    const all = /* @__PURE__ */ new Set([id]);
+    for (let n = 0; n !== all.size; ) {
+      n = all.size;
+      for (const [a, b] of this.tied) if (all.has(a) || all.has(b)) all.add(a).add(b);
+    }
+    return [...all].filter((x) => x !== id && this.tabs.has(x));
+  }
+  /** What a model is told with its next answer, by tab. */
+  said = /* @__PURE__ */ new Map();
+  say(id, text4) {
+    this.said.set(id, [...this.said.get(id) ?? [], text4].slice(-4));
+  }
+  /** What there is to say about a tab, once. */
+  takeSaid(id) {
+    const all = this.said.get(id) ?? [];
+    this.said.delete(id);
+    return all.join(" ");
+  }
+  // ------------------------------------------------------------ a page's pop-up boxes
+  /** The last question a page asked in a box of its own (prompt), by tab, and the page it was on. */
+  question = /* @__PURE__ */ new Map();
+  /** A model's answer to it, for the press it was approved with. */
+  reply = /* @__PURE__ */ new Map();
+  /** The box a page is showing you now (confirm, alert): until you answer, the page does nothing else. */
+  boxes = /* @__PURE__ */ new Map();
+  popUps(id, wc) {
+    wc.ipc.on("page:prompt", (e, message2, preset) => {
+      e.returnValue = this.prompted(id, String(message2 ?? "").slice(0, 2e3), String(preset ?? "").slice(0, 2e3));
     });
+    wc.ipc.on("page:box", (_e, open2, message2) => {
+      if (open2 === true) this.boxes.set(id, String(message2 ?? "").slice(0, 500));
+      else this.boxes.delete(id);
+    });
+  }
+  prompted(id, text4, preset) {
+    const asked = `\u201C${text4.replace(/\s+/g, " ").trim().slice(0, 300)}\u201D`;
+    if (!this.owners.has(id) || this.yoursNow(id)) {
+      this.notify(id, `This page asked ${asked} in a pop-up box. Pigeon can't show those yet, so it was cancelled.`);
+      return null;
+    }
+    const reply = this.reply.get(id);
+    this.reply.delete(id);
+    if (reply && reply.until > Date.now() && reply.question === text4) {
+      this.say(id, `The page asked ${asked} and was given your answer.`);
+      return reply.text;
+    }
+    this.question.set(id, { text: text4, url: this.tabs.get(id)?.view.webContents.getURL() ?? "" });
+    this.say(id, `The page asked for text in a pop-up box: ${asked}${preset ? ` (it suggests \u201C${preset.slice(0, 200)}\u201D)` : ""}. The box can't be shown here, so it was cancelled, as pressing Cancel would. To answer it, do the same press again and give your answer with it (prompt_answer).`);
+    return null;
+  }
+  /** The question a page in this tab asked, if it is still the page it was asked on. */
+  questionOn(id) {
+    const q = this.question.get(id);
+    return q && q.url === this.tabs.get(id)?.view.webContents.getURL() ? q.text : null;
+  }
+  /** The question an answer would be given to (null: none was asked on this page). */
+  agentQuestion(key3, owner) {
+    const id = this.ownTab(key3, owner);
+    return id == null ? null : this.questionOn(id);
+  }
+  boxNote(id) {
+    const text4 = this.boxes.get(id);
+    return text4 === void 0 ? "" : `The page is showing the user a box: \u201C${text4.replace(/\s+/g, " ").trim().slice(0, 300)}\u201D. It waits for them to answer it on their screen, and does nothing else until then. Tell them.`;
   }
   ownTabs(key3) {
     return this.order.filter((id) => this.owners.get(id)?.key === key3);
@@ -27030,9 +27154,15 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   close(id) {
     const t = this.tabs.get(id);
     if (!t) return;
-    this.win()?.contentView.removeChildView(t.view);
-    t.view.webContents.close();
+    this.putDown(id);
+    const win = this.win();
+    if (win?.contentView.children.includes(t.view)) win.contentView.removeChildView(t.view);
     this.tabs.delete(id);
+    this.sleep(id);
+    if (t.view.webContents && !t.view.webContents.isDestroyed()) t.view.webContents.close();
+    this.tied.delete(id);
+    for (const [a, b] of this.tied) if (b === id) this.tied.delete(a);
+    for (const m of [this.said, this.question, this.reply, this.boxes]) m.delete(id);
     this.scripted.delete(id);
     this.popupsOf.delete(id);
     this.pressedAt.delete(id);
@@ -27145,6 +27275,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     for (const { view } of this.tabs.values()) {
       if (win.contentView.children.includes(view)) win.contentView.removeChildView(view);
     }
+    for (const id of this.awake.keys()) this.putDown(id);
     this.place(true);
     for (const { view } of this.tabs.values()) view.webContents.invalidate();
   }
@@ -27160,19 +27291,22 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     const away = !win.isVisible() || win.isMinimized();
     for (const { view } of this.tabs.values()) view.webContents.audioMuted = away;
     for (const [id, { view }] of this.tabs) {
-      const on2 = id === this.activeId && this.shown && !!this.bounds;
+      const on2 = id === this.activeId && this.shown && !!this.bounds && !(this.awake.has(id) && !win.isVisible());
       if (on2) {
+        this.putDown(id);
         const joining = !win.contentView.children.includes(view);
         if (joining) win.contentView.addChildView(view);
-        const fromOffstage = view.getBounds().x < 0;
         const b = this.bounds;
         view.setBounds({ x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.round(b.width * zoom), height: Math.round(b.height * zoom) });
         view.setVisible(true);
-        if (joining || redraw || fromOffstage) view.webContents.invalidate();
-      } else if (!this.capturing.has(id) && win.contentView.children.includes(view)) {
-        view.setVisible(false);
-        win.contentView.removeChildView(view);
-        view.setBounds(this.offstage());
+        if (joining || redraw) view.webContents.invalidate();
+      } else {
+        if (win.contentView.children.includes(view)) {
+          view.setVisible(false);
+          win.contentView.removeChildView(view);
+          view.setBounds(this.offstage());
+        }
+        if (this.awake.has(id)) this.putUp(id);
       }
     }
   }
@@ -27211,6 +27345,9 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     this.youActed.delete(id);
     const signal = AbortSignal.any([owner.signal, o.control.signal]);
     this.stillUsable(key3, id, signal);
+    const box = this.boxNote(id);
+    if (box) throw new AgentRefused(box);
+    this.wake(id);
     return { id, wc: this.tabs.get(id).view.webContents, signal };
   }
   requireSite(url) {
@@ -27447,7 +27584,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   result(id, wc) {
     const blocked = this.blockedNav.get(id);
     this.blockedNav.delete(id);
-    return { url: this.redact(id, wc.getURL()), title: this.redact(id, wc.getTitle()), ...blocked ? { stopped: `The page tried to go to ${this.redact(id, blocked)}, which is blocked for models in this workspace, so it stayed here.` } : {} };
+    const note = [this.takeSaid(id), this.boxNote(id)].filter(Boolean).join(" ");
+    return { url: this.redact(id, wc.getURL()), title: this.redact(id, wc.getTitle()), ...blocked ? { stopped: `The page tried to go to ${this.redact(id, blocked)}, which is blocked for models in this workspace, so it stayed here.` } : {}, ...note ? { note } : {} };
   }
   /** An address or title as a model may see it: a password just filled in never in it (a stopped request's address can still show). */
   redact(id, text4) {
@@ -27579,8 +27717,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   }
   // ------------------------------------------------------------ tabs
   /**
-   * Refused unless tabId is this chat's own tab (each chat has one here; another chat's, or one
-   * of yours, is never acted on).
+   * Refused unless tabId is a tab of this chat's own: the one it has here, or one its clicks opened
+   * (another chat's, or one of yours, is never acted on). That is then the one it works in.
    */
   requireTab(key3, owner, tabId) {
     if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
@@ -27589,7 +27727,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     if (own2 == null) throw new AgentRefused(NO_TAB);
     const asked = typeof tabId === "string" && /^\d+$/.test(tabId) ? Number(tabId) : tabId;
     if (asked === own2) return;
-    throw new AgentRefused(typeof asked === "number" ? `Tab ${asked} isn't this chat's tab: each chat has one tab of its own in the Pigeon browser. Use tabId ${own2} (from tabs_context_mcp).` : `tabId is required: this chat's tab is ${own2} (from tabs_context_mcp).`);
+    if (typeof asked === "number" && this.ownTabs(key3).includes(asked)) return void this.current.set(key3, asked);
+    throw new AgentRefused(typeof asked === "number" ? `Tab ${asked} isn't this chat's tab: each chat has its own in the Pigeon browser. Use tabId ${own2} (from tabs_context_mcp).` : `tabId is required: this chat's tab is ${own2} (from tabs_context_mcp).`);
   }
   /** A new empty tab for a chat (in its place beside the chat only when you've chosen that). */
   openBlank(key3, owner) {
@@ -27612,7 +27751,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     if (id == null && !createIfEmpty) return { availableTabs: [], note: "This chat has no tab yet. Call tabs_context_mcp with createIfEmpty: true (or tabs_create_mcp) to open one." };
     if (id == null) id = this.openBlank(key3, owner);
     this.stillUsable(key3, id, owner.signal);
-    return { availableTabs: [this.tabInfo(id)], note: "Each chat has one tab of its own in the Pigeon browser (beside the chat): use this tabId with the other tools." };
+    const more = this.ownTabs(key3).filter((x) => x !== id);
+    return { availableTabs: [id, ...more].map((x) => this.tabInfo(x)), note: "Each chat has a tab of its own in the Pigeon browser (beside the chat): use its tabId with the other tools." + (more.length ? " The others were opened by pages in it." : "") };
   }
   /**
    * A tab that was opened this moment is still loading its empty page, and a page opened in it now can
@@ -27833,10 +27973,18 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
   }
   /** The aim again right before input: the same element, at the same place, nothing covering it. */
   async reaim(id, wc, how, ref) {
-    const aim = await this.aim(id, wc, how);
-    if (aim.ref !== ref) throw new AgentRefused("The browser target changed after approval. Read the page again.");
-    await this.perform(wc, HIT_TEST(ref, aim.point.x, aim.point.y));
-    return aim;
+    for (const until = Date.now() + 2e3; ; await this.pause(200)) {
+      const aim = await this.aim(id, wc, how).catch((e) => e);
+      const over = !(aim instanceof Error) && aim.ref !== ref;
+      try {
+        if (aim instanceof Error) throw aim;
+        if (over) throw new AgentRefused("The browser target changed after approval. Read the page again.");
+        await this.perform(wc, HIT_TEST(ref, aim.point.x, aim.point.y));
+        return aim;
+      } catch (e) {
+        if (Date.now() > until || !/is covering the approved element/.test(e.message)) throw e;
+      }
+    }
   }
   /** left_click, right_click, double_click, triple_click: real mouse input at an element or a point. */
   async agentClick(key3, owner, how) {
@@ -27850,12 +27998,14 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
     if (target2.destination) this.requireSite(target2.destination);
     const frame = target2.frame ? this.frameSite(wc, target2) : null;
     const url = wc.getURL();
+    const asks = this.answering(id, how.answer);
     const verb = how.button === "right" ? "Right-click" : ["Click", "Double-click", "Triple-click"][how.count - 1];
     const what = frame ? `inside the frame from ${frame}` : first.canvas ? `the canvas at ${Math.round(how.coordinate[0])}, ${Math.round(how.coordinate[1])}` : target2.name || "the " + target2.type.toLowerCase();
-    await this.gate(key3, owner, signal, { title: `${verb} ${what} on ${hostOf(url)}?`, body: target2.destination ? url + "\n" + target2.destination : url, ...frame ? { why: `It's a page from ${frame} inside this one: what's there can't be checked, so clicking in it always asks.` } : {} }, { url, label: target2.name, destination: target2.destination, ...frame ? { kind: "frame" } : {} });
+    await this.gate(key3, owner, signal, { title: `${verb} ${what} on ${hostOf(url)}?`, body: (target2.destination ? url + "\n" + target2.destination : url) + asks.words, ...frame ? { why: `It's a page from ${frame} inside this one: what's there can't be checked, so clicking in it always asks.` } : {} }, { url, label: `${target2.name} ${asks.question}`.trim(), destination: target2.destination, ...frame ? { kind: "frame" } : {} });
     this.stillUsable(key3, id, signal);
     this.requireReadable(wc);
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
+    await this.drawing(wc);
     await this.show(id, wc, first.box, verb.toLowerCase().replace(/k$/, "king"), first.name || target2.name);
     this.stillUsable(key3, id, signal);
     const aim = await this.reaim(id, wc, how, first.ref);
@@ -27864,14 +28014,36 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
     this.stillUsable(key3, id, signal);
     const at2 = this.inputPoint(wc, aim.point);
     const modifiers = how.modifiers;
-    for (let clickCount = 1; clickCount <= how.count; clickCount++) {
-      this.press(id, wc, { type: "mouseDown", ...at2, button: how.button, clickCount, modifiers });
-      wc.sendInputEvent({ type: "mouseUp", ...at2, button: how.button, clickCount, modifiers });
-    }
+    asks.arm();
+    await this.handOver(wc, () => {
+      for (let clickCount = 1; clickCount <= how.count; clickCount++) {
+        this.press(id, wc, { type: "mouseDown", ...at2, button: how.button, clickCount, modifiers });
+        wc.sendInputEvent({ type: "mouseUp", ...at2, button: how.button, clickCount, modifiers });
+      }
+    });
     await this.pause(400);
     await this.settled(wc);
     this.stillUsable(key3, id, signal);
     return this.cameTo(key3, id, wc);
+  }
+  /**
+   * An answer a model gives along with a press, for the question the page asked in a box the last time:
+   * only to one that was asked, which is what is shown for approval, and only once.
+   */
+  answering(id, answer2) {
+    this.reply.delete(id);
+    if (answer2 === void 0) return { question: "", words: "", arm: () => {
+    } };
+    const question = this.questionOn(id);
+    if (question === null) throw new AgentRefused("The page hasn't asked anything in a pop-up box, so there is nothing to answer (prompt_answer). Press without it first: if it asks, you are told what.");
+    return {
+      question,
+      words: `
+
+The page then asks \u201C${question.replace(/\s+/g, " ").trim().slice(0, 300)}\u201D, and gets this answer:
+${answer2}`,
+      arm: () => this.reply.set(id, { question, text: answer2, until: Date.now() + PRESS_MS })
+    };
   }
   /** What a press ended on: this tab, or the new one it opened. */
   async cameTo(key3, id, wc) {
@@ -27879,7 +28051,10 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
     if (now === id || now == null) return this.result(id, wc);
     const next = this.tabs.get(now).view.webContents;
     await this.settled(next);
-    return { ...this.result(now, next), newTab: true };
+    const said = this.takeSaid(id);
+    const r = this.result(now, next);
+    const note = [said, r.note].filter(Boolean).join(" ");
+    return { tabId: now, ...r, newTab: true, ...note ? { note } : {} };
   }
   /** hover: the pointer over an element or a point (menus and tooltips that open on hover). */
   async agentHover(key3, owner, how) {
@@ -27897,10 +28072,9 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
     const aim = await this.aim(id, wc, how);
     if (aim.ref !== first.ref) throw new AgentRefused("The browser target changed after approval. Read the page again.");
     this.agentState(id, "working", "pointing");
-    await this.drawn(id, async () => {
-      wc.sendInputEvent({ type: "mouseMove", ...this.inputPoint(wc, aim.point) });
-      await this.pause(300);
-    });
+    await this.drawing(wc);
+    wc.sendInputEvent({ type: "mouseMove", ...this.inputPoint(wc, aim.point) });
+    await this.pause(300);
     this.stillUsable(key3, id, signal);
     return this.result(id, wc);
   }
@@ -27932,8 +28106,10 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
     await this.perform(wc, HIT_TEST(src.ref, a.x, a.y));
     this.agentState(id, "working", "dragging");
     const at2 = (p) => this.inputPoint(wc, p);
-    wc.sendInputEvent({ type: "mouseMove", ...at2(a), modifiers });
-    this.press(id, wc, { type: "mouseDown", ...at2(a), button: "left", clickCount: 1, modifiers });
+    await this.handOver(wc, () => {
+      wc.sendInputEvent({ type: "mouseMove", ...at2(a), modifiers });
+      this.press(id, wc, { type: "mouseDown", ...at2(a), button: "left", clickCount: 1, modifiers });
+    });
     const held = [...modifiers, "leftbuttondown"];
     for (let i = 1; i <= 10; i++) {
       wc.sendInputEvent({ type: "mouseMove", ...at2({ x: a.x + (b.x - a.x) * i / 10, y: a.y + (b.y - a.y) * i / 10 }), button: "left", modifiers: held });
@@ -27969,7 +28145,7 @@ ${text4}` }, { url });
     return this.result(id, wc);
   }
   /** key: keys and shortcuts ("Backspace Delete", "ctrl+a"), repeated, as real key presses. */
-  async agentKey(key3, owner, text4, repeat) {
+  async agentKey(key3, owner, text4, repeat, answer2) {
     const { id, wc, signal } = this.usable(key3, owner);
     this.requireReadable(wc);
     this.notInPlan(key3, owner);
@@ -27982,16 +28158,19 @@ ${text4}` }, { url });
     const destination = activates ? focus.destination : "";
     if (destination) this.requireSite(destination);
     const url = wc.getURL();
+    const asks = this.answering(id, answer2);
     await this.gate(key3, owner, signal, {
       title: "Press " + text4.trim() + (repeat > 1 ? ` ${repeat} times` : "") + " on " + hostOf(url) + (focus.name ? " in " + focus.name : "") + "?",
-      body: [url, destination].filter(Boolean).join("\n")
-    }, { url, label: activates ? `${focus.name} ${focus.formWords}` : "", destination });
+      body: [url, destination].filter(Boolean).join("\n") + asks.words
+    }, { url, label: `${activates ? `${focus.name} ${focus.formWords}` : ""} ${asks.question}`.trim(), destination });
     this.stillUsable(key3, id, signal);
     this.requireReadable(wc);
     this.agentState(id, "working", "pressing " + text4.trim().slice(0, 40));
     this.blockedNav.delete(id);
     let on2 = JSON.stringify([focus.name, focus.destination, focus.type]);
     let sent = 0;
+    asks.arm();
+    await this.drawing(wc);
     for (let i = 0; i < repeat; i++) {
       for (const c of combos) {
         if (sent > 0 && (c.code === "Enter" || c.code === "Space")) {
@@ -28017,7 +28196,8 @@ ${text4}` }, { url });
           if (now.frame) throw new AgentRefused(FRAME_REFUSAL);
         }
         this.stillUsable(key3, id, signal);
-        this.sendKey(id, wc, c);
+        if (sent === 0) await this.handOver(wc, () => this.sendKey(id, wc, c));
+        else this.sendKey(id, wc, c);
         sent++;
       }
       if (repeat > 1) await this.pause(10);
@@ -28043,7 +28223,10 @@ ${text4}` }, { url });
    */
   async freshAfterScript(id, wc, what) {
     if (!this.scripted.has(id)) return;
+    const tied = this.tiedTo(id);
+    if (tied.some((x) => this.lastInput.has(x))) throw new AgentRefused(`A script ran in a page that is tied to another tab the user has been in, so nothing of theirs is given to it (${what}). Ask them to do it themselves.`);
     this.scripted.delete(id);
+    for (const x of tied) this.close(x);
     for (const w of this.popupsOf.get(id) ?? []) if (!w.isDestroyed()) w.destroy();
     await wc.loadURL(wc.getURL()).catch(() => {
     });
@@ -28168,7 +28351,7 @@ ${script}`,
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked, so the script didn't run.");
     if (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CAN_CAPTURE }]).catch(() => false) !== true) throw new AgentRefused("The page now shows a sign-in or payment field, so the script didn't run.");
     if (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SECRET_FILLED }]).catch(() => true) !== false) throw new AgentRefused("A password, code or card field on the page now holds something, so the script didn't run.");
-    this.scripted.add(id);
+    for (const x of [id, ...this.tiedTo(id)]) this.scripted.add(x);
     this.agentState(id, "working", "running a script");
     let t;
     let timedOut = false;
@@ -28358,9 +28541,7 @@ ${url}`,
       this.requireReadable(wc);
     };
     await canCapture();
-    const view = this.tabs.get(id).view;
-    const win = this.win();
-    const inWindow = !!win?.contentView.children.includes(view);
+    await this.drawing(wc);
     const timeout = (p) => {
       let t;
       return Promise.race([p, new Promise((_, no) => t = setTimeout(() => no(new Error("the page didn't draw in time")), 1e4))]).finally(() => clearTimeout(t));
@@ -28369,44 +28550,82 @@ ${url}`,
       try {
         const first = await timeout(wc.capturePage());
         if (!first.isEmpty()) return first;
-      } catch (e) {
-        if (/didn't draw in time/.test(e.message)) throw e;
+      } catch {
       }
       wc.invalidate();
       await this.pause(250);
       return await timeout(wc.capturePage());
     };
-    const raw = inWindow || !win ? await grab() : await this.drawn(id, grab);
+    const raw = await grab();
     await canCapture();
     const frame = raw.getSize().width > 1280 ? raw.resize({ width: 1280 }) : raw;
     const seen2 = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: VIEW_STATE }]).catch(() => "");
     return { id, wc, raw, frame, seen: seen2, cssWidth: Number(seen2.split(",")[2]) };
   }
   /**
-   * Runs `fn` with a tab that is out of the window drawn just past the window's left edge, where
-   * you can't see it, then out again: a tab out of the window paints nothing (capturePage would
-   * wait for ever, and pointer moves wait for a frame that never comes).
+   * A tab out of the window draws nothing: a page just opened there takes no clicks or keys (they are
+   * lost, without a word), what fades or moves on it stands still, and there is no picture of it. So a
+   * tab a model works in is drawn all the same, for as long as it works in it: in a window of its own
+   * that is one see-through point, which nobody sees and no click or key can land in.
    */
-  async drawn(id, fn) {
-    const view = this.tabs.get(id).view;
-    const win = this.win();
-    if (!win || win.isDestroyed() || win.contentView.children.includes(view)) return fn();
-    const size = this.offstage();
-    this.capturing.add(id);
-    win.contentView.addChildView(view, 0);
-    view.setBounds({ x: -size.width - 50, y: 0, width: size.width, height: size.height });
-    view.setVisible(true);
-    try {
-      await this.pause(150);
-      return await fn();
-    } finally {
-      this.capturing.delete(id);
-      if (this.tabs.has(id) && !win.isDestroyed() && !(id === this.activeId && this.shown && this.bounds)) {
-        view.setVisible(false);
-        win.contentView.removeChildView(view);
-        view.setBounds(size);
-      } else this.place(true);
+  awake = /* @__PURE__ */ new Map();
+  stage = null;
+  wake(id) {
+    if (!this.tabs.has(id)) return;
+    clearTimeout(this.awake.get(id));
+    const joins = !this.awake.has(id);
+    this.awake.set(id, setTimeout(() => this.sleep(id), AWAKE_MS));
+    if (joins) this.place();
+  }
+  sleep(id) {
+    clearTimeout(this.awake.get(id));
+    if (!this.awake.delete(id)) return;
+    this.putDown(id);
+    if (!this.awake.size) {
+      this.stage?.destroy();
+      this.stage = null;
     }
+    this.place();
+  }
+  putUp(id) {
+    const { view } = this.tabs.get(id);
+    const win = this.win();
+    if (!win) return;
+    if (!this.stage || this.stage.isDestroyed()) {
+      const { x, y } = win.getNormalBounds();
+      this.stage = new BaseWindow({ x, y, width: 1, height: 1, show: false, frame: false, focusable: false, skipTaskbar: true, resizable: false, hasShadow: false, opacity: 0 });
+      this.stage.setIgnoreMouseEvents(true);
+      if (process.platform === "darwin") this.stage.setHiddenInMissionControl(true);
+      this.stage.showInactive();
+    }
+    if (this.stage.contentView.children.includes(view)) return;
+    this.stage.contentView.addChildView(view);
+    view.setBounds(this.offstage());
+    view.setVisible(true);
+    view.webContents.invalidate();
+  }
+  putDown(id) {
+    const view = this.tabs.get(id)?.view;
+    if (!view || !this.stage || this.stage.isDestroyed() || !this.stage.contentView.children.includes(view)) return;
+    view.setVisible(false);
+    this.stage.contentView.removeChildView(view);
+  }
+  /** Waits until the page has really been drawn (false: it wasn't, in all that time). */
+  async drawing(wc, ms = 3e3) {
+    return Promise.race([wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: DRAWN_TWICE }]).then(() => true, () => false), this.pause(ms).then(() => false)]);
+  }
+  /** Real input, once the page is drawn. If it wasn't (a locked screen, say), whether the input came to it is looked at after: it is never lost unsaid. */
+  async handOver(wc, send) {
+    const url = wc.getURL();
+    const drawn = await this.drawing(wc);
+    if (!drawn) await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: LISTEN }]).catch(() => {
+    });
+    await send();
+    if (drawn) return;
+    await this.pause(500);
+    if (wc.isDestroyed() || wc.getURL() !== url || wc.isLoading()) return;
+    const came = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: "window.__cvCame" }]).catch(() => void 0);
+    if (came === false) throw new AgentRefused("The page isn't being drawn at the moment, and it didn't take that: nothing was pressed. Try again in a moment.");
   }
   /** screenshot: the frame (whose pixels every coordinate is in), returned scaled down if asked. */
   async agentScreenshot(key3, owner, scale = 1) {
@@ -28560,6 +28779,7 @@ var TOOLS2 = [
         repeat: { type: "number", minimum: 1, maximum: 100, description: "Number of times to repeat the key sequence. Only applicable for `key` action. Must be a positive integer between 1 and 100. Default is 1. Useful for navigation tasks like pressing arrow keys multiple times." },
         ref: { type: "string", description: REF_DESCRIPTION + ". Required for `scroll_to` action. Can be used as alternative to `coordinate` for click actions." },
         modifiers: { type: "string", description: 'Modifier keys for click actions. Supports: "ctrl", "shift", "alt", "cmd" (or "meta"), "win" (or "windows"). Can be combined with "+" (e.g., "ctrl+shift", "cmd+alt"). Optional.' },
+        prompt_answer: { type: "string", description: "Only for a click or key after which the page asked for text in a pop-up box (window.prompt), as the last result told you: the answer it gets when the same press makes it ask again." },
         tabId: TAB_ID("execute the action on")
       },
       required: ["action", "tabId"]
@@ -28662,7 +28882,11 @@ function runTool2(pane, key3, owner, name, args) {
 }
 var IN_TAB = /* @__PURE__ */ new Set(["navigate", "read_page", "find", "computer", "form_input", "get_page_text", "javascript_tool", "file_upload"]);
 async function runToolNow(pane, key3, owner, name, args) {
-  if (IN_TAB.has(name)) await pane.yourTurn(key3, owner);
+  const r = await runIn(pane, key3, owner, name, args);
+  const late = IN_TAB.has(name) && !r.isError ? pane.takeSaid(Number(args.tabId)) : "";
+  return late ? { ...r, content: [...r.content, { type: "text", text: late }] } : r;
+}
+async function runIn(pane, key3, owner, name, args) {
   const text4 = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
   const image = (r) => ({ content: [{ type: "image", data: r.data, mimeType: "image/png" }, { type: "text", text: r.note }] });
   const refOf = (value, required = true) => {
@@ -28677,7 +28901,13 @@ async function runToolNow(pane, key3, owner, name, args) {
   };
   const chars = (value) => typeof value === "number" && value > 0 ? Math.min(Math.floor(value), 2e6) : MAX_CHARS2;
   try {
-    if (IN_TAB.has(name)) pane.requireTab(key3, owner, args.tabId);
+    if (IN_TAB.has(name)) {
+      pane.requireTab(key3, owner, args.tabId);
+      await pane.yourTurn(key3, owner);
+      pane.requireTab(key3, owner, args.tabId);
+    }
+    const answer2 = args.prompt_answer;
+    if (answer2 !== void 0 && (typeof answer2 !== "string" || answer2.length > 2e3)) return refused2("prompt_answer is text, up to 2,000 characters.");
     switch (name) {
       case "tabs_context_mcp":
         return text4(pane.agentTabsContext(key3, owner, args.createIfEmpty === true));
@@ -28732,7 +28962,7 @@ ${body}`);
           case "right_click":
           case "double_click":
           case "triple_click":
-            return text4(await pane.agentClick(key3, owner, { ...aim(), button: action === "right_click" ? "right" : "left", count: action === "double_click" ? 2 : action === "triple_click" ? 3 : 1, modifiers }));
+            return text4(await pane.agentClick(key3, owner, { ...aim(), button: action === "right_click" ? "right" : "left", count: action === "double_click" ? 2 : action === "triple_click" ? 3 : 1, modifiers, answer: answer2 }));
           case "hover":
             return text4(await pane.agentHover(key3, owner, aim()));
           case "type":
@@ -28742,7 +28972,7 @@ ${body}`);
             if (typeof args.text !== "string" || !args.text.trim()) return refused2('Give the key(s) to press in text (such as "Enter" or "ctrl+a").');
             const repeat = args.repeat === void 0 ? 1 : Number(args.repeat);
             if (!Number.isInteger(repeat) || repeat < 1 || repeat > 100) return refused2("repeat must be a whole number from 1 to 100.");
-            return text4(await pane.agentKey(key3, owner, args.text, repeat));
+            return text4(await pane.agentKey(key3, owner, args.text, repeat, answer2));
           }
           case "screenshot":
             return image(await pane.agentScreenshot(key3, owner, scale));
@@ -28842,7 +29072,7 @@ async function startToolServer(pane, owners2, version) {
         const ok = (result) => respond(200, { jsonrpc: "2.0", id, result });
         switch (method) {
           case "initialize":
-            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: `This is the browser built into the Pigeon app, shown beside this chat: it is the one the user means by "the browser". Use it for any web page unless the user names Chrome or Claude in Chrome. Call tabs_context_mcp first (createIfEmpty: true opens this chat's own tab) and use its tabId with the other tools; each chat has one tab of its own here. Saved sign-ins are filled in for you (browser_sign_in); you never see passwords. To be quick: call tabs_context_mcp once per chat (the tabId stays the same; call it again if a tool says the tab is gone); read a page once (read_page, find or get_page_text) and work from its refs, keeping big pages short with read_page's filter "interactive" or ref_id; on canvas apps (Figma, maps, editors), where the page's text says little, look with a screenshot (scale 0.5) instead of reading the whole page after every step.` });
+            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: `This is the browser built into the Pigeon app, shown beside this chat: it is the one the user means by "the browser". Use it for any web page unless the user names Chrome or Claude in Chrome. Call tabs_context_mcp first (createIfEmpty: true opens this chat's own tab) and use its tabId with the other tools; each chat has one tab of its own here, and a page that a click opens in a new tab is another of its tabs (the result gives its tabId). Saved sign-ins are filled in for you (browser_sign_in); you never see passwords. To be quick: call tabs_context_mcp once per chat (the tabId stays the same; call it again if a tool says the tab is gone); read a page once (read_page, find or get_page_text) and work from its refs, keeping big pages short with read_page's filter "interactive" or ref_id; on canvas apps (Figma, maps, editors), where the page's text says little, look with a screenshot (scale 0.5) instead of reading the whole page after every step.` });
           case "ping":
             return ok({});
           case "tools/list":
@@ -28946,7 +29176,7 @@ function browserPort(d) {
         const o = owner(false, {});
         if (!pane.agentTabsContext(PERCY_TAB, o, false).availableTabs.length) return NO_PAGE;
         const r = await pane.agentDescribe(PERCY_TAB, o, refs.map((x) => x === null ? null : Number(/^ref_(\d{1,6})$/.exec(x)?.[1] ?? 0)));
-        return { url: r.url, title: r.title, targets: r.targets };
+        return { url: r.url, title: r.title, targets: r.targets, asks: pane.agentQuestion(PERCY_TAB, o) };
       } catch (e) {
         return words2(e);
       }
@@ -49323,7 +49553,7 @@ var browserPane = null;
 function browser() {
   if (!browserPane) {
     const workspace = currentWorkspace();
-    browserPane = new BrowserPane(() => mainWin && !mainWin.isDestroyed() ? mainWin : null, workspace.id, () => readBrowserPreferences(workspace.dataDir), () => vaultFor(workspace.dataDir));
+    browserPane = new BrowserPane(() => mainWin && !mainWin.isDestroyed() ? mainWin : null, workspace.id, () => readBrowserPreferences(workspace.dataDir), () => vaultFor(workspace.dataDir), path113.join(DIST, "preload", "page.cjs"));
     browserPane.on("state", (s) => {
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-state", s);
     });

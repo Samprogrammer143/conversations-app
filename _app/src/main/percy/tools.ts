@@ -492,6 +492,7 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
               ref: S("What it is done to: its ref, from read_page or find_on_page. Not with key."),
               value: { type: ["string", "number", "boolean"], description: "With set: the value." },
               text: S("With type: the text."),
+              answer: S("With click: what to answer when the page asks for text in a pop-up box, once it has asked there and you were told what."),
               keys: S("With key: the keys."),
             },
             required: ["do"],

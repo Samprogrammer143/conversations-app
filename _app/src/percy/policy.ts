@@ -163,8 +163,8 @@ export function pageNever(p: PageDeed): string | null {
   for (const s of p.steps) {
     if (s.on?.secret) return "Percy never touches a password, code, card or file field.";
     if (s.on?.frame) return "Percy never does anything inside another site’s page within a page.";
-    const text = s.do === "set" ? String(s.value) : s.do === "type" ? s.text : null;
-    if (text !== null && (hideSecrets(text) !== text || SECRET.test(nameWords(s.on!.name).join(" ")))) return NO_TYPING;
+    const text = s.do === "set" ? String(s.value) : s.do === "type" ? s.text : s.do === "click" ? (s.answer ?? null) : null;
+    if (text !== null && (hideSecrets(text) !== text || SECRET.test(nameWords(`${s.on!.name} ${(s.do === "click" && s.asks) || ""}`).join(" ")))) return NO_TYPING;
     const label = setsOff(s);
     if (label === null) continue;
     if (pays(nameWords(label)) || PAY_LABEL.test(label)) return NO_PAY;

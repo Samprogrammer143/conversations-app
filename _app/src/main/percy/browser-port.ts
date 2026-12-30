@@ -77,7 +77,7 @@ export function browserPort(d: { pane: () => BrowserPane; existing: () => Browse
         const o = owner(false, {});
         if (!pane.agentTabsContext(PERCY_TAB, o, false).availableTabs.length) return NO_PAGE;
         const r = await pane.agentDescribe(PERCY_TAB, o, refs.map((x) => (x === null ? null : Number(/^ref_(\d{1,6})$/.exec(x)?.[1] ?? 0))));
-        return { url: r.url, title: r.title, targets: r.targets };
+        return { url: r.url, title: r.title, targets: r.targets, asks: pane.agentQuestion(PERCY_TAB, o) };
       } catch (e) {
         return words(e);
       }

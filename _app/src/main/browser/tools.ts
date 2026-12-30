@@ -98,6 +98,7 @@ const TOOLS = [
         repeat: { type: "number", minimum: 1, maximum: 100, description: "Number of times to repeat the key sequence. Only applicable for `key` action. Must be a positive integer between 1 and 100. Default is 1. Useful for navigation tasks like pressing arrow keys multiple times." },
         ref: { type: "string", description: REF_DESCRIPTION + ". Required for `scroll_to` action. Can be used as alternative to `coordinate` for click actions." },
         modifiers: { type: "string", description: 'Modifier keys for click actions. Supports: "ctrl", "shift", "alt", "cmd" (or "meta"), "win" (or "windows"). Can be combined with "+" (e.g., "ctrl+shift", "cmd+alt"). Optional.' },
+        prompt_answer: { type: "string", description: "Only for a click or key after which the page asked for text in a pop-up box (window.prompt), as the last result told you: the answer it gets when the same press makes it ask again." },
         tabId: TAB_ID("execute the action on"),
       },
       required: ["action", "tabId"],
@@ -210,8 +211,13 @@ const IN_TAB = new Set(["navigate", "read_page", "find", "computer", "form_input
 
 /** Runs one tool for a chat; a refusal comes back as the tool's error text. */
 async function runToolNow(pane: BrowserPane, key: string, owner: AgentOwner, name: string, args: Record<string, unknown>): Promise<{ content: Content[]; isError?: boolean }> {
-  // You share the tab: while you're clicking or typing in it, the model's step waits.
-  if (IN_TAB.has(name)) await pane.yourTurn(key, owner);
+  const r = await runIn(pane, key, owner, name, args);
+  // What came of an earlier press only after it was answered (a page that opened a tab a while later).
+  const late = IN_TAB.has(name) && !r.isError ? pane.takeSaid(Number(args.tabId)) : "";
+  return late ? { ...r, content: [...r.content, { type: "text", text: late }] } : r;
+}
+
+async function runIn(pane: BrowserPane, key: string, owner: AgentOwner, name: string, args: Record<string, unknown>): Promise<{ content: Content[]; isError?: boolean }> {
   const text = (v: unknown): { content: Content[] } => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
   const image = (r: { data: string; note: string }): { content: Content[] } => ({ content: [{ type: "image", data: r.data, mimeType: "image/png" }, { type: "text", text: r.note }] });
   const refOf = (value: unknown, required = true): number | undefined => {
@@ -226,7 +232,14 @@ async function runToolNow(pane: BrowserPane, key: string, owner: AgentOwner, nam
   };
   const chars = (value: unknown) => (typeof value === "number" && value > 0 ? Math.min(Math.floor(value), 2_000_000) : MAX_CHARS);
   try {
-    if (IN_TAB.has(name)) pane.requireTab(key, owner, args.tabId);
+    if (IN_TAB.has(name)) {
+      pane.requireTab(key, owner, args.tabId);
+      // You share the tab: while you're clicking or typing in it, the model's step waits.
+      await pane.yourTurn(key, owner);
+      pane.requireTab(key, owner, args.tabId);
+    }
+    const answer = args.prompt_answer;
+    if (answer !== undefined && (typeof answer !== "string" || answer.length > 2000)) return refused("prompt_answer is text, up to 2,000 characters.");
     switch (name) {
       case "tabs_context_mcp":
         return text(pane.agentTabsContext(key, owner, args.createIfEmpty === true));
@@ -264,7 +277,7 @@ async function runToolNow(pane: BrowserPane, key: string, owner: AgentOwner, nam
           case "right_click":
           case "double_click":
           case "triple_click":
-            return text(await pane.agentClick(key, owner, { ...aim(), button: action === "right_click" ? "right" : "left", count: action === "double_click" ? 2 : action === "triple_click" ? 3 : 1, modifiers }));
+            return text(await pane.agentClick(key, owner, { ...aim(), button: action === "right_click" ? "right" : "left", count: action === "double_click" ? 2 : action === "triple_click" ? 3 : 1, modifiers, answer }));
           case "hover":
             return text(await pane.agentHover(key, owner, aim()));
           case "type":
@@ -274,7 +287,7 @@ async function runToolNow(pane: BrowserPane, key: string, owner: AgentOwner, nam
             if (typeof args.text !== "string" || !args.text.trim()) return refused("Give the key(s) to press in text (such as \"Enter\" or \"ctrl+a\").");
             const repeat = args.repeat === undefined ? 1 : Number(args.repeat);
             if (!Number.isInteger(repeat) || repeat < 1 || repeat > 100) return refused("repeat must be a whole number from 1 to 100.");
-            return text(await pane.agentKey(key, owner, args.text, repeat));
+            return text(await pane.agentKey(key, owner, args.text, repeat, answer));
           }
           case "screenshot":
             return image(await pane.agentScreenshot(key, owner, scale));
@@ -377,7 +390,7 @@ export async function startToolServer(pane: () => BrowserPane, owners: (key: str
         const ok = (result: unknown) => respond(200, { jsonrpc: "2.0", id, result });
         switch (method) {
           case "initialize":
-            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: "This is the browser built into the Pigeon app, shown beside this chat: it is the one the user means by \"the browser\". Use it for any web page unless the user names Chrome or Claude in Chrome. Call tabs_context_mcp first (createIfEmpty: true opens this chat's own tab) and use its tabId with the other tools; each chat has one tab of its own here. Saved sign-ins are filled in for you (browser_sign_in); you never see passwords. To be quick: call tabs_context_mcp once per chat (the tabId stays the same; call it again if a tool says the tab is gone); read a page once (read_page, find or get_page_text) and work from its refs, keeping big pages short with read_page's filter \"interactive\" or ref_id; on canvas apps (Figma, maps, editors), where the page's text says little, look with a screenshot (scale 0.5) instead of reading the whole page after every step." });
+            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "conversations-browser", version }, instructions: "This is the browser built into the Pigeon app, shown beside this chat: it is the one the user means by \"the browser\". Use it for any web page unless the user names Chrome or Claude in Chrome. Call tabs_context_mcp first (createIfEmpty: true opens this chat's own tab) and use its tabId with the other tools; each chat has one tab of its own here, and a page that a click opens in a new tab is another of its tabs (the result gives its tabId). Saved sign-ins are filled in for you (browser_sign_in); you never see passwords. To be quick: call tabs_context_mcp once per chat (the tabId stays the same; call it again if a tool says the tab is gone); read a page once (read_page, find or get_page_text) and work from its refs, keeping big pages short with read_page's filter \"interactive\" or ref_id; on canvas apps (Figma, maps, editors), where the page's text says little, look with a screenshot (scale 0.5) instead of reading the whole page after every step." });
           case "ping":
             return ok({});
           case "tools/list":

@@ -944,7 +944,7 @@ let browserPane: BrowserPane | null = null;
 function browser(): BrowserPane {
   if (!browserPane) {
     const workspace = currentWorkspace();
-    browserPane = new BrowserPane(() => (mainWin && !mainWin.isDestroyed() ? mainWin : null), workspace.id, () => readBrowserPreferences(workspace.dataDir), () => vaultFor(workspace.dataDir));
+    browserPane = new BrowserPane(() => (mainWin && !mainWin.isDestroyed() ? mainWin : null), workspace.id, () => readBrowserPreferences(workspace.dataDir), () => vaultFor(workspace.dataDir), path.join(DIST, "preload", "page.cjs"));
     browserPane.on("state", (s) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-state", s); });
     // A shortcut pressed while a page had the keyboard: the window handles it as its own.
     browserPane.on("shortcut", (k) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-shortcut", k); });

@@ -112,7 +112,7 @@ export interface BrowserPort {
   /** One of the browser's own tools, in his tab. Whatever the browser would ask you for first is refused (all but opening a search of his own). */
   call(tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean; images: Picture[] }>;
   /** The page in his tab, and what these refs stand for now (null in the list: what has the keyboard; null back: gone). A sentence: it couldn't be looked at. */
-  targets(refs: (string | null)[]): Promise<{ url: string; title: string; targets: (PageTarget | null)[] } | string>;
+  targets(refs: (string | null)[]): Promise<{ url: string; title: string; targets: (PageTarget | null)[]; asks?: string | null } | string>;
   /** Why the browser itself keeps something for you to do (it pays, buys or deletes), or null. */
   holds(at: { url: string; label: string; goes: string }): string | null;
   /** His tabs (his own, and those his clicks opened), first turning to one of them or closing one. A sentence: it can't be. */
