@@ -254,6 +254,7 @@ export class Follow {
       beside: o?.beside ?? [],
       unsaved: this.unsavedOf(p.id),
       quiet: !!p.quiet,
+      unticked: this.everyday.get().left.includes(p.id),
       onlyHere: state === "off" && !!this.h.otherPc(),
       files: this.filesOf(p.id, saved ? rec! : null),
     };
@@ -648,6 +649,8 @@ export class Follow {
       const rec = this.records.get(p.id);
       if (this.stopping.signal.aborted) return;
       if (!p.folder || rec?.mode !== "saved" || rec.off || !rec.whole || Date.now() - (this.sizedAt.get(p.id) ?? 0) < DAY) continue;
+      // (Another project of that name, not mixed with the saved one, says nothing about it.)
+      if (this.get(p.id).outcome?.did !== "synced") continue;
       const m = await this.project(p.id, p.folder).measure().catch(() => null);
       if (!m) continue;
       this.sizedAt.set(p.id, Date.now());

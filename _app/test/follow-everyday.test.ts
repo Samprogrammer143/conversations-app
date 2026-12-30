@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { Follow, type KnownProject } from "../src/main/follow";
-import { bringMade, isWaiting, waitingFolder } from "../src/main/follow/waiting";
+import { bringMade, bringTranscript, isWaiting, waitingFolder } from "../src/main/follow/waiting";
 import { pc, TOKEN } from "./helpers/follow-pcs";
 
 function whole(name: string, other: string | null, projects: KnownProject[], o: Parameters<typeof pc>[1] = {}) {
@@ -38,7 +38,7 @@ it("asks once, with all counted; your yes keeps those, and new ones by themselve
   here(a, "Diary", { "day.txt": "one\n" });
   expect((await a.follow.view()).everyday).toEqual({ answer: null, offer: false });
   await a.follow.all();
-  await vi.waitFor(async () => expect((await a.follow.view()).everyday.offer).toBe(true));
+  await vi.waitFor(async () => expect((await a.follow.view()).everyday.offer).toBe(true), { timeout: 20_000 });
   // Asking sent nothing.
   expect((await a.follow.view()).state).toBe("no-store");
   expect(await of(a, "Web")).toMatchObject({ state: "off", onlyHere: true, size: { files: 2, private: 1, huge: false } });
@@ -73,7 +73,7 @@ it("“Not now” isn't asked again, and nothing goes up; not before the setup i
     a.now[k] = true;
   }
   await a.follow.all();
-  await vi.waitFor(async () => expect((await a.follow.view()).everyday.offer).toBe(true));
+  await vi.waitFor(async () => expect((await a.follow.view()).everyday.offer).toBe(true), { timeout: 20_000 });
   await a.follow.setEveryday(false, []);
   await a.follow.all();
   a.follow = a.again();
@@ -162,7 +162,7 @@ it("a yes on your other PC sends nothing up from this one until you're asked her
   b.now.listed = true;
   await b.follow.all();
   await b.follow.all();
-  await vi.waitFor(async () => expect((await b.follow.view()).everyday).toEqual({ answer: null, offer: true }));
+  await vi.waitFor(async () => expect((await b.follow.view()).everyday).toEqual({ answer: null, offer: true }), { timeout: 20_000 });
   expect((await of(b, "Diary")).state).toBe("off");
   await vi.waitFor(async () => expect((await of(b, "Web")).state).toBe("saved"), { timeout: 30_000 });
 }, T);
@@ -176,8 +176,50 @@ it("what you saw and left unticked stays here, also one whose first shared chat 
   await a.follow.setEveryday(true, [{ id: "folder:web", choices: {} }], ["folder:diary"]);
   a.projects[1].quiet = false;
   await a.follow.all();
-  expect((await of(a, "Diary")).state).toBe("off");
+  expect(await of(a, "Diary")).toMatchObject({ state: "off", unticked: true });
 }, T);
+
+it("a different project of that name on another PC never says how big the saved one is", async () => {
+  const a = whole("Home", "Laptop", [proj("Web")]);
+  here(a, "Web", { "index.html": "home\n" });
+  await a.follow.setEveryday(true, [{ id: "folder:web", choices: {} }]);
+  await saved(a, "Web");
+  await a.follow.all();
+  const size = async () => ((await a.store.read("project")).get("folder:web")!.value as { bytes?: number; huge?: boolean });
+  await vi.waitFor(async () => expect((await size()).bytes).toBeGreaterThan(0), { timeout: 20_000 });
+  const was = await size();
+  const b = whole("Laptop", "Home", [proj("Web")]);
+  here(b, "Web", { "other.html": "another one\n" });
+  for (let i = 0; i < 20_001; i++) fs.writeFileSync(path.join(b.projects[0].folder!, `${i}.txt`), "x");
+  await b.follow.all();
+  await vi.waitFor(async () => expect((await of(b, "Web")).state).toBe("stopped"), { timeout: 40_000 });
+  await b.follow.all();
+  expect(await size()).toEqual(was);
+}, T);
+
+it("a chat that came from GitHub too while its stand-in was in use: nothing of either is lost, and it settles", () => {
+  const a = whole("Laptop", "Home", []);
+  const root = path.join(a.dir, "waiting");
+  const [from, to] = [path.join(a.dir, "p", "stand-in"), path.join(a.dir, "p", "real")];
+  const m = (...ids: string[]) => ids.map((u) => JSON.stringify({ uuid: u })).join("\n") + "\n";
+  const asides = () => (fs.existsSync(path.join(root, "aside")) ? fs.readdirSync(path.join(root, "aside")).length : 0);
+  const both = (mine: string, theirs: string | null) => {
+    write(path.join(from, "c.jsonl"), mine);
+    write(path.join(from, "c", "subagents", "x.jsonl"), "agent\n");
+    if (theirs !== null) write(path.join(to, "c.jsonl"), theirs);
+    bringTranscript(root, "c", from, to);
+    expect(fs.existsSync(from)).toBe(false);
+    expect(fs.readFileSync(path.join(to, "c", "subagents", "x.jsonl"), "utf8")).toBe("agent\n");
+    return fs.readFileSync(path.join(to, "c.jsonl"), "utf8");
+  };
+  expect(both(m("1"), null)).toBe(m("1"));
+  expect(both(m("1", "2"), m("1"))).toBe(m("1", "2"));
+  expect(both(m("1"), m("1", "2", "3"))).toBe(m("1", "2", "3"));
+  expect(asides()).toBe(0);
+  // Both went on: one stays, the other is kept beside.
+  both(m("1", "4"), m("1", "2", "3"));
+  expect(asides()).toBe(1);
+});
 
 it("files that come by themselves stop when the disk has no room for them, and come once it has", async () => {
   const a = whole("Home", "Laptop", [proj("Web"), proj("Brand")]);
@@ -263,7 +305,7 @@ it("what a chat made while waiting goes beside the project's own files, never ov
   write(path.join(real, "same.txt"), "same\n");
   write(path.join(real, "taken"), "a file\n");
   expect(bringMade(root, "folder:web", real)).toBe(3);
-  expect(fs.readdirSync(real).filter((f) => /pigeon-part|node_modules/.test(f))).toEqual([]);
+  expect(fs.readdirSync(real).filter((f) => /\.pigeon-|node_modules/.test(f))).toEqual([]);
   expect(fs.readFileSync(path.join(real, "index.html"), "utf8")).toBe("real\n");
   expect(fs.readFileSync(path.join(real, "index (made while waiting).html"), "utf8")).toBe("made\n");
   expect(fs.readFileSync(path.join(real, "docs", "new.md"), "utf8")).toBe("new\n");

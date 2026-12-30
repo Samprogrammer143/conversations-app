@@ -142,7 +142,7 @@ async function open(p) {
       await win.emulateMedia({ colorScheme: "light" });
     },
     // The sidebar as it reads: "Work:" for a group, then "web 3".
-    side: () => win.evaluate(() => [...document.querySelectorAll(".sb-group, .sb-item")].filter((e) => e.matches(".sb-group") || e.querySelector(".tile .icon, .lead-plain")).map((e) => (e.matches(".sb-group") ? `${e.textContent}:` : `${e.querySelector(".sb-label")?.textContent ?? "?"} ${e.querySelector(".sb-trail")?.textContent ?? ""}${e.matches(".away") ? " away" : ""}`.trim())).filter((t) => !/PC|laptop/.test(t))),
+    side: () => win.evaluate(() => [...document.querySelectorAll(".sb-group, .sb-item")].filter((e) => e.matches(".sb-group") || e.querySelector(".tile .icon, .lead-plain")).map((e) => (e.matches(".sb-group") ? `${e.textContent}:` : `${e.querySelector(".sb-label")?.textContent ?? "?"} ${e.matches(".away") ? "away" : (e.querySelector(".sb-trail")?.textContent ?? "")}`.trim())).filter((t) => !/PC|laptop/.test(t))),
     row: (t) => win.locator(".sb-item", { has: win.locator(".sb-label", { hasText: new RegExp(`^${t}$`) }) }),
     menu: async (t, item) => {
       await own.row(t).click({ button: "right" });
@@ -257,9 +257,9 @@ try {
   await wait(2500);
   const b = await open(B);
   await b.call("sync.now");
-  const there = all.map((t) => (/^(web|api server|Tax return) /.test(t) ? `${t} away` : t));
+  const there = all.map((t) => (/^(web|api server|Tax return) /.test(t) ? t.replace(/\d+$/, "away") : t));
   check("the new laptop has the same projects, groups, names and order; those with no folder there are dim", !!(await until(async () => JSON.stringify(await b.side()) === JSON.stringify(there), 60_000)), JSON.stringify(await b.side()));
-  check("those Pigeon knows a repository of have a cloud", (await b.win.locator(".sb-item.away .sb-away").count()) === 2, String(await b.win.locator(".sb-away").count()));
+  check("…and say which PC their files are on", JSON.stringify(await b.win.locator(".sb-item.away .sb-away").allTextContents()) === JSON.stringify(Array(3).fill("On Home PC")), JSON.stringify(await b.win.locator(".sb-away").allTextContents()));
   await b.row("All Conversations").count();
   await b.win.locator(".sb-item", { hasText: "All Conversations" }).click();
   await a.win.locator(".sb-item", { hasText: "All Conversations" }).click();
@@ -275,10 +275,11 @@ try {
   check("a new name shows at once", !!(await until(async () => (await b.side()).includes("Garden 6"), 5000)), JSON.stringify(await b.side()));
   check("…and on the other PC", !!(await until(async () => (await a.call("sync.now"), (await a.side()).includes("Garden 6")), 60_000, 3000)), JSON.stringify(await a.side()));
   await b.menu("Tax return");
-  check("one that's on another PC says a chat asks for its folder", (await b.win.locator(".project-menu .menu-item").first().innerText()).includes("Asks for its folder"));
+  check("one that's on another PC says you can chat before its files are here", (await b.win.locator(".project-menu .menu-item").first().innerText()).includes("You can chat before its files are here"));
   await b.win.keyboard.press("Escape");
   const sent = await b.call("chat.send", null, "hello", { projectId: "folder:tax-return" });
-  check("…and never runs in your home folder instead", sent.ok === false && /needs a folder/.test(sent.err), JSON.stringify(sent));
+  const ran = sent.ok ? await until(async () => (await b.call("list.detail", sent.conversationId))?.folder, 20_000) : null;
+  check("…and runs in an empty stand-in, never in your home folder", !!ran && path.resolve(ran).startsWith(path.resolve(B.data)) && /waiting/.test(ran), JSON.stringify([sent, ran]));
 } catch (e) {
   check("no error", false, e.stack ?? e.message);
 } finally {

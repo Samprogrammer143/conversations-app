@@ -59,9 +59,49 @@ export function bringMade(root: string, id: string, to: string): number {
   for (const name of fs.existsSync(own) ? fs.readdirSync(own) : []) if (fs.statSync(path.join(own, name)).isDirectory()) walk(path.join(own, name), to);
   return n;
 }
+/**
+ * A chat's transcript, from its stand-in's folder to the project's. One that is there already (from
+ * GitHub meanwhile): the one that holds the other stays, else the newer; the other is set aside.
+ */
+export function bringTranscript(root: string, id: string, from: string, to: string) {
+  const src = path.join(from, `${id}.jsonl`);
+  const dest = path.join(to, `${id}.jsonl`);
+  const aside = (p: string) => {
+    const dir = path.join(root, "aside");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(p, path.join(dir, `${id}-${Date.now()}.jsonl`));
+  };
+  fs.mkdirSync(to, { recursive: true });
+  // (Its agents' files first: once the chat itself has moved, nobody comes back for them.)
+  mergeInto(path.join(from, id), path.join(to, id));
+  if (!fs.existsSync(dest)) fs.renameSync(src, dest);
+  else {
+    const [a, b] = [entries(src), entries(dest)];
+    const mine = [...b].every((x) => a.has(x)) ? true : [...a].every((x) => b.has(x)) ? false : fs.statSync(src).mtimeMs > fs.statSync(dest).mtimeMs;
+    const [keep, other] = mine ? [a, b] : [b, a];
+    if ([...other].some((x) => !keep.has(x))) aside(mine ? dest : src);
+    if (mine) fs.renameSync(src, dest);
+    else fs.rmSync(src);
+  }
+  if (!fs.readdirSync(from).length) fs.rmdirSync(from);
+}
+/** What a transcript holds: its messages by their ids, anything else as it stands. */
+const entries = (file: string) => new Set(fs.readFileSync(file, "utf8").split("\n").filter((l) => l.trim()).map((l) => /"uuid":"([^"]+)"/.exec(l)?.[1] ?? l));
+/** Files that aren't there yet move; of one that is, the longer stays. */
+function mergeInto(from: string, to: string) {
+  if (!fs.existsSync(from)) return;
+  fs.mkdirSync(to, { recursive: true });
+  for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+    const [src, dest] = [path.join(from, e.name), path.join(to, e.name)];
+    if (e.isDirectory()) mergeInto(src, dest);
+    else if (!fs.existsSync(dest) || fs.statSync(src).size > fs.statSync(dest).size) fs.renameSync(src, dest);
+    else fs.rmSync(src);
+  }
+  fs.rmdirSync(from);
+}
 /** Copied under another name first: cut off halfway, no half file has the real one. */
 function whole(src: string, dest: string) {
-  const part = path.join(path.dirname(dest), `.${createHash("sha256").update(dest).digest("hex").slice(0, 12)}.pigeon-part`);
+  const part = path.join(path.dirname(dest), `.pigeon-${createHash("sha256").update(dest).digest("hex").slice(0, 12)}.part`);
   fs.rmSync(part, { force: true });
   try {
     fs.copyFileSync(src, part, fs.constants.COPYFILE_EXCL);

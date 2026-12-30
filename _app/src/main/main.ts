@@ -91,7 +91,7 @@ import { isOpenInTerminal, readRegistry, sessionProcesses, thisPidDomain } from 
 import { NEEDS_FOLDER, NO_FOLDER, NOT_HERE, OPEN_ON_THIS_PC } from "./handover";
 import { cwdMatchesFolder, encodeCwd, folderForTranscript } from "./resume-folder";
 import { PHONE_PAGE } from "../shared/phone-app";
-import { bringMade, isWaiting, waitingFolder, waitingFor, waitingRoot } from "./follow/waiting";
+import { bringMade, bringTranscript, isWaiting, waitingFolder, waitingFor, waitingRoot } from "./follow/waiting";
 import { displayRemote } from "./remote-display";
 import { isAgentId } from "./chat/agents";
 import { checkEdit, isDecision, isEffort, isModelName, openableSignIn, isPermissionMode, isRequestId, isStartingMode, isUuid, type PermissionMode } from "./validate";
@@ -280,6 +280,7 @@ function arrivedChats(change?: (m: Record<string, true>) => void): Record<string
   return m;
 }
 const settling = new Map<string, Promise<void>>();
+const settleAgain = new Map<string, NodeJS.Timeout>();
 /** The other PC of each project, as last worked out ("*": all their names). */
 const theirPcs = new Map<string, { at: number; pc: string | null }>();
 const someoneElsesPc = (pc: string) => {
@@ -314,9 +315,11 @@ function settleWaiting(projectId: string): Promise<void> {
           continue;
         }
         await chat.release(id, { onlyIdle: true });
-        moveTranscriptHome(id, { path: from, repo: folder } as OwnCopy);
-        // (It couldn't be moved just now: what it made stays with it until it can.)
-        if (fs.existsSync(path.join(kept, `${id}.jsonl`))) {
+        try {
+          bringTranscript(root, id, kept, path.join(projectsDir(), encodeCwd(folder)));
+        } catch (e) {
+          // (It couldn't be moved just now: what it made stays with it until it can.)
+          log("projects", `moving ${id.slice(0, 8)} to its project: ${(e as Error).message}`);
           left = true;
           continue;
         }
@@ -326,7 +329,9 @@ function settleWaiting(projectId: string): Promise<void> {
         arrivedChats((m) => (m[id] = true));
       }
     }
-    if (left) return void setTimeout(() => void settleWaiting(projectId), 60_000).unref();
+    clearTimeout(settleAgain.get(projectId));
+    settleAgain.delete(projectId);
+    if (left) return void settleAgain.set(projectId, setTimeout(() => void settleWaiting(projectId), 60_000).unref());
     const n = bringMade(root, projectId, folder);
     if (n) log("projects", `${n} files made while waiting are in the project now`);
     index.scan("project");
@@ -3317,7 +3322,9 @@ function registerIpc() {
     // Its project's files are on another PC, or have come since its last message: Claude is told.
     const inWaiting = isWaiting(waitingDir(), cwd);
     const cameNow = !!id && !inWaiting && !!arrivedChats()[id];
-    if (inWaiting) context = [context, `<system-reminder>\nThe files of this project aren't on this computer yet: they are on ${((f) => f?.theirs ?? f?.pc)((await follow?.view())?.projects.find((p) => p.id === about)?.files) ?? "the user's other computer"}. The folder you are in is an empty stand-in. Don't recreate the project's files or guess what is in them. Do what can be done without them; when you need them, say so, and that "Bring them here" above the message box gets them. What you make here is moved into the project when it comes, never over its own files.\n</system-reminder>`].filter(Boolean).join("\n\n");
+    const away = inWaiting ? (await follow?.view())?.projects.find((p) => p.id === about)?.files : null;
+    const theirs = away?.theirs;
+    if (inWaiting) context = [context, `<system-reminder>\nThe files of this project aren't on this computer yet: they are on ${theirs ?? away?.pc ?? "the user's other computer"}. The folder you are in is an empty stand-in. Don't recreate the project's files or guess what is in them. Do what can be done without them; when you need them, say so${theirs ? "" : ', and that "Bring them here" above the message box gets them'}. What you make here is moved into the project when it comes, never over its own files.\n</system-reminder>`].filter(Boolean).join("\n\n");
     else if (cameNow) context = [context, `<system-reminder>\nThe files of this project are on this computer now, in ${cwd}. The empty stand-in folder this chat worked in before is no longer used; what was made in it is in the project's folder (beside a file of the same name, with "(made while waiting)" in its name).\n</system-reminder>`].filter(Boolean).join("\n\n");
     // A merge or discard may have started while this one was getting ready: it waits for that.
     if (id && copyBusy.has(id)) return { ok: false, err: COPY_BUSY };

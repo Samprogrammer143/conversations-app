@@ -44,6 +44,8 @@ export interface FollowProject {
   unsaved: { pc: string; changed: number; ahead: number } | null;
   /** Only private chats are in it: it's never kept by itself. */
   quiet: boolean;
+  /** You said it stays on this PC. */
+  unticked: boolean;
   /** Its files are on this PC and nowhere else you'd reach them from (never without another PC, or GitHub). */
   onlyHere: boolean;
   /** One whose files aren't here (F1, F2), or have just come (F3). */

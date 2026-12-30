@@ -159,7 +159,7 @@ function Keep({ done, later, back }: { done: () => void; later: () => void; back
   if (opened)
     return <GoesUp project={opened} start={choices[opened.id] ?? {}} back={() => setOpen(null)} add={(c) => (setChoices({ ...choices, [opened.id]: c }), setTicks({ ...ticks, [opened.id]: true }), setOpen(null))} />;
   const can = (p: FollowProject) => !p.cannot && !!p.size;
-  const on = (p: FollowProject) => can(p) && (ticks[p.id] ?? !p.size!.huge);
+  const on = (p: FollowProject) => can(p) && (ticks[p.id] ?? (!p.size!.huge && !p.unticked));
   const chosen = off.filter(on);
   const counting = off.some((p) => !p.cannot && !p.size);
   const detail = (p: FollowProject) => {
