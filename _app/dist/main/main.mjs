@@ -43153,33 +43153,54 @@ function bringMade(root, id, to) {
 function bringTranscript(root, id, from, to) {
   const src = path95.join(from, `${id}.jsonl`);
   const dest = path95.join(to, `${id}.jsonl`);
+  let kept2 = false;
   const aside = (p) => {
     const dir = path95.join(root, "aside");
     fs98.mkdirSync(dir, { recursive: true });
-    fs98.copyFileSync(p, path95.join(dir, `${id}-${Date.now()}.jsonl`));
+    fs98.copyFileSync(p, free(path95.join(dir, `${id}-${path95.basename(p)}`)));
+    kept2 = true;
   };
   fs98.mkdirSync(to, { recursive: true });
-  mergeInto(path95.join(from, id), path95.join(to, id));
+  mergeInto(path95.join(from, id), path95.join(to, id), aside);
   if (!fs98.existsSync(dest)) fs98.renameSync(src, dest);
   else {
     const [a, b] = [entries(src), entries(dest)];
-    const mine = [...b].every((x) => a.has(x)) ? true : [...a].every((x) => b.has(x)) ? false : fs98.statSync(src).mtimeMs > fs98.statSync(dest).mtimeMs;
+    const has = (x, y) => [...y].every((e) => x.has(e));
+    const mine = has(a.ids, b.ids) || !has(b.ids, a.ids) && a.last >= b.last;
     const [keep2, other] = mine ? [a, b] : [b, a];
-    if ([...other].some((x) => !keep2.has(x))) aside(mine ? dest : src);
+    if (!has(keep2.ids, other.ids)) aside(mine ? dest : src);
     if (mine) fs98.renameSync(src, dest);
     else fs98.rmSync(src);
   }
   if (!fs98.readdirSync(from).length) fs98.rmdirSync(from);
+  return { aside: kept2 };
 }
-var entries = (file4) => new Set(fs98.readFileSync(file4, "utf8").split("\n").filter((l) => l.trim()).map((l) => /"uuid":"([^"]+)"/.exec(l)?.[1] ?? l));
-function mergeInto(from, to) {
+function entries(file4) {
+  const ids = /* @__PURE__ */ new Set();
+  let last2 = "";
+  for (const l of fs98.readFileSync(file4, "utf8").split("\n")) {
+    const id = /"uuid":"([^"]+)"/.exec(l)?.[1];
+    if (!id) continue;
+    ids.add(id);
+    const at2 = /"timestamp":"([^"]+)"/.exec(l)?.[1] ?? "";
+    if (at2 > last2) last2 = at2;
+  }
+  return { ids, last: last2 };
+}
+function mergeInto(from, to, aside) {
   if (!fs98.existsSync(from)) return;
   fs98.mkdirSync(to, { recursive: true });
   for (const e of fs98.readdirSync(from, { withFileTypes: true })) {
     const [src, dest] = [path95.join(from, e.name), path95.join(to, e.name)];
-    if (e.isDirectory()) mergeInto(src, dest);
-    else if (!fs98.existsSync(dest) || fs98.statSync(src).size > fs98.statSync(dest).size) fs98.renameSync(src, dest);
-    else fs98.rmSync(src);
+    if (e.isDirectory()) mergeInto(src, dest, aside);
+    else if (!fs98.existsSync(dest)) fs98.renameSync(src, dest);
+    else {
+      const [a, b] = [fs98.readFileSync(src), fs98.readFileSync(dest)];
+      const [long, short3] = a.length > b.length ? [a, b] : [b, a];
+      if (!long.subarray(0, short3.length).equals(short3)) aside(long === a ? dest : src);
+      if (long === a) fs98.renameSync(src, dest);
+      else fs98.rmSync(src);
+    }
   }
   fs98.rmdirSync(from);
 }
@@ -47399,6 +47420,8 @@ function settleWaiting(projectId) {
   if (!fs112.existsSync(own2)) return Promise.resolve();
   const was = settling.get(projectId);
   if (was) return was;
+  clearTimeout(settleAgain.get(projectId));
+  const again = () => void settleAgain.set(projectId, setTimeout(() => void settleWaiting(projectId), 6e4).unref());
   const run8 = (async () => {
     const folder = folders2()[projectId];
     if (!folder || !fs112.existsSync(folder) || isWaiting(root, folder)) return;
@@ -47415,7 +47438,7 @@ function settleWaiting(projectId) {
         }
         await chat.release(id, { onlyIdle: true });
         try {
-          bringTranscript(root, id, kept2, path107.join(projectsDir(), encodeCwd(folder)));
+          if (bringTranscript(root, id, kept2, path107.join(projectsDir(), encodeCwd(folder))).aside) log("projects", `${id.slice(0, 8)} went on in two places: the older one is in ${path107.join(root, "aside")}`);
         } catch (e) {
           log("projects", `moving ${id.slice(0, 8)} to its project: ${e.message}`);
           left = true;
@@ -47427,13 +47450,14 @@ function settleWaiting(projectId) {
         arrivedChats((m) => m[id] = true);
       }
     }
-    clearTimeout(settleAgain.get(projectId));
-    settleAgain.delete(projectId);
-    if (left) return void settleAgain.set(projectId, setTimeout(() => void settleWaiting(projectId), 6e4).unref());
+    if (left) return again();
     const n = bringMade(root, projectId, folder);
     if (n) log("projects", `${n} files made while waiting are in the project now`);
     index.scan("project");
-  })().catch((e) => log("projects", `moving chats to their project: ${e.message}`)).finally(() => settling.delete(projectId));
+  })().catch((e) => {
+    log("projects", `moving chats to their project: ${e.message}`);
+    again();
+  }).finally(() => settling.delete(projectId));
   settling.set(projectId, run8);
   return run8;
 }

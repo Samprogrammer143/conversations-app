@@ -63,39 +63,61 @@ export function bringMade(root: string, id: string, to: string): number {
  * A chat's transcript, from its stand-in's folder to the project's. One that is there already (from
  * GitHub meanwhile): the one that holds the other stays, else the newer; the other is set aside.
  */
-export function bringTranscript(root: string, id: string, from: string, to: string) {
+export function bringTranscript(root: string, id: string, from: string, to: string): { aside: boolean } {
   const src = path.join(from, `${id}.jsonl`);
   const dest = path.join(to, `${id}.jsonl`);
+  let kept = false;
   const aside = (p: string) => {
     const dir = path.join(root, "aside");
     fs.mkdirSync(dir, { recursive: true });
-    fs.copyFileSync(p, path.join(dir, `${id}-${Date.now()}.jsonl`));
+    fs.copyFileSync(p, free(path.join(dir, `${id}-${path.basename(p)}`)));
+    kept = true;
   };
   fs.mkdirSync(to, { recursive: true });
   // (Its agents' files first: once the chat itself has moved, nobody comes back for them.)
-  mergeInto(path.join(from, id), path.join(to, id));
+  mergeInto(path.join(from, id), path.join(to, id), aside);
   if (!fs.existsSync(dest)) fs.renameSync(src, dest);
   else {
     const [a, b] = [entries(src), entries(dest)];
-    const mine = [...b].every((x) => a.has(x)) ? true : [...a].every((x) => b.has(x)) ? false : fs.statSync(src).mtimeMs > fs.statSync(dest).mtimeMs;
+    const has = (x: Set<string>, y: Set<string>) => [...y].every((e) => x.has(e));
+    // (By when their last messages were written: a file's own time says only when it was downloaded.)
+    const mine = has(a.ids, b.ids) || (!has(b.ids, a.ids) && a.last >= b.last);
     const [keep, other] = mine ? [a, b] : [b, a];
-    if ([...other].some((x) => !keep.has(x))) aside(mine ? dest : src);
+    if (!has(keep.ids, other.ids)) aside(mine ? dest : src);
     if (mine) fs.renameSync(src, dest);
     else fs.rmSync(src);
   }
   if (!fs.readdirSync(from).length) fs.rmdirSync(from);
+  return { aside: kept };
 }
-/** What a transcript holds: its messages by their ids, anything else as it stands. */
-const entries = (file: string) => new Set(fs.readFileSync(file, "utf8").split("\n").filter((l) => l.trim()).map((l) => /"uuid":"([^"]+)"/.exec(l)?.[1] ?? l));
-/** Files that aren't there yet move; of one that is, the longer stays. */
-function mergeInto(from: string, to: string) {
+/** A transcript's messages, by their ids, and when the last was written. */
+function entries(file: string) {
+  const ids = new Set<string>();
+  let last = "";
+  for (const l of fs.readFileSync(file, "utf8").split("\n")) {
+    const id = /"uuid":"([^"]+)"/.exec(l)?.[1];
+    if (!id) continue;
+    ids.add(id);
+    const at = /"timestamp":"([^"]+)"/.exec(l)?.[1] ?? "";
+    if (at > last) last = at;
+  }
+  return { ids, last };
+}
+/** Files that aren't there yet move; of one that is, the longer stays, and the other too when it isn't only its beginning. */
+function mergeInto(from: string, to: string, aside: (p: string) => void) {
   if (!fs.existsSync(from)) return;
   fs.mkdirSync(to, { recursive: true });
   for (const e of fs.readdirSync(from, { withFileTypes: true })) {
     const [src, dest] = [path.join(from, e.name), path.join(to, e.name)];
-    if (e.isDirectory()) mergeInto(src, dest);
-    else if (!fs.existsSync(dest) || fs.statSync(src).size > fs.statSync(dest).size) fs.renameSync(src, dest);
-    else fs.rmSync(src);
+    if (e.isDirectory()) mergeInto(src, dest, aside);
+    else if (!fs.existsSync(dest)) fs.renameSync(src, dest);
+    else {
+      const [a, b] = [fs.readFileSync(src), fs.readFileSync(dest)];
+      const [long, short] = a.length > b.length ? [a, b] : [b, a];
+      if (!long.subarray(0, short.length).equals(short)) aside(long === a ? dest : src);
+      if (long === a) fs.renameSync(src, dest);
+      else fs.rmSync(src);
+    }
   }
   fs.rmdirSync(from);
 }

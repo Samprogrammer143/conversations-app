@@ -217,8 +217,16 @@ it("a chat that came from GitHub too while its stand-in was in use: nothing of e
   expect(both(m("1"), m("1", "2", "3"))).toBe(m("1", "2", "3"));
   expect(asides()).toBe(0);
   // Both went on: one stays, the other is kept beside.
-  both(m("1", "4"), m("1", "2", "3"));
+  // (The one with the newest message, whatever the files' own times; titles and the like decide nothing.)
+  const at = (u: string, t: string) => JSON.stringify({ uuid: u, timestamp: t }) + "\n";
+  const newest = `{"type":"mode","mode":"a"}\n${at("1", "2026-01-01")}${at("4", "2026-01-03")}`;
+  const older = `{"type":"mode","mode":"b"}\n${at("1", "2026-01-01")}${at("2", "2026-01-02")}`;
+  expect(both(newest, older)).toBe(newest);
   expect(asides()).toBe(1);
+  expect(both(older, newest)).toBe(newest);
+  expect(asides()).toBe(2);
+  expect(both(newest, `{"type":"mode","mode":"b"}\n${at("1", "2026-01-01")}`)).toBe(newest);
+  expect(asides()).toBe(2);
 });
 
 it("files that come by themselves stop when the disk has no room for them, and come once it has", async () => {

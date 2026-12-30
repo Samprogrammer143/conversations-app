@@ -142,7 +142,7 @@ async function open(p) {
       await win.emulateMedia({ colorScheme: "light" });
     },
     // The sidebar as it reads: "Work:" for a group, then "web 3".
-    side: () => win.evaluate(() => [...document.querySelectorAll(".sb-group, .sb-item")].filter((e) => e.matches(".sb-group") || e.querySelector(".tile .icon, .lead-plain")).map((e) => (e.matches(".sb-group") ? `${e.textContent}:` : `${e.querySelector(".sb-label")?.textContent ?? "?"} ${e.matches(".away") ? "away" : (e.querySelector(".sb-trail")?.textContent ?? "")}`.trim())).filter((t) => !/PC|laptop/.test(t))),
+    side: () => win.evaluate(() => [...document.querySelectorAll(".sb-group, .sb-item")].filter((e) => e.matches(".sb-group") || e.querySelector(".tile .icon, .lead-plain")).map((e) => (e.matches(".sb-group") ? `${e.textContent}:` : `${e.querySelector(".sb-label")?.textContent ?? "?"} ${e.querySelector(".sb-away") ? "away" : (e.querySelector(".sb-trail")?.textContent ?? "")}`.trim())).filter((t) => !/PC|laptop/.test(t))),
     row: (t) => win.locator(".sb-item", { has: win.locator(".sb-label", { hasText: new RegExp(`^${t}$`) }) }),
     menu: async (t, item) => {
       await own.row(t).click({ button: "right" });
@@ -258,8 +258,8 @@ try {
   const b = await open(B);
   await b.call("sync.now");
   const there = all.map((t) => (/^(web|api server|Tax return) /.test(t) ? t.replace(/\d+$/, "away") : t));
-  check("the new laptop has the same projects, groups, names and order; those with no folder there are dim", !!(await until(async () => JSON.stringify(await b.side()) === JSON.stringify(there), 60_000)), JSON.stringify(await b.side()));
-  check("…and say which PC their files are on", JSON.stringify(await b.win.locator(".sb-item.away .sb-away").allTextContents()) === JSON.stringify(Array(3).fill("On Home PC")), JSON.stringify(await b.win.locator(".sb-away").allTextContents()));
+  check("the new laptop has the same projects, groups, names and order; those with no folder there say so", !!(await until(async () => JSON.stringify(await b.side()) === JSON.stringify(there), 60_000)), JSON.stringify(await b.side()));
+  check("…and that their files are on another PC (this test's PCs never wrote down their names)", JSON.stringify(await b.win.locator(".sb-item .sb-away").allTextContents()) === JSON.stringify(Array(3).fill("On your other PC")), JSON.stringify(await b.win.locator(".sb-away").allTextContents()));
   await b.row("All Conversations").count();
   await b.win.locator(".sb-item", { hasText: "All Conversations" }).click();
   await a.win.locator(".sb-item", { hasText: "All Conversations" }).click();

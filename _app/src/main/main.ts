@@ -299,6 +299,8 @@ function settleWaiting(projectId: string): Promise<void> {
   if (!fs.existsSync(own)) return Promise.resolve();
   const was = settling.get(projectId);
   if (was) return was;
+  clearTimeout(settleAgain.get(projectId));
+  const again = () => void settleAgain.set(projectId, setTimeout(() => void settleWaiting(projectId), 60_000).unref());
   const run = (async () => {
     const folder = folders()[projectId];
     if (!folder || !fs.existsSync(folder) || isWaiting(root, folder)) return;
@@ -316,7 +318,7 @@ function settleWaiting(projectId: string): Promise<void> {
         }
         await chat.release(id, { onlyIdle: true });
         try {
-          bringTranscript(root, id, kept, path.join(projectsDir(), encodeCwd(folder)));
+          if (bringTranscript(root, id, kept, path.join(projectsDir(), encodeCwd(folder))).aside) log("projects", `${id.slice(0, 8)} went on in two places: the older one is in ${path.join(root, "aside")}`);
         } catch (e) {
           // (It couldn't be moved just now: what it made stays with it until it can.)
           log("projects", `moving ${id.slice(0, 8)} to its project: ${(e as Error).message}`);
@@ -329,14 +331,15 @@ function settleWaiting(projectId: string): Promise<void> {
         arrivedChats((m) => (m[id] = true));
       }
     }
-    clearTimeout(settleAgain.get(projectId));
-    settleAgain.delete(projectId);
-    if (left) return void settleAgain.set(projectId, setTimeout(() => void settleWaiting(projectId), 60_000).unref());
+    if (left) return again();
     const n = bringMade(root, projectId, folder);
     if (n) log("projects", `${n} files made while waiting are in the project now`);
     index.scan("project");
   })()
-    .catch((e: Error) => log("projects", `moving chats to their project: ${e.message}`))
+    .catch((e: Error) => {
+      log("projects", `moving chats to their project: ${e.message}`);
+      again();
+    })
     .finally(() => settling.delete(projectId));
   settling.set(projectId, run);
   return run;
