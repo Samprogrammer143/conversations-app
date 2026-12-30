@@ -111,9 +111,10 @@ try {
   assert.equal(await pictures.getAttribute("aria-checked"), "false");
   assert.equal(await logs.getAttribute("aria-checked"), "false");
   await pictures.click();
-  await until("the setting saved", () => config().leaveOutImages === true);
+  const told = async (what, on) => (await set.evaluate(() => window.conversations.sync.status())).leaveOut?.[what] === on;
+  await until("the setting saved", async () => config().leaveOutImages === true && await told("images", true));
   await logs.click();
-  await until("the setting saved", () => config().leaveOutHelperLogs === true);
+  await until("the setting saved", async () => config().leaveOutHelperLogs === true && await told("logs", true) && await logs.getAttribute("aria-checked") === "true");
   await logs.click();
   await until("the setting off again", () => config().leaveOutHelperLogs === false);
   console.log("PASS Both switches are off at first, and are saved for this workspace");

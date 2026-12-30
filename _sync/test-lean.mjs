@@ -364,7 +364,7 @@ if (part(7)) {
   check("  nor are pictures left out", /after 20 days/.test(refused.stdout) && JSON.parse(w.A.ok(["config", "--json"]).stdout).config.leaveOutImages === false, refused.stdout);
   fs.writeFileSync(settings, "{ not json");
   check("  a settings file with a mistake in it is left alone", !keep([a]).ok && read(settings) === "{ not json");
-  fs.writeFileSync(settings, JSON.stringify({ theme: "dark", hooks: { Stop: [] } }));
+  fs.writeFileSync(settings, `\uFEFF${JSON.stringify({ theme: "dark", hooks: { Stop: [] } })}`);
   r = keep([a, b, c]);
   const now = JSON.parse(read(settings));
   check("otherwise Claude Code is told to keep them, its other settings as they were", r.ok && r.kept === 3 && now.cleanupPeriodDays >= 3650 && now.theme === "dark" && !!now.hooks.Stop, JSON.stringify([r, now]));
@@ -410,6 +410,26 @@ if (part(7)) {
   keep([never]);
   w.A.ok(["keep-here", "--tidy", "--json"]);
   check("a mark for a chat that never arrived goes, the others stay", !list()[never] && list()[b].kept && list()[next].kept);
+
+  // Its folder away for a moment (another drive): that says nothing about the chats.
+  const projects = path.dirname(w.A.dir);
+  fs.renameSync(projects, `${projects}-away`);
+  w.A.run(["keep-here", "--tidy", "--json"]);
+  fs.mkdirSync(projects);
+  w.A.run(["keep-here", "--tidy", "--json"]);
+  fs.rmdirSync(projects);
+  fs.renameSync(`${projects}-away`, projects);
+  check("with the chats' folder away, none stops being kept", list()[c]?.kept === true && list()[b]?.kept === true);
+
+  // Made from one kept for now and a private one: private, whichever comes first.
+  const [hidden, mixed, mixed2] = [uuid(), uuid(), uuid()];
+  fs.writeFileSync(w.A.file(hidden), lines([text(hidden, "user", "private words")]));
+  w.A.ok(["private", "--json", "--session", hidden, "--on", "--new"]);
+  const one = (id, as) => parse(read(w.A.file(id))).map((e) => ({ ...e, sessionId: as }));
+  fs.writeFileSync(w.A.file(mixed), lines([...one(c, mixed), ...one(hidden, mixed)]));
+  fs.writeFileSync(w.A.file(mixed2), lines([...one(c, mixed2).map((e) => ({ ...e, uuid: uuid(), forkedFrom: { sessionId: c, messageUuid: e.uuid } })), ...one(hidden, mixed2)]));
+  for (const id of [mixed, mixed2]) auto(id);
+  check("made from a kept chat and a private one: private, so it can't be sent with the kept ones", [mixed, mixed2].every((id) => list()[id] && !list()[id].kept) && send([mixed, mixed2]).sent === 0 && !/private words/.test(everything()), JSON.stringify([list()[mixed], list()[mixed2]]));
 
   // An older engine on this same PC (one that knows private chats).
   const old = olds.find((o) => o.ref === "a6c0e84");

@@ -144,32 +144,37 @@ export function goesWithPrivate(id, transcript, chats = privateChats(), { mark =
   const s = loadState().sessions[id];
   if (s?.pushedAt || s?.pulledAt || s?.sharedAt || repoFoldersOf(id).length) return false;
   const known = knownOwnedNames();
-  const from = cameFrom(id, transcript, 0);
+  // (One with words of a private chat in it is private, also when some are of one only kept here for now.)
+  let from = null;
+  for (const forNow of [false, true]) {
+    const these = secret.filter((x) => !!chats[x]?.kept === forNow);
+    if (these.length && (from = cameFrom(id, transcript, 0, new Set(these)))) break;
+  }
   if (!from) return false;
   if (!mark) return true;
   changePrivate((c) => { c[id.toLowerCase()] ??= { at: new Date().toISOString(), from, ...(c[from]?.kept ? { kept: true } : {}) }; });
   log(`${id} is private: it was made from ${from}, which is`);
   return true;
 
-  function cameFrom(chat, file, depth) {
+  function cameFrom(chat, file, depth, those) {
     let raw;
     try { raw = readBig(file); } catch { return null; }
     const sources = forkSources(raw);
-    const direct = sources.find((x) => Object.hasOwn(chats, x));
+    const direct = sources.find((x) => those.has(x));
     if (direct) return direct;
     // (All of it from chats everyone has: nothing in it is a secret, whatever was made private since.)
     if (sources.length && sources.every((x) => repoFoldersOf(x).length || loadState().sessions[x]?.sharedAt)) return null;
     // (A branch of a branch: the one between may never have been looked at.)
     for (const x of depth < 5 ? sources : []) {
       const copies = x === chat.toLowerCase() ? [] : ownedLocalTranscripts(x, known);
-      const up = copies.length ? cameFrom(x, biggest(copies), depth + 1) : null;
+      const up = copies.length ? cameFrom(x, biggest(copies), depth + 1, those) : null;
       if (up) return up;
     }
     // (Its own first message: what a private copy has from the chat it was made from isn't secret.
     // There can be a thousand of them, kept here for now: each is looked for once, in one pass here.)
     const has = messageIds(raw);
-    const at = secret.some((x) => !firstOwns.has(x)) ? transcriptsById(known) : null;
-    for (const x of secret) {
+    const at = [...those].some((x) => !firstOwns.has(x)) ? transcriptsById(known) : null;
+    for (const x of those) {
       if (!firstOwns.has(x)) {
         const copies = at.get(x);
         if (!copies) continue;
@@ -827,8 +832,8 @@ export function setConfigValues(values) {
     if (v === undefined) throw new SyncError(`${k} cannot be ${raw}. Allowed: ${k === "uploadQuietSeconds" ? UPLOAD_QUIET_CHOICES.join(", ") : "true, false"}.`, "usage");
     patch[k] = v;
   }
-  // (Without its pictures on GitHub, a chat's copy here is the only whole one.)
-  if (patch.leaveOutImages) {
+  // (With anything left out on GitHub, a chat's copy here is the only whole one.)
+  if (patch.leaveOutImages || patch.leaveOutHelperLogs) {
     const safe = keepOldChats();
     if (!safe.ok) throw new SyncError(safe.err, safe.code);
   }
@@ -3780,6 +3785,7 @@ export function tidyKept() {
   const kept = Object.entries(privateChats() ?? {}).filter(([, v]) => v?.kept && !v.from && !Object.keys(v.edits ?? {}).length).map(([id]) => id);
   if (!kept.length) return { ok: true, dropped: 0 };
   const here = localChatIds();
+  if (!here.size) return { ok: true, dropped: 0 }; // (its folder isn't there just now: that says nothing about them)
   const gone = kept.filter((id) => !here.has(id));
   if (gone.length) changePrivate((c) => { for (const id of gone) if (c[id]?.kept) delete c[id]; });
   return { ok: true, dropped: gone.length };
@@ -3787,7 +3793,6 @@ export function tidyKept() {
 /** Every chat with a file here (ids in lower case). A folder that can't be read is an error, not an empty one. */
 function localChatIds() {
   const out = new Set();
-  if (!fs.existsSync(PROJECTS_DIR)) return out;
   for (const d of fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })) if (d.isDirectory()) for (const f of fs.readdirSync(path.join(PROJECTS_DIR, d.name))) if (f.endsWith(".jsonl")) out.add(f.slice(0, -".jsonl".length).toLowerCase());
   return out;
 }
@@ -3831,7 +3836,7 @@ const CLAUDE_SETTINGS = path.join(CLAUDE_DIR, "settings.json");
 const KEEP_DAYS = 3650;
 /**
  * Claude Code deletes chats nobody has used for 30 days, by its own setting (cleanupPeriodDays).
- * Where this PC has the only whole copy (a chat kept here, one whose pictures don't go up), that
+ * Where this PC has the only whole copy (a chat kept here, one whose pictures or helper logs don't go up), that
  * is set to ten years, in this workspace's own Claude settings. A number you chose stays: with a
  * short one the answer is no, and why.
  */
@@ -3845,7 +3850,7 @@ export function keepOldChats() {
     if (e.code !== "ENOENT") return no(`Claude Code's settings (${CLAUDE_SETTINGS}) can't be read, so it can't be told to keep old chats.`);
   }
   if (raw?.trim()) {
-    try { settings = JSON.parse(raw); } catch { settings = null; }
+    try { settings = JSON.parse(raw.replace(/^\uFEFF/, "")); } catch { settings = null; }
     if (!isObject(settings)) return no(`Claude Code's settings (${CLAUDE_SETTINGS}) have a mistake in them, so it can't be told to keep old chats. Mend the file first.`);
   }
   const days = settings.cleanupPeriodDays;

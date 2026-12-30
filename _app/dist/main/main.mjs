@@ -49648,7 +49648,7 @@ var browserPane = null;
 function browser() {
   if (!browserPane) {
     const workspace = currentWorkspace();
-    browserPane = new BrowserPane(() => mainWin && !mainWin.isDestroyed() ? mainWin : null, workspace.id, () => readBrowserPreferences(workspace.dataDir), () => vaultFor(workspace.dataDir), path113.join(DIST, "preload", "page.cjs"));
+    browserPane = new BrowserPane(() => mainWin && !mainWin.isDestroyed() ? mainWin : null, workspace.id, () => readBrowserPreferences(workspace.dataDir), () => vaultFor(workspace.dataDir), path114.join(DIST, "preload", "page.cjs"));
     browserPane.on("state", (s) => {
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("event:browser-state", s);
     });

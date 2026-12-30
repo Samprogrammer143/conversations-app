@@ -798,10 +798,10 @@ export function SettingsApp() {
                 </Row>
                 {sync?.leaveOut && (
                   <>
-                    <Row label="Leave pictures out" detail={`Uploads from this ${pcWord()} get a short note in place of each picture and PDF. The chat here keeps them, and Claude Code no longer deletes old chats on this ${pcWord()}. What’s on GitHub already stays.`}>
+                    <Row label="Leave pictures out" detail={`Uploads from this ${pcWord()} get a short note in place of each picture and PDF. The chat here keeps them. What’s on GitHub already stays.`}>
                       <Toggle label="Leave pictures out" checked={sync.leaveOut.images} onChange={(v) => leaveOut("images", v)} />
                     </Row>
-                    <Row label="Leave helper logs out" detail="Uploads skip what subagents wrote and saved tool output. The chat itself still opens and carries on without them.">
+                    <Row label="Leave helper logs out" detail={`Uploads skip what subagents wrote and saved tool output. The chat itself still opens and carries on without them. With either of these on, Claude Code no longer deletes old chats on this ${pcWord()}.`}>
                       <Toggle label="Leave helper logs out" checked={sync.leaveOut.logs} onChange={(v) => leaveOut("logs", v)} />
                     </Row>
                     {leaveOutFailed && <p className="s-detail s-wrong" role="alert">{leaveOutFailed}</p>}

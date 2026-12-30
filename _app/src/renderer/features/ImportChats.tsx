@@ -151,6 +151,7 @@ export function ImportChatsSheet({ workspace, close }: { workspace: WorkspaceInf
             {!!count && <p className="s-detail s-dialog-note">
               {selection.others.length > 0 && "Other coding tools and exports bring messages as text. Attachments and tool logs are left out. "}
               {(selection.claude || selection.codex) && "Claude Code and Codex chats can include pasted content and tool output. "}
+              {selection.keepHere && `They get a lock, and Claude Code no longer deletes old chats on this ${pcWord()}. `}
               {plan.syncs && !selection.keepHere && `These chats sync to ${plan.name}’s repository.`}
             </p>}
           </>
