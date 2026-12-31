@@ -1813,13 +1813,23 @@ console.log(JSON.stringify({ ...r, asked }));`;
 }
 
 // ---- The built-in browser's saved passwords (_browser): sealed files only, shared between PCs.
+const loginFixture = (id) => ({
+  id, updated: new Date().toISOString(), meta: Buffer.alloc(100, 1).toString("base64"),
+  secret: Buffer.alloc(430, 2).toString("base64"), mac: Buffer.alloc(32, 3).toString("base64"),
+});
 {
   const changes = path.join(T, "browser-changes.json");
-  fs.writeFileSync(changes, JSON.stringify([{ path: "keys.json", value: { v: 1, pub: "PUBKEY" } }, { path: "logins/login-000001.json", value: { id: "login-000001", meta: "SEALED", secret: "SEALED" } }]));
+  const login = loginFixture("login-000001");
+  for (const value of [{ ...login, password: "fixture" }, { ...login, secret: "fixture" }, { ...login, meta: "fixture" }]) {
+    fs.writeFileSync(changes, JSON.stringify([{ path: "logins/login-000001.json", value }]));
+    const bad = jsonOf(run(A, ["browser-write", "--file", changes, "--json"]));
+    check("browser: an unsealed or extended login cannot enter git", bad?.ok === false && bad.err === "invalid sealed login" && !remoteFile("_browser", "logins", "login-000001.json"));
+  }
+  fs.writeFileSync(changes, JSON.stringify([{ path: "keys.json", value: { v: 1, pub: "PUBKEY" } }, { path: "logins/login-000001.json", value: login }]));
   const w = jsonOf(run(A, ["browser-write", "--file", changes, "--message", "a saved sign-in", "--json"]));
   check("browser: a PC writes sealed password files", w?.ok === true, JSON.stringify(w));
   const rb = jsonOf(run(B, ["browser-read", "--json"]));
-  check("browser: another PC reads them from GitHub", rb?.ok === true && rb.files?.["keys.json"]?.pub === "PUBKEY" && rb.files?.["logins/login-000001.json"]?.secret === "SEALED", JSON.stringify(rb));
+  check("browser: another PC reads them from GitHub", rb?.ok === true && rb.files?.["keys.json"]?.pub === "PUBKEY" && rb.files?.["logins/login-000001.json"]?.secret === login.secret);
   fs.writeFileSync(changes, JSON.stringify([{ path: "logins/login-000001.json", value: null }, { path: "removed/login-000001.json", value: { id: "login-000001" } }]));
   run(B, ["browser-write", "--file", changes, "--json"]);
   const ra = jsonOf(run(A, ["browser-read", "--json"]));
@@ -1875,7 +1885,7 @@ console.log(JSON.stringify({ ...r, asked }));`;
   const marker = path.join(A.sync, "repo-public.json");
   fs.writeFileSync(marker, JSON.stringify({ repo: "x/y" }));
   const changes = path.join(T, "public-changes.json");
-  fs.writeFileSync(changes, JSON.stringify([{ path: "logins/login-000009.json", value: { id: "login-000009", meta: "M", secret: "S" } }]));
+  fs.writeFileSync(changes, JSON.stringify([{ path: "logins/login-000009.json", value: loginFixture("login-000009") }]));
   const refused = jsonOf(run(A, ["browser-write", "--file", changes, "--json"]));
   fs.rmSync(marker, { force: true });
   const rb = jsonOf(run(B, ["browser-read", "--json"]));

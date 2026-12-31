@@ -1280,7 +1280,13 @@ export class Vault {
     }
     for (const [id, login] of Object.entries(f.logins)) {
       const up = files[`logins/${id}.json`];
-      if (!isObj(up) || up.mac !== login.mac) changes.push({ path: `logins/${id}.json`, value: login });
+      if (isObj(up) && up.mac === login.mac) continue;
+      // Only the authenticated, sealed fields belong in the repository. Never
+      // pass through extra fields from a damaged or edited local file.
+      const { meta, secret, updated, mac } = login;
+      if (!idOk(id) || login.id !== id || !str(meta) || !str(secret) || !str(updated, 40) || !this.signed(L, mac, "login", id, meta, secret, updated))
+        throw new VaultUnavailable("A saved password couldn't be verified. Nothing was uploaded.");
+      changes.push({ path: `logins/${id}.json`, value: { id, meta, secret, updated, mac } });
     }
     for (const [id, r] of Object.entries(f.removed)) {
       if (!isObj(files[`removed/${id}.json`])) changes.push({ path: `removed/${id}.json`, value: r });

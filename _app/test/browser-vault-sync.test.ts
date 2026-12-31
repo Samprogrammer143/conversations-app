@@ -66,6 +66,20 @@ async function pair(home: Vault, laptop: Vault, shared: Folder) {
 }
 
 describe("typed in, changed, and a PC taken off", () => {
+  it("only exports signed fields and refuses a damaged local login", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vault-fields-"));
+    const v = new Vault(dir, protector(), hello("One"));
+    const { id } = await v.add("https://docs.example.com", "alex", "synthetic", true);
+    const file = path.join(dir, "browser-passwords.json");
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    data.logins[id].password = "extra-plain-field";
+    fs.writeFileSync(file, JSON.stringify(data));
+    expect(JSON.stringify(v.merge({}, "One").changes).includes("extra-plain-field")).toBe(false);
+    data.logins[id].secret = "changed";
+    fs.writeFileSync(file, JSON.stringify(data));
+    expect(() => v.merge({}, "One")).toThrow(/verified/);
+  });
+
   const login = (v: Vault) => v.list().logins[0];
   it("one you type is saved like the rest, never over one that is there", async () => {
     const v = pc("sam");

@@ -23,6 +23,8 @@ export type PasswordStatus = SyncStatus & {
 };
 
 const EVERY_MS = 5 * 60_000;
+// writeBrowserFiles accepts at most this many changes, including keys and PC records.
+const WRITE_LIMIT = 1000;
 /** While this PC asks, one asks it, or the setup is open. */
 const SOON_MS = 4000;
 /** Otherwise, on a PC that could be asked. */
@@ -231,9 +233,11 @@ export class PasswordSync extends EventEmitter {
   }
 
   private async syncNow(): Promise<PasswordStatus> {
+    const workspace = this.dataDir();
     const vault = this.vault();
     if (!vault.available) return this.last;
     let r = await this.read();
+    if (this.dataDir() !== workspace) return this.last;
     if (!r.ok) return this.set({ ...this.last, offline: true, error: r.err });
     this.unsent = false;
     try {
@@ -247,18 +251,45 @@ export class PasswordSync extends EventEmitter {
           return this.set({ ...this.last, error: `${this.joinHeld} Ask again in Settings > PCs & phones to try once more.` });
         }
       }
+      if (this.dataDir() !== workspace) return this.last;
       if (step.changes.length) {
         const label = step.joined ? "this PC let in" : step.changes.some((c) => c.path.startsWith("reveals/")) ? "this PC's half of the four words" : "a PC asks for the saved passwords";
         await this.write(step.changes, label);
+        if (this.dataDir() !== workspace) return this.last;
         r = await this.read();
+        if (this.dataDir() !== workspace) return this.last;
         // (Its own request seen there now: gone later, somebody said no.)
         if (!step.joined && r.ok) {
           step = await vault.joinStep(r.files, this.preferHello());
+          if (this.dataDir() !== workspace) return this.last;
           if (step.joined) await this.write(step.changes, "this PC let in");
         }
       }
-      const m = vault.merge(r.files, this.pcName());
-      const ok = await this.write(m.changes, "saved passwords");
+      if (this.dataDir() !== workspace) return this.last;
+      let m = vault.merge(r.files, this.pcName());
+      let ok = true;
+      // Reconcile again after each full write. Another PC can remove an entry
+      // or change the workspace keys between writes. A failed write or restart
+      // resumes from the files already there, without a separate progress file.
+      const maxWrites = Math.ceil(m.changes.length / WRITE_LIMIT);
+      for (let i = 0; m.changes.length; i++) {
+        if (i >= maxWrites) {
+          this.unsent = true;
+          ok = false;
+          break;
+        }
+        ok = await this.write(m.changes.slice(0, WRITE_LIMIT), "saved passwords");
+        if (this.dataDir() !== workspace) return this.last;
+        if (!ok || m.changes.length <= WRITE_LIMIT) break;
+        r = await this.read();
+        if (this.dataDir() !== workspace) return this.last;
+        if (!r.ok || r.offline) {
+          this.unsent = true;
+          ok = false;
+          break;
+        }
+        m = vault.merge(r.files, this.pcName());
+      }
       const standing = new Set(m.status.requests.map((q) => q.pcId));
       for (const id of this.announced) if (!standing.has(id)) this.announced.delete(id);
       for (const q of m.status.requests) {

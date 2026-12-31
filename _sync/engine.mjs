@@ -886,6 +886,7 @@ export function git(args, opts = {}) {
     const r = spawnSync("git", args, {
       cwd: opts.cwd ?? REPO_DIR,
       env: GIT_ENV,
+      input: opts.input,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
       timeout: opts.timeout ?? 120_000,
@@ -899,6 +900,35 @@ export function git(args, opts = {}) {
   if (!res.ok && !opts.cwd && TALKS_TO_GITHUB.has(args[0]) && isAuthError(res.err) && repairGitLogin()) res = run();
   if (!res.ok && !opts.quiet) log(`git ${args.join(" ")} failed (${res.code}): ${res.err}`);
   return res;
+}
+
+// Windows limits the whole command line to about 32K UTF-16 characters. Allow for
+// quoting and the fixed arguments, including a few unusually long folder names.
+function* pathBatches(paths) {
+  let batch = [], size = 0;
+  for (const p of paths) {
+    const cost = 2 * p.length + 3;
+    if (batch.length && (batch.length >= 100 || size + cost > 28000)) {
+      yield batch;
+      batch = [];
+      size = 0;
+    }
+    batch.push(p);
+    size += cost;
+  }
+  if (batch.length) yield batch;
+}
+
+// A single index update, even for thousands of paths. Keep the ordinary small
+// command for older git versions. Never broaden an empty list to the whole repo.
+function stagePaths(paths) {
+  const rels = paths.map(toGitPath);
+  if (!rels.length) return { ok: true };
+  if (rels.length <= 100 && rels.every((p) => p.length <= 130))
+    return git(["add", "-A", "--", ...rels], { timeout: BIG_GIT_MS });
+  return git(["--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], {
+    input: rels.join("\0") + "\0", timeout: BIG_GIT_MS,
+  });
 }
 
 // ------------------------------------------------- the login to GitHub
@@ -2160,7 +2190,7 @@ export function recoverFromConflict(branch = currentBranch()) {
     fs.rmSync(path.join(REPO_DIR, key, op.session), { recursive: true, force: true });
     paths.push(toGitPath(path.join(key, op.session)));
   }
-  const add = git(["add", "-A", "--", ...paths]);
+  const add = stagePaths(paths);
   if (!add.ok) return { ok: false, err: add.err };
   const c = git(["commit", "--quiet", "-m", `Edit: ${unpushed.length} edit(s) re-applied after a conflict (${machineName(config)})`]);
   if (!c.ok) return { ok: false, err: c.err };
@@ -2570,9 +2600,8 @@ function commitSteps(message, files) {
     batch.push(f);
     bytes += Math.max(0, sizeOf(f));
     if (bytes < STEP_BYTES) continue;
-    // (A hundred at a time: Windows takes about 32,000 characters in one command.)
-    for (let i = 0; i < batch.length; i += 100) {
-      const add = git(["add", "--", ...batch.slice(i, i + 100).map((p) => toGitPath(path.relative(REPO_DIR, p)))], { timeout: BIG_GIT_MS });
+    for (const paths of pathBatches(batch.map((p) => toGitPath(path.relative(REPO_DIR, p))))) {
+      const add = git(["add", "--", ...paths], { timeout: BIG_GIT_MS });
       // (One this PC's own git settings ignore, *.log say, is left out, as the upload's own commit leaves it out.)
       if (!add.ok && !/ignored by one of your/.test(add.err)) return { ok: false, err: `git add failed: ${add.err}` };
     }
@@ -2599,7 +2628,7 @@ export function aheadCount() {
  * hold: commit only; the caller pushes a batch of commits at once (uploadMany).
  */
 export function commitAndPush(message, paths, { redo = false, hold = false } = {}) {
-  const add = git(["add", "-A", "--", ...[...paths, ...sharedPaths()].map(toGitPath)], { timeout: BIG_GIT_MS });
+  const add = stagePaths([...paths, ...sharedPaths()]);
   if (!add.ok) return { ok: false, err: `git add failed: ${add.err}`, code: "git-error" };
   const d = git(["diff", "--cached", "--quiet"], { quiet: true });
   if (d.code !== 0 && d.code !== 1) return { ok: false, err: `git diff failed: ${d.err}`, code: "git-error" };
@@ -3143,6 +3172,21 @@ const BROWSER_MAX = 64 * 1024;
 const BROWSER_MAX_FILES = 20_000;
 const BROWSER_MAX_TOTAL = 64 * 1024 * 1024;
 
+// The vault authenticates the records. Independently refuse a clear-text or
+// extended login object at the last boundary before it can enter git.
+function sealedLogin(rel, v) {
+  const encoded = (s, min) => {
+    if (typeof s !== "string") return false;
+    const bytes = Buffer.from(s, "base64");
+    return bytes.length >= min && bytes.toString("base64") === s;
+  };
+  return v && typeof v.id === "string" && rel === `logins/${v.id}.json` &&
+    Object.keys(v).length === 5 &&
+    typeof v.updated === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v.updated) &&
+    encoded(v.meta, 12 + 16 + 1) && encoded(v.secret, 384 + 12 + 16 + 1) &&
+    encoded(v.mac, 32) && Buffer.byteLength(v.mac, "base64") === 32;
+}
+
 /** Every file under _browser (as GitHub has it, when fresh: fetched first), by its path there. */
 export function readBrowserFiles({ fresh = true } = {}) {
   ensureRepo();
@@ -3182,6 +3226,7 @@ export function writeBrowserFiles(changes, message) {
   for (const c of changes) {
     if (!c || typeof c.path !== "string" || !BROWSER_FILE.test(c.path)) return { ok: false, err: `can't write _browser/${c?.path}` };
     if (c.value != null && JSON.stringify(c.value).length > BROWSER_MAX) return { ok: false, err: `_browser/${c.path} is too large` };
+    if (c.value != null && c.path.startsWith("logins/") && !sealedLogin(c.path, c.value)) return { ok: false, err: "invalid sealed login" };
   }
   ensureRepo();
   return withLock(() => {
@@ -3547,7 +3592,7 @@ export function appendStateOps(ops, { push = true, writtenBy = null, evenPrivate
     const label = clean.map((o) => `${o.field} ${o.session.slice(0, 8)}`).join(", ").slice(0, 80);
     // Every git step is checked: an edit that did not make it into a commit would be
     // wiped by the next sync, so it is reported as failed instead.
-    const add = git(["add", "-A", "--", ...[...paths, ...sharedPaths()].map(toGitPath)], { timeout: BIG_GIT_MS });
+    const add = stagePaths([...paths, ...sharedPaths()]);
     if (!add.ok) return { ok: false, code: "git-error", err: `git add failed: ${add.err}` };
     const d = git(["diff", "--cached", "--quiet"], { quiet: true });
     if (d.code === 0) return { ok: true, nothing: true };
@@ -3682,9 +3727,13 @@ export function setPrivate(id, on, { evenIfUploaded = false, isNew = false, from
     const logs = logsWithout(base);
     if (!rels.length && !logs.length) return true;
     if (!base || !git(["symbolic-ref", "-q", "HEAD"], { quiet: true }).ok) return false;
-    const ahead = rels.length ? git(["log", "--format=%h", `${base}..HEAD`, "--", ...rels], { quiet: true }) : { ok: true, out: "" };
-    if (!ahead.ok) return false;
-    if (!ahead.out.trim() && !logs.length) return true;
+    let waiting = logs.length > 0;
+    for (const batch of pathBatches(rels)) {
+      const ahead = git(["log", "--format=%h", `${base}..HEAD`, "--", ...batch], { quiet: true });
+      if (!ahead.ok) return false;
+      if (ahead.out.trim()) waiting = true;
+    }
+    if (!waiting) return true;
     // GitHub's own version of it, or none: taking that off is the delete's work.
     const onGitHub = foldersAt(base).filter((rel) => rels.includes(rel));
     const old = git(["rev-parse", "HEAD"], { quiet: true }).out;
@@ -3693,9 +3742,9 @@ export function setPrivate(id, on, { evenIfUploaded = false, isNew = false, from
     if (!next || !git(["update-ref", "-m", "private chat", "HEAD", next, old]).ok) return false;
     // The files follow. (Should one be held by another program, the next sync's own reset does it.)
     try {
-      git(["reset", "--quiet", "--", ...rels, ...logs.map(([f]) => `_state/${f}`)], { quiet: true });
+      for (const batch of pathBatches([...rels, ...logs.map(([f]) => `_state/${f}`)])) git(["reset", "--quiet", "--", ...batch], { quiet: true });
       for (const rel of rels) fs.rmSync(path.join(REPO_DIR, rel), { recursive: true, force: true });
-      if (onGitHub.length) git(["checkout", "--quiet", "--", ...onGitHub]);
+      for (const batch of pathBatches(onGitHub)) git(["checkout", "--quiet", "--", ...batch]);
       for (const [f, text] of logs) fs.writeFileSync(path.join(stateDir(), f), text);
     } catch (e) {
       log(`${id} is out of the waiting uploads; a file of it is still in the sync folder: ${e.message}`);
@@ -3713,8 +3762,8 @@ export function setPrivate(id, on, { evenIfUploaded = false, isNew = false, from
     };
     try {
       run(["read-tree", "HEAD"]);
-      if (rels.length) run(["rm", "-r", "--quiet", "--cached", "--ignore-unmatch", "--", ...rels]);
-      if (onGitHub.length) run(["update-index", "-z", "--index-info"], run(["ls-tree", "-r", "-z", base, "--", ...onGitHub]));
+      for (const batch of pathBatches(rels)) run(["rm", "-r", "--quiet", "--cached", "--ignore-unmatch", "--", ...batch]);
+      for (const batch of pathBatches(onGitHub)) run(["update-index", "-z", "--index-info"], run(["ls-tree", "-r", "-z", base, "--", ...batch]));
       for (const [f, text] of logs) run(["update-index", "--add", "--cacheinfo", `100644,${run(["hash-object", "-w", "--no-filters", "--stdin"], text).trim()},_state/${f}`]);
       const tree = run(["write-tree"]).trim();
       if (tree === run(["rev-parse", `${base}^{tree}`]).trim()) return base;

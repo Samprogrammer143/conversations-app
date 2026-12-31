@@ -25521,7 +25521,11 @@ var Vault = class {
     }
     for (const [id, login2] of Object.entries(f.logins)) {
       const up = files2[`logins/${id}.json`];
-      if (!isObj(up) || up.mac !== login2.mac) changes.push({ path: `logins/${id}.json`, value: login2 });
+      if (isObj(up) && up.mac === login2.mac) continue;
+      const { meta, secret: secret3, updated, mac } = login2;
+      if (!idOk(id) || login2.id !== id || !str4(meta) || !str4(secret3) || !str4(updated, 40) || !this.signed(L, mac, "login", id, meta, secret3, updated))
+        throw new VaultUnavailable("A saved password couldn't be verified. Nothing was uploaded.");
+      changes.push({ path: `logins/${id}.json`, value: { id, meta, secret: secret3, updated, mac } });
     }
     for (const [id, r] of Object.entries(f.removed)) {
       if (!isObj(files2[`removed/${id}.json`])) changes.push({ path: `removed/${id}.json`, value: r });
@@ -46102,6 +46106,7 @@ import path107 from "node:path";
 import { randomUUID as randomUUID23 } from "node:crypto";
 import { EventEmitter as EventEmitter16 } from "node:events";
 var EVERY_MS2 = 5 * 6e4;
+var WRITE_LIMIT = 1e3;
 var SOON_MS2 = 4e3;
 var QUIET_MS3 = 3e4;
 var AGAIN_MS = 3 * 6e4;
@@ -46276,9 +46281,11 @@ var PasswordSync = class extends EventEmitter16 {
     return this.running;
   }
   async syncNow() {
+    const workspace = this.dataDir();
     const vault = this.vault();
     if (!vault.available) return this.last;
     let r = await this.read();
+    if (this.dataDir() !== workspace) return this.last;
     if (!r.ok) return this.set({ ...this.last, offline: true, error: r.err });
     this.unsent = false;
     try {
@@ -46292,17 +46299,41 @@ var PasswordSync = class extends EventEmitter16 {
           return this.set({ ...this.last, error: `${this.joinHeld} Ask again in Settings > PCs & phones to try once more.` });
         }
       }
+      if (this.dataDir() !== workspace) return this.last;
       if (step.changes.length) {
         const label = step.joined ? "this PC let in" : step.changes.some((c) => c.path.startsWith("reveals/")) ? "this PC's half of the four words" : "a PC asks for the saved passwords";
         await this.write(step.changes, label);
+        if (this.dataDir() !== workspace) return this.last;
         r = await this.read();
+        if (this.dataDir() !== workspace) return this.last;
         if (!step.joined && r.ok) {
           step = await vault.joinStep(r.files, this.preferHello());
+          if (this.dataDir() !== workspace) return this.last;
           if (step.joined) await this.write(step.changes, "this PC let in");
         }
       }
-      const m = vault.merge(r.files, this.pcName());
-      const ok = await this.write(m.changes, "saved passwords");
+      if (this.dataDir() !== workspace) return this.last;
+      let m = vault.merge(r.files, this.pcName());
+      let ok = true;
+      const maxWrites = Math.ceil(m.changes.length / WRITE_LIMIT);
+      for (let i = 0; m.changes.length; i++) {
+        if (i >= maxWrites) {
+          this.unsent = true;
+          ok = false;
+          break;
+        }
+        ok = await this.write(m.changes.slice(0, WRITE_LIMIT), "saved passwords");
+        if (this.dataDir() !== workspace) return this.last;
+        if (!ok || m.changes.length <= WRITE_LIMIT) break;
+        r = await this.read();
+        if (this.dataDir() !== workspace) return this.last;
+        if (!r.ok || r.offline) {
+          this.unsent = true;
+          ok = false;
+          break;
+        }
+        m = vault.merge(r.files, this.pcName());
+      }
       const standing = new Set(m.status.requests.map((q) => q.pcId));
       for (const id of this.announced) if (!standing.has(id)) this.announced.delete(id);
       for (const q of m.status.requests) {
