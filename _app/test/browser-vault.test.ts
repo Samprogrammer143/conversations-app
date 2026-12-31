@@ -32,6 +32,30 @@ function hello(answer: "yes" | "no" | "none" = "yes") {
 const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "browser-vault-"));
 
 describe("saved passwords", () => {
+  it("binds a personal fill to the exact site, username and lock, even while Hello is open", async () => {
+    const d = dir();
+    const h = hello();
+    const v = new Vault(d, protector(), h.sign);
+    const origin = "https://sign-in.example:8443";
+    const s = await v.save(origin, "test", "fixture-only", true);
+    for (const other of ["https://sign-in.example", "http://sign-in.example:8443", "https://sign-in.example.invalid:8443"])
+      await expect(v.forForm(s.id, other, "test", true, true)).rejects.toThrow(VaultUnavailable);
+    await expect(v.forForm(s.id, origin, "other", true, true)).rejects.toThrow(VaultUnavailable);
+    expect(h.asked).toHaveLength(1);
+    expect(await v.forForm(s.id, origin, "test", false, true)).toBeNull();
+    expect((await v.forForm(s.id, origin, "test", true, true)) === "fixture-only").toBe(true);
+    expect(h.asked).toHaveLength(3);
+    await expect(new Vault(d, protector(), hello("no").sign).forForm(s.id, origin, "test", true, true)).rejects.toThrow(VaultLocked);
+    const during = new Vault(d, protector(), async (challenge, reason) => {
+      v.remove(s.id);
+      return h.sign(challenge, reason);
+    });
+    await expect(during.forForm(s.id, origin, "test", true, true)).rejects.toThrow(VaultUnavailable);
+    const osOnly = new Vault(dir(), protector(), hello("none").sign);
+    const saved = await osOnly.save(origin, "test", "fixture-only", false);
+    await expect(osOnly.forForm(saved.id, origin, "test", true, true)).rejects.toThrow(VaultLocked);
+  });
+
   it("keeps everything sealed on disk; the list has no passwords; opening one needs Windows Hello", async () => {
     const d = dir();
     const h = hello();

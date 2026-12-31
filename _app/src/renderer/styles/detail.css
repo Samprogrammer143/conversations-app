@@ -2467,6 +2467,35 @@
   font: 500 12px/16px var(--font-ui);
   color: var(--status-success, #248a3d);
 }
+/* A personal login sits above the page so the form stays in view. */
+.browser-notice.fill-offer {
+  flex-wrap: wrap;
+  background: var(--fill-quaternary);
+  color: var(--label-primary);
+}
+.fill-offer .login-site {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fill-offer .login-site svg {
+  flex: none;
+}
+.fill-offer select {
+  font: inherit;
+  color: inherit;
+  background: var(--bg-content);
+  border: 1px solid var(--separator-default);
+  border-radius: var(--radius-md);
+  padding: 4px;
+  max-width: 100%;
+}
+.fill-offer [role="alert"] {
+  flex-basis: 100%;
+}
 /* The offer to save a password (Figma B6), under the address bar (the pane is its positioned parent). */
 .menu.save-offer {
   position: absolute;

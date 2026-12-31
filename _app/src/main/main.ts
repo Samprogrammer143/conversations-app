@@ -68,7 +68,7 @@ import { ensureParts, partsHere } from "./first-run/parts";
 import { findTool, installTool, TOOLS, useStandIn } from "./first-run/tools";
 import { startRest } from "./setup/rest/host";
 import { startFollow } from "./follow/app";
-import type { Follow } from "./follow";
+import { followLocation, type Follow } from "./follow";
 import { personalShelf } from "./setup/shelf-instance";
 import { isOtherSource } from "../shared/chat-import";
 import { locations } from "./chat-import/reader";
@@ -1368,6 +1368,10 @@ function registerBrowser() {
   browserHandle("browser:reload", () => browser().reload());
   browserHandle("browser:select", (id: unknown) => (typeof id === "number" ? browser().select(id) : undefined));
   browserHandle("browser:close", (id: unknown) => (typeof id === "number" ? browser().close(id) : undefined));
+  browserHandle("browser:chooseLogin", async (id: unknown, key: unknown, index: unknown) => {
+    if (typeof id !== "number" || typeof key !== "string" || !(index === null || (typeof index === "number" && Number.isInteger(index)))) return { ok: false, err: "Invalid choice." };
+    return browser().chooseLogin(id, key, index);
+  });
   browserHandle("browser:answerSave", async (id: unknown, answer: unknown) => {
     if (typeof id !== "number" || (answer !== "save" && answer !== "never" && answer !== "dismiss")) return { ok: false, err: "Invalid answer." };
     const r = await browser().answerSave(id, answer);
@@ -3018,6 +3022,10 @@ function registerIpc() {
     generic: isGenericFolder,
     folders,
     setFolder: (id, folder) => setSettings({ folders: folder ? { ...settings.get().folders, [id]: folder } : without(settings.get().folders, id) }),
+    folderChanged: (id) => {
+      follow?.folderChanged(id);
+      void settleWaiting(id);
+    },
     view: projects,
     pickFolder,
     openFolder: async (folder) => {
@@ -3167,7 +3175,6 @@ function registerIpc() {
 
   // Your projects' files on every PC (main/follow): begun once the passwords and the setup are (registerFollowing).
   registerFollowing = () => {
-    const placed = (p: { folder?: string | null; away?: boolean }) => (p.folder && !p.away && fs.existsSync(p.folder) ? p.folder : null);
     follow = startFollow({
       handle, broadcast, dataDir: currentWorkspace().dataDir, account: setupGitHub(), protector, passwords: passwordSync!,
       vault: () => vaultFor(currentWorkspace().dataDir),
@@ -3188,9 +3195,9 @@ function registerIpc() {
           // Don't offer an inferred path from a chat to any file transfer,
           // including key files or an existing record on a different PC.
           const chatOnly = !explicit[p.id] && !!inferred?.chatOnly.has(p.id);
-          const folder = chatOnly ? null : placed(p);
+          const location = followLocation("away" in p && p.away ? null : p.folder, chatOnly);
           const quiet = chatOnly || (!shared.has(p.id) && !r?.into);
-          return { id: p.id, label: p.label, folder, place: r?.place ?? null, repo: isFolderId(p.id) ? null : (r?.repo ?? `https://${p.id}`), quiet };
+          return { id: p.id, label: p.label, ...location, place: r?.place ?? null, repo: isFolderId(p.id) ? null : (r?.repo ?? `https://${p.id}`), quiet };
         });
       },
       setFolder: (id, folder) => {

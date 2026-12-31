@@ -342,6 +342,10 @@ function projectItems(p: ProjectSummary, all: ProjectSummary[], files?: FollowPr
     ...(at > 0 ? [{ icon: "arrow-up", title: "Move up", run: () => void api.project.move(p.id, -1) }] : []),
     ...(at >= 0 && at < beside.length - 1 ? [{ icon: "arrow-down", title: "Move down", run: () => void api.project.move(p.id, 1) }] : []),
     ...(here ? [{ icon: "folder-open", title: isMac() ? "Show in Finder" : "Show in File Explorer", run: () => void showProjectFolder(p.id) }] : []),
+    ...(p.server ? [] : [{
+      icon: "folder-open", title: "Change folder…", hint: `Choose where this project lives on this ${pcWord()}`,
+      run: () => void api.project.changeFolder(p.id).then(failed, (e) => failed({ ok: false, err: errorText(e) })),
+    }]),
     ...(p.away && !p.server
       ? [
           {

@@ -4,7 +4,7 @@
 // is open over its spot it is hidden (no bounds), and it comes back when they close.
 
 import { useEffect, useRef, useState } from "react";
-import type { BrowserState } from "../../shared/api";
+import type { BrowserState, LoginOffer } from "../../shared/api";
 import { Icon } from "../components/Icon";
 import { IconButton } from "../components/controls";
 import { api } from "../lib/api";
@@ -281,10 +281,46 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
         </div>
       )}
       {active?.saveOffer && <SaveOffer tabId={active.id} offer={active.saveOffer} />}
+      {!active?.saveOffer && active?.fillOffer && <FillOffer key={active.fillOffer.key} tabId={active.id} offer={active.fillOffer} />}
       <div className={`browser-page${width ? " sized" : ""}`}>
         <div ref={spot} className="browser-spot" style={width ? { width } : undefined} />
       </div>
     </section>
+  );
+}
+
+/** A choice in Pigeon's toolbar. The site never receives the list of accounts. */
+function FillOffer({ tabId, offer }: { tabId: number; offer: LoginOffer }) {
+  const [index, setIndex] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const answer = async (choice: number | null) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.browser.chooseLogin(tabId, offer.key, choice);
+      if (!r.ok) setError(r.err ?? "Couldn’t fill this login.");
+    } catch {
+      setError("Couldn’t fill this login.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="browser-notice fill-offer" role="region" aria-label="Saved login" onKeyDown={(e) => e.key === "Escape" && void answer(null)}>
+      <span className="login-site"><Icon name="lock" size={14} /><bdi>{offer.origin}</bdi></span>
+      {offer.usernames.length > 1 ? (
+        <select aria-label="Saved account" value={index} disabled={busy} onChange={(e) => setIndex(Number(e.target.value))}>
+          {offer.usernames.map((name, i) => <option key={i} value={i}>{name || "No username"}</option>)}
+        </select>
+      ) : offer.usernames[0] && <bdi className="login-site">{offer.usernames[0]}</bdi>}
+      <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void answer(index)}>
+        {offer.step === "username" ? "Fill username" : "Fill password"}
+      </button>
+      <button type="button" className="btn btn-plain" disabled={busy} onClick={() => void answer(null)}>Not now</button>
+      {error && <span role="alert">{error}</span>}
+    </div>
   );
 }
 

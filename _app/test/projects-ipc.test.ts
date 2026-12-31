@@ -25,6 +25,7 @@ function app() {
   const overlay = new EditsOverlay();
   const shared = new SharedProjects({ file: path.join(root, `edits${n}.json`), overlay, db: () => null, team: () => undefined, open: () => null, engineVersion: async () => 0, run: async () => ({ ok: false }), changed: () => {}, saved: () => {}, log: () => {} });
   const folders: Record<string, string> = {};
+  const picker = { choice: null as string | null, changed: [] as string[] };
   const handlers = new Map<string, (...a: any[]) => any>();
   const chats = [1, 2, 3, 4].map((k) => ({ id: chat(k), title: `Chat ${k}`, own: k === 4 ? A : NO_PROJECT, private: k === 3, keep: false, theirs: false }));
   const now = () => chats.filter((c) => overlay.pending.get(c.id)?.archived !== true).map((c) => ({ id: c.id, title: c.title, private: c.private, keep: c.keep, theirs: c.theirs, projectId: leadsTo(shared.chosen(c.id) || c.own, shared.records()) }));
@@ -40,7 +41,8 @@ function app() {
     folders: () => folders,
     setFolder: (id, f) => void (f ? (folders[id] = f) : delete folders[id]),
     view,
-    pickFolder: async () => null,
+    pickFolder: async () => picker.choice,
+    folderChanged: (id) => picker.changed.push(id),
     openFolder: async () => ({ ok: true }),
     serverProjects: { add: () => {}, remove: () => {}, rename: (id, name) => void (s.server[id] = name) },
     chats: now,
@@ -53,13 +55,37 @@ function app() {
   });
   const ask = (c: string, ...a: unknown[]) => handlers.get(`project:${c}`)!(...a);
   const names = () => listed().map((p) => p.label);
-  return { ask, shared, folders, documents, chats, now, s, names, where: (k: number) => now().find((c) => c.id === chat(k))?.projectId };
+  return { ask, shared, folders, documents, chats, now, s, names, picker, where: (k: number) => now().find((c) => c.id === chat(k))?.projectId };
 }
 let p: ReturnType<typeof app>;
 beforeEach(() => void (p = app()));
 const add = (id: string, f: object = {}) => p.shared.saveProject(id, { shown: true, order: p.shared.records().size, ...f });
 
 describe("the list", () => {
+  it("changes an existing folder on this PC, following a combination to its destination", async () => {
+    add(A, { into: B });
+    add(B);
+    const old = p.folders[B] = path.join(p.documents, "old");
+    const next = path.join(p.documents, "new");
+    fs.mkdirSync(old);
+    fs.mkdirSync(next);
+    p.folders[A] = "unchanged";
+    const records = [...p.shared.records()];
+    await p.ask("changeFolder", B);
+    expect(p.folders[B]).toBe(old);
+    p.picker.choice = next;
+    expect(await p.ask("changeFolder", A)).toEqual({ ok: true });
+    expect(p.folders).toEqual({ [A]: "unchanged", [B]: next });
+    expect(p.picker.changed).toEqual([B]);
+    expect([...p.shared.records()]).toEqual(records);
+  });
+  it("rejects a missing project, home, a server or a folder that is too broad", async () => {
+    add(A);
+    p.picker.choice = p.documents;
+    for (const id of [B, NO_PROJECT, SRV, A]) expect((await p.ask("changeFolder", id)).ok).toBe(false);
+    expect(p.folders).toEqual({});
+    expect(p.picker.changed).toEqual([]);
+  });
   it("a new project is said to all PCs, first in the list, with where its folder is", () => {
     add(B);
     const r = p.ask("create", "Summer charters", path.join(p.documents, "Pigeon"));

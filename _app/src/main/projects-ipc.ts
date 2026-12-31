@@ -12,6 +12,7 @@ import { SharedProjects, factsOf, moveInOrder, placeOf, type SaveFields } from "
 import { projectIdForCwd } from "./sync/repo-read";
 import { SYSTEM, planFrom, tidyAsk } from "./tidy";
 import { isUuid } from "./validate";
+import { tooWide } from "./follow/places";
 
 /** A chat as it is sorted. */
 export interface ProjectChat {
@@ -37,6 +38,7 @@ export interface ProjectsIpcDeps {
   /** Where the projects this PC knows are, by id. */
   folders: () => Record<string, string>;
   setFolder: (id: string, folder: string | null) => void;
+  folderChanged: (id: string) => void;
   view: () => ProjectView;
   pickFolder: (opts: { title: string; buttonLabel: string; defaultPath?: string; properties: ("openDirectory" | "createDirectory")[] }) => Promise<string | null>;
   openFolder: (folder: string) => Promise<{ ok: boolean; err?: string }>;
@@ -117,6 +119,27 @@ export function registerProjects(d: ProjectsIpcDeps) {
     const at = known[p.id] && fs.existsSync(known[p.id]) ? null : p.id.startsWith("folder:") || !d.generic(p.top) ? p.top : null;
     addProject(p.id, at);
     return { id: p.id, folder: p.other ? folder : null };
+  });
+  // Opening another copy for a chat doesn't replace the working folder. This
+  // explicit choice does, for this PC alone, without changing the shared list.
+  handle("project:changeFolder", async (id: unknown) => {
+    const gone = { ok: false, err: "That project isn’t available on this PC." };
+    if (!isProjectId(id) || id === NO_PROJECT || onServer(id)) return gone;
+    const target = leadsTo(id, shared.records());
+    const available = () => target !== NO_PROJECT && !onServer(target) && leadsTo(id, shared.records()) === target && d.listed().some((p) => p.id === target);
+    if (!available()) return gone;
+    const current = d.folders()[target];
+    const folder = await d.pickFolder({
+      title: `Change folder for ${label(target)}`, buttonLabel: "Use this folder",
+      defaultPath: current && fs.existsSync(current) ? current : undefined, properties: ["openDirectory"],
+    });
+    if (!folder) return { ok: true };
+    if (!available()) return gone;
+    if (folder.length > 1000 || !path.isAbsolute(folder) || !fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory() || d.generic(folder) || tooWide(folder, d.home()))
+      return { ok: false, err: "Choose the project’s own folder." };
+    d.setFolder(target, folder);
+    d.folderChanged(target);
+    return { ok: true };
   });
   handle("project:rename", (id: unknown, name: unknown) => {
     if (!isProjectId(id) || id === NO_PROJECT || typeof name !== "string") return { ok: false, err: "That name can’t be used." };

@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { Follow, type KnownProject } from "../src/main/follow";
+import { Follow, followLocation, type KnownProject } from "../src/main/follow";
 import { Project } from "../src/main/follow/project";
 import { hub, pc, root, TOKEN } from "./helpers/follow-pcs";
 
@@ -21,6 +21,24 @@ function whole(name: string, projects: KnownProject[], o: Parameters<typeof pc>[
 const write = (f: string, s: string) => (fs.mkdirSync(path.dirname(f), { recursive: true }), fs.writeFileSync(f, s));
 const at = (dir: string) => path.join(dir, "Documents", "Garden plans");
 const G = "folder:garden plans";
+
+it("an imported chat can show a local folder without offering it to transfers or asking another PC", async () => {
+  const a = whole("Imported", []);
+  const folder = at(a.home);
+  const file = path.join(folder, "beds.md");
+  expect(followLocation(folder, true)).toEqual({ folder: null });
+  write(file, "local");
+  expect(followLocation(file, true)).toEqual({ folder: null });
+  expect(followLocation(folder, false)).toEqual({ folder });
+  a.projects.push({ id: G, label: "Garden plans", ...followLocation(folder, true), quiet: true, repo: null, place: null });
+  const make = vi.spyOn(a.store, "make");
+  expect(await a.follow.askOther(G)).toEqual({ ok: true });
+  expect(make).not.toHaveBeenCalled();
+  expect(a.follow.bringList()).toMatchObject([{ from: "here", to: null }]);
+  expect((await a.follow.view()).projects[0]).toMatchObject({ hasChatFolder: true, folder: null });
+  expect(await a.follow.look(G)).toHaveProperty("err");
+  expect(await a.follow.whenHere(G)).toBeNull();
+});
 
 it("adds a project, and brings it to another PC in the same place", async () => {
   const a = whole("Home", [{ id: G, label: "Garden plans", folder: null, place: ["Documents", "Garden plans"], repo: null }]);

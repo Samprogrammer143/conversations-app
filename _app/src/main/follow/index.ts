@@ -20,14 +20,27 @@ import { bringProject, freeName, lookAt } from "../setup/leftover-projects";
 export interface KnownProject {
   id: string;
   label: string;
-  /** Here, and there on the disk. */
+  /** A local directory that may be used for file transfers. */
   folder: string | null;
+  /** An imported chat has a local directory, but cannot authorise any transfers. */
+  hasChatFolder?: boolean;
   place: Place | null;
   /** The address of its own repository. */
   repo: string | null;
   /** Only private chats are in it: it's nobody's business, so it's never added by itself. */
   quiet?: boolean;
 }
+// Keep the inferred path out of the transfer service, including when a different
+// PC has already saved this project. A cached path may have disappeared since.
+export function followLocation(folder: string | null | undefined, chatOnly: boolean) {
+  try {
+    if (folder && path.isAbsolute(folder) && fs.statSync(folder).isDirectory())
+      return chatOnly ? { folder: null, hasChatFolder: true } : { folder };
+  } catch {}
+  return { folder: null };
+}
+const present = (p: KnownProject) => !!p.folder || !!p.hasChatFolder;
+
 export interface FollowHost {
   dir: string;
   store: PersonalStore;
@@ -238,6 +251,7 @@ export class Follow {
       id: p.id,
       label: p.label,
       folder: p.folder && this.h.shown(p.folder),
+      hasChatFolder: p.hasChatFolder,
       state,
       why: b?.err ?? (saved || own ? (o?.why ?? null) : null),
       at: n.at,
@@ -595,7 +609,7 @@ export class Follow {
     if (answer === "yes" || (!answer && this.everywhere)) {
       const come = this.h.projects().filter((p) => {
         const r = this.records.get(p.id);
-        return !p.folder && !p.quiet && r?.mode === "saved" && !r.off && r.whole && !r.huge && r.bytes !== undefined && !had.has(p.id) && !this.bringing.has(p.id);
+        return !present(p) && !p.quiet && r?.mode === "saved" && !r.off && r.whole && !r.huge && r.bytes !== undefined && !had.has(p.id) && !this.bringing.has(p.id);
       });
       if (come.length) this.bring(come.map((p) => p.id), true);
     }
@@ -822,12 +836,13 @@ export class Follow {
 
   bringList(): BringRow[] {
     const all = this.h.projects();
-    const away = all.filter((p) => !p.folder);
+    const away = all.filter((p) => !present(p));
     const taken = new Map(all.flatMap((p) => (p.folder ? [[path.resolve(p.folder).toLowerCase(), p.id] as const] : [])));
     const places = planPlaces(away.map((p) => ({ id: p.id, name: p.label, place: p.place })), { home: this.h.home(), documents: this.h.documents(), into: this.into, taken: (f, id) => taken.has(path.resolve(f).toLowerCase()) && taken.get(path.resolve(f).toLowerCase()) !== id });
     return all.map((p): BringRow => {
       const base = { id: p.id, label: p.label, unsaved: this.unsavedOf(p.id) };
       if (p.folder) return { ...base, from: "here", to: p.folder, shown: this.h.shown(p.folder) };
+      if (p.hasChatFolder) return { ...base, from: "here", to: null, shown: null };
       const rec = this.records.get(p.id);
       const from = rec && !rec.off && rec.mode === "saved" ? "saved" : p.repo ? "git" : "none";
       const to = from === "none" ? null : (this.chosen.get(p.id) ?? this.bringing.get(p.id)?.to ?? places.get(p.id)!);
@@ -835,6 +850,17 @@ export class Follow {
     });
   }
   private into: string | null = null;
+  /** A local folder was chosen explicitly. A late download mustn't replace it. */
+  folderChanged(id: string) {
+    this.bringing.get(id)?.stop?.abort();
+    if (this.bringing.delete(id)) this.keepBringing();
+    this.chosen.delete(id);
+    this.now.delete(id);
+    this.sizedAt.delete(id);
+    this.here(id, null);
+    this.seen(id);
+    this.h.changed();
+  }
   /** You chose a folder: for all of them (null), or one. One that is that project already is used as it is. */
   async place(id: string | null, folder: string): Promise<void> {
     if (id === null) {
@@ -912,7 +938,7 @@ export class Follow {
     const p = this.known(id);
     if (!b || this.stopping.signal.aborted) return;
     if (!this.h.projects().length) return this.failed(id, "Your projects couldn’t be read yet. Pigeon tries again by itself.", 60_000);
-    if (!p || p.folder) return this.arrived(id, null);
+    if (!p || present(p)) return this.arrived(id, null);
     // (It comes by itself: only with room for it, looked at as its turn comes. Tried again at the next look.)
     if (b.quiet && !(await this.room(b.to, this.records.get(id)?.bytes ?? 0))) {
       this.bringing.delete(id);
@@ -1017,15 +1043,18 @@ export class Follow {
    */
   async askOther(id: string): Promise<{ ok: boolean; err?: string }> {
     const p = this.known(id);
-    if (p?.folder) return { ok: true };
+    if (!p || present(p)) return { ok: true };
     const st = await this.h.store.make();
     if (st !== "ready" && !p?.repo) return { ok: false, err: st === "no-keys" ? "Let this PC in from your other PC first, in Settings > PCs & phones." : (this.h.store.problem ?? "GitHub couldn’t be reached. Try again in a moment.") };
     await this.refresh();
+    const current = this.known(id);
+    if (!current || present(current)) return { ok: true };
     const rec = this.records.get(id);
     const saved = rec?.mode === "saved" && !rec.off;
-    if (saved ? rec.whole : p?.repo) return this.bring([id]);
+    if (saved ? rec.whole : current.repo) return this.bring([id]);
     if (!saved) {
       const err = await this.ask(id);
+      if (err === false) return { ok: true };
       if (err) return { ok: false, err };
     }
     this.everyday.set({ asked: { ...this.everyday.get().asked, [id]: new Date().toISOString() } });
@@ -1033,8 +1062,10 @@ export class Follow {
     this.h.changed();
     return { ok: true };
   }
-  private async ask(id: string): Promise<string | null> {
+  private async ask(id: string): Promise<string | null | false> {
     const had = (await this.h.store.read("wanted")).get(id);
+    const p = this.known(id);
+    if (!p || present(p)) return false;
     const w = await this.h.store.write([{ kind: "wanted", id, value: { at: new Date().toISOString() }, expect: had?.rev ?? 0 }]);
     return w.ok ? null : w.err;
   }
@@ -1054,7 +1085,7 @@ export class Follow {
     for (const [id, at] of Object.entries(this.everyday.get().asked)) {
       const p = this.known(id);
       if (!p || this.bringing.has(id)) continue;
-      if (p.folder) {
+      if (present(p)) {
         const { [id]: _, ...asked } = this.everyday.get().asked;
         this.everyday.set({ asked });
         continue;
@@ -1064,7 +1095,7 @@ export class Follow {
         if (rec.whole) this.bring([id]);
       } else if (!this.wanted.has(id) && Date.now() - Date.parse(at) > DAY) {
         // (An older Pigeon there only told you, and took the note away: once a day it's asked again.)
-        if (!(await this.ask(id))) this.everyday.set({ asked: { ...this.everyday.get().asked, [id]: new Date().toISOString() } });
+        if ((await this.ask(id)) === null) this.everyday.set({ asked: { ...this.everyday.get().asked, [id]: new Date().toISOString() } });
       }
     }
   }

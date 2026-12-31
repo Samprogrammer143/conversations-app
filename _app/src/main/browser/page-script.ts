@@ -533,36 +533,88 @@ export const CAN_CAPTURE = String.raw`(() => {
  * A form with a new password (sign-up, change password) keeps the new one, never the old.
  */
 export const WATCH_LOGIN = String.raw`(() => {
-  if (window.__cvWatching) return true;
+  ${SECRET_FIELD}
+  const origin = location.origin;
+  if (window !== top || window.origin !== origin || !/^https?:$/.test(location.protocol)) return false;
+  // A normal POST can replace the document before a round trip from the
+  // navigation event. Send the next trusted submission to the waiting app
+  // immediately, without giving the page an IPC channel.
+  const wait = () => {
+    if (window.__cvLoginWaiter) return null;
+    return new Promise(resolve => { window.__cvLoginWaiter = resolve; });
+  };
+  if (window.__cvWatching) return wait();
   window.__cvWatching = true;
-  const grab = (from) => {
-    const form = from && from.closest ? from.closest("form") : null;
-    const scope = form || document;
+  window.addEventListener("pagehide", () => {
+    window.__cvLoginWaiter?.(null);
+    window.__cvLoginWaiter = null;
+    window.__cvLogin = null;
+  });
+  const grab = (doc, from, scriptedButton = false) => {
+    if (!doc.defaultView || doc.defaultView.origin !== origin || !from?.isConnected) return;
+    const form = from.form || from.closest("form");
+    const scope = form || doc;
     const pws = [...scope.querySelectorAll("input[type=password]")].filter((f) => f.value);
     const pw = pws.find((f) => /new-password/i.test(f.autocomplete || "")) || pws.find((f) => /current-password/i.test(f.autocomplete || "")) || (pws.length > 1 ? pws[pws.length - 1] : pws[0]);
-    if (!pw || pw.value === window.__cvFilled) return;
-    const fields = [...scope.querySelectorAll("input")].filter((f) => !["password", "hidden", "submit", "button", "checkbox", "radio", "image", "file"].includes(f.type) && f.value);
+    if (!pw || pw.value === window.__cvFilled || pw.value.length > 1000) return;
+    if (scriptedButton && (!pw.checkVisibility() || (!form && (pw.form || pws.length !== 1)))) return;
+    const fields = [...scope.querySelectorAll("input")].filter((f) => !secretField(f) && /^(text|email|tel)$/.test(f.type) && f.value && f.value !== pw.value);
     const before = fields.filter((f) => f.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING);
     const user = fields.find((f) => /username|email/i.test(f.autocomplete || "")) || before.find((f) => f.type === "email") || before[before.length - 1] || fields[0];
     // Each sign-in you send is numbered: only the latest one is ever offered.
     window.__cvLoginSeq = (window.__cvLoginSeq || 0) + 1;
-    window.__cvLogin = { origin: location.origin, username: user ? String(user.value).slice(0, 200) : "", password: String(pw.value).slice(0, 1000), seq: window.__cvLoginSeq };
+    window.__cvLogin = { origin, username: user ? String(user.value).slice(0, 200) : "", password: pw.value, seq: window.__cvLoginSeq, page: performance.timeOrigin };
+    if (window.__cvLoginWaiter) {
+      window.__cvLoginWaiter(window.__cvLogin);
+      window.__cvLoginWaiter = null;
+      window.__cvLogin = null;
+      return;
+    }
+    const seq = window.__cvLoginSeq;
+    setTimeout(() => { if (window.__cvLogin?.seq === seq) window.__cvLogin = null; }, 60000);
   };
-  document.addEventListener("submit", (e) => { if (e.isTrusted) grab(e.target); }, true);
-  document.addEventListener("keydown", (e) => { if (e.isTrusted && e.key === "Enter" && e.target instanceof HTMLInputElement && e.target.type === "password") grab(e.target); }, true);
-  document.addEventListener("click", (e) => {
-    if (!e.isTrusted || !e.target || !e.target.closest) return;
-    const b = e.target.closest("button, input[type=submit], input[type=image]");
-    if (b && (b.type === "submit" || b.type === "image")) grab(b);
-  }, true);
-  return true;
+  const watched = new WeakSet();
+  const attach = (doc) => {
+    if (!doc || watched.has(doc) || doc.defaultView?.origin !== origin) return;
+    watched.add(doc);
+    doc.addEventListener("input", (e) => {
+      if (!e.isTrusted || e.target.type !== "password") return;
+      // A correction after a failed attempt invalidates that submission.
+      window.__cvLogin = null;
+      window.__cvLoginSeq = (window.__cvLoginSeq || 0) + 1;
+    }, true);
+    doc.addEventListener("submit", (e) => { if (e.isTrusted) grab(doc, e.target); }, true);
+    doc.addEventListener("keydown", (e) => {
+      if (e.isTrusted && e.key === "Enter" && e.target instanceof doc.defaultView.HTMLInputElement && e.target.type === "password") grab(doc, e.target);
+    }, true);
+    doc.addEventListener("click", (e) => {
+      if (!e.isTrusted || !e.target?.closest) return;
+      const b = e.target.closest("button, input[type=submit], input[type=image], input[type=button], [role=button]");
+      if (!b) return;
+      if (b.type === "submit" || b.type === "image") return grab(doc, b);
+      const label = (b.getAttribute("aria-label") || b.innerText || b.value || "").trim();
+      if ((b.type === "button" || b.getAttribute("role") === "button") &&
+          /^(?:sign\s*in|log\s*in|continue|next|submit|giriş yap|oturum aç)(?:\s*[→›»])?$/iu.test(label)) grab(doc, b, true);
+    }, true);
+    // contentDocument is null at an origin boundary. A newly loaded frame has
+    // its own document even if the element was already here.
+    doc.addEventListener("load", (e) => { if (e.target?.tagName === "IFRAME") attach(e.target.contentDocument); }, true);
+    for (const frame of doc.querySelectorAll("iframe")) attach(frame.contentDocument);
+  };
+  attach(document);
+  return wait();
 })()`;
 
 /** Whether this page still shows a sign-in form (after a sign-in that failed, it does), and the number of the latest sign-in you sent on it. */
-export const HAS_LOGIN_FORM = String.raw`(() => ({
-  form: [...document.querySelectorAll("input[type=password]")].some((f) => { const r = f.getBoundingClientRect(); return r.width && r.height && getComputedStyle(f).visibility !== "hidden"; }),
-  seq: window.__cvLoginSeq || 0,
-}))()`;
+export const HAS_LOGIN_FORM = String.raw`(() => {
+  const visible = (f) => { const r = f.getBoundingClientRect(); return r.width && r.height && f.ownerDocument.defaultView.getComputedStyle(f).visibility !== "hidden"; };
+  const has = (doc) => [...doc.querySelectorAll("input[type=password],iframe")].some((f) => {
+    if (!visible(f)) return false;
+    if (f.tagName !== "IFRAME") return true;
+    return f.contentDocument && f.contentDocument.defaultView?.origin === location.origin && has(f.contentDocument);
+  });
+  return { form: has(document), seq: window.__cvLoginSeq || 0, page: performance.timeOrigin };
+})()`;
 
 /** The sign-in noticed on this page, if any (taken: asked once). */
 export const TAKE_LOGIN = String.raw`(() => { const l = window.__cvLogin || null; window.__cvLogin = null; return l; })()`;

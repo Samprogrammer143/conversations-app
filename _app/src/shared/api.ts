@@ -240,6 +240,8 @@ export interface ConversationsApi {
     create(name: string, parent: string): Promise<{ ok: boolean; err?: string; id?: string }>;
     /** Asks for a folder and adds its project. `folder`: set when a chat there must name it (another copy of a project this PC has). */
     open(): Promise<{ id: string; folder: string | null } | null>;
+    /** Change this project's working folder on this PC. */
+    changeFolder(id: string): Promise<{ ok: boolean; err?: string }>;
     /** Gives a project a name of its own, on all your PCs (empty: its folder's name again). */
     rename(id: string, name: string): Promise<{ ok: boolean; err?: string }>;
     /** Takes a project without chats out of the sidebar. Its folder stays. */
@@ -514,6 +516,7 @@ export interface ConversationsApi {
     savePassword(workspaceId: string, login: { id?: string; website: string; username: string; password: string }): Promise<{ asksAgain: boolean }>;
     /** The offer to save a password you just signed in with (B6): save it, never for this site, or not now. */
     answerSave(tabId: number, answer: "save" | "never" | "dismiss"): Promise<{ ok: boolean; err?: string }>;
+    chooseLogin(tabId: number, key: string, index: number | null): Promise<{ ok: boolean; err?: string }>;
     open(url: string): Promise<boolean>;
     /** What was typed in the address bar: an address, or a search. */
     navigate(typed: string): Promise<boolean>;
@@ -712,6 +715,7 @@ export const CHANNELS = [
   "project:place",
   "project:create",
   "project:open",
+  "project:changeFolder",
   "project:rename",
   "project:remove",
   "project:show",
@@ -876,6 +880,7 @@ export const CHANNELS = [
   "browser:passwordRecoveryCancel",
   "browser:passwordRecoveryUse",
   "browser:answerSave",
+  "browser:chooseLogin",
   "browser:open",
   "browser:navigate",
   "browser:back",
@@ -1019,10 +1024,17 @@ export type BrowserPreferenceChange =
   | { setting: "enabled" | "showForModels" | "chromeForClaude" | "savePasswords" | "signInForModels" | "helloFirst" | "keysToChats" | "helloToCopyKeys" | "readAnySite" | "actOnAuto" | "actOnAnySite" | "allowScripts" | "noRestrictions"; value: boolean }
   | { site: string; access: "allow" | "block" | null };
 
+export interface LoginOffer {
+  key: string;
+  origin: string;
+  step: "username" | "password";
+  usernames: string[];
+}
+
 export interface BrowserState {
   open: boolean;
   shown: boolean;
-  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI" | "Google"; model: string; conversationId: string | null; state: "working" | "waiting" | "idle"; action: string | null; /** Who it is, when it isn't a chat's model (Percy). */ name?: string } | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
+  tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI" | "Google"; model: string; conversationId: string | null; state: "working" | "waiting" | "idle"; action: string | null; /** Who it is, when it isn't a chat's model (Percy). */ name?: string } | null; fillOffer?: LoginOffer | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];
   activeId: number | null;
   canGoBack: boolean;
   canGoForward: boolean;

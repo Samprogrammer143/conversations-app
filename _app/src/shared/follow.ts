@@ -8,8 +8,10 @@ export type FollowChoice = "ordinary" | "private" | "out" | "in";
 export interface FollowProject {
   id: string;
   label: string;
-  /** Its folder on this PC, shortened for the screen (null: it isn't on this PC). */
+  /** A folder available for transfers, shortened for the screen. */
   folder: string | null;
+  /** Here for chat, without a folder authorised for file transfers. */
+  hasChatFolder?: boolean;
   /**
    * off: Pigeon doesn't save it. own: it has its own repository. saving, saved: Pigeon keeps its
    * files. waiting: it goes on by itself. stopped: it needs you. coming: on its way here. away: it

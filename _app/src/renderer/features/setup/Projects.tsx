@@ -80,7 +80,7 @@ function Bring({ next, skip, back }: StepProps) {
       </>
     );
   const text = (r: BringRow) =>
-    r.from === "here" ? ours(`Already on this PC, in ${r.shown}`) : r.from === "none" ? "This folder isn’t on GitHub, so only its chats come." : r.shown!;
+    r.from === "here" ? ours(r.shown ? `Already on this PC, in ${r.shown}` : "Already on this PC") : r.from === "none" ? "This folder isn’t on GitHub, so only its chats come." : r.shown!;
   return (
     <>
       <Heading title="Your projects come too">{rows.some((r) => r.from !== "none") ? `Each keeps its own folder, in the same place as on ${other}.` : rows.length ? `Their chats are here. Their files are only on ${other} for now.` : `There are no projects on ${other} yet. They come by themselves when there are.`}</Heading>
@@ -598,7 +598,7 @@ export function ProjectCard({ projectId }: { projectId: string | null }) {
   const view = useFollow();
   const { busy, error, run } = useWork();
   const p = projectId ? view?.projects.find((x) => x.id === projectId) : undefined;
-  if (!view || !p || (p.folder && p.files.came === null)) return null;
+  if (!view || !p || p.hasChatFolder || (p.folder && p.files.came === null)) return null;
   const other = p.files.pc ?? view.otherPc ?? `your other ${pcWord()}`;
   // (On a phone: that PC by its name, no folders to choose from, and another PC to use.)
   const here = slots.here?.();

@@ -743,6 +743,33 @@ export class Vault {
     return { csv: rows.join("\r\n") + "\r\n", count: rows.length - 1, damaged };
   }
 
+  /** A person's choice in the browser. Never use a chat's quiet permission.
+   * Check the signed identity on both sides of the OS prompt. */
+  async forForm(id: string, origin: string, username: string, passwordStep: boolean, requireHello: boolean): Promise<string | null> {
+    const changed = () => new VaultUnavailable("The saved login changed. Choose it again.");
+    const check = () => {
+      const f = this.vault();
+      const entry = f?.logins[id];
+      if (!f || !entry || entry.id !== id) throw changed();
+      if (requireHello && f.lock !== "hello") throw new VaultLocked("Lock saved passwords with Windows Hello in Settings before filling them.");
+      const L = this.listKey(f);
+      const m = this.meta(L, entry);
+      if (!m || m.origin !== origin || m.username !== username || !this.signed(L, entry.mac, "login", id, entry.meta, entry.secret, entry.updated)) throw changed();
+      return { f, entry };
+    };
+    const { f, entry } = check();
+    const { W, priv, lockKey } = await this.unlock(f, `Fill a saved login for ${new URL(origin).host}`);
+    try {
+      const latest = check();
+      if (latest.f.w !== f.w || latest.entry.mac !== entry.mac || !this.sameKeys(latest.f, f.keys)) throw changed();
+      return passwordStep ? this.openSecret(priv, entry.secret) : null;
+    } finally {
+      W.fill(0);
+      priv.fill(0);
+      lockKey.fill(0);
+    }
+  }
+
   /** `alsoOpen`: the sign-ins chats may use without asking that its card named (`quietWaiting`), opened with it. */
   async reveal(id: string, reason: string, alsoOpen: QuietWaiting[] = []): Promise<string> {
     const f = this.vault();

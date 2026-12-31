@@ -21978,6 +21978,97 @@ import os22 from "node:os";
 import path44 from "node:path";
 import { createHash as createHash6, randomBytes as randomBytes10 } from "node:crypto";
 
+// src/main/browser/manual-login.ts
+function manualLogin(origin, choice) {
+  return String.raw`(() => {
+    const origin = ${JSON.stringify(origin)};
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+    if (window !== top || location.origin !== origin || window.origin !== origin ||
+        (location.protocol !== "https:" && !(local && location.protocol === "http:"))) return null;
+
+    const visible = f => f.isConnected && f.ownerDocument === document && !f.matches(":disabled") &&
+      !f.readOnly && f.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+      f.getBoundingClientRect().width > 0 && f.getBoundingClientRect().height > 0;
+    const loginName = f => /^(?:text|email|tel)$/.test(f.type) && visible(f) &&
+      !/one-time-code|new-password|current-password|cc-/i.test(f.autocomplete) &&
+      !/otp|password|passcode|verification|search/i.test(f.name + " " + f.id);
+    const marked = f => /(?:^|\s)(?:username|email)(?:\s|$)/i.test(f.autocomplete) ||
+      /^(?:email|username|login|identifier)$/i.test(f.name || f.id);
+    const destination = (form, button, allowScript) => {
+      try {
+        const action = button?.getAttribute("formaction") ?? form.getAttribute("action");
+        const method = button?.getAttribute("formmethod") ?? form.getAttribute("method");
+        const target = button?.getAttribute("formtarget") ?? form.getAttribute("target") ?? document.querySelector("base[target]")?.target;
+        if (target && target.toLowerCase() !== "_self") return false;
+        if (new URL(action || location.href, document.baseURI).origin !== origin) return false;
+        return (method || "").toLowerCase() === "post" || (allowScript && method === null && action === null);
+      } catch { return false; }
+    };
+    const find = () => {
+      const inputs = [...document.querySelectorAll("input")];
+      const passwords = inputs.filter(f => f.type === "password" && visible(f));
+      if (passwords.length > 1) return null;
+      const pw = passwords[0];
+      if (pw && (pw.value || /new-password|one-time-code|cc-/i.test(pw.autocomplete) ||
+          /new.?pass|confirm|repeat|otp|passcode|pin\b/i.test(pw.name + " " + pw.id))) return null;
+      const users = inputs.filter(f => loginName(f) && (pw ?
+        f.form === pw.form && (f.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING) :
+        f.form && marked(f)));
+      const user = users.find(marked) || (users.length === 1 ? users[0] : null);
+      if (!pw && (!user || users.length !== 1 || user.value)) return null;
+      const form = (pw || user).form;
+      if (!form && (!pw || pw.autocomplete !== "current-password")) return null;
+      if (form) {
+        const controls = [...form.elements];
+        const buttons = controls.filter(b => /^(submit|image|button)$/.test(b.type));
+        const words = buttons.map(b => b.textContent || b.value || b.getAttribute("aria-label")).join(" ");
+        if (!pw && !/(sign\s*in|log\s*in|next|continue|proceed)/i.test(words) && user.autocomplete !== "username") return null;
+        if (/(sign\s*up|register|create (?:an? )?account|reset password|change password)/i.test(words) ||
+            controls.some(f => /new-password/.test(f.autocomplete || ""))) return null;
+        // Check every submitter (even one outside the form), including overrides.
+        const submits = [...document.querySelectorAll("button,input[type=submit],input[type=image]")].filter(b => b.form === form);
+        // An actionless JavaScript form may omit the method. Never put a named password in a GET.
+        if (![null, ...submits].every(b => destination(form, b, !pw?.name))) return null;
+      }
+      return { pw, user, form };
+    };
+    const fields = find();
+    if (!fields) return null;
+    const { pw, user, form } = fields;
+    const prior = window.__cvManual;
+    const same = prior && prior.pw === pw && prior.user === user && prior.form === form && prior.url === location.href;
+    if (${!choice}) {
+      if (!same) window.__cvManual = { ...fields, key: crypto.randomUUID(), url: location.href };
+      return { key: window.__cvManual.key, step: pw ? "password" : "username" };
+    }
+    if (!same || prior.key !== ${JSON.stringify(choice?.key ?? null)}) return null;
+    const choice = ${JSON.stringify(choice ?? null)};
+    if (!!pw !== !!choice.password) return null;
+    if (user?.value && user.value !== choice.username) return null;
+    const set = (el, value) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    if (user && choice.username && !user.value) set(user, choice.username);
+    if (!pw) return "username";
+    const again = find();
+    if (!again || again.pw !== pw || again.form !== form || again.user !== user || location.href !== prior.url ||
+        (user && choice.username && user.value !== choice.username)) return null;
+    // The person can leave the form open before submitting. Recheck the
+    // destination even if the page changes it long after the initial fill.
+    window.addEventListener("submit", e => {
+      if (!pw.form || e.target !== pw.form || pw.value !== window.__cvFilled) return;
+      if (!destination(pw.form, e.submitter, false)) e.preventDefault();
+    }, true);
+    window.__cvFilled = choice.password;
+    window.__cvFilledEls = window.__cvFilledEls || new WeakSet();
+    window.__cvFilledEls.add(pw);
+    set(pw, choice.password);
+    return "password";
+  })()`;
+}
+
 // src/main/browser/vault.ts
 import fs46 from "node:fs";
 import path43 from "node:path";
@@ -24400,6 +24491,7 @@ var CHANNELS = [
   "project:place",
   "project:create",
   "project:open",
+  "project:changeFolder",
   "project:rename",
   "project:remove",
   "project:show",
@@ -24564,6 +24656,7 @@ var CHANNELS = [
   "browser:passwordRecoveryCancel",
   "browser:passwordRecoveryUse",
   "browser:answerSave",
+  "browser:chooseLogin",
   "browser:open",
   "browser:navigate",
   "browser:back",
@@ -25034,6 +25127,32 @@ var Vault = class {
       rows.push([new URL(m.origin).host, m.origin, m.username, password].map(cell).join(","));
     }
     return { csv: rows.join("\r\n") + "\r\n", count: rows.length - 1, damaged };
+  }
+  /** A person's choice in the browser. Never use a chat's quiet permission.
+   * Check the signed identity on both sides of the OS prompt. */
+  async forForm(id, origin, username, passwordStep, requireHello) {
+    const changed = () => new VaultUnavailable("The saved login changed. Choose it again.");
+    const check = () => {
+      const f2 = this.vault();
+      const entry2 = f2?.logins[id];
+      if (!f2 || !entry2 || entry2.id !== id) throw changed();
+      if (requireHello && f2.lock !== "hello") throw new VaultLocked("Lock saved passwords with Windows Hello in Settings before filling them.");
+      const L = this.listKey(f2);
+      const m = this.meta(L, entry2);
+      if (!m || m.origin !== origin || m.username !== username || !this.signed(L, entry2.mac, "login", id, entry2.meta, entry2.secret, entry2.updated)) throw changed();
+      return { f: f2, entry: entry2 };
+    };
+    const { f, entry } = check();
+    const { W, priv, lockKey } = await this.unlock(f, `Fill a saved login for ${new URL(origin).host}`);
+    try {
+      const latest2 = check();
+      if (latest2.f.w !== f.w || latest2.entry.mac !== entry.mac || !this.sameKeys(latest2.f, f.keys)) throw changed();
+      return passwordStep ? this.openSecret(priv, entry.secret) : null;
+    } finally {
+      W.fill(0);
+      priv.fill(0);
+      lockKey.fill(0);
+    }
   }
   /** `alsoOpen`: the sign-ins chats may use without asking that its card named (`quietWaiting`), opened with it. */
   async reveal(id, reason, alsoOpen = []) {
@@ -26398,34 +26517,86 @@ var CAN_CAPTURE = String.raw`(() => {
   return safe(document);
 })()`;
 var WATCH_LOGIN = String.raw`(() => {
-  if (window.__cvWatching) return true;
+  ${SECRET_FIELD}
+  const origin = location.origin;
+  if (window !== top || window.origin !== origin || !/^https?:$/.test(location.protocol)) return false;
+  // A normal POST can replace the document before a round trip from the
+  // navigation event. Send the next trusted submission to the waiting app
+  // immediately, without giving the page an IPC channel.
+  const wait = () => {
+    if (window.__cvLoginWaiter) return null;
+    return new Promise(resolve => { window.__cvLoginWaiter = resolve; });
+  };
+  if (window.__cvWatching) return wait();
   window.__cvWatching = true;
-  const grab = (from) => {
-    const form = from && from.closest ? from.closest("form") : null;
-    const scope = form || document;
+  window.addEventListener("pagehide", () => {
+    window.__cvLoginWaiter?.(null);
+    window.__cvLoginWaiter = null;
+    window.__cvLogin = null;
+  });
+  const grab = (doc, from, scriptedButton = false) => {
+    if (!doc.defaultView || doc.defaultView.origin !== origin || !from?.isConnected) return;
+    const form = from.form || from.closest("form");
+    const scope = form || doc;
     const pws = [...scope.querySelectorAll("input[type=password]")].filter((f) => f.value);
     const pw = pws.find((f) => /new-password/i.test(f.autocomplete || "")) || pws.find((f) => /current-password/i.test(f.autocomplete || "")) || (pws.length > 1 ? pws[pws.length - 1] : pws[0]);
-    if (!pw || pw.value === window.__cvFilled) return;
-    const fields = [...scope.querySelectorAll("input")].filter((f) => !["password", "hidden", "submit", "button", "checkbox", "radio", "image", "file"].includes(f.type) && f.value);
+    if (!pw || pw.value === window.__cvFilled || pw.value.length > 1000) return;
+    if (scriptedButton && (!pw.checkVisibility() || (!form && (pw.form || pws.length !== 1)))) return;
+    const fields = [...scope.querySelectorAll("input")].filter((f) => !secretField(f) && /^(text|email|tel)$/.test(f.type) && f.value && f.value !== pw.value);
     const before = fields.filter((f) => f.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING);
     const user = fields.find((f) => /username|email/i.test(f.autocomplete || "")) || before.find((f) => f.type === "email") || before[before.length - 1] || fields[0];
     // Each sign-in you send is numbered: only the latest one is ever offered.
     window.__cvLoginSeq = (window.__cvLoginSeq || 0) + 1;
-    window.__cvLogin = { origin: location.origin, username: user ? String(user.value).slice(0, 200) : "", password: String(pw.value).slice(0, 1000), seq: window.__cvLoginSeq };
+    window.__cvLogin = { origin, username: user ? String(user.value).slice(0, 200) : "", password: pw.value, seq: window.__cvLoginSeq, page: performance.timeOrigin };
+    if (window.__cvLoginWaiter) {
+      window.__cvLoginWaiter(window.__cvLogin);
+      window.__cvLoginWaiter = null;
+      window.__cvLogin = null;
+      return;
+    }
+    const seq = window.__cvLoginSeq;
+    setTimeout(() => { if (window.__cvLogin?.seq === seq) window.__cvLogin = null; }, 60000);
   };
-  document.addEventListener("submit", (e) => { if (e.isTrusted) grab(e.target); }, true);
-  document.addEventListener("keydown", (e) => { if (e.isTrusted && e.key === "Enter" && e.target instanceof HTMLInputElement && e.target.type === "password") grab(e.target); }, true);
-  document.addEventListener("click", (e) => {
-    if (!e.isTrusted || !e.target || !e.target.closest) return;
-    const b = e.target.closest("button, input[type=submit], input[type=image]");
-    if (b && (b.type === "submit" || b.type === "image")) grab(b);
-  }, true);
-  return true;
+  const watched = new WeakSet();
+  const attach = (doc) => {
+    if (!doc || watched.has(doc) || doc.defaultView?.origin !== origin) return;
+    watched.add(doc);
+    doc.addEventListener("input", (e) => {
+      if (!e.isTrusted || e.target.type !== "password") return;
+      // A correction after a failed attempt invalidates that submission.
+      window.__cvLogin = null;
+      window.__cvLoginSeq = (window.__cvLoginSeq || 0) + 1;
+    }, true);
+    doc.addEventListener("submit", (e) => { if (e.isTrusted) grab(doc, e.target); }, true);
+    doc.addEventListener("keydown", (e) => {
+      if (e.isTrusted && e.key === "Enter" && e.target instanceof doc.defaultView.HTMLInputElement && e.target.type === "password") grab(doc, e.target);
+    }, true);
+    doc.addEventListener("click", (e) => {
+      if (!e.isTrusted || !e.target?.closest) return;
+      const b = e.target.closest("button, input[type=submit], input[type=image], input[type=button], [role=button]");
+      if (!b) return;
+      if (b.type === "submit" || b.type === "image") return grab(doc, b);
+      const label = (b.getAttribute("aria-label") || b.innerText || b.value || "").trim();
+      if ((b.type === "button" || b.getAttribute("role") === "button") &&
+          /^(?:sign\s*in|log\s*in|continue|next|submit|giriş yap|oturum aç)(?:\s*[→›»])?$/iu.test(label)) grab(doc, b, true);
+    }, true);
+    // contentDocument is null at an origin boundary. A newly loaded frame has
+    // its own document even if the element was already here.
+    doc.addEventListener("load", (e) => { if (e.target?.tagName === "IFRAME") attach(e.target.contentDocument); }, true);
+    for (const frame of doc.querySelectorAll("iframe")) attach(frame.contentDocument);
+  };
+  attach(document);
+  return wait();
 })()`;
-var HAS_LOGIN_FORM = String.raw`(() => ({
-  form: [...document.querySelectorAll("input[type=password]")].some((f) => { const r = f.getBoundingClientRect(); return r.width && r.height && getComputedStyle(f).visibility !== "hidden"; }),
-  seq: window.__cvLoginSeq || 0,
-}))()`;
+var HAS_LOGIN_FORM = String.raw`(() => {
+  const visible = (f) => { const r = f.getBoundingClientRect(); return r.width && r.height && f.ownerDocument.defaultView.getComputedStyle(f).visibility !== "hidden"; };
+  const has = (doc) => [...doc.querySelectorAll("input[type=password],iframe")].some((f) => {
+    if (!visible(f)) return false;
+    if (f.tagName !== "IFRAME") return true;
+    return f.contentDocument && f.contentDocument.defaultView?.origin === location.origin && has(f.contentDocument);
+  });
+  return { form: has(document), seq: window.__cvLoginSeq || 0, page: performance.timeOrigin };
+})()`;
 var TAKE_LOGIN = String.raw`(() => { const l = window.__cvLogin || null; window.__cvLogin = null; return l; })()`;
 var FILL_LOGIN = (expectedOrigin, username, password) => String.raw`(() => {
   if (location.origin !== ${JSON.stringify(expectedOrigin)}) return "moved";
@@ -26814,6 +26985,9 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   shots = /* @__PURE__ */ new Map();
   /** A sign-in you just made, waiting for your answer to the offer to save it (the password stays here). */
   pendingSave = /* @__PURE__ */ new Map();
+  formTimer;
+  forms = /* @__PURE__ */ new Map();
+  usernameFirst = /* @__PURE__ */ new Map();
   /** A sign-in you just sent, kept until the next page shows it worked (no sign-in form left). */
   candidate = /* @__PURE__ */ new Map();
   /** When chats signed in to a site without asking, lately. */
@@ -26865,6 +27039,13 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     wc.on("did-stop-loading", () => (tab.loading = false, this.changed()));
     wc.on("did-navigate", (_e, u) => {
       tab.url = u;
+      const origin = browserOrigin(u);
+      if (this.usernameFirst.get(id)?.origin !== origin) this.usernameFirst.delete(id);
+      if (this.candidate.get(id)?.origin !== origin) this.candidate.delete(id);
+      if (this.pendingSave.get(id)?.origin !== origin) {
+        this.pendingSave.delete(id);
+        tab.saveOffer = null;
+      }
       if (!this.tiedTo(id).length && this.scripted.delete(id)) {
         for (const w of this.popupsOf.get(id) ?? []) if (!w.isDestroyed()) w.destroy();
       }
@@ -26915,10 +27096,15 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
       this.userActed(id);
       this.lookForLogin(id, 1500, true);
     });
-    wc.on("dom-ready", () => void wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: WATCH_LOGIN }]).catch(() => {
-    }));
+    wc.on("dom-ready", () => {
+      void this.gatherLogin(id, true);
+      if (id === this.activeId) this.checkFormSoon();
+    });
     wc.on("did-start-navigation", (e) => {
-      if (e.isMainFrame && !e.isSameDocument) void this.gatherLogin(id);
+      if (e.isMainFrame) {
+        this.clearForm(id);
+        if (!e.isSameDocument) void this.gatherLogin(id);
+      }
     });
     wc.on("did-navigate-in-page", (_e, _u, main) => {
       if (main) this.lookForLogin(id, 1200, true);
@@ -27156,6 +27342,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   select(id) {
     if (!this.tabs.has(id)) return;
     this.activeId = id;
+    this.checkFormSoon();
     this.place();
     this.changed();
   }
@@ -27186,6 +27373,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     this.youActed.delete(id);
     this.lastInput.delete(id);
     this.pendingSave.delete(id);
+    this.forms.delete(id);
+    this.usernameFirst.delete(id);
     this.candidate.delete(id);
     this.fillGuards.delete(id);
     clearTimeout(this.noticeTimers.get(id));
@@ -27194,6 +27383,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     this.order = this.order.filter((x) => x !== id);
     if (this.activeId === id) this.activeId = this.order[this.order.length - 1] ?? null;
     if (!this.tabs.size) this.shown = false;
+    this.checkFormSoon();
     this.place();
     this.changed();
   }
@@ -27260,6 +27450,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   /** Beside the chat, or collapsed to the chip. */
   setShown(shown2) {
     this.shown = shown2 && this.tabs.size > 0;
+    this.checkFormSoon();
     this.place();
     this.changed();
   }
@@ -27363,6 +27554,103 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     if (!preferences2.enabled) throw new AgentRefused("Browser access is disabled for this workspace.");
     if (browserSiteAccess(preferences2, url) === "block") throw new AgentRefused("This address is blocked for models in this workspace. Ask the user to open it themselves.");
   }
+  // A personal tab only. Neither a model nor a window it controls may watch
+  // the form. Rechecked after Hello and again in the document before filling.
+  personalOrigin(id) {
+    const t = this.tabs.get(id);
+    if (!t || id !== this.activeId || !this.shown || this.owners.has(id) || this.scripted.has(id) || this.tiedTo(id).length || this.boxes.has(id) || t.tab.saveOffer || t.view.webContents.isDestroyed()) return null;
+    return browserOrigin(t.view.webContents.getURL());
+  }
+  clearForm(id) {
+    this.forms.delete(id);
+    const tab = this.tabs.get(id)?.tab;
+    if (tab?.fillOffer) {
+      tab.fillOffer = null;
+      this.changed();
+    }
+  }
+  // The active page may build or replace its form well after load (including
+  // username then password at the same address). Never poll a background tab.
+  checkFormSoon(delay = 200) {
+    clearTimeout(this.formTimer);
+    if (!this.shown || this.activeId === null) return;
+    const id = this.activeId;
+    const timer = this.formTimer = setTimeout(async () => {
+      try {
+        await this.checkForm(id);
+      } catch {
+        this.clearForm(id);
+      } finally {
+        if (timer === this.formTimer) this.checkFormSoon(1500);
+      }
+    }, delay);
+    timer.unref();
+  }
+  async checkForm(id) {
+    const origin = this.personalOrigin(id);
+    const t = this.tabs.get(id);
+    if (!origin || !t) return this.clearForm(id);
+    const wc = t.view.webContents;
+    if (wc.isLoadingMainFrame() || this.forms.get(id)?.busy) return;
+    const form = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: manualLogin(origin) }]);
+    if (origin !== this.personalOrigin(id) || this.forms.get(id)?.busy) return;
+    if (!form) {
+      if (t.tab.fillOffer) this.clearForm(id);
+      return;
+    }
+    if (this.forms.get(id)?.key === form.key) return;
+    const vault = this.vault();
+    const accounts = vault?.available ? vault.forOrigin(origin).filter((l) => l.username || form.step === "password") : [];
+    const first = this.usernameFirst.get(id);
+    if (form.step === "password" && first?.origin === origin && first.until > Date.now())
+      accounts.sort((a, b) => Number(b.id === first.id) - Number(a.id === first.id));
+    this.forms.set(id, { key: form.key, ids: accounts.map((l) => l.id), busy: false });
+    t.tab.fillOffer = accounts.length ? { key: form.key, origin, step: form.step, usernames: accounts.map((l) => l.username) } : null;
+    this.changed();
+  }
+  async chooseLogin(id, key3, index2) {
+    const t = this.tabs.get(id);
+    const form = this.forms.get(id);
+    const offer2 = t?.tab.fillOffer;
+    const changed = { ok: false, err: "The sign-in form changed. Choose the login again." };
+    if (!t || !form || !offer2 || form.busy || form.key !== key3 || offer2.key !== key3 || this.personalOrigin(id) !== offer2.origin) return changed;
+    if (index2 === null) {
+      t.tab.fillOffer = null;
+      this.changed();
+      return { ok: true };
+    }
+    const login2 = form.ids[index2];
+    const vault = this.vault();
+    if (!login2 || !vault?.available) return changed;
+    form.busy = true;
+    this.forgetTab(id);
+    const wc = t.view.webContents;
+    const { origin, step } = offer2;
+    const username = offer2.usernames[index2];
+    const hello = process.platform === "win32" && this.preferences().helloFirst;
+    try {
+      const password = await vault.forForm(login2, origin, username, step === "password", hello);
+      if (this.forms.get(id) !== form || this.personalOrigin(id) !== origin || wc.isLoadingMainFrame() || process.platform === "win32" && this.preferences().helloFirst !== hello) return changed;
+      if (password) this.guardFill(id, origin, password);
+      const result = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: manualLogin(origin, { key: key3, username, password }) }]);
+      if (result !== step || this.forms.get(id) !== form) return changed;
+      if (step === "username") this.usernameFirst.set(id, { id: login2, origin, until: Date.now() + 12e4 });
+      else {
+        this.usernameFirst.delete(id);
+        try {
+          vault.markUsed(login2);
+        } catch {
+        }
+      }
+      t.tab.fillOffer = null;
+      this.changed();
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, err: e instanceof VaultLocked ? e.message : "The saved login couldn\u2019t be filled." };
+    } finally {
+      form.busy = false;
+    }
+  }
   /** After a moment: gather a sign-in you just sent (if `gather`), then offer it if it worked. */
   lookForLogin(id, ms, gather) {
     setTimeout(async () => {
@@ -27371,16 +27659,24 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     }, ms);
   }
   /** Takes the sign-in the page noticed you send (if any) into the main process, until it's known to have worked. */
-  async gatherLogin(id) {
+  async gatherLogin(id, watch = false) {
     const t = this.tabs.get(id);
     if (!t || !this.preferences().savePasswords) return;
-    const got = await t.view.webContents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: TAKE_LOGIN }]).catch(() => null);
+    const url = t.view.webContents.getURL();
+    const got = await t.view.webContents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: watch ? WATCH_LOGIN : TAKE_LOGIN }]).catch(() => null);
     if (!got || typeof got.password !== "string" || !got.password || got.password.length > 1e3) return;
+    if (typeof got.page !== "number" || typeof got.seq !== "number") return;
     const origin = browserOrigin(got.origin);
-    if (!origin) return;
-    this.candidate.set(id, { origin, username: typeof got.username === "string" ? got.username.slice(0, 200) : "", password: got.password, at: Date.now(), seq: typeof got.seq === "number" ? got.seq : 0, url: t.view.webContents.getURL() });
-    this.lookForLogin(id, 3e3, false);
-    this.lookForLogin(id, 8e3, false);
+    if (!origin || origin !== browserOrigin(url) || this.tabs.get(id) !== t || origin !== browserOrigin(t.view.webContents.getURL()) || !this.preferences().savePasswords) return;
+    if (watch) void this.gatherLogin(id, true);
+    const at2 = Date.now();
+    this.candidate.set(id, { origin, username: typeof got.username === "string" ? got.username.slice(0, 200) : "", password: got.password, at: at2, seq: got.seq, page: got.page });
+    const retry = async () => {
+      if (this.candidate.get(id)?.at !== at2) return;
+      await this.offerIfSignedIn(id);
+      if (this.candidate.get(id)?.at === at2) setTimeout(retry, 3e3).unref();
+    };
+    setTimeout(retry, 3e3).unref();
   }
   /**
    * A sign-in you sent, offered for saving once it worked: the page has moved on and shows no
@@ -27392,18 +27688,18 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     const t = this.tabs.get(id);
     const c = this.candidate.get(id);
     if (!t || !c) return;
-    if (Date.now() - c.at > 6e4) return void this.candidate.delete(id);
+    if (Date.now() - c.at >= 6e4 || !this.preferences().savePasswords) return void this.candidate.delete(id);
     const wc = t.view.webContents;
     if (wc.isLoading()) return;
-    if (browserOrigin(wc.getURL()) !== c.origin && !wc.getURL().startsWith("http")) return;
+    if (browserOrigin(wc.getURL()) !== c.origin) return;
     const now = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: HAS_LOGIN_FORM }]).catch(() => null);
-    if (!now) return;
-    const samePage = wc.getURL().split("#")[0] === c.url.split("#")[0] || wc.getURL().startsWith(c.url.split("?")[0]);
-    if (samePage && typeof now.seq === "number" && now.seq > c.seq) return void await this.gatherLogin(id);
-    if (now.form) {
-      if (Date.now() - c.at > 7e3) this.candidate.delete(id);
-      return;
+    if (!now || this.candidate.get(id) !== c || this.tabs.get(id) !== t || wc.isLoading() || browserOrigin(wc.getURL()) !== c.origin || !this.preferences().savePasswords) return;
+    if (typeof now.page !== "number" || typeof now.seq !== "number") return;
+    if (now.seq > (now.page === c.page ? c.seq : 0)) {
+      this.candidate.delete(id);
+      return void await this.gatherLogin(id);
     }
+    if (now.form !== false) return;
     this.candidate.delete(id);
     const vault = this.vault();
     if (!vault?.available) return;
@@ -27426,6 +27722,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     if (t) t.tab.saveOffer = null;
     this.changed();
     if (!pending2 || answer2 === "dismiss") return { ok: true };
+    if (!t || browserOrigin(t.view.webContents.getURL()) !== pending2.origin || !this.preferences().savePasswords) return { ok: false, err: "This sign-in is no longer available." };
     const vault = this.vault();
     if (!vault) return { ok: false, err: "Passwords can't be saved in this workspace." };
     try {
@@ -30520,6 +30817,27 @@ function registerProjects(d) {
     const at2 = known2[p.id] && fs53.existsSync(known2[p.id]) ? null : p.id.startsWith("folder:") || !d.generic(p.top) ? p.top : null;
     addProject(p.id, at2);
     return { id: p.id, folder: p.other ? folder : null };
+  });
+  handle2("project:changeFolder", async (id) => {
+    const gone4 = { ok: false, err: "That project isn\u2019t available on this PC." };
+    if (!isProjectId(id) || id === NO_PROJECT || onServer(id)) return gone4;
+    const target2 = leadsTo(id, shared.records());
+    const available = () => target2 !== NO_PROJECT && !onServer(target2) && leadsTo(id, shared.records()) === target2 && d.listed().some((p) => p.id === target2);
+    if (!available()) return gone4;
+    const current2 = d.folders()[target2];
+    const folder = await d.pickFolder({
+      title: `Change folder for ${label(target2)}`,
+      buttonLabel: "Use this folder",
+      defaultPath: current2 && fs53.existsSync(current2) ? current2 : void 0,
+      properties: ["openDirectory"]
+    });
+    if (!folder) return { ok: true };
+    if (!available()) return gone4;
+    if (folder.length > 1e3 || !path49.isAbsolute(folder) || !fs53.statSync(folder, { throwIfNoEntry: false })?.isDirectory() || d.generic(folder) || tooWide(folder, d.home()))
+      return { ok: false, err: "Choose the project\u2019s own folder." };
+    d.setFolder(target2, folder);
+    d.folderChanged(target2);
+    return { ok: true };
   });
   handle2("project:rename", (id, name) => {
     if (!isProjectId(id) || id === NO_PROJECT || typeof name !== "string") return { ok: false, err: "That name can\u2019t be used." };
@@ -41633,6 +41951,15 @@ async function bringProject(place2, remote, { told: told2, signal, env } = {}) {
 }
 
 // src/main/follow/index.ts
+function followLocation(folder, chatOnly) {
+  try {
+    if (folder && path92.isAbsolute(folder) && fs91.statSync(folder).isDirectory())
+      return chatOnly ? { folder: null, hasChatFolder: true } : { folder };
+  } catch {
+  }
+  return { folder: null };
+}
+var present = (p) => !!p.folder || !!p.hasChatFolder;
 var EVERY = 10 * 6e4;
 var spaceAt = async (at2) => ((s) => s.bavail * s.bsize)(await fs91.promises.statfs(at2));
 var DAY3 = 24 * 60 * 6e4;
@@ -41786,6 +42113,7 @@ var Follow = class {
       id: p.id,
       label: p.label,
       folder: p.folder && this.h.shown(p.folder),
+      hasChatFolder: p.hasChatFolder,
       state: state2,
       why: b?.err ?? (saved || own2 ? o?.why ?? null : null),
       at: n.at,
@@ -42122,7 +42450,7 @@ var Follow = class {
     if (answer2 === "yes" || !answer2 && this.everywhere) {
       const come = this.h.projects().filter((p) => {
         const r = this.records.get(p.id);
-        return !p.folder && !p.quiet && r?.mode === "saved" && !r.off && r.whole && !r.huge && r.bytes !== void 0 && !had.has(p.id) && !this.bringing.has(p.id);
+        return !present(p) && !p.quiet && r?.mode === "saved" && !r.off && r.whole && !r.huge && r.bytes !== void 0 && !had.has(p.id) && !this.bringing.has(p.id);
       });
       if (come.length) this.bring(come.map((p) => p.id), true);
     }
@@ -42326,12 +42654,13 @@ var Follow = class {
   // ------------------------------------------------------------ bringing projects here
   bringList() {
     const all = this.h.projects();
-    const away = all.filter((p) => !p.folder);
+    const away = all.filter((p) => !present(p));
     const taken = new Map(all.flatMap((p) => p.folder ? [[path92.resolve(p.folder).toLowerCase(), p.id]] : []));
     const places = planPlaces(away.map((p) => ({ id: p.id, name: p.label, place: p.place })), { home: this.h.home(), documents: this.h.documents(), into: this.into, taken: (f, id) => taken.has(path92.resolve(f).toLowerCase()) && taken.get(path92.resolve(f).toLowerCase()) !== id });
     return all.map((p) => {
       const base2 = { id: p.id, label: p.label, unsaved: this.unsavedOf(p.id) };
       if (p.folder) return { ...base2, from: "here", to: p.folder, shown: this.h.shown(p.folder) };
+      if (p.hasChatFolder) return { ...base2, from: "here", to: null, shown: null };
       const rec = this.records.get(p.id);
       const from = rec && !rec.off && rec.mode === "saved" ? "saved" : p.repo ? "git" : "none";
       const to = from === "none" ? null : this.chosen.get(p.id) ?? this.bringing.get(p.id)?.to ?? places.get(p.id);
@@ -42339,6 +42668,17 @@ var Follow = class {
     });
   }
   into = null;
+  /** A local folder was chosen explicitly. A late download mustn't replace it. */
+  folderChanged(id) {
+    this.bringing.get(id)?.stop?.abort();
+    if (this.bringing.delete(id)) this.keepBringing();
+    this.chosen.delete(id);
+    this.now.delete(id);
+    this.sizedAt.delete(id);
+    this.here(id, null);
+    this.seen(id);
+    this.h.changed();
+  }
   /** You chose a folder: for all of them (null), or one. One that is that project already is used as it is. */
   async place(id, folder) {
     if (id === null) {
@@ -42409,7 +42749,7 @@ var Follow = class {
     const p = this.known(id);
     if (!b || this.stopping.signal.aborted) return;
     if (!this.h.projects().length) return this.failed(id, "Your projects couldn\u2019t be read yet. Pigeon tries again by itself.", 6e4);
-    if (!p || p.folder) return this.arrived(id, null);
+    if (!p || present(p)) return this.arrived(id, null);
     if (b.quiet && !await this.room(b.to, this.records.get(id)?.bytes ?? 0)) {
       this.bringing.delete(id);
       this.keepBringing();
@@ -42501,15 +42841,18 @@ var Follow = class {
    */
   async askOther(id) {
     const p = this.known(id);
-    if (p?.folder) return { ok: true };
+    if (!p || present(p)) return { ok: true };
     const st = await this.h.store.make();
     if (st !== "ready" && !p?.repo) return { ok: false, err: st === "no-keys" ? "Let this PC in from your other PC first, in Settings > PCs & phones." : this.h.store.problem ?? "GitHub couldn\u2019t be reached. Try again in a moment." };
     await this.refresh();
+    const current2 = this.known(id);
+    if (!current2 || present(current2)) return { ok: true };
     const rec = this.records.get(id);
     const saved = rec?.mode === "saved" && !rec.off;
-    if (saved ? rec.whole : p?.repo) return this.bring([id]);
+    if (saved ? rec.whole : current2.repo) return this.bring([id]);
     if (!saved) {
       const err = await this.ask(id);
+      if (err === false) return { ok: true };
       if (err) return { ok: false, err };
     }
     this.everyday.set({ asked: { ...this.everyday.get().asked, [id]: (/* @__PURE__ */ new Date()).toISOString() } });
@@ -42519,6 +42862,8 @@ var Follow = class {
   }
   async ask(id) {
     const had = (await this.h.store.read("wanted")).get(id);
+    const p = this.known(id);
+    if (!p || present(p)) return false;
     const w = await this.h.store.write([{ kind: "wanted", id, value: { at: (/* @__PURE__ */ new Date()).toISOString() }, expect: had?.rev ?? 0 }]);
     return w.ok ? null : w.err;
   }
@@ -42538,7 +42883,7 @@ var Follow = class {
     for (const [id, at2] of Object.entries(this.everyday.get().asked)) {
       const p = this.known(id);
       if (!p || this.bringing.has(id)) continue;
-      if (p.folder) {
+      if (present(p)) {
         const { [id]: _, ...asked } = this.everyday.get().asked;
         this.everyday.set({ asked });
         continue;
@@ -42547,7 +42892,7 @@ var Follow = class {
       if (rec?.mode === "saved" && !rec.off) {
         if (rec.whole) this.bring([id]);
       } else if (!this.wanted.has(id) && Date.now() - Date.parse(at2) > DAY3) {
-        if (!await this.ask(id)) this.everyday.set({ asked: { ...this.everyday.get().asked, [id]: (/* @__PURE__ */ new Date()).toISOString() } });
+        if (await this.ask(id) === null) this.everyday.set({ asked: { ...this.everyday.get().asked, [id]: (/* @__PURE__ */ new Date()).toISOString() } });
       }
     }
   }
@@ -50073,6 +50418,10 @@ function registerBrowser() {
   browserHandle("browser:reload", () => browser().reload());
   browserHandle("browser:select", (id) => typeof id === "number" ? browser().select(id) : void 0);
   browserHandle("browser:close", (id) => typeof id === "number" ? browser().close(id) : void 0);
+  browserHandle("browser:chooseLogin", async (id, key3, index2) => {
+    if (typeof id !== "number" || typeof key3 !== "string" || !(index2 === null || typeof index2 === "number" && Number.isInteger(index2))) return { ok: false, err: "Invalid choice." };
+    return browser().chooseLogin(id, key3, index2);
+  });
   browserHandle("browser:answerSave", async (id, answer2) => {
     if (typeof id !== "number" || answer2 !== "save" && answer2 !== "never" && answer2 !== "dismiss") return { ok: false, err: "Invalid answer." };
     const r = await browser().answerSave(id, answer2);
@@ -51491,6 +51840,10 @@ function registerIpc() {
     generic: isGenericFolder,
     folders: folders2,
     setFolder: (id, folder) => setSettings({ folders: folder ? { ...settings.get().folders, [id]: folder } : without(settings.get().folders, id) }),
+    folderChanged: (id) => {
+      follow?.folderChanged(id);
+      void settleWaiting(id);
+    },
     view: projects,
     pickFolder,
     openFolder: async (folder) => {
@@ -51630,7 +51983,6 @@ function registerIpc() {
   for (const [channel, fn] of Object.entries({ ...rest.handlers, "rest:share": (on2) => share(on2) })) handle(channel, fn);
   app7.on("will-quit", rest.stop);
   registerFollowing = () => {
-    const placed = (p) => p.folder && !p.away && fs113.existsSync(p.folder) ? p.folder : null;
     follow = startFollow({
       handle,
       broadcast,
@@ -51652,9 +52004,9 @@ function registerIpc() {
         return [...sidebarProjects().filter((p) => p.kind !== "home" && !p.server), ...combined].map((p) => {
           const r = records2.get(p.id);
           const chatOnly = !explicit[p.id] && !!inferred?.chatOnly.has(p.id);
-          const folder = chatOnly ? null : placed(p);
+          const location = followLocation("away" in p && p.away ? null : p.folder, chatOnly);
           const quiet3 = chatOnly || !shared.has(p.id) && !r?.into;
-          return { id: p.id, label: p.label, folder, place: r?.place ?? null, repo: isFolderId(p.id) ? null : r?.repo ?? `https://${p.id}`, quiet: quiet3 };
+          return { id: p.id, label: p.label, ...location, place: r?.place ?? null, repo: isFolderId(p.id) ? null : r?.repo ?? `https://${p.id}`, quiet: quiet3 };
         });
       },
       setFolder: (id, folder) => {

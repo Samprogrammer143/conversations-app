@@ -1,0 +1,204 @@
+import { app, BrowserWindow, webContents } from "electron";
+import { createHash } from "node:crypto";
+import http from "node:http";
+import { BrowserPane } from "../../src/main/browser/pane";
+import { DEFAULT_BROWSER_PREFERENCES } from "../../src/main/browser/preferences";
+import { Vault } from "../../src/main/browser/vault";
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let step = "initialisation";
+const check = (name, ok) => {
+  step = name;
+  if (!ok) throw new Error("check failed");
+  console.log("PASS", name);
+};
+async function until(name, get, ms = 6000) {
+  step = name;
+  for (const end = Date.now() + ms; Date.now() < end; await pause(100)) if (await get()) return;
+  throw new Error("timeout");
+}
+const user = '<input id="user" autocomplete="username">';
+const pass = '<input id="pw" type="password" name="p" autocomplete="current-password">';
+const button = '<button id="go" type="button">Sign in</button>';
+const form = (inside, attrs = 'method="post"') => '<form id="login" ' + attrs + '>' + inside + button + '</form>';
+const both = form(user + pass);
+const after = (code) => '<script>go.onclick = () => { ' + code + ' };</script>';
+let other;
+const pages = () => ({
+  "/both": both,
+  "/user": form(user),
+  "/pass": form(pass),
+  "/new": form(user + '<input type="password" autocomplete="new-password">'),
+  "/get": form(user + pass, 'method="get" action="/here"'),
+  "/away": form(user + pass, 'method="post" action="' + other + '"'),
+  "/override": both + '<button type="submit" form="login" formaction="' + other + '">Send</button>',
+  "/signup": '<form><input type="email" autocomplete="email"><button>Subscribe</button></form>',
+  "/hidden": form(user + '<input type="password" hidden>'),
+  "/slow": both + after('setTimeout(() => login.remove(), 11000)'),
+  "/wrong": both + after('document.title = "Wrong password"'),
+  "/post": '<form method="post" action="/empty">' + user + pass + '<button id="go">Sign in</button></form>',
+  "/good": both + after("login.remove()"),
+  "/frame": '<iframe id="frame" src="/good" style="width:600px;height:200px"></iframe>',
+  "/dynamic": '<script>setTimeout(() => { const f = document.createElement("iframe"); f.id = "frame"; f.width = 600; f.height = 200; f.src = "/good"; document.body.append(f); }, 50);</script>',
+  "/cross": '<iframe id="frame" style="width:600px;height:200px" src="' + other + '/foreign"></iframe>',
+  "/foreign": both + '<script>user.value = "foreign"; pw.value = "made-up-foreign"</script>' + after("login.remove()"),
+  "/empty": "<main>Welcome</main>",
+});
+const site = async () => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end("<!doctype html>" + (pages()[req.url] ?? ""));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return "http://127.0.0.1:" + server.address().port;
+};
+
+async function run() {
+  other = await site();
+  const origin = await site();
+  const prefs = { ...DEFAULT_BROWSER_PREFERENCES };
+  let duringHello = async () => {};
+  let refused = false;
+  const vault = new Vault(app.getPath("userData"), {
+    available: () => true, encrypt: (s) => Buffer.from(s), decrypt: (b) => b.toString(),
+  }, async (challenge) => {
+    await duringHello();
+    return refused ? "refused" : createHash("sha256").update(challenge).digest();
+  });
+  await vault.add(origin, "one", "made-up-one", true);
+  await vault.add(origin, "two", "made-up-two", true);
+  const win = new BrowserWindow({ show: false, x: -15000, y: -15000, skipTaskbar: true });
+  await win.loadURL("about:blank");
+  win.showInactive();
+  const pane = new BrowserPane(() => win, "forms", () => prefs, () => vault);
+  pane.setBounds({ x: 0, y: 0, width: 800, height: 500 });
+  const id = pane.open(origin + "/both");
+  const wc = webContents.fromId(id);
+  wc.setBackgroundThrottling(false);
+  const js = (code) => wc.executeJavaScript(code);
+  const state = () => pane.state().tabs.find((t) => t.id === id);
+  const offer = () => state().fillOffer;
+  const go = async (url) => {
+    step = "navigate " + url;
+    await wc.loadURL(url.startsWith("/") ? origin + url : url);
+    await until("page ready " + url, () => !wc.isLoadingMainFrame());
+    await pane.checkForm(id);
+  };
+  const choose = async () => {
+    await until("form offered", () => offer());
+    return pane.chooseLogin(id, offer().key, offer().usernames.indexOf("two"));
+  };
+  await until("a login is offered", () => offer());
+  check("two choices and empty fields", offer().usernames.length === 2 && await js("!user.value && !pw.value"));
+  const stale = offer().key;
+  await pane.chooseLogin(id, stale, null);
+  await pane.checkForm(id);
+  check("dismissal and stale requests do nothing", !offer() && !(await pane.chooseLogin(id, stale, 0)).ok && await js("!pw.value"));
+  await go("/both");
+  refused = true;
+  check("Hello cancellation leaves both fields empty", !(await choose()).ok && await js("!user.value && !pw.value"));
+  refused = false;
+  check("only the selected account fills, without submitting", (await choose()).ok && await js("user.value === 'two' && pw.value === 'made-up-two'"));
+  check("no secret in app state or the page's main world globals", !JSON.stringify(pane.state()).includes("made-up") && await js("window.__cvFilled === undefined"));
+  check("a late off-site submission is stopped", await js(`(() => {
+    login.action = "${other}";
+    return !login.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+  })()`));
+  await go("/user");
+  check("username first", offer()?.step === "username" && (await choose()).ok && await js("user.value === 'two'"));
+  await go("/pass");
+  check("same account first, still waits for an explicit second choice", offer()?.usernames[0] === "two" && await js("!pw.value") && (await choose()).ok && await js("pw.value === 'made-up-two'"));
+  for (const url of [other + "/both", "/away", "/get", "/override", "/new", "/signup", "/cross"])
+    await go(url), check("no offer on " + url, !offer());
+  await go("/both");
+  duringHello = () => wc.loadURL(other + "/both");
+  check("moving during Hello cannot fill another origin", !(await choose()).ok && await js("!pw.value"));
+  duringHello = async () => {};
+  await go("/both");
+  await js("user.oninput = () => { login.action = '" + other + "' }; true");
+  check("an action changed by a username listener blocks the password", !(await choose()).ok && await js("!pw.value"));
+  await go("/both");
+  await js("pw.replaceWith(pw.cloneNode())");
+  check("a replaced password field needs a new choice", !(await choose()).ok && await js("!pw.value"));
+  await go("/both");
+  pane.scripted.add(id);
+  check("a script ran since the offer", !(await choose()).ok && await js("!pw.value"));
+  await go("/both");
+  pane.owners.set(id, { key: "fixture", control: new AbortController() });
+  await pane.checkForm(id);
+  check("no personal login offer to a model-controlled tab", !offer());
+  pane.owners.delete(id);
+
+  async function send(url, framed = false) {
+    await go(url);
+    await pause(350);
+    const xy = await js(`(() => {
+      const doc = ${framed ? "frame.contentDocument" : "document"};
+      doc.querySelector("#user").value = "new";
+      doc.querySelector("#pw").value = "made-up-new";
+      doc.querySelector("#go").focus();
+      const r = doc.querySelector("#go").getBoundingClientRect();
+      const offset = ${framed ? "frame.getBoundingClientRect()" : "{x:0,y:0}"};
+      return { x: Math.round(r.x + offset.x + 8), y: Math.round(r.y + offset.y + 8) };
+    })()`);
+    wc.focus();
+    await pause(150);
+    for (const type of ["mouseDown", "mouseUp"]) wc.sendInputEvent({ type, ...xy, button: "left", clickCount: 1 });
+    await pause(1900);
+    return xy;
+  }
+  await go("/good");
+  await js("pw.value='made-up-new'; go.click()");
+  await pane.gatherLogin(id);
+  await pane.offerIfSignedIn(id);
+  check("page-generated click ignored", !state().saveOffer);
+  await send("/wrong");
+  check("failed login stays unoffered", await js("document.title === 'Wrong password'") && !state().saveOffer);
+  await js("history.pushState({}, '', '/try-again')");
+  await js("pw.focus()");
+  await wc.insertText("correction");
+  await js("login.remove()");
+  await pane.offerIfSignedIn(id);
+  check("correcting a failed password invalidates the earlier submission", !state().saveOffer && !pane.candidate.has(id));
+  await send("/post");
+  await until("same-site POST", () => state().saveOffer);
+  check("ordinary form submission survives a page change", wc.getURL() === origin + "/empty" && state().saveOffer?.username === "new");
+  await pane.answerSave(id, "dismiss");
+  await send("/slow");
+  await pause(7200);
+  check("no offer while the password field remains", await js("!!document.querySelector('#pw')") && !state().saveOffer);
+  await until("slow login eventually offered", () => state().saveOffer, 8000);
+  check("a delayed button sign-in offers only the account", state().saveOffer?.username === "new" && !JSON.stringify(pane.state()).includes("made-up"));
+  await pane.answerSave(id, "dismiss");
+  const point = await send("/frame", true);
+  await until("same-origin frame", () => state().saveOffer);
+  check("same-origin frame offers the correct account", state().saveOffer?.username === "new");
+  check("explicit save opens in the vault", (await pane.answerSave(id, "save")).ok &&
+    (await vault.reveal(vault.forOrigin(origin).find((l) => l.username === "new").id, "test")) === "made-up-new");
+  await send("/dynamic", true);
+  await until("dynamically inserted frame", () => state().saveOffer);
+  check("a late same-site frame offers an update", state().saveOffer?.update && state().saveOffer.username === "new");
+  await pane.answerSave(id, "dismiss");
+  await go("/cross");
+  await pause(350);
+  for (const type of ["mouseDown", "mouseUp"]) wc.sendInputEvent({ type, ...point, button: "left", clickCount: 1 });
+  await pause(1900);
+  check("a third-party frame cannot save under the top site", !state().saveOffer && !pane.candidate.has(id));
+  prefs.savePasswords = false;
+  await send("/good");
+  check("saving disabled", !state().saveOffer && !pane.candidate.has(id));
+  prefs.savePasswords = true;
+  vault.setNever(origin, true);
+  await send("/good");
+  check("never for this site", !state().saveOffer);
+  pane.close(id);
+  win.destroy();
+}
+
+app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
+app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+app.whenReady().then(run).then(() => app.exit(0), (e) => {
+  // The script sent to Chromium can contain a test credential. Never dump it on failure.
+  console.error("FAIL", step, e.name, e.stack?.match(/test\.cjs:\d+:\d+/g));
+  app.exit(1);
+});

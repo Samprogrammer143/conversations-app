@@ -15,7 +15,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import type { BrowserPreferences } from "../../shared/api";
+import type { BrowserPreferences, LoginOffer } from "../../shared/api";
+import { manualLogin, type LoginForm } from "./manual-login";
 import { browserOrigin, browserSiteAccess } from "./preferences";
 import { VaultLocked, type Vault } from "./vault";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
@@ -45,6 +46,7 @@ export interface BrowserTab {
   agent: TabAgent | null;
   /** You just signed in here: the offer to save (or update) the password (B6). Never the password itself. */
   saveOffer?: { host: string; username: string; update: boolean } | null;
+  fillOffer?: LoginOffer | null;
   /** A line above the page: what the app did (B7, "Signed in for Claude with your saved password"). */
   notice?: string | null;
 }
@@ -394,8 +396,11 @@ export class BrowserPane extends EventEmitter {
   private shots = new Map<number, { url: string; scale: number; view: string; width: number; height: number }>();
   /** A sign-in you just made, waiting for your answer to the offer to save it (the password stays here). */
   private pendingSave = new Map<number, { origin: string; username: string; password: string }>();
+  private formTimer?: NodeJS.Timeout;
+  private forms = new Map<number, { key: string; ids: string[]; busy: boolean }>();
+  private usernameFirst = new Map<number, { origin: string; id: string; until: number }>();
   /** A sign-in you just sent, kept until the next page shows it worked (no sign-in form left). */
-  private candidate = new Map<number, { origin: string; username: string; password: string; at: number; seq: number; url: string }>();
+  private candidate = new Map<number, { origin: string; username: string; password: string; at: number; seq: number; page: number }>();
   /** When chats signed in to a site without asking, lately. */
   private quietSignIns = new Map<string, number[]>();
   private noticeTimers = new Map<number, NodeJS.Timeout>();
@@ -493,6 +498,13 @@ export class BrowserPane extends EventEmitter {
     wc.on("did-stop-loading", () => ((tab.loading = false), this.changed()));
     wc.on("did-navigate", (_e, u) => {
       tab.url = u;
+      const origin = browserOrigin(u);
+      if (this.usernameFirst.get(id)?.origin !== origin) this.usernameFirst.delete(id);
+      if (this.candidate.get(id)?.origin !== origin) this.candidate.delete(id);
+      if (this.pendingSave.get(id)?.origin !== origin) {
+        this.pendingSave.delete(id);
+        tab.saveOffer = null;
+      }
       // A new document: nothing a script left behind is in it, nor in a popup that could reach it.
       // (A tab that is tied to this one could still reach it: then it stays marked.)
       if (!this.tiedTo(id).length && this.scripted.delete(id)) for (const w of this.popupsOf.get(id) ?? []) if (!w.isDestroyed()) w.destroy();
@@ -549,9 +561,15 @@ export class BrowserPane extends EventEmitter {
       this.lookForLogin(id, 1500, true);
     });
     // Sign-ins you make here: noticed in the page, offered for saving once you've sent them.
-    wc.on("dom-ready", () => void wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: WATCH_LOGIN }]).catch(() => {}));
+    wc.on("dom-ready", () => {
+      void this.gatherLogin(id, true);
+      if (id === this.activeId) this.checkFormSoon();
+    });
     wc.on("did-start-navigation", (e) => {
-      if (e.isMainFrame && !e.isSameDocument) void this.gatherLogin(id);
+      if (e.isMainFrame) {
+        this.clearForm(id);
+        if (!e.isSameDocument) void this.gatherLogin(id);
+      }
     });
     wc.on("did-navigate-in-page", (_e, _u, main) => {
       if (main) this.lookForLogin(id, 1200, true);
@@ -810,6 +828,7 @@ export class BrowserPane extends EventEmitter {
   select(id: number) {
     if (!this.tabs.has(id)) return;
     this.activeId = id;
+    this.checkFormSoon();
     this.place();
     this.changed();
   }
@@ -843,6 +862,8 @@ export class BrowserPane extends EventEmitter {
     this.youActed.delete(id);
     this.lastInput.delete(id);
     this.pendingSave.delete(id);
+    this.forms.delete(id);
+    this.usernameFirst.delete(id);
     this.candidate.delete(id);
     this.fillGuards.delete(id);
     clearTimeout(this.noticeTimers.get(id));
@@ -851,6 +872,7 @@ export class BrowserPane extends EventEmitter {
     this.order = this.order.filter((x) => x !== id);
     if (this.activeId === id) this.activeId = this.order[this.order.length - 1] ?? null;
     if (!this.tabs.size) this.shown = false;
+    this.checkFormSoon();
     this.place();
     this.changed();
   }
@@ -926,6 +948,7 @@ export class BrowserPane extends EventEmitter {
   /** Beside the chat, or collapsed to the chip. */
   setShown(shown: boolean) {
     this.shown = shown && this.tabs.size > 0;
+    this.checkFormSoon();
     this.place();
     this.changed();
   }
@@ -1047,6 +1070,108 @@ export class BrowserPane extends EventEmitter {
     if (browserSiteAccess(preferences, url) === "block") throw new AgentRefused("This address is blocked for models in this workspace. Ask the user to open it themselves.");
   }
 
+  // A personal tab only. Neither a model nor a window it controls may watch
+  // the form. Rechecked after Hello and again in the document before filling.
+  private personalOrigin(id: number) {
+    const t = this.tabs.get(id);
+    if (!t || id !== this.activeId || !this.shown || this.owners.has(id) || this.scripted.has(id) ||
+        this.tiedTo(id).length || this.boxes.has(id) || t.tab.saveOffer || t.view.webContents.isDestroyed()) return null;
+    return browserOrigin(t.view.webContents.getURL());
+  }
+
+  private clearForm(id: number) {
+    this.forms.delete(id);
+    const tab = this.tabs.get(id)?.tab;
+    if (tab?.fillOffer) {
+      tab.fillOffer = null;
+      this.changed();
+    }
+  }
+
+  // The active page may build or replace its form well after load (including
+  // username then password at the same address). Never poll a background tab.
+  private checkFormSoon(delay = 200) {
+    clearTimeout(this.formTimer);
+    if (!this.shown || this.activeId === null) return;
+    const id = this.activeId;
+    const timer = this.formTimer = setTimeout(async () => {
+      try {
+        await this.checkForm(id);
+      } catch {
+        this.clearForm(id);
+      } finally {
+        if (timer === this.formTimer) this.checkFormSoon(1500);
+      }
+    }, delay);
+    timer.unref();
+  }
+
+  private async checkForm(id: number) {
+    const origin = this.personalOrigin(id);
+    const t = this.tabs.get(id);
+    if (!origin || !t) return this.clearForm(id);
+    const wc = t.view.webContents;
+    if (wc.isLoadingMainFrame() || this.forms.get(id)?.busy) return;
+    const form: LoginForm | null = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: manualLogin(origin) }]);
+    if (origin !== this.personalOrigin(id) || this.forms.get(id)?.busy) return;
+    if (!form) {
+      if (t.tab.fillOffer) this.clearForm(id);
+      return;
+    }
+    if (this.forms.get(id)?.key === form.key) return;
+    const vault = this.vault();
+    const accounts = vault?.available ? vault.forOrigin(origin).filter((l) => l.username || form.step === "password") : [];
+    const first = this.usernameFirst.get(id);
+    if (form.step === "password" && first?.origin === origin && first.until > Date.now())
+      accounts.sort((a, b) => Number(b.id === first.id) - Number(a.id === first.id));
+    this.forms.set(id, { key: form.key, ids: accounts.map((l) => l.id), busy: false });
+    t.tab.fillOffer = accounts.length ? { key: form.key, origin, step: form.step, usernames: accounts.map((l) => l.username) } : null;
+    this.changed();
+  }
+
+  async chooseLogin(id: number, key: string, index: number | null): Promise<{ ok: boolean; err?: string }> {
+    const t = this.tabs.get(id);
+    const form = this.forms.get(id);
+    const offer = t?.tab.fillOffer;
+    const changed = { ok: false, err: "The sign-in form changed. Choose the login again." };
+    if (!t || !form || !offer || form.busy || form.key !== key || offer.key !== key || this.personalOrigin(id) !== offer.origin) return changed;
+    if (index === null) {
+      t.tab.fillOffer = null;
+      this.changed();
+      return { ok: true };
+    }
+    const login = form.ids[index];
+    const vault = this.vault();
+    if (!login || !vault?.available) return changed;
+    form.busy = true;
+    this.forgetTab(id);
+    const wc = t.view.webContents;
+    const { origin, step } = offer;
+    const username = offer.usernames[index];
+    const hello = process.platform === "win32" && this.preferences().helloFirst;
+    try {
+      const password = await vault.forForm(login, origin, username, step === "password", hello);
+      if (this.forms.get(id) !== form || this.personalOrigin(id) !== origin || wc.isLoadingMainFrame() ||
+          (process.platform === "win32" && this.preferences().helloFirst !== hello)) return changed;
+      if (password) this.guardFill(id, origin, password);
+      const result = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: manualLogin(origin, { key, username, password }) }]);
+      if (result !== step || this.forms.get(id) !== form) return changed;
+      if (step === "username") this.usernameFirst.set(id, { id: login, origin, until: Date.now() + 120_000 });
+      else {
+        this.usernameFirst.delete(id);
+        try { vault.markUsed(login); } catch {}
+      }
+      t.tab.fillOffer = null;
+      this.changed();
+      return { ok: true };
+    } catch (e) {
+      // Neither script errors nor the source of the isolated script may leave here.
+      return { ok: false, err: e instanceof VaultLocked ? e.message : "The saved login couldn’t be filled." };
+    } finally {
+      form.busy = false;
+    }
+  }
+
   /** After a moment: gather a sign-in you just sent (if `gather`), then offer it if it worked. */
   private lookForLogin(id: number, ms: number, gather: boolean) {
     setTimeout(async () => {
@@ -1056,17 +1181,28 @@ export class BrowserPane extends EventEmitter {
   }
 
   /** Takes the sign-in the page noticed you send (if any) into the main process, until it's known to have worked. */
-  private async gatherLogin(id: number) {
+  private async gatherLogin(id: number, watch = false) {
     const t = this.tabs.get(id);
     if (!t || !this.preferences().savePasswords) return;
-    const got = (await t.view.webContents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: TAKE_LOGIN }]).catch(() => null)) as { origin?: unknown; username?: unknown; password?: unknown; seq?: unknown } | null;
+    const url = t.view.webContents.getURL();
+    const got = (await t.view.webContents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: watch ? WATCH_LOGIN : TAKE_LOGIN }]).catch(() => null)) as {
+      origin?: unknown; username?: unknown; password?: unknown; seq?: unknown; page?: unknown;
+    } | null;
     if (!got || typeof got.password !== "string" || !got.password || got.password.length > 1000) return;
+    if (typeof got.page !== "number" || typeof got.seq !== "number") return;
     const origin = browserOrigin(got.origin);
-    if (!origin) return;
-    this.candidate.set(id, { origin, username: typeof got.username === "string" ? got.username.slice(0, 200) : "", password: got.password, at: Date.now(), seq: typeof got.seq === "number" ? got.seq : 0, url: t.view.webContents.getURL() });
-    // A sign-in that takes a while (a slow server) is looked at again before it's given up on.
-    this.lookForLogin(id, 3000, false);
-    this.lookForLogin(id, 8000, false);
+    if (!origin || origin !== browserOrigin(url) || this.tabs.get(id) !== t || origin !== browserOrigin(t.view.webContents.getURL()) || !this.preferences().savePasswords) return;
+    if (watch) void this.gatherLogin(id, true);
+    const at = Date.now();
+    this.candidate.set(id, { origin, username: typeof got.username === "string" ? got.username.slice(0, 200) : "", password: got.password, at, seq: got.seq, page: got.page });
+    // Slow sign-ins can leave the form in place well past the first few checks.
+    // Stop on replacement, success or expiry. The timer holds no credentials.
+    const retry = async () => {
+      if (this.candidate.get(id)?.at !== at) return;
+      await this.offerIfSignedIn(id);
+      if (this.candidate.get(id)?.at === at) setTimeout(retry, 3000).unref();
+    };
+    setTimeout(retry, 3000).unref();
   }
 
   /**
@@ -1079,20 +1215,21 @@ export class BrowserPane extends EventEmitter {
     const t = this.tabs.get(id);
     const c = this.candidate.get(id);
     if (!t || !c) return;
-    if (Date.now() - c.at > 60_000) return void this.candidate.delete(id);
+    if (Date.now() - c.at >= 60_000 || !this.preferences().savePasswords) return void this.candidate.delete(id);
     const wc = t.view.webContents;
     if (wc.isLoading()) return;
-    if (browserOrigin(wc.getURL()) !== c.origin && !wc.getURL().startsWith("http")) return;
-    const now = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: HAS_LOGIN_FORM }]).catch(() => null)) as { form?: unknown; seq?: unknown } | null;
-    if (!now) return;
-    // You've sent another sign-in on this same page since: that one is gathered first, never this.
-    const samePage = wc.getURL().split("#")[0] === c.url.split("#")[0] || wc.getURL().startsWith(c.url.split("?")[0]);
-    if (samePage && typeof now.seq === "number" && now.seq > c.seq) return void (await this.gatherLogin(id));
-    // The sign-in form is still there: it didn't work (yet). Given up on after a while, never offered.
-    if (now.form) {
-      if (Date.now() - c.at > 7_000) this.candidate.delete(id);
-      return;
+    if (browserOrigin(wc.getURL()) !== c.origin) return;
+    const now = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: HAS_LOGIN_FORM }]).catch(() => null)) as { form?: unknown; seq?: unknown; page?: unknown } | null;
+    if (!now || this.candidate.get(id) !== c || this.tabs.get(id) !== t || wc.isLoading() || browserOrigin(wc.getURL()) !== c.origin || !this.preferences().savePasswords) return;
+    // Changing the address with pushState doesn't reset the document's counter.
+    // Any new attempt or correction on a later document also supersedes this one.
+    if (typeof now.page !== "number" || typeof now.seq !== "number") return;
+    if (now.seq > (now.page === c.page ? c.seq : 0)) {
+      this.candidate.delete(id);
+      return void (await this.gatherLogin(id));
     }
+    // The sign-in form is still there: it didn't work (yet). Given up on after a while, never offered.
+    if (now.form !== false) return;
     this.candidate.delete(id);
     const vault = this.vault();
     if (!vault?.available) return;
@@ -1116,6 +1253,7 @@ export class BrowserPane extends EventEmitter {
     if (t) t.tab.saveOffer = null;
     this.changed();
     if (!pending || answer === "dismiss") return { ok: true };
+    if (!t || browserOrigin(t.view.webContents.getURL()) !== pending.origin || !this.preferences().savePasswords) return { ok: false, err: "This sign-in is no longer available." };
     const vault = this.vault();
     if (!vault) return { ok: false, err: "Passwords can't be saved in this workspace." };
     try {
