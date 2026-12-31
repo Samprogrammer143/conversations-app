@@ -282,6 +282,82 @@ if (part(4)) {
   }
   check(`added to while its pictures go back: nothing lost or twice (${swaps} of 6 went through at the first try)`, !lost.length, lost.join("; "));
   check("  and no half-done files are left beside it", !fs.readdirSync(w.A.dir).some((f) => /\.(tmp|old|stop)$/.test(f)), fs.readdirSync(w.A.dir).join());
+
+  // Force the writer to finish just after the first size check on the old file.
+  // Unix lets an open descriptor survive rename. Windows can refuse that rename,
+  // so there the writer addresses the same file through a second hard link.
+  const late = uuid();
+  const file = w.A.file(late);
+  const picture = pic();
+  const original = entry(late, "user", [image(picture)]);
+  fs.writeFileSync(file, lines([original]));
+  w.A.push(late);
+  const before = Array.from({ length: 10 }, (_, i) => text(late, "user", "before " + i));
+  const during = text(late, "user", "during replacement");
+  const after = text(late, "user", "after replacement");
+  const split = text(late, "user", "written in parts");
+  const second = path.join(other, late + ".jsonl");
+  fs.writeFileSync(file, w.up(late) + lines(before));
+  fs.writeFileSync(second, lines([original]));
+  for (const p of [file, second]) fs.utimesSync(p, 1, 1);
+  const dir = path.join(w.A.sync, "repo", "website", late);
+  const meta = JSON.parse(read(path.join(dir, "meta.json")));
+  // Import the engine only after pointing it at this test's two temporary folders.
+  const savedEnv = { ...process.env };
+  process.env.CLAUDE_CONFIG_DIR = w.A.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_SYNC_HOME = w.A.sync;
+  const engine = await import("./engine.mjs");
+  for (const name of ["CLAUDE_CONFIG_DIR", "CLAUDE_SYNC_HOME"]) {
+    if (savedEnv[name] === undefined) delete process.env[name];
+    else process.env[name] = savedEnv[name];
+  }
+  const link = path.join(w.A.sync, "writer");
+  if (process.platform === "win32") fs.linkSync(file, link);
+  const writer = process.platform === "win32" ? link : fs.openSync(file, "a");
+  const old = fs.statSync(file);
+  const { renameSync, statSync, fstatSync } = fs;
+  let swapped = false, fired = false;
+  const atSnapshot = (stat) => (...args) => {
+    const st = stat(...args);
+    if (swapped && !fired && st?.ino === old.ino && st.dev === old.dev) {
+      fired = true;
+      fs.appendFileSync(writer, lines([during]));
+    }
+    return st;
+  };
+  try {
+    fs.renameSync = (a, b) => {
+      renameSync(a, b);
+      if (b === file) swapped = true;
+    };
+    fs.statSync = atSnapshot(statSync);
+    fs.fstatSync = atSnapshot(fstatSync);
+    engine.pullOne({ ...meta, sessionId: late, dir, key: "website" }, w.A.dir, new Set(), { known: engine.knownOwnedNames([w.A.work, work2]) });
+  } finally {
+    Object.assign(fs, { renameSync, statSync, fstatSync });
+  }
+  const exact = (contents, entries) => {
+    const ids = parse(contents).map((e) => e.uuid);
+    return ids.length === entries.length && entries.every((e) => ids.includes(e.uuid));
+  };
+  const first = [original, ...before, during];
+  check("a write through the old file after its size was read reaches the restored chat once", fired && read(file).includes(picture) && exact(read(file), first));
+  // A long-lived writer can finish even after the entire pull has returned.
+  // The next process must notice despite an unchanged remote SHA and one local copy.
+  fs.appendFileSync(writer, lines([during, after]) + lines([split]).slice(0, -1));
+  w.A.ok(["pull-all", "--json", "--skip", late]);
+  check("a chat the app has open is left alone even with a late write", exact(read(file), first));
+  w.A.ok(["pull-all", "--json"]);
+  check("a late line is recovered across processes without doubling one or importing a fragment", exact(read(file), [...first, after]));
+  fs.appendFileSync(writer, "\n");
+  if (typeof writer === "number") fs.closeSync(writer);
+  w.A.ok(["pull-all", "--json"]);
+  w.A.ok(["pull-all", "--json"]);
+  const final = [...first, after, split];
+  check("once complete, a split write reaches the restored chat exactly once", exact(read(file), final));
+  w.A.push(late);
+  w.B.pull(late);
+  check("the other PC receives every message once and no left-out picture", exact(read(w.B.file(late)), final) && !read(w.B.file(late)).includes(picture));
 }
 
 // ------------------------------------------------------------ 5. over GitHub's file limit

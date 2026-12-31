@@ -1054,13 +1054,17 @@ export function sha(data) {
 
 /** A whole file, whatever its size (as long as it was when opened: one still being written may grow). */
 export function readBig(file) {
+  return readFrom(file, 0);
+}
+
+function readFrom(file, start) {
   const fd = fs.openSync(file, "r");
   try {
-    const size = fs.fstatSync(fd).size;
+    const size = Math.max(0, fs.fstatSync(fd).size - start);
     const buf = Buffer.allocUnsafeSlow(size);
     let at = 0;
     while (at < size) {
-      const n = fs.readSync(fd, buf, at, Math.min(PIECE, size - at), at);
+      const n = fs.readSync(fd, buf, at, Math.min(PIECE, size - at), start + at);
       if (!n) break; // cut shorter meanwhile
       at += n;
     }
@@ -2435,45 +2439,92 @@ function writeNew(dst, buf) {
   fs.renameSync(tmp, dst);
 }
 
-/**
- * Puts a rewritten copy of a transcript in place of one Claude Code may add to at any moment
- * (was: as it was read). False, with nothing changed, when it has been added to since. What is
- * added while the two change places is carried over, and the one replaced goes to the backup folder.
- */
+// A writer which opened the transcript before rename still writes to the old
+// file. Keep that file itself as the backup. The number in its name is the
+// byte offset up to which we have accounted for it, even across restarts.
+const replacedDir = (id) => path.join(BACKUP_DIR, "replaced", id.toLowerCase());
+
+function pendingTails(id) {
+  const pending = [];
+  if (!isUuid(id)) return pending;
+  const dir = replacedDir(id);
+  if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return pending;
+  for (const name of fs.readdirSync(dir)) {
+    const m = /^([1-9]\d*)\.([a-f0-9-]{36})\.jsonl$/.exec(name);
+    if (!m || !isUuid(m[2])) continue;
+    const file = path.join(dir, name);
+    const start = Number(m[1]);
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (st?.isFile() && st.size > start) pending.push({ file, start });
+  }
+  return pending;
+}
+
+// A backup that can't be inspected shouldn't stop the entire batch here.
+// Let pullOne report the problem for this chat under its usual error handler.
+function hasPendingTail(id) {
+  try { return pendingTails(id).length > 0; } catch { return true; }
+}
+
+function collectTail(dst, { file, start }, wait = false) {
+  let tail = readFrom(file, start);
+  // The writer may finish after the first fstat, even when our snapshot
+  // ended neatly on a newline. Check again after the swap in all cases.
+  for (let i = 0; wait && i < 20; i++) {
+    sleep(25);
+    if ((!tail.length || tail[tail.length - 1] === NL) && fs.statSync(file).size === start + tail.length) break;
+    tail = readFrom(file, start);
+  }
+  const end = lastNewline(tail) + 1;
+  if (!end) return 0;
+  const current = readBig(dst);
+  if (current.length && current[current.length - 1] !== NL) return 0;
+  const extra = missingLines(tail.subarray(0, end), current);
+  if (!appendLines(dst, extra, { expectedSize: current.length })) return 0;
+  // Advance only after appending complete lines. If interrupted here the
+  // next pass checks the same bytes against the chat and cannot double them.
+  const next = path.basename(file).replace(/^\d+/, String(start + end));
+  fs.renameSync(file, path.join(path.dirname(file), next));
+  return extra.length;
+}
+
+/** Never rewrite an unfinished or changed transcript. If the original
+ * cannot be kept by hard link, leave both copies in place for a later pull. */
 function replaceCopy(dst, buf, was) {
   if (was[was.length - 1] !== NL) return false; // (a line still being written)
   const tmp = `${dst}.${process.pid}.tmp`;
-  const old = `${dst}.${process.pid}.old`;
+  const dir = replacedDir(path.basename(dst, ".jsonl"));
+  const old = path.join(dir, `${was.length}.${crypto.randomUUID()}.jsonl`);
+  let linked = false;
   try {
+    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(dst).isFile()) return false;
     writeBig(tmp, buf);
-    fs.linkSync(dst, old); // the same file under a second name: what's written to it still shows there
+    fs.linkSync(dst, old);
+    linked = true;
     if (fs.statSync(old).size !== was.length) throw new Error("it was added to meanwhile");
     fs.renameSync(tmp, dst);
   } catch (e) {
-    for (const p of [tmp, old]) try { fs.rmSync(p, { force: true }); } catch {}
+    for (const p of linked ? [tmp, old] : [tmp]) try { fs.rmSync(p, { force: true }); } catch {}
     log(`left ${dst} as it is for now: ${e.message}`);
     return false;
   }
-  let now = readBig(old);
-  for (let i = 0; i < 20 && now[now.length - 1] !== NL; i++) { // (a line still being written)
-    sleep(25);
-    now = readBig(old);
-  }
-  if (now.length > was.length) appendLines(dst, missingLines(now.subarray(was.length), readBig(dst)));
-  const to = path.join(BACKUP_DIR, "replaced", path.basename(path.dirname(dst)), path.basename(dst));
-  fs.mkdirSync(path.dirname(to), { recursive: true });
-  move(old, uniquePath(to));
+  collectTail(dst, { file: old, start: was.length }, true);
   return true;
 }
 
-function appendLines(dst, lines) {
-  if (!lines.length) return;
+function appendLines(dst, lines, { expectedSize } = {}) {
+  if (!lines.length) return true;
   const fd = fs.openSync(dst, "r");
   let open = false; // its last line has no newline yet
   try {
     const { size } = fs.fstatSync(fd);
+    // A fresh message may have arrived while matching a late write against
+    // the restored chat. Compare again on the next pull before replaying it.
+    if (expectedSize !== undefined && size !== expectedSize) return false;
     const last = Buffer.alloc(1);
     open = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== NL;
+    if (expectedSize !== undefined && open) return false;
   } finally {
     fs.closeSync(fd);
   }
@@ -2490,6 +2541,7 @@ function appendLines(dst, lines) {
     }
   }
   if (batch.length) fs.appendFileSync(dst, Buffer.concat(batch));
+  return true;
 }
 
 // Local session folder -> repo, redacting on the way. Returns changed files.
@@ -4693,6 +4745,12 @@ export function pullOne(s, targetDir, allow, { open = openSessions(), known = kn
   }
   let status = "same";
   let added = 0;
+  // A writer can hold the original file open beyond the entire previous
+  // pull. Recover only its new bytes, only into an existing, idle local copy.
+  if (!allowOpen && !inUse && fs.existsSync(dest)) {
+    for (const tail of pendingTails(s.sessionId)) added += collectTail(dest, tail);
+    if (added) status = "updated";
+  }
   for (const other of copies) {
     if (samePath(other, dest)) continue;
     try {
@@ -4760,7 +4818,7 @@ export function autoPull(cwd, currentId) {
       const knownS = st.sessions[s.sessionId];
       const copies = ownedLocalTranscripts(s.sessionId, known);
       // Nothing new on GitHub since this PC last synced it, and one copy in the right place.
-      if (knownS?.remoteSha === s.sha256 && copies.length === 1 && samePath(path.dirname(copies[0]), targetDir)) continue;
+      if (knownS?.remoteSha === s.sha256 && copies.length === 1 && samePath(path.dirname(copies[0]), targetDir) && !hasPendingTail(s.sessionId)) continue;
       let r;
       try {
         r = pullOne(s, targetDir, allow, { open, known });
@@ -4938,7 +4996,7 @@ export function pullAll({ intoLocal = true, lockWaitMs = 60_000, skip = [] } = {
       if (isDeleted(state, s.sessionId) || skipIds.has(s.sessionId.toLowerCase())) continue;
       const knownS = st.sessions[s.sessionId];
       const copies = ownedLocalTranscripts(s.sessionId, known);
-      if (copies.length === 1 && knownS?.remoteSha === s.sha256) continue;
+      if (copies.length === 1 && knownS?.remoteSha === s.sha256 && !hasPendingTail(s.sessionId)) continue;
       let targetDir;
       if (copies.length) targetDir = path.dirname(biggest(copies));
       else if (folders[s.projectId]) targetDir = projectDirFor(folders[s.projectId]);
