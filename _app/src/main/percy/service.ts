@@ -3,7 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import type { ChatStatus, SyncStatus } from "../../shared/types";
+import type { ChatStatus, PermissionRequest, SyncStatus } from "../../shared/types";
 import type { AppView, PercyBrief, PercyFacts, PercyState, PlanView } from "../../percy/types";
 import { Store } from "../../percy/store";
 import { Watch } from "../../percy/lease";
@@ -95,7 +95,18 @@ export class PercyService {
     store = new Store(this.files.own(), now);
     const others = this.files.others();
     if (others) store.see(others);
-    this.chats = new Chats(d.chats);
+    this.chats = new Chats({
+      ...d.chats,
+      lastMode: (id) => this.files.local().modes?.[id],
+      rememberMode: (id, mode) => {
+        const local = this.files.local();
+        const modes = { ...local.modes };
+        if (modes[id] === mode) return;
+        delete modes[id];
+        modes[id] = mode;
+        this.files.setLocal({ ...local, modes: Object.fromEntries(Object.entries(modes).slice(-400)) });
+      },
+    });
     let ports: CorePorts = {
       now,
       id: randomUUID,
@@ -193,6 +204,9 @@ export class PercyService {
 
   // ------------------------------------------------------------ from the app
 
+  review(request: PermissionRequest, show: () => void) {
+    this.safe("review", () => this.core.review(request, show));
+  }
   status(st: ChatStatus) {
     this.safe("status", () => {
       if (!st.conversationId) return;

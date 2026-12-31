@@ -8,7 +8,8 @@
 
 import { createHash } from "node:crypto";
 import { companyOfId, matchingModel, parseModel } from "../../shared/models.ts";
-import type { Attachment, ModelChoice } from "../../shared/types.ts";
+import type { Attachment, ModelChoice, PermissionRequest } from "../../shared/types.ts";
+import { CommandReviews } from "./reviews.ts";
 import { fromOutside, withoutDoubles } from "../../percy/apps.ts";
 import { AWAY_MAX, awayCard, cleanAway, untilWords } from "../../percy/away.ts";
 import { cleanBounds, levelOf, LEVEL_ROWS, MOST_ORDERS, ORDER_MAX, sameOrder } from "../../percy/bounds.ts";
@@ -23,12 +24,12 @@ import { NOTIFY_GAP_MS, unread } from "../../percy/messages.ts";
 import { cleanReaction, placesOf, reactedText, reactionKey, reactionName, type Reaction } from "../../percy/reactions.ts";
 import { phoneText, reachWords } from "../../percy/telegram.ts";
 import { eyesText, FIRST_CALLS, LEAST_EVERY, line, LONGEST_EVERY, LOOK, LOOK_MS, lookAsk, lookIn, MOST_EYES, STEP, STEP_CALLS, STEP_MS, stepAsk, YOU_REMOVED } from "../../percy/look.ts";
-import { BACK_MS, DID_MAX, JUST_BACK_MS, LONG_BACK_MS, LONGEST_KEPT_MS, mayDo, MIND, MIND_MS, mindAsk, mindIn, NOTICED_DAYS, PAUSE_MS, rhythm, AT_ONCE_MS, FAILS_IN_A_ROW, ringText, slotOf, WHO, type AwayEnd, type Mind, type Noticed, type Stood, type Wake } from "../../percy/mind.ts";
+import { BACK_MS, DEEDS_A_DAY, DID_MAX, JUST_BACK_MS, LONG_BACK_MS, LONGEST_KEPT_MS, mayDo, MIND, MIND_MS, mindAsk, mindIn, NOTICED_DAYS, PAUSE_MS, rhythm, AT_ONCE_MS, FAILS_IN_A_ROW, ringText, slotOf, WHO, type AwayEnd, type Mind, type Noticed, type Stood, type Wake } from "../../percy/mind.ts";
 import { recallText, remember, type Looked } from "../../percy/recall.ts";
 import { ABOUT_YOU, EYES_MAX, inOrder, like, MOST_POINTS, NOTE_MAX, noteText, quiet, same } from "../../percy/note.ts";
 import { limitOptions, modelName, picture } from "../../percy/picture.ts";
 import { AFTER_RESET_MS, FRESH_MS, leftOf, LOOK_AGAIN_MS, moveTo, planView, resetOf, resetSoon, modelOf, type PlanFact } from "../../percy/plans.ts";
-import { CHAT_RULES, chatRules, hideSecrets, newTurn, route, TRIES, visible, type Deed } from "../../percy/policy.ts";
+import { CHAT_RULES, chatRules, forGood, hideSecrets, newTurn, route, TRIES, visible, type Deed } from "../../percy/policy.ts";
 import type { Store } from "../../percy/store.ts";
 import { cleanPercySettings, COMPANIES, imagesLabel, MOST_IMAGES, OLD_KINDS, PLAN, type Action, type Away, type Bounds, type Company, type Eye, type Job, type LogEntry, type Message, type Moment, type NotePoint, type Open, type OpenWith, type Order, type PercyFacts, type PercySettings, type PercyState, type PlanView, type Section } from "../../percy/types.ts";
 import { actOn } from "./browser.ts";
@@ -346,6 +347,7 @@ export class Core {
       if (!this.store.all<Message>("msg").length) this.news({ text: "The user has just switched you on, for the first time. You have never written to them before." });
     }
     if (!next.on && before.on) {
+      for (const n of this.reviews.notices()) this.reviews.pass(n);
       this.abort.abort();
       this.abort = new AbortController();
       // Nothing of his goes on by itself, also not when he is switched on again.
@@ -607,7 +609,10 @@ export class Core {
     // (You are talking with him: one thing after the other.)
     if (this.atThought() || now < this.mindNot) return;
     const home = this.store.get<Stood>(`home:${this.p.pc.id}`);
-    const mine = this.noticed(!!home);
+    // A live request goes straight to his next thought, without saving its command
+    // to his memory or waiting for the usual reminder about a stalled chat.
+    const reviews = this.reviews.notices();
+    const mine = [...reviews, ...this.noticed(!!home)];
     const idle = now - this.p.touchedAt();
     const looked = this.store.get<Minded>(`mind:${this.p.pc.id}`);
     const again = looked?.again ?? null;
@@ -687,6 +692,10 @@ export class Core {
         this.untold(hands);
         missed();
         throw e;
+      } finally {
+        // He left it alone, couldn't think, or didn't finish the check.
+        for (const n of reviews) this.reviews.pass(n);
+        if (this.reviews.notices().length) this.soon();
       }
     });
   }
@@ -858,7 +867,7 @@ export class Core {
       quiet: q.dnd ? "Their PC is set to Do Not Disturb, or something is full screen: nothing can ring on it now." : (q.snoozedUntil ?? 0) > now ? `They have asked you for quiet until ${at(q.snoozedUntil!)}: nothing rings and nothing goes to their phone until then.` : "",
       reach: this.reach(),
       noticed,
-      chats: live.map((c) => `- chat:${c.id} ${JSON.stringify(plain(c.title, 80))} (${PLAN[c.company]}${this.isMine(c.id) ? ", you started it" : ""}): ${c.needs ? `waits for the user${this.isMine(c.id) ? this.wants(c.id) : ""}` : c.state}${isBusy(c.state) ? `, this turn began ${span(now - c.startedAt)} ago` : ` for ${span(now - c.changedAt)}`}`).join("\n"),
+      chats: live.map((c) => `- chat:${c.id} ${JSON.stringify(plain(c.title, 80))} (${PLAN[c.company]}${this.isMine(c.id) ? ", you started it" : ""}): ${c.needs ? `${this.reviews.current(c.id)?.notice ? "waits for your review" : "waits for the user"}${this.isMine(c.id) ? this.wants(c.id) : ""}` : c.state}${isBusy(c.state) ? `, this turn began ${span(now - c.startedAt)} ago` : ` for ${span(now - c.changedAt)}`}`).join("\n"),
       planned: planned.lines,
       asked: planned.asked,
       rhythm: this.rhythmNow(now),
@@ -881,6 +890,7 @@ export class Core {
   }
   /** What one of his chats asks for, in the words of the request. */
   private wants(id: string) {
+    if (this.reviews.current(id)?.notice === null) return "";
     const q = this.p.chats.asking(id);
     return !q || q.question ? "" : `, for permission to use ${plain(q.tool, 80)}${q.input ? `: ${plain(JSON.stringify(q.input), 300)}` : ""}`;
   }
@@ -954,6 +964,8 @@ export class Core {
     const m = this.store.get<Mine>(`mine:${id}`);
     if (m && !m.yours) this.store.set(`mine:${id}`, { ...m, yours: this.p.now() } satisfies Mine);
     this.wentOn(id, true);
+    const n = this.reviews.current(id)?.notice;
+    if (n) this.reviews.pass(n);
   }
   /** It goes on by your word, or by his: nothing that was planned for it counts any more. */
   private wentOn(id: string, yours: boolean) {
@@ -1449,7 +1461,9 @@ export class Core {
   /** (What concerns a whole PC, its sync or a sign-in, is counted for each PC by itself.) */
   private lookNow(live: LiveChat[], looking: (id: string) => boolean): Finding[] {
     const me = this.p.pc.id;
-    return look(live, this.p.sync(), { now: this.p.now(), looking, online: this.p.online() }).map((f) => (f.kind === "sync" || f.kind === "signed-out" ? { ...f, key: `${f.key}@${me}`, ...(this.store.several ? { text: f.text.replace(/\.$/, ` (on ${this.p.pc.name}).`) } : {}) } : f));
+    return look(live, this.p.sync(), { now: this.p.now(), looking, online: this.p.online() })
+      .filter((f) => f.kind !== "waiting" || !this.reviews.current(f.chats[0])?.notice)
+      .map((f) => (f.kind === "sync" || f.kind === "signed-out" ? { ...f, key: `${f.key}@${me}`, ...(this.store.several ? { text: f.text.replace(/\.$/, ` (on ${this.p.pc.name}).`) } : {}) } : f));
   }
   /** For "Which chats need me?" on another PC. */
   private shareNeeds(findings: Finding[]) {
@@ -2399,9 +2413,15 @@ export class Core {
           case "send":
             r = await c.send({ id: id!, text: x.text, context, ...(x.model ? { model: x.model } : {}), ...(x.mode ? { mode: x.mode } : {}) });
             break;
-          case "move":
-            r = await c.send({ id: id!, text: "Carry on.", context, model: x.model });
+          case "move": {
+            // A failed switch can have closed the only program that knew the mode.
+            const last = c.info(id!)?.lastUserAt ?? 0;
+            const job = this.store.all<Job>("job")
+              .filter((j) => j.chat === id && j.pc === this.p.pc.id && j.kind === "resume" && j.state === "waiting" && last <= (j.since ?? j.createdAt))
+              .sort((a, b) => (b.since ?? b.createdAt) - (a.since ?? a.createdAt))[0];
+            r = await c.send({ id: id!, text: "Carry on.", context, model: x.model, fallbackMode: job?.mode });
             break;
+          }
           case "restart":
             await c.close(id!);
             r = await c.send({ id: id!, text: "Carry on.", context });
@@ -2455,6 +2475,27 @@ export class Core {
     return this.store.patch<Action>(`act:${a.id}`, { state: r.ok ? "done" : "failed", result: r.ok ? (r.text ? hideSecrets(r.text.slice(0, 3000)).slice(0, 2000) : undefined) : (r.err && hideSecrets(r.err.slice(0, 2000))) || ( "It didn’t work"), ...(r.chat ? { chat: r.chat } : {}) })!;
   }
 
+  readonly reviews = new CommandReviews();
+
+  /** Only a complete, ordinary command that he can judge on his own gets a first
+   * look. This doesn't let it run: he must still choose it and pass the check. */
+  review(request: PermissionRequest, show: () => void) {
+    const id = request.conversationId;
+    if (this.reviews.current(id)?.request === request || !this.isMine(id) || !["Bash", "PowerShell"].includes(request.toolName)) return;
+    const q = this.p.chats.asking(id);
+    const can = () => {
+      if (!this.on || this.stopped || this.p.now() < this.mindNot || !this.canJudge() || this.doneAlone() >= DEEDS_A_DAY || this.saidToday(this.p.now()) >= this.settings.most) return false;
+      if (!q || q.id !== request.requestId || q.tool !== request.toolName || q.question || q.destructive || request.destructive || request.questions || !q.input) return false;
+      const { command, description: _, ...extra } = q.input;
+      if (typeof command !== "string" || !command.trim() || command !== request.body || Object.keys(extra).length || forGood(q.tool, { command })) return false;
+      const way = route({ kind: "answer", tool: q.tool, input: { command }, chat: this.chatOf(id) }, this.bounds, "alone");
+      return way.to === "check" && !way.word;
+    };
+    const notice = can() ? { id: this.p.id(), at: this.p.now(), chat: id, text: "A chat you started asks to run a command. Read the request and decide whether you can answer it. If you leave it, the user gets the card." } : null;
+    this.reviews.begin(request, notice, show);
+    if (notice) this.soon();
+  }
+
   /**
    * A chat asks for permission, and he wants to answer. Only one he started himself, at any level; and a
    * yes only for what is inside your boundaries, exactly as if he did it himself. Else it waits for you.
@@ -2465,33 +2506,44 @@ export class Core {
     const q = this.p.chats.asking(id);
     if (!q) return no("That chat isn't waiting for permission now.");
     if (q.question) return no("It asks a question, not for permission: that waits for the user.");
-    const title = `${allow ? "Let" : "Didn’t let"} ${this.nameOf(id)} use ${plain(q.tool, 80)}`;
-    const exact = this.exactly({ title, details: q.input ? JSON.stringify(q.input, null, 2) : "Not all of it could be seen." });
+    const review = this.reviews.current(id);
+    const notice = review?.notice;
+    const waits = (reason: string) => {
+      if (notice && review.request.requestId === q.id) this.reviews.pass(notice);
+      return no(`It stays waiting for the user. ${reason}`.trim());
+    };
+    if (review && (!notice || review.request.requestId !== q.id)) return waits("This one is for them to decide.");
+    if (!allow) return waits(this.bounds.level === "watch" ? "They let you only look for now." : "They can decide whether to let it go ahead.");
+    if (!q.input) return waits("Not all of what it wants to do can be seen from here.");
+    const title = `Let ${this.nameOf(id)} use ${plain(q.tool, 80)}`;
+    const exact = this.exactly({ title, details: JSON.stringify(q.input, null, 2) });
     const reply = () => {
       const log = this.begin({ what: title, why, exact, chat: id, by: "alone", own: true });
       const ok = this.p.chats.reply(q.id, allow);
       this.end(log, ok);
-      return ok ? { ok, text: allow ? "It may go on." : "It was told no, and goes on without it." } : no("It isn't waiting for that any more.");
+      return ok ? { ok, text: "It may go on." } : waits("It isn't waiting for that any more.");
     };
-    const waits = (reason: string) => no(`It stays waiting for the user. ${reason}`.trim());
-    if (!allow) return this.bounds.level === "watch" ? waits("They let you only look for now.") : reply();
-    if (!q.input) return waits("Not all of what it wants to do can be seen from here.");
     // (How a chat explains its own command is no part of what is run.)
     const { description: _, ...input } = q.input;
     const part = /^mcp__(.+?)__(.+)$/.exec(q.tool);
     const deed: Deed = { kind: "answer", tool: part ? part[2] : q.tool, ...(part ? { app: part[1] } : {}), input: part ? q.input : input, destructive: q.destructive, chat: this.chatOf(id) };
     const way = route(deed, this.bounds, "alone");
     if (way.to === "never") return waits(way.why);
+    if (q.destructive || (!part && forGood(q.tool, input))) return waits("Only the user can approve a destructive action.");
     const word = way.to === "check" ? way.word : undefined;
     const v = await this.check(deed, word);
     if (v.verdict !== "inside" || (word && !v.asked)) return waits([word, v.why].filter(Boolean).join(" "));
     // (It took a moment: is it still that request, and still yours to let him answer?)
     const still = this.p.chats.asking(id);
-    if (over() || !this.on || this.stopped || !this.isMine(id) || still?.id !== q.id || JSON.stringify(still.input) !== JSON.stringify(q.input) || route(deed, this.bounds, "alone").to !== "check") return waits("");
+    if (over() || !this.on || this.stopped || !this.isMine(id) || this.reviews.current(id)?.notice !== notice) return waits("");
+    if (still?.id !== q.id || still.question || still.tool !== q.tool || still.destructive !== q.destructive || JSON.stringify(still.input) !== JSON.stringify(q.input)) return waits("");
+    const again = route(deed, this.bounds, "alone");
+    if (again.to !== "check" || again.word !== word) return waits("");
     return reply();
   }
   /** For him to read: what one of his chats waits for, complete. */
   wantsNow(id: string): string {
+    if (this.reviews.current(id)?.notice === null) return "This request is for the user to decide.";
     const q = this.isMine(id) ? this.p.chats.asking(id) : null;
     return !q ? "" : q.question ? "It now waits for an answer from the user." : `It now asks for permission to use ${q.tool}${q.input ? ` with:\n${JSON.stringify(q.input, null, 2)}` : "; not all of what it wants to do can be seen from here"}`;
   }

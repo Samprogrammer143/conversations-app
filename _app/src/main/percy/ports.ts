@@ -61,7 +61,7 @@ export interface ChatPort {
   /** The model you normally use. */
   usualModel(): string;
   /** Goes on with a chat; `model`: on this one from now on. */
-  send(a: { id: string; text: string; context: string; model?: string; mode?: string; cwd?: string }): Promise<Done>;
+  send(a: { id: string; text: string; context: string; model?: string; mode?: string; fallbackMode?: string; cwd?: string }): Promise<Done>;
   /** What a stop at a limit cut off, in words for the model that goes on (""). */
   cutOff(id: string): string;
   start(a: { project?: string; like?: string; text: string; model: string; ownCopy: boolean; context: string; /** Never in a mode that does things without asking. */ asks?: boolean; /** It goes ahead by itself with what it judges safe; otherwise as you usually start chats. */ mode?: "auto" }): Promise<Done>;
@@ -198,6 +198,8 @@ export interface CorePorts {
 }
 /** What only this PC needs to remember. */
 export interface Local {
+  /** Last mode of a chat he sent to here, when neither a pick nor a live program remains. */
+  modes?: Record<string, string>;
   /** You were last here. */
   seenAt: number;
   /** The chats at work here, in case the app ends without a word. */

@@ -523,7 +523,7 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
 
   tool(
     "answer_my_chat",
-    "Answers a chat you started yourself that asks for permission to do something. Read there first what it wants to do, and why.",
+    "Answers a chat you started yourself that asks for permission to do something. Read there first what it wants to do, and why. Refuse leaves it for the user to decide.",
     { chat: CHAT, answer: { type: "string", enum: ["allow", "refuse"] }, why: SAID.why },
     ["chat", "answer", "why"],
     true,

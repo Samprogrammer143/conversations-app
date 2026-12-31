@@ -2,7 +2,7 @@
   "name": "conversations",
   "productName": "Conversations",
   "version": "0.6.0",
-  "beta": 18,
+  "beta": 19,
   "private": true,
   "description": "Every Claude Code conversation from all your PCs, in one place and kept in sync.",
   "author": "Samprogrammer143",

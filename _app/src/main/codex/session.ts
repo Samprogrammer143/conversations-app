@@ -1013,7 +1013,11 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   pendingInput(requestId: string): Record<string, unknown> | null {
     const p = this.pending.find((x) => x.request.requestId === requestId);
     if (!p || "answer" in p || p.method !== "item/commandExecution/requestApproval" || !p.request.body) return null;
-    return p.params.networkApprovalContext || p.params.additionalPermissions ? null : { command: p.request.body };
+    // A request to leave the sandbox may carry just a justification, even for
+    // an otherwise routine command. A command alone doesn't describe that grant.
+    const a = p.params;
+    if (a.networkApprovalContext || a.additionalPermissions || a.reason || a.permissions || a.sandboxPermissions || a.sandbox_permissions || a.proposedNetworkPolicyAmendments) return null;
+    return { command: p.request.body };
   }
 
   respond(requestId: string, answer: Decision): boolean {

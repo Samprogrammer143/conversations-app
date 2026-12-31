@@ -59,7 +59,30 @@ const REMOVE = /^(delete|deletes|deleted|remove|removes|trash|purge|destroy|eras
 const FILES = /^(file|files|folder|folders|directory|document|documents|doc|docs|repo|repos|repository|repositories|branch|branches|database|databases|table|tables|bucket|buckets|object|objects|blob|attachment|attachments|page|pages|drive|sheet|sheets|spreadsheet|storage|chat|chats|conversation|conversations)$/;
 const SECRET = /\b(passwords?|passwd|passphrases?|secrets?|credentials?|tokens?|(api|access|private|secret|ssh|signing|encryption|service|service role|auth) ?keys?|apikeys?)\b/;
 /** Files that hold keys, wherever a tool is told to look. */
-const SECRET_FILE = /(^|[\s\\/"'=:])\.(env|npmrc|netrc|pgpass|aws|ssh|gnupg)([.\s\\/"']|$)|\bid_(rsa|ed25519|ecdsa)\b|\.(pem|p12|pfx|keystore|kdbx)\b/i;
+const SECRET_FILE = /(^|[\s\\/"'=:])\.(env|npmrc|netrc|pgpass|aws|ssh|gnupg|git-credentials)([.\s\\/"';|&<>)]|$)|\bid_(rsa|ed25519|ecdsa)\b|\.(pem|p12|pfx|keystore|kdbx|key)\b/i;
+/** Only the literal pattern in a simple rg invocation. Never skip a path, the rest
+ * of the command, or the independent secret-name and content checks. */
+function fileTargets(command: string): string {
+  // Codex may display PowerShell as one shell-quoted word with adjacent
+  // single/double quoted fragments and doubled backslashes. No shell evaluation.
+  if (command.startsWith("'$") && command.includes('"')) {
+    const fragments = command.match(/'[^']*'|"(?:[^"\\]|\\.)*"/g);
+    if (!fragments || fragments.join("") !== command) return command;
+    command = fragments.map((f) => f[0] === "'" ? f.slice(1, -1) : f.slice(1, -1).replace(/\\([\\"])/g, "$1")).join("");
+  }
+  // Only simple, single-quoted literals. Leave nested or escaped shell syntax alone.
+  if (/["\x60\r\n#]|\\[';]/.test(command)) return command;
+  const parts = command.split("'");
+  if (parts.length % 2 === 0) return command;
+  for (let i = 1; i < parts.length; i += 2) {
+    const before = parts[i - 1];
+    if (!/(?:^|;)[ \t]*rg[ \t]+(?:-n[ \t]+)?$/.test(before) || (i > 1 && !before.includes(";")) || !/^[ \t]/.test(parts[i + 1])) continue;
+    if (/^(?:\((?:\w+\|)*process\\\.env\\\.(?:\|\w+)*\)|process\\\.env\\\.)$/.test(parts[i])) {
+      parts[i] = parts[i].replace("process\\.env\\.", "process.env.");
+    }
+  }
+  return parts.join("'");
+}
 const SQL_REMOVE = /\b(drop\s+(table|database|schema|view)|truncate\s+(table\s+)?\w|delete\s+from)\b/i;
 /** Words for what is gone for good, whatever it is done to. ("remove" and "trash" can often be put back.) */
 const GONE = /^(delete|deletes|purge|destroy|erase|drop|unlink|wipe|truncate|expunge|shred)$/;
@@ -106,7 +129,8 @@ export function neverTool(name: string, args: unknown, reads: boolean): string |
   for (const { key, text, command, place } of parts(name, args)) {
     // (An app that can reach files could be told to look, or write, there.)
     if (HIS_OWN.test(text)) return NO_OWN;
-    if ((command || place) && SECRET_FILE.test(text)) return NO_SECRETS;
+    const shell = key === "command" && (name === "Bash" || name === "PowerShell");
+    if ((command || place) && SECRET_FILE.test(shell ? fileTargets(text) : text)) return NO_SECRETS;
     // (Words he searches for are only words, and what comes back is blanked.)
     if ((command || (reads && (place || /^(name|item|title|id|key)$/i.test(key)))) && SECRET.test(nameWords(text).join(" "))) return NO_SECRETS;
     if (command && !reads && pays(nameWords(text))) return NO_PAY;

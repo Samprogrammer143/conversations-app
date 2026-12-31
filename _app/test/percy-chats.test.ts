@@ -2,6 +2,34 @@
 import { expect, it } from "vitest";
 import { Chats, type ChatDeps } from "../src/main/percy/chats.ts";
 
+it("a follow-up after the program closed keeps the actual starting mode, until a new choice", async () => {
+  const modes: string[] = [];
+  const saved = new Map<string, string>();
+  let picked: string | undefined;
+  let live: string | undefined;
+  const deps = {
+    db: () => null, ctx: () => ({}), folderFor: () => process.cwd(), folders: () => ({ p: process.cwd() }),
+    usual: () => ({ model: "codex", mode: "default" }), picked: () => ({ mode: picked }),
+    chat: { status: () => live ? { permissionMode: live } : null, isRunning: () => false },
+    refs: () => undefined, moved: () => {},
+    deliver: async (a: { permissionMode: string }) => (modes.push(a.permissionMode), { ok: true, chat: "a" }),
+    lastMode: (id: string) => saved.get(id), rememberMode: (id: string, mode: string) => saved.set(id, mode),
+  } as unknown as ChatDeps;
+  const start = new Chats(deps);
+  await start.start({ project: "p", model: "codex", text: "Clay", mode: "auto", context: "", ownCopy: false });
+  const chats = new Chats(deps);
+  const row = { id: "a", model: "codex" };
+  Object.assign(chats, { rows: { at: Date.now(), list: [row], by: new Map([["a", row]]) } });
+  const a = { id: "a", text: "Next", context: "" };
+  await chats.send(a);
+  live = "plan";
+  await chats.send({ ...a, fallbackMode: "auto" });
+  picked = "default";
+  await chats.send({ ...a, fallbackMode: "auto" });
+  expect(modes).toEqual(["auto", "auto", "plan", "default"]);
+});
+
+
 it("a chat whose program died is still seen, until it goes on or is put away", () => {
   const open = new Set(["a", "b"]);
   const status: Record<string, object> = { a: { state: "thinking", error: null }, b: { state: "idle", error: null } };

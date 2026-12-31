@@ -100,6 +100,7 @@ export class PercyFiles {
     if (this.localNow) return this.localNow;
     const v = (readJson(path.join(this.dir, "local.json")) ?? {}) as Partial<Local>;
     return (this.localNow = {
+      ...(v.modes && typeof v.modes === "object" ? { modes: v.modes } : {}),
       seenAt: Number.isFinite(v.seenAt) ? v.seenAt! : Date.now(),
       running: Array.isArray(v.running) ? v.running.filter((x) => typeof x === "string") : [],
       atQuit: Array.isArray(v.atQuit) ? v.atQuit.filter((x) => typeof x === "string") : [],

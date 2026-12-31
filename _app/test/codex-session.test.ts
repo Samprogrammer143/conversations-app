@@ -206,6 +206,24 @@ describe("a Codex chat", () => {
     s.close();
   });
 
+  it.each([
+    [{}, true],
+    [{ reason: "Run outside the sandbox" }, false],
+    [{ additionalPermissions: { fileSystem: { read: ["../"] } } }, false],
+    [{ networkApprovalContext: { host: "example.test" } }, false],
+    [{ sandboxPermissions: "require_escalated" }, false],
+  ] as const)("only an ordinary command is complete enough for Percy (%j)", async (extra, ordinary) => {
+    useFake({ FAKE_CODEX_APPROVAL: JSON.stringify(extra) });
+    const s = session();
+    s.start("approve Get-Content glaze.txt");
+    await until(s, () => !!s.status.permission);
+    const id = s.status.permission!.requestId;
+    expect(s.pendingInput(id)).toEqual(ordinary ? { command: "Get-Content glaze.txt" } : null);
+    expect(s.respond(id, "deny")).toBe(true);
+    await until(s, idle(s));
+    s.close();
+  });
+
   it("asks before a command, says when it destroys files, and a No reaches Codex as a decline", async () => {
     const s = session();
     s.start("approve rm -rf build");

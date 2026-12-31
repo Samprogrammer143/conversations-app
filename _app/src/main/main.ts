@@ -36,7 +36,7 @@ import { IMAGE_TYPES, MAX_PICKED_IMAGE_BYTES, validAttachments } from "./attachm
 import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, screen, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
 import { quietSite, type EditField, type EditValue, type PhoneAsking } from "../shared/api";
 import { readVersion, versionLabel, worthRestarting, type Version } from "../shared/versions";
-import type { AppInfo, Attachment, Automation, ChatTurn, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PlanUsage, Settings, SetupToolId } from "../shared/types";
+import type { AppInfo, Attachment, Automation, ChatStatus, ChatTurn, ConversationDetail, ListQuery, McpServerInfo, OwnCopyState, PermissionRequest, PlanUsage, Settings, SetupToolId } from "../shared/types";
 import { IndexService } from "./index/service";
 import { chatForRef, storedEdits, conversationDetail, deviceSummaries, itemsPage, listConversations, markSeen, openProjects, search, sharedWithOthers, sidebarData, teamPeople, type PendingEdits, type QueryContext } from "./index/queries";
 import { projectIdForCwd, readDevices, readEdits } from "./sync/repo-read";
@@ -3795,7 +3795,7 @@ function registerIpc() {
     return chat.setPermissionMode(id, mode);
   });
   handle("chat:bypassBlocked", async (id: unknown) => ((await cantBypass(id)) ? BYPASS_BLOCKED : null));
-  handle("chat:status", (id: unknown) => (isUuid(id) ? chat.status(id) : null));
+  handle("chat:status", (id: unknown) => (isUuid(id) ? visibleStatus(chat.status(id)) : null));
   handle("chat:agent", (id: unknown, agentId: unknown) => (isUuid(id) && isAgentId(agentId) ? chat.agentDetail(id, agentId) : null));
   handle("chat:stopAgent", (id: unknown, agentId: unknown) => (isUuid(id) && isAgentId(agentId) ? chat.stopAgent(id, agentId) : false));
   handle("chat:models", () => chat.models());
@@ -3810,7 +3810,7 @@ function registerIpc() {
     if (Date.now() - u.at > 3 * 60_000) void updateUsage();
     return u;
   });
-  handle("chat:pending", () => chat.pendingPermissions());
+  handle("chat:pending", userRequests);
 
   handle("settings:get", () => {
     // Start at login may have changed in another workspace's window since this one started.
@@ -3954,7 +3954,7 @@ function alertChat(id: string, why: AlertWhy, again = false) {
   // Only chats you turned it on for, on this PC (composer.json never syncs).
   if (!composer.get().prefs[id]?.alert || quitting) return;
   // Come back to after a gap: only if it is still what it was (answered, or carried on, meanwhile: nothing to do).
-  if (again && (why === "needs-you" ? !chat.pendingPermissions().some((p) => p.conversationId === id) : chat.isRunning(id))) return;
+  if (again && (why === "needs-you" ? !userRequests().some((p) => p.conversationId === id) : chat.isRunning(id))) return;
   const title = index.ready ? ((index.db.prepare("SELECT title FROM conversations WHERE id = ?").get(id) as { title?: string } | undefined)?.title ?? "A chat") : "A chat";
   const text = `“${title}” ${why === "finished" ? "finished" : why === "stopped" ? "stopped" : "needs you"}`;
   const w = ensureMain(false);
@@ -4430,9 +4430,59 @@ function openConversation(id: string) {
   mainWin?.webContents.send("event:open-conversation", id);
 }
 
+function userRequests() {
+  const waiting = chat.pendingPermissions();
+  return percy?.core.reviews.userRequests(waiting) ?? waiting;
+}
+
+function visibleStatus(st: ChatStatus | null) {
+  return st && percy ? percy.core.reviews.status(st) : st;
+}
+
+function showStatus(st: ChatStatus) {
+  broadcast("chat-status", st);
+  alerts.note(st);
+  phoneTeller?.status(st);
+  automations.runner.onStatus(st.conversationId, st);
+}
+
+// The session emits status before permission. Review before either reaches a
+// window or phone, and on hand-back replay only the still-current request.
+function reviewFirst(st: ChatStatus) {
+  const p = st.permission;
+  if (!p || !percy?.on || isSecret(p.conversationId) || remoteOf(p.conversationId)) return;
+  percy.review(p, () => {
+    const current = chat.status(p.conversationId);
+    if (current?.permission !== p || !chat.pendingPermissions().includes(p)) return;
+    showStatus(current);
+    showApproval(p);
+  });
+}
+
+const announced = new WeakSet<PermissionRequest>();
+function showApproval(p: PermissionRequest) {
+  updateTrayBadge(true);
+  if (percy?.core.reviews.checking(p) || announced.has(p)) return;
+  announced.add(p);
+  const watching = !!mainWin && mainWin.isVisible() && !mainWin.isMinimized() && mainWin.isFocused();
+  // (Not when alert mode has just brought this very chat forward.)
+  const raisedNow = lastRaisedId === p.conversationId && Date.now() - lastRaisedAt < 2000;
+  if (!watching && !raisedNow) {
+    const title = (index.db.prepare("SELECT title FROM conversations WHERE id = ?").get(p.conversationId) as { title?: string } | undefined)?.title ?? "A conversation";
+    // (On a Mac the notification's own Deny button answers here. If the Mac won't show
+    // the notification, the Dock icon bounces once: its badge already counts what's waiting.)
+    const deny = () => {
+      clearApproval(p.requestId);
+      chat.respond(p.requestId, "deny");
+      updateTrayBadge();
+    };
+    notifyApproval(p, title, () => openConversation(p.conversationId), currentWorkspace().id, deny, () => isMac && app.dock?.bounce("informational"));
+  }
+}
+
 let lastWaiting = "";
 function updateTrayBadge(onlyIfChanged = false) {
-  const waiting = chat.pendingPermissions();
+  const waiting = userRequests();
   const key = waiting.map((p) => p.requestId).join(",");
   if (onlyIfChanged && key === lastWaiting) return;
   lastWaiting = key;
@@ -4761,12 +4811,10 @@ void app.whenReady().then(async () => {
   let usageAfterReply: NodeJS.Timeout | null = null;
   chat.on("returned", (id: string, items: unknown) => broadcast("chat-returned", { conversationId: id, items }));
   chat.on("status", (st) => {
-    broadcast("chat-status", st);
+    reviewFirst(st);
+    showStatus(visibleStatus(st)!);
     void appAsks.look();
-    alerts.note(st);
-    phoneTeller?.status(st);
     if (!st.conversationId || !isSecret(st.conversationId)) percy?.status(st);
-    automations.runner.onStatus(st.conversationId, st);
     // The list's Live marks follow the app's own running chats.
     const busy = chat.runningIds();
     // A reply just finished: its project is saved, and the meters moved.
@@ -4823,23 +4871,7 @@ void app.whenReady().then(async () => {
   chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => automations.runner.switchPending(id, percy?.on && model && !remoteOf(id) && !isSecret(id) ? percy.atLimit(id, model, mode, cwd) : limits.atLimit(id, model, mode, cwd)));
   chat.on("handoff-failed", (_id: string, text: string) => broadcast("toast", { text }));
   chat.on("changed", () => updateTrayBadge());
-  chat.on("permission", (p) => {
-    updateTrayBadge();
-    const watching = !!mainWin && mainWin.isVisible() && !mainWin.isMinimized() && mainWin.isFocused();
-    // (Not when alert mode has just brought this very chat forward.)
-    const raisedNow = lastRaisedId === p.conversationId && Date.now() - lastRaisedAt < 2000;
-    if (!watching && !raisedNow) {
-      const title = (index.db.prepare("SELECT title FROM conversations WHERE id = ?").get(p.conversationId) as { title?: string } | undefined)?.title ?? "A conversation";
-      // (On a Mac the notification's own Deny button answers here. If the Mac won't show
-      // the notification, the Dock icon bounces once: its badge already counts what's waiting.)
-      const deny = () => {
-        clearApproval(p.requestId);
-        chat.respond(p.requestId, "deny");
-        updateTrayBadge();
-      };
-      notifyApproval(p, title, () => openConversation(p.conversationId), currentWorkspace().id, deny, () => isMac && app.dock?.bounce("informational"));
-    }
-  });
+  chat.on("permission", showApproval);
 
   buildTray();
   startPet();

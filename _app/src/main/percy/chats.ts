@@ -9,7 +9,7 @@ import { isBusy } from "../../percy/checks";
 import { companyOfId } from "../../shared/models";
 import type { ChatManager } from "../chat/manager";
 import { chatForRef, itemsPage, listConversations, passages, search, sidebarData, tagList, type QueryContext } from "../index/queries";
-import type { PermissionMode } from "../validate";
+import { isStartingMode, type PermissionMode } from "../validate";
 import type { Asking, ChatInfo, ChatPort, Done } from "./ports";
 
 export interface ChatDeps {
@@ -24,6 +24,8 @@ export interface ChatDeps {
   folderFor: (id: string, row: ConversationRow) => string | null;
   /** The model and mode picked in its message box. */
   picked: (id: string) => { model?: string; mode?: string };
+  lastMode?: (id: string) => string | undefined;
+  rememberMode?: (id: string, mode: PermissionMode) => void;
   usual: () => { model: string; mode: PermissionMode };
   /** Sends with the same holds as your own messages (its own copy being merged, say). */
   deliver: (a: { id: string | null; text: string; cwd: string; model: string; permissionMode: PermissionMode; context: string; ownCopy?: boolean }) => Promise<Done>;
@@ -130,7 +132,7 @@ export class Chats implements ChatPort {
       project: r.projectLabel,
       cwd: null,
       model: picked.model ?? st?.model ?? r.model,
-      mode: picked.mode ?? st?.permissionMode ?? "default",
+      mode: picked.mode ?? st?.permissionMode ?? this.fallback(r.id),
       pinned: r.pinned,
       archived: r.archived,
       tags: r.tags,
@@ -249,6 +251,15 @@ export class Chats implements ChatPort {
     } catch {}
     return refs ? `${refs}\n${context}` : context;
   }
+  private fallback(id: string, resume?: string) {
+    const mode = resume ?? this.d.lastMode?.(id);
+    return isStartingMode(mode) ? mode : "default";
+  }
+  private remember(id: string, mode: PermissionMode) {
+    // Don't manufacture a composer pick, or ever restore bypass from a job or this cache.
+    const actual = this.d.picked(id).mode ?? this.d.chat.status(id)?.permissionMode ?? mode;
+    this.d.rememberMode?.(id, isStartingMode(actual) ? actual : "default");
+  }
   async send(a: Parameters<ChatPort["send"]>[0]): Promise<Done> {
     const row = this.all().by.get(a.id);
     const cwd = (row && this.d.folderFor(a.id, row)) ?? (a.cwd && fs.existsSync(a.cwd) && this.d.chat.isOpenInApp(a.id) ? a.cwd : null);
@@ -256,7 +267,9 @@ export class Chats implements ChatPort {
     const now = this.info(a.id);
     const before = now?.model ?? this.d.usual().model;
     const model = a.model ?? before;
-    const r = await this.d.deliver({ id: a.id, text: a.text, cwd, model, permissionMode: (a.mode ?? now?.mode ?? "default") as PermissionMode, context: this.withRefs(a.text, a.id, a.context) });
+    const permissionMode = (this.d.picked(a.id).mode ?? a.mode ?? this.d.chat.status(a.id)?.permissionMode ?? this.fallback(a.id, a.fallbackMode)) as PermissionMode;
+    const r = await this.d.deliver({ id: a.id, text: a.text, cwd, model, permissionMode, context: this.withRefs(a.text, a.id, a.context) });
+    if (r.ok) this.remember(a.id, permissionMode);
     if (r.ok && model !== before) this.d.moved(a.id, model);
     return r;
   }
@@ -268,7 +281,10 @@ export class Chats implements ChatPort {
     const cwd = a.project ? this.d.folders()[a.project] : like ? this.d.folderFor(like.id, like) : null;
     if (!cwd || !fs.existsSync(cwd)) return { ok: false, err: "That project’s folder isn’t on this PC" };
     const { mode } = this.d.usual();
-    return this.d.deliver({ id: null, text: a.text, cwd, model: a.model, permissionMode: a.mode ?? (a.asks && (mode === "auto" || mode === "bypassPermissions") ? "default" : mode), context: this.withRefs(a.text, null, a.context), ownCopy: a.ownCopy });
+    const permissionMode = a.mode ?? (a.asks && (mode === "auto" || mode === "bypassPermissions") ? "default" : mode);
+    const r = await this.d.deliver({ id: null, text: a.text, cwd, model: a.model, permissionMode, context: this.withRefs(a.text, null, a.context), ownCopy: a.ownCopy });
+    if (r.ok && r.chat) this.remember(r.chat, permissionMode);
+    return r;
   }
   asking(id: string): Asking | null {
     const { chat } = this.d;

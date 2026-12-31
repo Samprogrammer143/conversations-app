@@ -3,7 +3,10 @@
 // no cards: what you write to him is the approval, and the check says whether you did. The check's
 // answers are made up here; percy-bounds.real.test.ts asks a real model.
 import fs from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { ChatStatus, PermissionRequest } from "../src/shared/types.ts";
+import { AlertWatcher } from "../src/main/alert.ts";
+import { REVIEW_MS } from "../src/main/percy/reviews.ts";
 import { SYSTEM } from "../src/main/percy/core.ts";
 import { newHands, toolsFor, type Mode } from "../src/main/percy/tools.ts";
 import { toTools } from "../src/percy/apps.ts";
@@ -650,6 +653,149 @@ describe("the chats he starts", () => {
     pc.put(id, { state: "waiting-approval", needs: { question: false, at: pc.w.now } });
   };
   const ANSWER = (id: string, answer = "allow"): Calls[number] => ["answer_my_chat", { chat: `chat:${id}`, answer, why: "It only runs the tests." }];
+  const card = (id: string, body = "Get-Content clay.txt", requestId = "req-1"): PermissionRequest => ({
+    conversationId: id, requestId, toolName: "Bash", body, title: "Run?", context: "", consequence: null,
+    destructive: false, allowAlways: true, createdAt: new Date(START).toISOString(),
+  });
+  const offer = (pc: Pc, p: PermissionRequest, more: object = {}) => {
+    const id = p.conversationId;
+    wants(pc, id, { id: p.requestId, input: { command: p.body }, ...more });
+    const st = { conversationId: id, state: "waiting-approval", permission: p } as ChatStatus;
+    const alerts = vi.fn();
+    const watcher = new AlertWatcher(alerts);
+    const reviews = pc.core.reviews;
+    const status = () => reviews.status(st);
+    const visible = () => reviews.userRequests(pc.asking.get(id)?.id === p.requestId ? [p] : []);
+    const show = vi.fn(() => watcher.note(status()));
+    pc.core.review(p, show);
+    watcher.note(status());
+    return { status, visible, alerts, show };
+  };
+  it("lets Percy see the original while both live status and notification snapshots wait for his check", async () => {
+    const { pc, id } = await his("acts");
+    const p = card(id);
+    const { visible, status, alerts } = offer(pc, p);
+    expect(status()).toMatchObject({ state: "running-tool", permission: null, activity: "Percy is checking this command" });
+    expect(visible()).toEqual([]);
+    expect(pc.core.wantsNow(id)).toContain(p.body);
+    const count = pc.checks.length;
+    pc.mind = async (a) => {
+      expect(a.prompt).toContain("A chat you started asks");
+      await plays([ANSWER(id)], "")(a);
+      expect(visible()).toEqual([]);
+      return decides(a.prompt, "drop");
+    };
+    await pc.pass(2000);
+    expect(pc.replies).toEqual([{ request: p.requestId, allow: true }]);
+    expect(pc.checks).toHaveLength(count + 1);
+    expect(visible()).toEqual([]);
+    expect(alerts).not.toHaveBeenCalled();
+  });
+  it.each(["ask", "outside", "refuse", "no answer", "took over", "switched off"])("gives the same request to the user once on %s", async (why) => {
+    const { pc, id } = await his("acts");
+    const p = card(id);
+    const { visible, status, show, alerts } = offer(pc, p);
+    expect(visible()).toEqual([]);
+    if (why === "took over") pc.core.sent(id);
+    else if (why === "switched off") pc.core.setSettings({ on: false });
+    else {
+      if (why === "ask" || why === "outside") pc.check = says(why);
+      pc.mind = async (a) => {
+        if (why !== "no answer") await plays([ANSWER(id, why === "refuse" ? "refuse" : "allow")], "")(a);
+        return decides(a.prompt, "drop");
+      };
+      await pc.pass(2000);
+    }
+    pc.core.review(p, show);
+    expect(status().permission).toBe(p);
+    expect(visible()).toEqual([p]);
+    expect(show).toHaveBeenCalledOnce();
+    expect(alerts).toHaveBeenCalledExactlyOnceWith(id, "needs-you");
+    expect(pc.replies).toEqual([]);
+  });
+  it("a timeout wins over a late yes, and a replacement has its own clock", async () => {
+    const { pc, id } = await his("acts");
+    vi.useFakeTimers();
+    try {
+      const first = offer(pc, card(id));
+      vi.advanceTimersByTime(1000);
+      const p = card(id, "rg clay notes.txt", "req-2");
+      const second = offer(pc, p);
+      vi.advanceTimersByTime(REVIEW_MS - 1000);
+      expect(first.show).not.toHaveBeenCalled();
+      expect(second.visible()).toEqual([]);
+      pc.check = async () => (vi.advanceTimersByTime(1000), says("inside")());
+      expect((await pc.core.answerChat(id, true, "Read clay", () => false)).ok).toBe(false);
+      expect(second.visible()).toEqual([p]);
+      expect(second.show).toHaveBeenCalledOnce();
+      expect(pc.replies).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it.each([
+    ["Remove-Item -Recurse artwork", {}], ["git reset --hard", {}], ["Get-Content .env.production", {}],
+    ["Get-Content keys.pem", {}], ["rg clay", { destructive: true }], ["rg clay", { question: true }],
+    ["rg clay", { input: null }], ["rg clay", { input: { command: "rg clay", extra: "unknown" } }],
+  ] as const)("never hides or answers a user-only command: %s %j", async (command, more) => {
+    const { pc, id } = await his("full");
+    pc.check = youAsked();
+    const p = card(id, command);
+    const { visible, status, alerts } = offer(pc, p, more);
+    expect(visible()).toEqual([p]);
+    expect(status().permission).toBe(p);
+    expect(alerts).toHaveBeenCalledOnce();
+    expect((await pc.core.answerChat(id, true, "Handle it", () => false)).ok).toBe(false);
+    expect(pc.replies).toEqual([]);
+  });
+  it("move_chat after a failed handover uses the waiting resume mode as a fallback", async () => {
+    const { pc, w, id } = await his("acts");
+    pc.sendOk = false;
+    pc.put(id, { state: "error" });
+    await pc.core.atLimit(id, "opus", "auto", "C:/site");
+    expect(pc.core.store.all<Job>("job")).toMatchObject([{ chat: id, state: "waiting", mode: "auto" }]);
+    pc.sendOk = true;
+    pc.check = youAsked();
+    const seen: unknown[] = [];
+    const port = pc.core.ports.chats;
+    const send = port.send;
+    port.send = (a) => (seen.push(a.fallbackMode), send(a));
+    await talks(pc, "Move the clay chat to Codex", [["move_chat", { chat: id, model: "codex", why: "The first plan ran out." }]]);
+    expect(seen).toEqual(["auto"]);
+    expect(w.sent.at(-1)).toMatchObject({ id, model: "gpt-6-sol" });
+  });
+  it("checks a source search for process.env, including a process-local Git setting", async () => {
+    const { pc, id } = await his("acts");
+    const command = String.raw`$env:GIT_CONFIG_KEY_0='safe.directory'; $env:GIT_CONFIG_VALUE_0='C:/studio'; $a=Get-Content clay.js;rg -n '(KILN_DIR|process\.env\.)' clay.js | Select-Object -First 20`;
+    wants(pc, id, { input: { command } });
+    expect((await thinks(pc, [ANSWER(id)]))[0].isError).toBeUndefined();
+    expect(pc.checks.at(-1)!.prompt).toContain(JSON.stringify(command));
+    expect(pc.replies).toEqual([{ request: "req-1", allow: true }]);
+  });
+  it("recognises the same rg pattern in Codex's quoted PowerShell display", async () => {
+    const { pc, id } = await his("acts");
+    const command = String.raw`'$env:GIT_CONFIG_KEY_0='"'safe.directory'; "'$a=Get-Content clay.js; rg -n '"'colour' src;rg -n '(CLAY_HOME|KILN_DIR|process\\.env\\.)' clay.js | Select-Object -First 5"`;
+    const p = card(id, command);
+    expect(offer(pc, p).visible()).toEqual([]);
+    expect((await pc.core.answerChat(id, true, "Read clay", () => false)).ok).toBe(true);
+    expect(pc.checks.at(-1)!.prompt).toContain(JSON.stringify(command));
+    pc.core.reviews.userRequests([]);
+    const risky = card(id, command.slice(0, -1) + ';Get-Content .env"', "req-2");
+    expect(offer(pc, risky).visible()).toEqual([risky]);
+  });
+  it.each([
+    "Get-Content .env", "Get-Content .env.local", "Get-Content .ssh/id_ed25519",
+    "Get-Content .aws/credentials", "Get-Content .npmrc", "Get-Content private.key",
+    "Get-Content passwords.txt", "Write-Output $env:API_TOKEN", "Get-Content C:\\process\\.env\\.config",
+    "rg -n 'clay' 'process\\.env\\.'", "Get-Content 'process\\.env\\.'", "Get-Content .env; echo ok",
+    "rg -n 'process\\.env\\.' .env", "Get-Content \"x; rg -n 'process\\.env\\.' y\"", "Get-Content kiln.key",
+  ])("a search never masks a credential read beside it: %s", async (read) => {
+    const { pc, id } = await his("full");
+    const n = pc.checks.length;
+    wants(pc, id, { input: { command: "rg -n 'process\\.env\\.' clay.js; " + read } });
+    expect((await thinks(pc, [ANSWER(id)]))[0].text).toContain("never looks at saved passwords");
+    expect([pc.checks.length, pc.replies]).toEqual([n, []]);
+  });
   /** The mode each chat was started in or written to with, in order. (The fakes keep everything else.) */
   const modes = (pc: Pc) => {
     const seen: (string | undefined)[] = [];
@@ -807,18 +953,16 @@ describe("the chats he starts", () => {
     const got = await thinks(pc, [ANSWER(id)]);
     expect([got[0].isError, pc.replies, pc.asking.size]).toEqual([true, [], 1]);
   });
-  it("what can't be undone it is allowed only when the check finds that you asked for it; what is never his stays so", async () => {
+  it("a destructive command still needs the user even if a check would say they asked", async () => {
     const { pc, id } = await his("acts");
-    wants(pc, id, { input: { command: "rm -rf bowls" } });
-    pc.check = says("inside");
-    expect(await thinks(pc, [ANSWER(id)])).toEqual([{ isError: true, text: "It stays waiting for the user. What is deleted can’t be brought back. Because of the boundaries." }]);
-    expect(pc.checks.at(-1)!.prompt).toContain("The boundaries alone don't cover this (What is deleted can’t be brought back.)");
     pc.check = youAsked();
-    expect((await thinks(pc, [ANSWER(id)]))[0].isError).toBeUndefined();
-    expect(pc.replies).toEqual([{ request: "req-1", allow: true }]);
+    const checks = pc.checks.length;
+    wants(pc, id, { input: { command: "rm -rf bowls" } });
+    expect((await thinks(pc, [ANSWER(id)]))[0].text).toContain("Only the user can approve");
     wants(pc, id, { id: "req-2", tool: "mcp__till__pay_invoice" });
     expect(await thinks(pc, [ANSWER(id)])).toEqual([{ isError: true, text: "It stays waiting for the user. Percy never pays or orders anything." }]);
-    expect(pc.replies.length).toBe(1);
+    expect(pc.checks).toHaveLength(checks);
+    expect(pc.replies).toEqual([]);
   });
   it("while you let him only look, it waits for you unless the check finds that you asked", async () => {
     const { pc, id } = await his("small");

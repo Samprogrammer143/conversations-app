@@ -4375,7 +4375,25 @@ var PAY = /^(pay|pays|paying|payment|payments|payout|payouts|purchase|purchases|
 var REMOVE = /^(delete|deletes|deleted|remove|removes|trash|purge|destroy|erase|drop|unlink|rm|rmdir|wipe|truncate)$/;
 var FILES = /^(file|files|folder|folders|directory|document|documents|doc|docs|repo|repos|repository|repositories|branch|branches|database|databases|table|tables|bucket|buckets|object|objects|blob|attachment|attachments|page|pages|drive|sheet|sheets|spreadsheet|storage|chat|chats|conversation|conversations)$/;
 var SECRET = /\b(passwords?|passwd|passphrases?|secrets?|credentials?|tokens?|(api|access|private|secret|ssh|signing|encryption|service|service role|auth) ?keys?|apikeys?)\b/;
-var SECRET_FILE = /(^|[\s\\/"'=:])\.(env|npmrc|netrc|pgpass|aws|ssh|gnupg)([.\s\\/"']|$)|\bid_(rsa|ed25519|ecdsa)\b|\.(pem|p12|pfx|keystore|kdbx)\b/i;
+var SECRET_FILE = /(^|[\s\\/"'=:])\.(env|npmrc|netrc|pgpass|aws|ssh|gnupg|git-credentials)([.\s\\/"';|&<>)]|$)|\bid_(rsa|ed25519|ecdsa)\b|\.(pem|p12|pfx|keystore|kdbx|key)\b/i;
+function fileTargets(command) {
+  if (command.startsWith("'$") && command.includes('"')) {
+    const fragments = command.match(/'[^']*'|"(?:[^"\\]|\\.)*"/g);
+    if (!fragments || fragments.join("") !== command) return command;
+    command = fragments.map((f) => f[0] === "'" ? f.slice(1, -1) : f.slice(1, -1).replace(/\\([\\"])/g, "$1")).join("");
+  }
+  if (/["\x60\r\n#]|\\[';]/.test(command)) return command;
+  const parts3 = command.split("'");
+  if (parts3.length % 2 === 0) return command;
+  for (let i = 1; i < parts3.length; i += 2) {
+    const before = parts3[i - 1];
+    if (!/(?:^|;)[ \t]*rg[ \t]+(?:-n[ \t]+)?$/.test(before) || i > 1 && !before.includes(";") || !/^[ \t]/.test(parts3[i + 1])) continue;
+    if (/^(?:\((?:\w+\|)*process\\\.env\\\.(?:\|\w+)*\)|process\\\.env\\\.)$/.test(parts3[i])) {
+      parts3[i] = parts3[i].replace("process\\.env\\.", "process.env.");
+    }
+  }
+  return parts3.join("'");
+}
 var SQL_REMOVE = /\b(drop\s+(table|database|schema|view)|truncate\s+(table\s+)?\w|delete\s+from)\b/i;
 var GONE = /^(delete|deletes|purge|destroy|erase|drop|unlink|wipe|truncate|expunge|shred)$/;
 var SHELL_REMOVE = /(^|[\s;&|(`"'])(rm|rmdir|rd|del|erase|unlink|shred|truncate|mkfs[.\w]*|remove-item|clear-content)([\s"']|$)|\bfind\b[^\n]*\s-delete\b|\bgit\b[^\n;&|]*\s(clean|reset\s+[^\n;&|]*--hard|branch\s+[^\n;&|]*-D|push\s+[^\n;&|]*(--force\S*|-f|--delete|--mirror)|stash\s+(drop|clear)|checkout\s+[^\n;&|]*--\s|restore|rebase|filter-branch|filter-repo)(\s|$)/im;
@@ -4408,7 +4426,8 @@ function neverTool(name, args, reads) {
   if (!reads && pays(words2)) return NO_PAY;
   for (const { key: key3, text: text4, command, place: place2 } of parts(name, args)) {
     if (HIS_OWN.test(text4)) return NO_OWN;
-    if ((command || place2) && SECRET_FILE.test(text4)) return NO_SECRETS;
+    const shell6 = key3 === "command" && (name === "Bash" || name === "PowerShell");
+    if ((command || place2) && SECRET_FILE.test(shell6 ? fileTargets(text4) : text4)) return NO_SECRETS;
     if ((command || reads && (place2 || /^(name|item|title|id|key)$/i.test(key3))) && SECRET.test(nameWords(text4).join(" "))) return NO_SECRETS;
     if (command && !reads && pays(nameWords(text4))) return NO_PAY;
   }
@@ -6065,6 +6084,50 @@ function storedEdits(db, id, team2) {
   };
 }
 
+// src/main/validate.ts
+var UUID2 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function openableSignIn(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (u.protocol === "https:") return u.href;
+  return u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname) ? u.href : null;
+}
+var isUuid2 = (v) => typeof v === "string" && UUID2.test(v);
+var isRequestId = (v) => typeof v === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(v);
+var isModelName = (v) => typeof v === "string" && /^[A-Za-z0-9._:[\]-]{1,80}$/.test(v);
+var EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+var isEffort = (v) => typeof v === "string" && EFFORT_LEVELS.includes(v);
+var PERMISSION_MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
+var isPermissionMode = (v) => typeof v === "string" && PERMISSION_MODES.includes(v);
+var isStartingMode = (v) => isPermissionMode(v) && v !== "bypassPermissions";
+var DECISIONS = ["allow", "allow-always", "deny"];
+var isDecision = (v) => typeof v === "string" && DECISIONS.includes(v);
+function checkEdit(field, value) {
+  if (field === "pinned" || field === "archived" || field === "deleted" || field === "tagDeleted" || field === "follow") return typeof value === "boolean" ? { field, value } : null;
+  if (field === "tags") {
+    if (!Array.isArray(value) || value.length > 30 || !value.every(isUuid2)) return null;
+    return { field, value: [...new Set(value.map((v) => v.toLowerCase()))] };
+  }
+  if (field === "tagName") {
+    if (typeof value !== "string") return null;
+    const t = value.replace(/\s+/g, " ").trim();
+    return t && t.length <= 40 ? { field, value: t } : null;
+  }
+  if (field === "tagColor") return typeof value === "string" && TAG_COLORS.includes(value) ? { field, value } : null;
+  if (field === "title") {
+    if (value === null) return { field, value: null };
+    if (typeof value !== "string") return null;
+    const t = value.replace(/\s+/g, " ").trim();
+    if (t.length > 200) return null;
+    return { field, value: t || null };
+  }
+  return null;
+}
+
 // src/main/percy/chats.ts
 var ROWS_MS = 3e3;
 var ITEMS = 80;
@@ -6153,7 +6216,7 @@ var Chats = class {
       project: r.projectLabel,
       cwd: null,
       model: picked.model ?? st?.model ?? r.model,
-      mode: picked.mode ?? st?.permissionMode ?? "default",
+      mode: picked.mode ?? st?.permissionMode ?? this.fallback(r.id),
       pinned: r.pinned,
       archived: r.archived,
       tags: r.tags,
@@ -6274,6 +6337,14 @@ ${out}`;
     return refs ? `${refs}
 ${context}` : context;
   }
+  fallback(id, resume) {
+    const mode = resume ?? this.d.lastMode?.(id);
+    return isStartingMode(mode) ? mode : "default";
+  }
+  remember(id, mode) {
+    const actual = this.d.picked(id).mode ?? this.d.chat.status(id)?.permissionMode ?? mode;
+    this.d.rememberMode?.(id, isStartingMode(actual) ? actual : "default");
+  }
   async send(a) {
     const row = this.all().by.get(a.id);
     const cwd = (row && this.d.folderFor(a.id, row)) ?? (a.cwd && fs19.existsSync(a.cwd) && this.d.chat.isOpenInApp(a.id) ? a.cwd : null);
@@ -6281,7 +6352,9 @@ ${context}` : context;
     const now = this.info(a.id);
     const before = now?.model ?? this.d.usual().model;
     const model = a.model ?? before;
-    const r = await this.d.deliver({ id: a.id, text: a.text, cwd, model, permissionMode: a.mode ?? now?.mode ?? "default", context: this.withRefs(a.text, a.id, a.context) });
+    const permissionMode = this.d.picked(a.id).mode ?? a.mode ?? this.d.chat.status(a.id)?.permissionMode ?? this.fallback(a.id, a.fallbackMode);
+    const r = await this.d.deliver({ id: a.id, text: a.text, cwd, model, permissionMode, context: this.withRefs(a.text, a.id, a.context) });
+    if (r.ok) this.remember(a.id, permissionMode);
     if (r.ok && model !== before) this.d.moved(a.id, model);
     return r;
   }
@@ -6293,7 +6366,10 @@ ${context}` : context;
     const cwd = a.project ? this.d.folders()[a.project] : like2 ? this.d.folderFor(like2.id, like2) : null;
     if (!cwd || !fs19.existsSync(cwd)) return { ok: false, err: "That project\u2019s folder isn\u2019t on this PC" };
     const { mode } = this.d.usual();
-    return this.d.deliver({ id: null, text: a.text, cwd, model: a.model, permissionMode: a.mode ?? (a.asks && (mode === "auto" || mode === "bypassPermissions") ? "default" : mode), context: this.withRefs(a.text, null, a.context), ownCopy: a.ownCopy });
+    const permissionMode = a.mode ?? (a.asks && (mode === "auto" || mode === "bypassPermissions") ? "default" : mode);
+    const r = await this.d.deliver({ id: null, text: a.text, cwd, model: a.model, permissionMode, context: this.withRefs(a.text, null, a.context), ownCopy: a.ownCopy });
+    if (r.ok && r.chat) this.remember(r.chat, permissionMode);
+    return r;
   }
   asking(id) {
     const { chat: chat2 } = this.d;
@@ -6324,6 +6400,50 @@ ${context}` : context;
 
 // src/main/percy/core.ts
 import { createHash } from "node:crypto";
+
+// src/main/percy/reviews.ts
+var REVIEW_MS = 9e4;
+var CommandReviews = class {
+  pending = /* @__PURE__ */ new Map();
+  begin(request2, notice, show2) {
+    const id = request2.conversationId;
+    const old = this.pending.get(id);
+    if (old?.request === request2) return;
+    if (old) clearTimeout(old.timer);
+    const timer = notice ? setTimeout(() => this.pass(notice), REVIEW_MS) : void 0;
+    timer?.unref?.();
+    this.pending.set(id, { request: request2, notice, timer, show: show2 });
+  }
+  userRequests(waiting3) {
+    for (const [id, r] of this.pending) {
+      if (waiting3.includes(r.request)) continue;
+      clearTimeout(r.timer);
+      this.pending.delete(id);
+    }
+    return waiting3.filter((p) => !this.checking(p));
+  }
+  current(id) {
+    return this.pending.get(id);
+  }
+  notices() {
+    return [...this.pending.values()].flatMap((r) => r.notice ? [r.notice] : []);
+  }
+  /** A timeout or an old thought must never reveal or answer the next request. */
+  pass(notice) {
+    const r = this.pending.get(notice.chat);
+    if (r?.notice !== notice) return;
+    clearTimeout(r.timer);
+    r.notice = null;
+    r.show();
+  }
+  checking(p) {
+    const r = this.pending.get(p.conversationId);
+    return r?.request === p && !!r.notice;
+  }
+  status(st) {
+    return st.permission && this.checking(st.permission) ? { ...st, state: "running-tool", activity: "Percy is checking this command", permission: null } : st;
+  }
+};
 
 // src/percy/daily.ts
 var two2 = (n) => String(n).padStart(2, "0");
@@ -7638,7 +7758,7 @@ ${ways(x.goes_ahead === true, allowed3).replace(/^(?=.)/gm, "   ")}   ${task}`);
     );
   tool(
     "answer_my_chat",
-    "Answers a chat you started yourself that asks for permission to do something. Read there first what it wants to do, and why.",
+    "Answers a chat you started yourself that asks for permission to do something. Read there first what it wants to do, and why. Refuse leaves it for the user to decide.",
     { chat: CHAT, answer: { type: "string", enum: ["allow", "refuse"] }, why: SAID.why },
     ["chat", "answer", "why"],
     true,
@@ -8111,6 +8231,7 @@ var Core = class {
       if (!this.store.all("msg").length) this.news({ text: "The user has just switched you on, for the first time. You have never written to them before." });
     }
     if (!next.on && before.on) {
+      for (const n of this.reviews.notices()) this.reviews.pass(n);
       this.abort.abort();
       this.abort = new AbortController();
       for (const j of this.store.all("job")) if (j.state === "waiting") this.store.patch(`job:${j.id}`, { state: "cancelled", endedAt: this.p.now(), note: "Percy was switched off" });
@@ -8352,7 +8473,8 @@ var Core = class {
     if (this.back && now - this.back.at > JUST_BACK_MS) this.back = null;
     if (this.atThought() || now < this.mindNot) return;
     const home = this.store.get(`home:${this.p.pc.id}`);
-    const mine = this.noticed(!!home);
+    const reviews = this.reviews.notices();
+    const mine = [...reviews, ...this.noticed(!!home)];
     const idle = now - this.p.touchedAt();
     const looked = this.store.get(`mind:${this.p.pc.id}`);
     const again = looked?.again ?? null;
@@ -8419,6 +8541,9 @@ var Core = class {
         this.untold(hands);
         missed();
         throw e;
+      } finally {
+        for (const n of reviews) this.reviews.pass(n);
+        if (this.reviews.notices().length) this.soon();
       }
     });
   }
@@ -8574,7 +8699,7 @@ var Core = class {
       quiet: q.dnd ? "Their PC is set to Do Not Disturb, or something is full screen: nothing can ring on it now." : (q.snoozedUntil ?? 0) > now ? `They have asked you for quiet until ${at2(q.snoozedUntil)}: nothing rings and nothing goes to their phone until then.` : "",
       reach: this.reach(),
       noticed,
-      chats: live3.map((c) => `- chat:${c.id} ${JSON.stringify(plain(c.title, 80))} (${PLAN[c.company]}${this.isMine(c.id) ? ", you started it" : ""}): ${c.needs ? `waits for the user${this.isMine(c.id) ? this.wants(c.id) : ""}` : c.state}${isBusy(c.state) ? `, this turn began ${span(now - c.startedAt)} ago` : ` for ${span(now - c.changedAt)}`}`).join("\n"),
+      chats: live3.map((c) => `- chat:${c.id} ${JSON.stringify(plain(c.title, 80))} (${PLAN[c.company]}${this.isMine(c.id) ? ", you started it" : ""}): ${c.needs ? `${this.reviews.current(c.id)?.notice ? "waits for your review" : "waits for the user"}${this.isMine(c.id) ? this.wants(c.id) : ""}` : c.state}${isBusy(c.state) ? `, this turn began ${span(now - c.startedAt)} ago` : ` for ${span(now - c.changedAt)}`}`).join("\n"),
       planned: planned.lines,
       asked: planned.asked,
       rhythm: this.rhythmNow(now),
@@ -8596,6 +8721,7 @@ var Core = class {
   }
   /** What one of his chats asks for, in the words of the request. */
   wants(id) {
+    if (this.reviews.current(id)?.notice === null) return "";
     const q = this.p.chats.asking(id);
     return !q || q.question ? "" : `, for permission to use ${plain(q.tool, 80)}${q.input ? `: ${plain(JSON.stringify(q.input), 300)}` : ""}`;
   }
@@ -8660,6 +8786,8 @@ var Core = class {
     const m = this.store.get(`mine:${id}`);
     if (m && !m.yours) this.store.set(`mine:${id}`, { ...m, yours: this.p.now() });
     this.wentOn(id, true);
+    const n = this.reviews.current(id)?.notice;
+    if (n) this.reviews.pass(n);
   }
   /** It goes on by your word, or by his: nothing that was planned for it counts any more. */
   wentOn(id, yours) {
@@ -9107,7 +9235,7 @@ var Core = class {
   /** (What concerns a whole PC, its sync or a sign-in, is counted for each PC by itself.) */
   lookNow(live3, looking2) {
     const me = this.p.pc.id;
-    return look(live3, this.p.sync(), { now: this.p.now(), looking: looking2, online: this.p.online() }).map((f) => f.kind === "sync" || f.kind === "signed-out" ? { ...f, key: `${f.key}@${me}`, ...this.store.several ? { text: f.text.replace(/\.$/, ` (on ${this.p.pc.name}).`) } : {} } : f);
+    return look(live3, this.p.sync(), { now: this.p.now(), looking: looking2, online: this.p.online() }).filter((f) => f.kind !== "waiting" || !this.reviews.current(f.chats[0])?.notice).map((f) => f.kind === "sync" || f.kind === "signed-out" ? { ...f, key: `${f.key}@${me}`, ...this.store.several ? { text: f.text.replace(/\.$/, ` (on ${this.p.pc.name}).`) } : {} } : f);
   }
   /** For "Which chats need me?" on another PC. */
   shareNeeds(findings) {
@@ -9994,9 +10122,12 @@ ${a.details}`)).slice(0, 600);
           case "send":
             r = await c.send({ id, text: x.text, context, ...x.model ? { model: x.model } : {}, ...x.mode ? { mode: x.mode } : {} });
             break;
-          case "move":
-            r = await c.send({ id, text: "Carry on.", context, model: x.model });
+          case "move": {
+            const last2 = c.info(id)?.lastUserAt ?? 0;
+            const job = this.store.all("job").filter((j) => j.chat === id && j.pc === this.p.pc.id && j.kind === "resume" && j.state === "waiting" && last2 <= (j.since ?? j.createdAt)).sort((a2, b) => (b.since ?? b.createdAt) - (a2.since ?? a2.createdAt))[0];
+            r = await c.send({ id, text: "Carry on.", context, model: x.model, fallbackMode: job?.mode });
             break;
+          }
           case "restart":
             await c.close(id);
             r = await c.send({ id, text: "Carry on.", context });
@@ -10046,6 +10177,25 @@ ${a.details}`)).slice(0, 600);
     this.p.dirty(true);
     return this.store.patch(`act:${a.id}`, { state: r.ok ? "done" : "failed", result: r.ok ? r.text ? hideSecrets(r.text.slice(0, 3e3)).slice(0, 2e3) : void 0 : r.err && hideSecrets(r.err.slice(0, 2e3)) || "It didn\u2019t work", ...r.chat ? { chat: r.chat } : {} });
   }
+  reviews = new CommandReviews();
+  /** Only a complete, ordinary command that he can judge on his own gets a first
+   * look. This doesn't let it run: he must still choose it and pass the check. */
+  review(request2, show2) {
+    const id = request2.conversationId;
+    if (this.reviews.current(id)?.request === request2 || !this.isMine(id) || !["Bash", "PowerShell"].includes(request2.toolName)) return;
+    const q = this.p.chats.asking(id);
+    const can = () => {
+      if (!this.on || this.stopped || this.p.now() < this.mindNot || !this.canJudge() || this.doneAlone() >= DEEDS_A_DAY || this.saidToday(this.p.now()) >= this.settings.most) return false;
+      if (!q || q.id !== request2.requestId || q.tool !== request2.toolName || q.question || q.destructive || request2.destructive || request2.questions || !q.input) return false;
+      const { command, description: _, ...extra } = q.input;
+      if (typeof command !== "string" || !command.trim() || command !== request2.body || Object.keys(extra).length || forGood(q.tool, { command })) return false;
+      const way = route({ kind: "answer", tool: q.tool, input: { command }, chat: this.chatOf(id) }, this.bounds, "alone");
+      return way.to === "check" && !way.word;
+    };
+    const notice = can() ? { id: this.p.id(), at: this.p.now(), chat: id, text: "A chat you started asks to run a command. Read the request and decide whether you can answer it. If you leave it, the user gets the card." } : null;
+    this.reviews.begin(request2, notice, show2);
+    if (notice) this.soon();
+  }
   /**
    * A chat asks for permission, and he wants to answer. Only one he started himself, at any level; and a
    * yes only for what is inside your boundaries, exactly as if he did it himself. Else it waits for you.
@@ -10056,31 +10206,42 @@ ${a.details}`)).slice(0, 600);
     const q = this.p.chats.asking(id);
     if (!q) return no("That chat isn't waiting for permission now.");
     if (q.question) return no("It asks a question, not for permission: that waits for the user.");
-    const title = `${allow ? "Let" : "Didn\u2019t let"} ${this.nameOf(id)} use ${plain(q.tool, 80)}`;
-    const exact = this.exactly({ title, details: q.input ? JSON.stringify(q.input, null, 2) : "Not all of it could be seen." });
+    const review = this.reviews.current(id);
+    const notice = review?.notice;
+    const waits = (reason) => {
+      if (notice && review.request.requestId === q.id) this.reviews.pass(notice);
+      return no(`It stays waiting for the user. ${reason}`.trim());
+    };
+    if (review && (!notice || review.request.requestId !== q.id)) return waits("This one is for them to decide.");
+    if (!allow) return waits(this.bounds.level === "watch" ? "They let you only look for now." : "They can decide whether to let it go ahead.");
+    if (!q.input) return waits("Not all of what it wants to do can be seen from here.");
+    const title = `Let ${this.nameOf(id)} use ${plain(q.tool, 80)}`;
+    const exact = this.exactly({ title, details: JSON.stringify(q.input, null, 2) });
     const reply = () => {
       const log3 = this.begin({ what: title, why: why2, exact, chat: id, by: "alone", own: true });
       const ok = this.p.chats.reply(q.id, allow);
       this.end(log3, ok);
-      return ok ? { ok, text: allow ? "It may go on." : "It was told no, and goes on without it." } : no("It isn't waiting for that any more.");
+      return ok ? { ok, text: "It may go on." } : waits("It isn't waiting for that any more.");
     };
-    const waits = (reason) => no(`It stays waiting for the user. ${reason}`.trim());
-    if (!allow) return this.bounds.level === "watch" ? waits("They let you only look for now.") : reply();
-    if (!q.input) return waits("Not all of what it wants to do can be seen from here.");
     const { description: _, ...input } = q.input;
     const part2 = /^mcp__(.+?)__(.+)$/.exec(q.tool);
     const deed = { kind: "answer", tool: part2 ? part2[2] : q.tool, ...part2 ? { app: part2[1] } : {}, input: part2 ? q.input : input, destructive: q.destructive, chat: this.chatOf(id) };
     const way = route(deed, this.bounds, "alone");
     if (way.to === "never") return waits(way.why);
+    if (q.destructive || !part2 && forGood(q.tool, input)) return waits("Only the user can approve a destructive action.");
     const word = way.to === "check" ? way.word : void 0;
     const v = await this.check(deed, word);
     if (v.verdict !== "inside" || word && !v.asked) return waits([word, v.why].filter(Boolean).join(" "));
     const still = this.p.chats.asking(id);
-    if (over() || !this.on || this.stopped || !this.isMine(id) || still?.id !== q.id || JSON.stringify(still.input) !== JSON.stringify(q.input) || route(deed, this.bounds, "alone").to !== "check") return waits("");
+    if (over() || !this.on || this.stopped || !this.isMine(id) || this.reviews.current(id)?.notice !== notice) return waits("");
+    if (still?.id !== q.id || still.question || still.tool !== q.tool || still.destructive !== q.destructive || JSON.stringify(still.input) !== JSON.stringify(q.input)) return waits("");
+    const again = route(deed, this.bounds, "alone");
+    if (again.to !== "check" || again.word !== word) return waits("");
     return reply();
   }
   /** For him to read: what one of his chats waits for, complete. */
   wantsNow(id) {
+    if (this.reviews.current(id)?.notice === null) return "This request is for the user to decide.";
     const q = this.isMine(id) ? this.p.chats.asking(id) : null;
     return !q ? "" : q.question ? "It now waits for an answer from the user." : `It now asks for permission to use ${q.tool}${q.input ? ` with:
 ${JSON.stringify(q.input, null, 2)}` : "; not all of what it wants to do can be seen from here"}`;
@@ -13608,50 +13769,6 @@ var BYPASS_BLOCKED = "Bypass permissions is turned off in Claude Code's settings
 function modeFor(picked, asked, blocked) {
   const mode = picked ?? asked;
   return mode === "bypassPermissions" && (picked !== mode || blocked) ? "default" : mode;
-}
-
-// src/main/validate.ts
-var UUID2 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function openableSignIn(url) {
-  let u;
-  try {
-    u = new URL(url);
-  } catch {
-    return null;
-  }
-  if (u.protocol === "https:") return u.href;
-  return u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname) ? u.href : null;
-}
-var isUuid2 = (v) => typeof v === "string" && UUID2.test(v);
-var isRequestId = (v) => typeof v === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(v);
-var isModelName = (v) => typeof v === "string" && /^[A-Za-z0-9._:[\]-]{1,80}$/.test(v);
-var EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
-var isEffort = (v) => typeof v === "string" && EFFORT_LEVELS.includes(v);
-var PERMISSION_MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
-var isPermissionMode = (v) => typeof v === "string" && PERMISSION_MODES.includes(v);
-var isStartingMode = (v) => isPermissionMode(v) && v !== "bypassPermissions";
-var DECISIONS = ["allow", "allow-always", "deny"];
-var isDecision = (v) => typeof v === "string" && DECISIONS.includes(v);
-function checkEdit(field, value) {
-  if (field === "pinned" || field === "archived" || field === "deleted" || field === "tagDeleted" || field === "follow") return typeof value === "boolean" ? { field, value } : null;
-  if (field === "tags") {
-    if (!Array.isArray(value) || value.length > 30 || !value.every(isUuid2)) return null;
-    return { field, value: [...new Set(value.map((v) => v.toLowerCase()))] };
-  }
-  if (field === "tagName") {
-    if (typeof value !== "string") return null;
-    const t = value.replace(/\s+/g, " ").trim();
-    return t && t.length <= 40 ? { field, value: t } : null;
-  }
-  if (field === "tagColor") return typeof value === "string" && TAG_COLORS.includes(value) ? { field, value } : null;
-  if (field === "title") {
-    if (value === null) return { field, value: null };
-    if (typeof value !== "string") return null;
-    const t = value.replace(/\s+/g, " ").trim();
-    if (t.length > 200) return null;
-    return { field, value: t || null };
-  }
-  return null;
 }
 
 // src/main/chat/destructive.ts
@@ -17547,7 +17664,9 @@ ${SERVER_INSTRUCTIONS}` : codexSharing.instructions ? sharedInstructions(this.cw
   pendingInput(requestId) {
     const p = this.pending.find((x) => x.request.requestId === requestId);
     if (!p || "answer" in p || p.method !== "item/commandExecution/requestApproval" || !p.request.body) return null;
-    return p.params.networkApprovalContext || p.params.additionalPermissions ? null : { command: p.request.body };
+    const a = p.params;
+    if (a.networkApprovalContext || a.additionalPermissions || a.reason || a.permissions || a.sandboxPermissions || a.sandbox_permissions || a.proposedNetworkPolicyAmendments) return null;
+    return { command: p.request.body };
   }
   respond(requestId, answer2) {
     const i = this.pending.findIndex((p2) => p2.request.requestId === requestId);
@@ -21323,6 +21442,7 @@ var PercyFiles = class {
     if (this.localNow) return this.localNow;
     const v = readJson4(path40.join(this.dir, "local.json")) ?? {};
     return this.localNow = {
+      ...v.modes && typeof v.modes === "object" ? { modes: v.modes } : {},
       seenAt: Number.isFinite(v.seenAt) ? v.seenAt : Date.now(),
       running: Array.isArray(v.running) ? v.running.filter((x) => typeof x === "string") : [],
       atQuit: Array.isArray(v.atQuit) ? v.atQuit.filter((x) => typeof x === "string") : [],
@@ -21495,7 +21615,18 @@ var PercyService = class {
     store = new Store(this.files.own(), now);
     const others2 = this.files.others();
     if (others2) store.see(others2);
-    this.chats = new Chats(d.chats);
+    this.chats = new Chats({
+      ...d.chats,
+      lastMode: (id) => this.files.local().modes?.[id],
+      rememberMode: (id, mode) => {
+        const local2 = this.files.local();
+        const modes = { ...local2.modes };
+        if (modes[id] === mode) return;
+        delete modes[id];
+        modes[id] = mode;
+        this.files.setLocal({ ...local2, modes: Object.fromEntries(Object.entries(modes).slice(-400)) });
+      }
+    });
     let ports = {
       now,
       id: randomUUID12,
@@ -21612,6 +21743,9 @@ var PercyService = class {
     this.files.scrub();
   }
   // ------------------------------------------------------------ from the app
+  review(request2, show2) {
+    this.safe("review", () => this.core.review(request2, show2));
+  }
   status(st) {
     this.safe("status", () => {
       if (!st.conversationId) return;
@@ -52534,7 +52668,7 @@ The files of this project are on this computer now, in ${cwd}. The empty stand-i
     return chat.setPermissionMode(id, mode);
   });
   handle("chat:bypassBlocked", async (id) => await cantBypass(id) ? BYPASS_BLOCKED : null);
-  handle("chat:status", (id) => isUuid2(id) ? chat.status(id) : null);
+  handle("chat:status", (id) => isUuid2(id) ? visibleStatus(chat.status(id)) : null);
   handle("chat:agent", (id, agentId) => isUuid2(id) && isAgentId(agentId) ? chat.agentDetail(id, agentId) : null);
   handle("chat:stopAgent", (id, agentId) => isUuid2(id) && isAgentId(agentId) ? chat.stopAgent(id, agentId) : false);
   handle("chat:models", () => chat.models());
@@ -52546,7 +52680,7 @@ The files of this project are on this computer now, in ${cwd}. The empty stand-i
     if (Date.now() - u.at > 3 * 6e4) void updateUsage();
     return u;
   });
-  handle("chat:pending", () => chat.pendingPermissions());
+  handle("chat:pending", userRequests);
   handle("settings:get", () => {
     const loginChoice = sharedStartAtLogin();
     if (loginChoice !== null && loginChoice !== settings.get().startAtLogin) settings.set({ startAtLogin: loginChoice });
@@ -52665,7 +52799,7 @@ var RAISE_GAP_MS = 8e3;
 var lastRaisedId = null;
 function alertChat(id, why2, again = false) {
   if (!composer.get().prefs[id]?.alert || quitting) return;
-  if (again && (why2 === "needs-you" ? !chat.pendingPermissions().some((p) => p.conversationId === id) : chat.isRunning(id))) return;
+  if (again && (why2 === "needs-you" ? !userRequests().some((p) => p.conversationId === id) : chat.isRunning(id))) return;
   const title = index.ready ? index.db.prepare("SELECT title FROM conversations WHERE id = ?").get(id)?.title ?? "A chat" : "A chat";
   const text4 = `\u201C${title}\u201D ${why2 === "finished" ? "finished" : why2 === "stopped" ? "stopped" : "needs you"}`;
   const w = ensureMain(false);
@@ -53100,9 +53234,49 @@ function openConversation(id) {
   showMain();
   mainWin?.webContents.send("event:open-conversation", id);
 }
+function userRequests() {
+  const waiting3 = chat.pendingPermissions();
+  return percy?.core.reviews.userRequests(waiting3) ?? waiting3;
+}
+function visibleStatus(st) {
+  return st && percy ? percy.core.reviews.status(st) : st;
+}
+function showStatus(st) {
+  broadcast("chat-status", st);
+  alerts.note(st);
+  phoneTeller?.status(st);
+  automations.runner.onStatus(st.conversationId, st);
+}
+function reviewFirst(st) {
+  const p = st.permission;
+  if (!p || !percy?.on || isSecret(p.conversationId) || remoteOf(p.conversationId)) return;
+  percy.review(p, () => {
+    const current2 = chat.status(p.conversationId);
+    if (current2?.permission !== p || !chat.pendingPermissions().includes(p)) return;
+    showStatus(current2);
+    showApproval(p);
+  });
+}
+var announced = /* @__PURE__ */ new WeakSet();
+function showApproval(p) {
+  updateTrayBadge(true);
+  if (percy?.core.reviews.checking(p) || announced.has(p)) return;
+  announced.add(p);
+  const watching2 = !!mainWin && mainWin.isVisible() && !mainWin.isMinimized() && mainWin.isFocused();
+  const raisedNow = lastRaisedId === p.conversationId && Date.now() - lastRaisedAt < 2e3;
+  if (!watching2 && !raisedNow) {
+    const title = index.db.prepare("SELECT title FROM conversations WHERE id = ?").get(p.conversationId)?.title ?? "A conversation";
+    const deny = () => {
+      clearApproval(p.requestId);
+      chat.respond(p.requestId, "deny");
+      updateTrayBadge();
+    };
+    notifyApproval(p, title, () => openConversation(p.conversationId), currentWorkspace().id, deny, () => isMac && app7.dock?.bounce("informational"));
+  }
+}
 var lastWaiting = "";
 function updateTrayBadge(onlyIfChanged = false) {
-  const waiting3 = chat.pendingPermissions();
+  const waiting3 = userRequests();
   const key3 = waiting3.map((p) => p.requestId).join(",");
   if (onlyIfChanged && key3 === lastWaiting) return;
   lastWaiting = key3;
@@ -53369,12 +53543,10 @@ void app7.whenReady().then(async () => {
   let usageAfterReply = null;
   chat.on("returned", (id, items) => broadcast("chat-returned", { conversationId: id, items }));
   chat.on("status", (st) => {
-    broadcast("chat-status", st);
+    reviewFirst(st);
+    showStatus(visibleStatus(st));
     void appAsks.look();
-    alerts.note(st);
-    phoneTeller?.status(st);
     if (!st.conversationId || !isSecret(st.conversationId)) percy?.status(st);
-    automations.runner.onStatus(st.conversationId, st);
     const busy = chat.runningIds();
     for (const x of lastBusy) if (!busy.has(x)) {
       const folder = chat.folderOf(x);
@@ -53421,20 +53593,7 @@ void app7.whenReady().then(async () => {
   chat.on("limit", (id, model, mode, cwd) => automations.runner.switchPending(id, percy?.on && model && !remoteOf(id) && !isSecret(id) ? percy.atLimit(id, model, mode, cwd) : limits.atLimit(id, model, mode, cwd)));
   chat.on("handoff-failed", (_id, text4) => broadcast("toast", { text: text4 }));
   chat.on("changed", () => updateTrayBadge());
-  chat.on("permission", (p) => {
-    updateTrayBadge();
-    const watching2 = !!mainWin && mainWin.isVisible() && !mainWin.isMinimized() && mainWin.isFocused();
-    const raisedNow = lastRaisedId === p.conversationId && Date.now() - lastRaisedAt < 2e3;
-    if (!watching2 && !raisedNow) {
-      const title = index.db.prepare("SELECT title FROM conversations WHERE id = ?").get(p.conversationId)?.title ?? "A conversation";
-      const deny = () => {
-        clearApproval(p.requestId);
-        chat.respond(p.requestId, "deny");
-        updateTrayBadge();
-      };
-      notifyApproval(p, title, () => openConversation(p.conversationId), currentWorkspace().id, deny, () => isMac && app7.dock?.bounce("informational"));
-    }
-  });
+  chat.on("permission", showApproval);
   buildTray();
   startPet();
   startPercy();

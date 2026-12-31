@@ -182,7 +182,8 @@ async function runTurn(threadId, turnId, text) {
     const command = text.replace(/^\w+ /, "");
     const itemId = `exec-${turnId}`;
     note("item/started", { threadId, turnId, item: { type: "commandExecution", id: itemId, command } });
-    const r = await ask("item/commandExecution/requestApproval", { threadId, turnId, itemId, command, reason: "test" });
+    const extra = JSON.parse(process.env.FAKE_CODEX_APPROVAL ?? '{"reason":"test"}');
+    const r = await ask("item/commandExecution/requestApproval", { threadId, turnId, itemId, command, ...extra });
     const ok = r?.decision === "accept" || r?.decision === "acceptForSession";
     item({ type: "commandExecution", id: itemId, command, status: ok ? "completed" : "declined", aggregatedOutput: ok ? "ran" : null, exitCode: ok ? 0 : null });
   } else if (text.startsWith("edit ")) {
