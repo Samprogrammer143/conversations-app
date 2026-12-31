@@ -1,6 +1,5 @@
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { sampleHome } from "./helpers/sample-home";
 import { describe, expect, it } from "vitest";
 import { modelLabel, parseTranscript, summariseCalls } from "../src/main/index/parse";
 import type { ToolCall } from "../src/shared/types";
@@ -257,32 +256,15 @@ describe("summaries and labels", () => {
   });
 });
 
-// Every real transcript on this PC parses, quickly.
-const root = path.join(os.homedir(), ".claude", "projects");
-const real: string[] = [];
-try {
-  for (const d of fs.readdirSync(root)) {
-    try {
-      for (const f of fs.readdirSync(path.join(root, d))) if (f.endsWith(".jsonl")) real.push(path.join(root, d, f));
-    } catch {}
-  }
-} catch {}
-
-describe.skipIf(!real.length)("real transcripts", () => {
-  it(`parses all ${real.length} local transcripts`, () => {
-    let totalMs = 0;
-    let worst = { file: "", ms: 0, mb: 0 };
-    for (const p of real) {
+describe("sample transcripts", () => {
+  const { files } = sampleHome();
+  it("parses every transcript in the temporary home", () => {
+    for (const p of files) {
       const buf = fs.readFileSync(p);
-      const t0 = performance.now();
       const r = parseTranscript(buf, { ...ctx, sourcePath: p });
-      const ms = performance.now() - t0;
-      totalMs += ms;
-      if (ms > worst.ms) worst = { file: path.basename(p), ms: Math.round(ms), mb: Math.round(buf.length / 1048576) };
       expect(r.info.title.length).toBeGreaterThan(0);
       for (const it of r.items) expect(typeof it.seq).toBe("number");
     }
-    console.log(`parsed ${real.length} transcripts in ${Math.round(totalMs)} ms; slowest ${worst.file} (${worst.mb} MB) ${worst.ms} ms`);
   }, 120_000);
 });
 

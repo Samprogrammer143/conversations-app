@@ -273,11 +273,20 @@ if (part(4)) {
     fs.rmSync(`${file}.stop`);
     const n = Number(said);
     const after = read(file).split("\n").filter(Boolean);
-    const seen = after.filter((x) => x.includes('"uuid":"w-'));
-    if (seen.length !== n || new Set(seen).size !== n || after.length !== l2.length + long.length + n + (round ? 0 : 1)) lost.push(`${seen.length} of ${n}, ${after.length} lines`);
+    const audit = (stage, rows) => {
+      const seen = rows.flatMap((x) => x.match(/"uuid":"w-\d+"/g) ?? []);
+      const missing = Array.from({ length: n }, (_, i) => `"uuid":"w-${i}"`).filter((x) => !seen.includes(x));
+      if (!missing.length && seen.length === n && rows.length === l2.length + long.length + n + (round ? 0 : 1)) return;
+      const dir = path.join(w.A.sync, "backups", "replaced", id2);
+      const backups = fs.existsSync(dir) ? fs.readdirSync(dir).map((name) => read(path.join(dir, name))) : [];
+      const saved = missing.filter((x) => backups.some((v) => v.includes(x)));
+      lost.push(`${stage}: ${seen.length} of ${n}, ${rows.length} lines, ${missing.length} missing, ${saved.length} in backup, ${seen.length - new Set(seen).size} duplicates`);
+    };
+    audit("first pull", after);
     if (has(after.join("\n"), d2) === d2.length) swaps++;
     // Whatever happened, once it's quiet the two become one, with the pictures.
     w.A.pull(id2);
+    audit("next pull", read(file).split("\n").filter(Boolean));
     if (has(read(file), d2) !== d2.length || fs.existsSync(path.join(other, `${id2}.jsonl`))) lost.push("not merged");
   }
   check(`added to while its pictures go back: nothing lost or twice (${swaps} of 6 went through at the first try)`, !lost.length, lost.join("; "));
@@ -292,8 +301,9 @@ if (part(4)) {
   const original = entry(late, "user", [image(picture)]);
   fs.writeFileSync(file, lines([original]));
   w.A.push(late);
-  const before = Array.from({ length: 10 }, (_, i) => text(late, "user", "before " + i));
+  const before = Array.from({ length: 20 }, (_, i) => text(late, "user", "before " + i));
   const during = text(late, "user", "during replacement");
+  const concurrent = text(late, "user", "meanwhile in the new file");
   const after = text(late, "user", "after replacement");
   const split = text(late, "user", "written in parts");
   const second = path.join(other, late + ".jsonl");
@@ -316,12 +326,17 @@ if (part(4)) {
   const writer = process.platform === "win32" ? link : fs.openSync(file, "a");
   const old = fs.statSync(file);
   const { renameSync, statSync, fstatSync } = fs;
-  let swapped = false, fired = false;
+  let swapped = false, fired = false, grew = false;
   const atSnapshot = (stat) => (...args) => {
     const st = stat(...args);
     if (swapped && !fired && st?.ino === old.ino && st.dev === old.dev) {
       fired = true;
       fs.appendFileSync(writer, lines([during]));
+    } else if (fired && !grew && stat === fstatSync && st?.ino !== old.ino && st?.ino === statSync(file).ino) {
+      // A second append lands on the new file between taking its snapshot
+      // and replaying the first writer's line. Both must be visible now.
+      grew = true;
+      fs.appendFileSync(file, lines([concurrent]));
     }
     return st;
   };
@@ -340,13 +355,20 @@ if (part(4)) {
     const ids = parse(contents).map((e) => e.uuid);
     return ids.length === entries.length && entries.every((e) => ids.includes(e.uuid));
   };
-  const first = [original, ...before, during];
-  check("a write through the old file after its size was read reaches the restored chat once", fired && read(file).includes(picture) && exact(read(file), first));
+  const first = [original, ...before, during, concurrent];
+  check("a write through the old file after its size was read reaches the restored chat once", fired && read(file).includes(picture) && read(file).includes(during.uuid));
+  check("the active chat gets both writers' messages once during the first pull", grew && exact(read(file), first),
+    `${parse(read(file)).length - 1} of 22, old append present: ${read(file).includes(during.uuid)}, new append present: ${read(file).includes(concurrent.uuid)}`);
+  const savedDir = path.join(w.A.sync, "backups", "replaced", late);
+  check("the late line is still in the original file in backups", fs.readdirSync(savedDir).some((f) => read(path.join(savedDir, f)).includes(during.uuid)));
+  w.A.ok(["pull-all", "--json"]);
+  check("the next process finds all 22 without either writer repeating anything", exact(read(file), first));
   // A long-lived writer can finish even after the entire pull has returned.
   // The next process must notice despite an unchanged remote SHA and one local copy.
   fs.appendFileSync(writer, lines([during, after]) + lines([split]).slice(0, -1));
+  const beforeSkip = read(file);
   w.A.ok(["pull-all", "--json", "--skip", late]);
-  check("a chat the app has open is left alone even with a late write", exact(read(file), first));
+  check("a chat the app has open is left alone even with a late write", read(file) === beforeSkip);
   w.A.ok(["pull-all", "--json"]);
   check("a late line is recovered across processes without doubling one or importing a fragment", exact(read(file), [...first, after]));
   fs.appendFileSync(writer, "\n");

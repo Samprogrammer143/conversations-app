@@ -1,7 +1,7 @@
 // The app reads the sync repository directly (repo-read.ts) with the same rules
 // as the engine. This checks both give the same answers on the same repository:
-// a synthetic one that covers every rule, and the development sandbox's copy of
-// the real one when it is there.
+// a synthetic one that covers every rule and a second one with sample chats.
+import { sampleHome } from "./helpers/sample-home";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -150,12 +150,8 @@ describe("repo-read matches the engine on a repository that covers every rule", 
   });
 });
 
-// ---------------------------------------------------------------- the sandbox's copy of the real repository
-
-const sandbox = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Conversations-dev", "sync");
-const sandboxRepo = path.join(sandbox, "repo");
-
-describe.skipIf(!fs.existsSync(path.join(sandboxRepo, ".git")))("repo-read matches the engine on the sandbox copy of the real repository", () => {
+describe("repo-read matches the engine on sample chats in an isolated home", () => {
+  const { syncDir: sandbox, repoDir: sandboxRepo, claudeDir } = sampleHome();
   it("gives the same conversations, project ids and edits", () => {
     expectSameAsEngine(sandboxRepo, engineList(sandbox, claudeDir));
   });

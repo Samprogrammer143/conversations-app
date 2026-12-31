@@ -2479,8 +2479,18 @@ function collectTail(dst, { file, start }, wait = false) {
   if (!end) return 0;
   const current = readBig(dst);
   if (current.length && current[current.length - 1] !== NL) return 0;
-  const extra = missingLines(tail.subarray(0, end), current);
-  if (!appendLines(dst, extra, { expectedSize: current.length })) return 0;
+  let extra = missingLines(tail.subarray(0, end), current);
+  let expectedSize = current.length;
+  // A writer may already be appending to the replacement while we scan it.
+  // Reconcile just that growth, so even a large chat can catch up. Keep the
+  // checkpoint unchanged on truncation, a partial line or continued churn.
+  for (let attempt = 0; !appendLines(dst, extra, { expectedSize }); attempt++) {
+    if (attempt >= 20) return 0;
+    const growth = readFrom(dst, expectedSize);
+    if (!growth.length || growth[growth.length - 1] !== NL) return 0;
+    extra = missingLines(Buffer.concat(asLines(extra)), growth);
+    expectedSize += growth.length;
+  }
   // Advance only after appending complete lines. If interrupted here the
   // next pass checks the same bytes against the chat and cannot double them.
   const next = path.basename(file).replace(/^\d+/, String(start + end));
@@ -2519,8 +2529,7 @@ function appendLines(dst, lines, { expectedSize } = {}) {
   let open = false; // its last line has no newline yet
   try {
     const { size } = fs.fstatSync(fd);
-    // A fresh message may have arrived while matching a late write against
-    // the restored chat. Compare again on the next pull before replaying it.
+    // A new message may itself be the one we are about to replay.
     if (expectedSize !== undefined && size !== expectedSize) return false;
     const last = Buffer.alloc(1);
     open = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== NL;
