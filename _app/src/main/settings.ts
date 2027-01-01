@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import type { Settings } from "../shared/types";
+import type { Protector } from "./browser/vault";
 import { appDataDir } from "./paths";
 import { isModelName, isStartingMode } from "./validate";
 
@@ -104,16 +105,35 @@ export function sanitizeSettingsPatch(patch: unknown): { patch: Partial<Settings
   return { patch: out as Partial<Settings>, rejected };
 }
 
-class SettingsStore extends EventEmitter {
+export class SettingsStore extends EventEmitter {
   private value: Settings = { ...DEFAULT_SETTINGS };
   private file = "";
+  private lock?: Protector;
+  private confirmation?: string;
 
-  load(): Settings {
-    this.file = path.join(appDataDir(), "settings.json");
+  // This receipt stays in this workspace on this PC. A raw settings patch or
+  // project file can't opt in. No receipt is exposed to windows or the phone.
+  private receipt() {
+    return "Pigeon: bypass for personal new chats\n" + this.file;
+  }
+
+  load(lock?: Protector, file = path.join(appDataDir(), "settings.json")): Settings {
+    this.file = file;
+    this.lock = lock;
+    this.confirmation = undefined;
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, "utf8"));
       // A hand-edited or older file keeps only what is still valid.
       this.value = { ...DEFAULT_SETTINGS, ...sanitizeSettingsPatch(raw).patch };
+      try {
+        const saved = raw.bypassConfirmation;
+        if (typeof saved === "string" && saved.length < 16384 && lock?.available() && lock.decrypt(Buffer.from(saved, "base64")) === this.receipt()) {
+          this.confirmation = saved;
+          this.value = { ...this.value, bypassNewChats: true };
+        }
+      } catch {
+        // Another PC, or protection unavailable. Keep the ordinary mode.
+      }
     } catch {
       this.value = { ...DEFAULT_SETTINGS };
     }
@@ -125,10 +145,23 @@ class SettingsStore extends EventEmitter {
   }
 
   set(patch: Partial<Settings>): Settings {
-    this.value = { ...this.value, ...patch };
+    // Picking even the same ordinary mode switches bypass off.
+    return this.write(patch, patch.defaultPermissionMode ? undefined : this.confirmation);
+  }
+
+  /** Called only by the Settings window's dedicated confirmation handler. */
+  confirmBypass(): Settings {
+    if (!this.lock?.available()) throw new Error("Secure storage is unavailable");
+    return this.write({}, this.lock.encrypt(this.receipt()).toString("base64"));
+  }
+
+  private write(patch: Partial<Settings>, confirmation?: string): Settings {
+    const { bypassNewChats: _, ...next } = { ...this.value, ...patch };
     const tmp = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.value, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify({ ...next, bypassConfirmation: confirmation }, null, 2));
     fs.renameSync(tmp, this.file);
+    this.confirmation = confirmation;
+    this.value = confirmation ? { ...next, bypassNewChats: true } : next;
     this.emit("change", this.value, patch);
     return this.value;
   }

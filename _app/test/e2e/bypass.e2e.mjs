@@ -31,7 +31,7 @@ try {
   const projectId = "folder:bypass-e2e";
   await win.evaluate(({ projectId, scratch }) => window.conversations.settings.get().then((s) => window.conversations.settings.set({ folders: { ...s.folders, [projectId]: scratch } })), { projectId, scratch });
   const set = await win.evaluate(() => window.conversations.settings.set({ defaultPermissionMode: "bypassPermissions" }).then(() => window.conversations.settings.get()));
-  check("new chats can't be set to start in it", set.defaultPermissionMode !== "bypassPermissions", set.defaultPermissionMode);
+  check("general settings patches cannot enable bypass for new chats", set.defaultPermissionMode !== "bypassPermissions", set.defaultPermissionMode);
   const sent = await win.evaluate(({ projectId }) => window.conversations.chat.send(null, "Reply with just the word OK.", { projectId, model: "haiku", permissionMode: "default" }), { projectId });
   const id = sent.conversationId;
   check("a chat starts", !!id, JSON.stringify(sent));

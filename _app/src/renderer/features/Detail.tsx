@@ -25,7 +25,9 @@ import { copyMark, OwnCopyBar, useOwnCopy } from "./OwnCopy";
 import { BrowserChip, BrowserPane } from "./Browser";
 import { signInWorkspace } from "./Workspaces";
 import { slots } from "../lib/slots";
-import { ConfirmSheet, type Confirm } from "../components/ConfirmSheet";
+import { ConfirmSheet } from "../components/ConfirmSheet";
+import { bypassConfirm } from "../lib/bypass-confirm";
+import { composerMode } from "../../shared/chat-mode";
 import { ENGINE_OF, LiveAgentCard, ModelMark, companyFor } from "./AgentCall";
 import { ServerBanner } from "./Servers";
 import { ChatNotice, FollowButton } from "./People";
@@ -40,17 +42,6 @@ const MODES: { value: string; label: string; icon: string; hint: string; danger?
   { value: "plan", label: "Plan only", icon: "list-filter", hint: "Thinks and proposes; changes nothing" },
   { value: BYPASS, label: "Bypass permissions", icon: "triangle-alert", hint: "Never asks; anything can run", danger: true },
 ];
-/** Before a chat stops asking: the same warning as No restrictions for the browser. */
-const bypassConfirm = (place: string, onServer: boolean): Confirm => ({
-  title: "Stop asking in this chat?",
-  why: "Not recommended. Commands, file changes and connected tools run without asking you, including ones that delete files or can't be undone. A web page or file the model reads could trick it into running something.",
-  box: `Only this chat, and the agents it starts, until you pick another mode.${onServer ? " On your server it goes on without asking while Pigeon is closed or can't reach it, also if you switch back meanwhile." : ""} The built-in browser still asks before paying, buying or deleting.`,
-  agree: `I understand the model can change or delete anything on ${place} without asking me, and that this is my responsibility.`,
-  confirm: "Bypass permissions",
-  keep: "Keep asking",
-  danger: true,
-});
-
 const EFFORTS: { value: Effort; label: string; hint: string }[] = [
   { value: "low", label: "Low", hint: "Quickest answers, least thinking" },
   { value: "medium", label: "Medium", hint: "Balanced for everyday work" },
@@ -673,7 +664,7 @@ function Composer({
   // Everything below is kept per chat: the conversation, or the new chat's folder.
   const key = composerKey(id, projectId ?? null, folder);
   const [text, setTextState] = useState(() => useStore.getState().composer.drafts[key] ?? "");
-  const defaultMode = useStore((s) => s.settings?.defaultPermissionMode ?? "default");
+  const defaultMode = useStore((s) => composerMode(s.settings, id));
   /** (Until the app says otherwise, it's here. A server has its own.) */
   const onServer = useStore((s) => (id ? !!s.detail?.row.server : !!s.sidebar?.projects.find((p) => p.id === projectId)?.server));
   const claudeHere = useStore((s) => s.info?.claude.found !== false) || onServer;
@@ -938,7 +929,7 @@ function Composer({
     const goesOn = model ?? (chosenCompany && chosenCompany !== "Anthropic" ? chosen : null);
     let r: Awaited<ReturnType<typeof api.chat.send>>;
     try {
-      r = await api.chat.send(id, shell ? command : value, { projectId, folder, asBranch: ownCopy && !shell ? true : undefined, permissionMode: mode ?? defaultMode, model: goesOn, effort, shell, handoff: takeHandoff(), persistent: goalNow ? true : undefined, draftKey: id ? undefined : sentKey, attachments: images.map(({ name, mediaType, data }) => ({ name, mediaType, data })) });
+      r = await api.chat.send(id, shell ? command : value, { projectId, folder, asBranch: ownCopy && !shell ? true : undefined, permissionMode: mode ?? (defaultMode === BYPASS ? undefined : defaultMode), model: goesOn, effort, shell, handoff: takeHandoff(), persistent: goalNow ? true : undefined, draftKey: id ? undefined : sentKey, attachments: images.map(({ name, mediaType, data }) => ({ name, mediaType, data })) });
     } catch (e) {
       r = { ok: false, err: (e as Error).message };
     }
@@ -1139,6 +1130,7 @@ function Composer({
             <button type="button" className={`chip${modeInfo.danger ? " danger" : ""}`} aria-label={`Permission mode: ${modeInfo.label}`} title={`Permission mode: ${modeInfo.label}`} aria-haspopup="menu" aria-expanded={menu?.kind === "mode"} onClick={(e) => setMenu({ kind: "mode", at: (e.currentTarget as HTMLElement).getBoundingClientRect() })}>
               <Icon name={modeInfo.icon} size={14} />
               <span className="chip-label">{modeInfo.label}</span>
+              {modeInfo.danger && <span className="bypass-short">Bypass</span>}
               <Icon name="chevron-down" size={12} />
             </button>
             {!id && copyOk && !onServer && (

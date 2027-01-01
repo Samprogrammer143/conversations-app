@@ -513,6 +513,8 @@ export interface Settings {
   showArchived: boolean;
   defaultModel: string | null;
   defaultPermissionMode: "default" | "acceptEdits" | "plan" | "auto";
+  /** Read-only. This workspace's confirmed choice on this PC for new personal chats. */
+  readonly bypassNewChats?: true;
   /** When a plan's usage limit is reached, the chat carries on with the other company's matching model. */
   switchOnLimit: boolean;
   /** When every plan is at its limit, the chat carries on by itself when the first one resets. */

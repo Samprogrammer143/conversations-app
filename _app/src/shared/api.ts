@@ -297,6 +297,8 @@ export interface ConversationsApi {
   settings: {
     get(): Promise<Settings>;
     set(patch: Partial<Settings>): Promise<Settings>;
+    /** Only the desktop Settings window, after the warning. Returns an explanation on failure. */
+    confirmBypass(): Promise<string | null>;
   };
   /** Percy, the desktop pet (null: not on this system). */
   pet: {
@@ -755,6 +757,7 @@ export const CHANNELS = [
   "server:pickKey",
   "settings:get",
   "settings:set",
+  "settings:confirmBypass",
   "pet:get",
   "pet:set",
   "pet:open",

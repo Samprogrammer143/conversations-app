@@ -1,6 +1,7 @@
 // A Gemini chat's life against a scripted stand-in for `agy acp` (helpers/fake-agy.mjs): turns,
 // queueing, approvals (and approvals whose process has gone), edits written as diffs, Stop, a
 // spent quota, not signed in, and carrying on in a new process without writing the replay again.
+import { composerMode } from "../src/shared/chat-mode";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -237,7 +238,7 @@ describe("held by the app, whatever Antigravity's own mode does", () => {
 
   it("Bypass permissions: commands go through with no card; switched back, the next one asks", async () => {
     useFake();
-    const s = session({ permissionMode: "bypassPermissions" });
+    const s = session({ permissionMode: composerMode({ defaultPermissionMode: "default", bypassNewChats: true }, null) });
     s.send("approve npm install");
     await until(s, idle(s));
     expect(s.pendingRequests()).toEqual([]);

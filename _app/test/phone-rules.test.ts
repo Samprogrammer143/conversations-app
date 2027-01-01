@@ -20,7 +20,7 @@ describe("a phone's calls", () => {
     expect(remoteRefusal("auto:update", ["id"])).toMatch(/on the PC/);
   });
   it("not Codex's install or sign-in, new automations, or the PC's pickers and sign-ins", () => {
-    for (const ch of ["codex:install", "codex:signIn", "codex:signOut", "auto:create", "auto:remove", "app:pickFolder", "workspace:switch", "workspace:setTeam", "follow:bringPick", "follow:open", "percy:signInApp", "percy:phoneStart", "percy:callKey", "percy:open", "guide:recovery", "guide:ask", "server:password", "server:connect", "project:open"]) expect(REMOTE_CHANNELS.has(ch), ch).toBe(false);
+    for (const ch of ["settings:set", "settings:confirmBypass", "codex:install", "codex:signIn", "codex:signOut", "auto:create", "auto:remove", "app:pickFolder", "workspace:switch", "workspace:setTeam", "follow:bringPick", "follow:open", "percy:signInApp", "percy:phoneStart", "percy:callKey", "percy:open", "guide:recovery", "guide:ask", "server:password", "server:connect", "project:open"]) expect(REMOTE_CHANNELS.has(ch), ch).toBe(false);
   });
   it("your connections, but not a command to run, nor signing in to a model", () => {
     for (const ch of ["connections:list", "connections:connect", "connections:signIn", "connections:remove", "connections:setModel", "connections:asks", "guide:accounts"]) expect(REMOTE_CHANNELS.has(ch), ch).toBe(true);

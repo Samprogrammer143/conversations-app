@@ -77,6 +77,7 @@ import type { Preview } from "./chat-import/sources";
 import { allowedClaudeChats, claudeChats, claudeProjects, codexChats, codexSessions, importChats, claudeImportIds, importPlan, rankedChatFolders, sameFolder } from "./import-chats";
 import { mainRemote } from "./workspace";
 import { sanitizeSettingsPatch, settings } from "./settings";
+import { composerMode } from "../shared/chat-mode";
 import { appDataDir, appRepoDir, engineScriptPath, projectsDir, readSyncConfig, repoDir, syncDir, thisMachine } from "./paths";
 import { claudeDefaultModel, claudeInstall, hasWindowsTerminal, refreshClaude } from "./claude";
 import { agyAccount, agyInstall, agyUsage, knownAgyUsage } from "./antigravity/locate";
@@ -3452,7 +3453,9 @@ function registerIpc() {
     // Only the modes the app offers; anything else (dontAsk) falls back to the setting.
     const askedMode = opts?.permissionMode;
     const askedModel = opts?.model;
-    const mode = isPermissionMode(askedMode) ? askedMode : settings.get().defaultPermissionMode;
+    const mode = askedMode === undefined || isPermissionMode(askedMode)
+      ? composerMode(settings.get(), id, askedMode)
+      : settings.get().defaultPermissionMode;
     if (mode === "bypassPermissions" && ((await bypassBlocked()) || there?.server.info?.bypassBlocked)) return { ok: false, err: `${BYPASS_BLOCKED} Pick another mode.` };
     const model = isModelName(askedModel) ? askedModel : settings.get().defaultModel;
     const effort = isEffort(opts?.effort) ? opts.effort : null;
@@ -3818,6 +3821,22 @@ function registerIpc() {
     const loginChoice = sharedStartAtLogin();
     if (loginChoice !== null && loginChoice !== settings.get().startAtLogin) settings.set({ startAtLogin: loginChoice });
     return settings.get();
+  });
+  // Deliberately outside the phone/agent dispatch table. Only the trusted
+  // Settings frame can confirm, and a later ordinary choice always wins.
+  ipcMain.handle("settings:confirmBypass", async (event) => {
+    const win = settingsWin;
+    if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || !win.isFocused())
+      return "Confirm in Settings.";
+    const before = settings.get();
+    if (await bypassBlocked()) return BYPASS_BLOCKED;
+    if (win !== settingsWin || win.isDestroyed() || before !== settings.get()) return "Settings changed. Please try again.";
+    try {
+      settings.confirmBypass();
+      return null;
+    } catch {
+      return "Couldn't save the confirmation securely on this computer. The default hasn't changed.";
+    }
   });
   handle("settings:set", (patch: unknown) => {
     const { patch: clean, rejected } = sanitizeSettingsPatch(patch);
@@ -4644,7 +4663,7 @@ void app.whenReady().then(async () => {
   void bypassBlocked();
   if (sdk.ok) log("app", `Agent SDK from ${sdk.from}`);
   else log("app", `Agent SDK not found: ${sdk.err}`);
-  const s = settings.load();
+  const s = settings.load(process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text" ? undefined : ownLock);
   nativeTheme.themeSource = s.theme;
   nativeTheme.on("updated", () => {
     for (const w of [mainWin, settingsWin]) if (w && !w.isDestroyed()) setTitleBarColors(w);

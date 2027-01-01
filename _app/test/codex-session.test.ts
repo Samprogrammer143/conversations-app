@@ -1,6 +1,7 @@
 // A Codex chat's life against a scripted stand-in for `codex app-server` (helpers/fake-codex.mjs):
 // turns, queueing, Stop while starting, approvals (and approvals whose server has gone), not
 // signed in, Accept edits, and bringing a thread up to date after Claude has answered.
+import { composerMode } from "../src/shared/chat-mode";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -243,7 +244,7 @@ describe("a Codex chat", () => {
   });
 
   it("Bypass permissions: no sandbox and no card, whatever the command; switched back, the next one asks", async () => {
-    const s = session({ permissionMode: "bypassPermissions" });
+    const s = session({ permissionMode: composerMode({ defaultPermissionMode: "default", bypassNewChats: true }, null) });
     try {
       s.start("approve rm -rf build");
       await until(s, () => sent("turn/start").length === 1);

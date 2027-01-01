@@ -676,12 +676,21 @@
   container-type: inline-size;
 }
 /* A narrow message box gives up words, never Send. */
+.composer-controls .bypass-short {
+  display: none;
+}
 @container (max-width: 490px) {
   .alert-switch > span {
     display: none;
   }
 }
 @container (max-width: 455px) {
+  .composer-controls .chip.danger {
+    flex-shrink: 0;
+  }
+  .composer-controls .bypass-short {
+    display: inline;
+  }
   .composer-controls .chip-label:not(.always) {
     display: none;
   }

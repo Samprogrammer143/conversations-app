@@ -2540,6 +2540,7 @@ function seedSettings(w) {
     s = JSON.parse(fs11.readFileSync(path11.join(listWorkspaces().workspaces[0].dataDir, "settings.json"), "utf8"));
   } catch {
   }
+  delete s.bypassConfirmation;
   delete s.folders;
   delete s.projects;
   delete s.projectNames;
@@ -25969,6 +25970,7 @@ var CHANNELS = [
   "server:pickKey",
   "settings:get",
   "settings:set",
+  "settings:confirmBypass",
   "pet:get",
   "pet:set",
   "pet:open",
@@ -33221,11 +33223,28 @@ function sanitizeSettingsPatch(patch) {
 var SettingsStore = class extends EventEmitter13 {
   value = { ...DEFAULT_SETTINGS };
   file = "";
-  load() {
-    this.file = path53.join(appDataDir(), "settings.json");
+  lock;
+  confirmation;
+  // This receipt stays in this workspace on this PC. A raw settings patch or
+  // project file can't opt in. No receipt is exposed to windows or the phone.
+  receipt() {
+    return "Pigeon: bypass for personal new chats\n" + this.file;
+  }
+  load(lock, file4 = path53.join(appDataDir(), "settings.json")) {
+    this.file = file4;
+    this.lock = lock;
+    this.confirmation = void 0;
     try {
       const raw = JSON.parse(fs57.readFileSync(this.file, "utf8"));
       this.value = { ...DEFAULT_SETTINGS, ...sanitizeSettingsPatch(raw).patch };
+      try {
+        const saved = raw.bypassConfirmation;
+        if (typeof saved === "string" && saved.length < 16384 && lock?.available() && lock.decrypt(Buffer.from(saved, "base64")) === this.receipt()) {
+          this.confirmation = saved;
+          this.value = { ...this.value, bypassNewChats: true };
+        }
+      } catch {
+      }
     } catch {
       this.value = { ...DEFAULT_SETTINGS };
     }
@@ -33235,10 +33254,20 @@ var SettingsStore = class extends EventEmitter13 {
     return this.value;
   }
   set(patch) {
-    this.value = { ...this.value, ...patch };
+    return this.write(patch, patch.defaultPermissionMode ? void 0 : this.confirmation);
+  }
+  /** Called only by the Settings window's dedicated confirmation handler. */
+  confirmBypass() {
+    if (!this.lock?.available()) throw new Error("Secure storage is unavailable");
+    return this.write({}, this.lock.encrypt(this.receipt()).toString("base64"));
+  }
+  write(patch, confirmation) {
+    const { bypassNewChats: _, ...next } = { ...this.value, ...patch };
     const tmp = `${this.file}.${process.pid}.tmp`;
-    fs57.writeFileSync(tmp, JSON.stringify(this.value, null, 2));
+    fs57.writeFileSync(tmp, JSON.stringify({ ...next, bypassConfirmation: confirmation }, null, 2));
     fs57.renameSync(tmp, this.file);
+    this.confirmation = confirmation;
+    this.value = confirmation ? { ...next, bypassNewChats: true } : next;
     this.emit("change", this.value, patch);
     return this.value;
   }
@@ -44557,6 +44586,11 @@ function startFollow(a) {
   return follow2;
 }
 
+// src/shared/chat-mode.ts
+function composerMode(settings2, id, picked) {
+  return picked ?? (id === null && settings2?.bypassNewChats ? "bypassPermissions" : settings2?.defaultPermissionMode ?? "default");
+}
+
 // src/main/agents/agy-agent.ts
 function agyStep(call, cwd) {
   const args = call.args ?? call.rawInput ?? {};
@@ -53687,7 +53721,7 @@ function registerIpc() {
     }
     const askedMode = opts?.permissionMode;
     const askedModel = opts?.model;
-    const mode = isPermissionMode(askedMode) ? askedMode : settings.get().defaultPermissionMode;
+    const mode = askedMode === void 0 || isPermissionMode(askedMode) ? composerMode(settings.get(), id, askedMode) : settings.get().defaultPermissionMode;
     if (mode === "bypassPermissions" && (await bypassBlocked() || there?.server.info?.bypassBlocked)) return { ok: false, err: `${BYPASS_BLOCKED} Pick another mode.` };
     const model = isModelName(askedModel) ? askedModel : settings.get().defaultModel;
     const effort = isEffort(opts?.effort) ? opts.effort : null;
@@ -54011,6 +54045,20 @@ The files of this project are on this computer now, in ${cwd}. The empty stand-i
     const loginChoice = sharedStartAtLogin();
     if (loginChoice !== null && loginChoice !== settings.get().startAtLogin) settings.set({ startAtLogin: loginChoice });
     return settings.get();
+  });
+  ipcMain3.handle("settings:confirmBypass", async (event) => {
+    const win = settingsWin;
+    if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || !win.isFocused())
+      return "Confirm in Settings.";
+    const before = settings.get();
+    if (await bypassBlocked()) return BYPASS_BLOCKED;
+    if (win !== settingsWin || win.isDestroyed() || before !== settings.get()) return "Settings changed. Please try again.";
+    try {
+      settings.confirmBypass();
+      return null;
+    } catch {
+      return "Couldn't save the confirmation securely on this computer. The default hasn't changed.";
+    }
   });
   handle("settings:set", (patch) => {
     const { patch: clean2, rejected } = sanitizeSettingsPatch(patch);
@@ -54728,7 +54776,7 @@ void app7.whenReady().then(async () => {
   void bypassBlocked();
   if (sdk.ok) log("app", `Agent SDK from ${sdk.from}`);
   else log("app", `Agent SDK not found: ${sdk.err}`);
-  const s = settings.load();
+  const s = settings.load(process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text" ? void 0 : ownLock);
   nativeTheme3.themeSource = s.theme;
   nativeTheme3.on("updated", () => {
     for (const w of [mainWin, settingsWin]) if (w && !w.isDestroyed()) setTitleBarColors(w);

@@ -1,4 +1,5 @@
 // A ChatSession without Claude Code behind it: the parts the app decides itself.
+import { composerMode } from "../src/shared/chat-mode";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,8 +10,8 @@ process.env.CONVERSATIONS_DATA_DIR = path.join(os.tmpdir(), `conversations-test-
 
 const CWD = "C:\\Users\\alex\\Projects\\chat-e2e";
 
-function session() {
-  const s = new ChatSession({ cwd: CWD, claudePath: "claude.exe", machine: "Home PC", permissionMode: "default" });
+function session(permissionMode: ReturnType<typeof composerMode> = "default") {
+  const s = new ChatSession({ cwd: CWD, claudePath: "claude.exe", machine: "Home PC", permissionMode });
   const fake = { interrupt: vi.fn(async () => {}), getContextUsage: vi.fn(async () => undefined) };
   const x = s as unknown as { q: unknown; input: { items: unknown[] }; set(p: Partial<ChatStatus>): void; handle(m: unknown): void; askPermission(t: string, i: Record<string, unknown>, o: unknown): Promise<{ behavior: string; updatedPermissions?: unknown }> };
   x.q = fake;
@@ -73,6 +74,12 @@ describe("streamed text", () => {
 });
 
 describe("bypassing permissions", () => {
+  it("honours the confirmed personal default at creation, with the same question rules", async () => {
+    const { s, x } = session(composerMode({ defaultPermissionMode: "plan", bypassNewChats: true }, null));
+    expect(s.status.permissionMode).toBe("bypassPermissions");
+    expect(await x.askPermission("Bash", { command: "echo sample" }, option("start"))).toMatchObject({ behavior: "allow" });
+  });
+
   type Asks = { bypass: boolean; q: unknown };
   const on = async () => {
     const all = session();

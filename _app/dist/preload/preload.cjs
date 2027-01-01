@@ -120,7 +120,8 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
     },
     settings: {
       get: () => invoke("settings:get"),
-      set: (patch) => invoke("settings:set", patch)
+      set: (patch) => invoke("settings:set", patch),
+      confirmBypass: () => invoke("settings:confirmBypass")
     },
     pet: {
       get: () => invoke("pet:get"),
@@ -349,8 +350,28 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
 
 // src/preload/preload.ts
 var kindArg = process.argv.find((a) => a.startsWith("--window-kind="));
+var tick = null;
+var confirming = false;
+if (kindArg === "--window-kind=settings") {
+  window.addEventListener("click", (e) => {
+    const target = e.target;
+    if (!e.isTrusted || !(target instanceof Element)) return;
+    if (target instanceof HTMLInputElement && target.hasAttribute("data-bypass-tick")) tick = target.checked ? target : null;
+    if (target.closest("[data-bypass-confirm]") && tick?.isConnected && tick.checked) {
+      tick = null;
+      confirming = true;
+      setTimeout(() => confirming = false, 0);
+    }
+  }, true);
+}
 var api = makeApi({
-  invoke: (channel, ...args) => import_electron.ipcRenderer.invoke(channel, ...args),
+  invoke: (channel, ...args) => {
+    if (channel === "settings:confirmBypass") {
+      if (!confirming) return Promise.reject(new Error("Confirm in Settings."));
+      confirming = false;
+    }
+    return import_electron.ipcRenderer.invoke(channel, ...args);
+  },
   send: (channel, ...args) => import_electron.ipcRenderer.send(channel, ...args),
   on: (event, cb) => {
     const listener = (_e, payload) => cb(payload);

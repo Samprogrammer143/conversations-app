@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgyAccount, AppInfo, CodexAccount, Settings, SidebarData, SyncStatus, WorkspaceInfo } from "../../shared/types";
 import { Icon } from "../components/Icon";
 import { ConfirmSheet } from "../components/ConfirmSheet";
+import { bypassConfirm } from "../lib/bypass-confirm";
+import { composerMode } from "../../shared/chat-mode";
 import { Button, IconButton, Segmented, Toggle } from "../components/controls";
 import { api } from "../lib/api";
 import { SEP, bytes, plural, time24 } from "../lib/format";
@@ -562,7 +564,50 @@ function AgyInstalled() {
   );
 }
 
-/** When a saved sign-in was last used (or saved), as the Passwords list shows it. */
+function DefaultPermissionMode({ settings, set }: { settings: Settings; set: (patch: Partial<Settings>) => void }) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirm = async (yes: boolean) => {
+    setAsking(false);
+    if (!yes) return;
+    setBusy(true);
+    try {
+      setError(await api.settings.confirmBypass());
+    } catch {
+      setError("Couldn’t confirm that choice. Try again in Settings.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Group>
+      <Row label="Ask before tools run" detail={`New chats you start in this workspace on this ${pcWord()}. You can change the mode in any chat. Percy’s chats and automations don’t inherit bypass.`}>
+        <Picker
+          label="Default permission mode"
+          disabled={busy}
+          value={composerMode(settings, null)}
+          leading={settings.bypassNewChats && <Icon name="triangle-alert" size={14} />}
+          onChange={(v) => {
+            setError(null);
+            if (v === "bypassPermissions") setAsking(true);
+            else set({ defaultPermissionMode: v });
+          }}
+          options={[
+            { value: "default", label: "Ask first" },
+            { value: "acceptEdits", label: "Accept edits" },
+            { value: "auto", label: "Auto" },
+            { value: "plan", label: "Plan" },
+            { value: "bypassPermissions", label: "Bypass permissions" },
+          ]}
+        />
+      </Row>
+      {error && <div className="s-detail s-warn" role="alert">{error}</div>}
+      {asking && <ConfirmSheet c={bypassConfirm(`this ${pcWord()} or a connected server`, true, true)} close={confirm} />}
+    </Group>
+  );
+}
+
 export function SettingsApp() {
   const asked = decodeURIComponent(location.hash.split("/").slice(2).join("/"));
   const [at, setAt] = useState(() => place(asked) ?? { section: "general" as Section, sub: null });
@@ -899,21 +944,7 @@ export function SettingsApp() {
                 />
               </Row>
             </Group>
-            <Group>
-              <Row label="Ask before tools run" detail="New chats start in this mode, on any model. Bypassing permissions is turned on in a chat, never for all.">
-                <Segmented
-                  label="Default permission mode"
-                  value={settings.defaultPermissionMode}
-                  onChange={(v) => set({ defaultPermissionMode: v })}
-                  options={[
-                    { value: "default", label: "Ask first" },
-                    { value: "acceptEdits", label: "Accept edits" },
-                    { value: "auto", label: "Auto" },
-                    { value: "plan", label: "Plan" },
-                  ]}
-                />
-              </Row>
-            </Group>
+            <DefaultPermissionMode settings={settings} set={set} />
             <Group title="Earlier chats">
               <button type="button" className="s-row s-link" ref={importRow} onClick={() => (setImported(null), setImportingChats(true))}>
                 <div className="s-text">

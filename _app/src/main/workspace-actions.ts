@@ -204,6 +204,8 @@ function seedSettings(w: Workspace) {
   try {
     s = JSON.parse(fs.readFileSync(path.join(listWorkspaces().workspaces[0].dataDir, "settings.json"), "utf8"));
   } catch {}
+  // Confirmation only applies to the workspace where the person gave it.
+  delete s.bypassConfirmation;
   // Project folders belong to the other account's projects; this one finds its own.
   delete s.folders;
   // (Its list of projects and their names too: they would go up into the new workspace.)

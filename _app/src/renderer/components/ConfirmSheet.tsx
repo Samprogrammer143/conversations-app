@@ -16,6 +16,8 @@ export interface Confirm {
   box?: string | null;
   /** What you tick to say you understand; the confirm button waits for it. */
   agree?: string;
+  /** Require the person to both tick and confirm, including when using the keyboard. */
+  confirmDefaultBypass?: boolean;
   /** The button that goes ahead ("Turn on", "Use Auto"). */
   confirm: string;
   /** The button that keeps things as they are ("Keep it off"). */
@@ -69,13 +71,13 @@ export function ConfirmSheet({ c, close }: { c: Confirm; close: (yes: boolean) =
           )}
           {c.agree && (
             <label className="s-agree">
-              <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
+              <input type="checkbox" data-bypass-tick={c.confirmDefaultBypass || undefined} checked={agreed} onChange={(e) => setAgreed(e.target.checked && (!c.confirmDefaultBypass || e.isTrusted))} />
               <span className="s-detail">{c.agree}</span>
             </label>
           )}
           <div className="s-actions-row">
             {!c.plain && (
-              <Button kind={c.danger ? "danger" : "secondary"} disabled={!ready} onClick={() => ready && close(true)}>
+              <Button kind={c.danger ? "danger" : "secondary"} data-bypass-confirm={c.confirmDefaultBypass || undefined} disabled={!ready} onClick={(e) => ready && (!c.confirmDefaultBypass || e.isTrusted) && close(true)}>
                 {c.confirm}
               </Button>
             )}
