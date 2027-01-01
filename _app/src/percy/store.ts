@@ -13,7 +13,7 @@ export interface PcFile {
 }
 const DAY = 86_400_000;
 /** How long each kind of record is kept (by its prefix). */
-const KEEP: Record<string, number> = { awayEnd: 60 * DAY, msg: 60 * DAY, rx: 60 * DAY, act: 60 * DAY, log: 60 * DAY, job: 14 * DAY, fix: 7 * DAY, said: 14 * DAY, use: 40 * DAY, talk: 400 * DAY, day: 14 * DAY, read: 60 * DAY, origin: 14 * DAY, needs: 60 * DAY, jdg: 30 * DAY, ahead: 2 * DAY, obs: 60 * DAY, home: 3 * DAY, here: 21 * DAY, mind: 14 * DAY, eye: 90 * DAY, list: 30 * DAY, hold: DAY };
+const KEEP: Record<string, number> = { awayEnd: 60 * DAY, msg: 60 * DAY, rx: 60 * DAY, act: 60 * DAY, log: 60 * DAY, job: 14 * DAY, fix: 7 * DAY, said: 14 * DAY, use: 40 * DAY, talk: 400 * DAY, day: 14 * DAY, read: 60 * DAY, origin: 14 * DAY, needs: 60 * DAY, jdg: 30 * DAY, ahead: 2 * DAY, obs: 60 * DAY, home: 3 * DAY, here: 21 * DAY, mind: 14 * DAY, eye: 90 * DAY, list: 30 * DAY, word: 14 * DAY, hold: DAY };
 /** A removal must outlive every copy of what it removed. */
 const REMOVED = 90 * DAY;
 

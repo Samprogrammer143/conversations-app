@@ -11,6 +11,7 @@ import { Watch, type Lease, type LeaseIo } from "../src/percy/lease.ts";
 import { Store, type PcFile } from "../src/percy/store.ts";
 import { LOOK, STEP } from "../src/percy/look.ts";
 import { CHECK } from "../src/percy/check.ts";
+import { WORD } from "../src/percy/word.ts";
 import { MIND, type Noticed } from "../src/percy/mind.ts";
 import type { AppView, Company, LogEntry, Message } from "../src/percy/types.ts";
 import { Core } from "../src/main/percy/core.ts";
@@ -154,6 +155,9 @@ export class Pc {
   /** The check: what it was shown, and what it says ("ask" unless a test says otherwise). */
   checks: Asked[] = [];
   check: (a: Asked) => Promise<Thought> = async () => ({ text: '{"verdict": "ask", "why": "It is not clear."}', tokens: 50 });
+  /** When he goes over what the two of you said, for the record of his word. */
+  records: Asked[] = [];
+  record: (a: Asked) => Promise<Thought> = async () => ({ text: '{"new": [], "settled": []}', tokens: 20 });
   /** What a chat waits for permission for, and what it was told. */
   asking = new Map<string, Asking>();
   replies: { request: string; allow: boolean }[] = [];
@@ -289,7 +293,7 @@ export class Pc {
       plans: { read: async () => (Object.keys(w.plans) as Company[]).map((company) => ({ company, ...w.plans[company] })) },
       brain: {
         think: async (a) => {
-          const [list, play] = a.system === MIND ? [this.minds, this.mind] : a.system === CHECK ? [this.checks, this.check] : a.system === LOOK ? [this.looks, this.look] : a.system === STEP ? [this.steps, this.step] : [this.thoughts, this.think];
+          const [list, play] = a.system === MIND ? [this.minds, this.mind] : a.system === CHECK ? [this.checks, this.check] : a.system === WORD ? [this.records, this.record] : a.system === LOOK ? [this.looks, this.look] : a.system === STEP ? [this.steps, this.step] : [this.thoughts, this.think];
           list.push(a);
           return play(a);
         },

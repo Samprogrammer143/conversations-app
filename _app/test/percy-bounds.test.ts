@@ -295,7 +295,7 @@ describe("the check", () => {
     // He is told of it the next time he thinks.
     pc.see("Something else.");
     await pc.pass(MIN);
-    expect(pc.minds.at(-1)!.prompt).toMatch(/What you did by yourself lately:[^]*Turn the kiln down: done/);
+    expect(pc.minds.at(-1)!.prompt).toMatch(/What you did lately, by the app's own record[^]*, by yourself: Turn the kiln down: done/);
   });
   it("ask: nothing is done, no card is made, and he is told to ask you; your yes in his chat is then the approval", async () => {
     const { pc } = studio("small");
@@ -1109,7 +1109,7 @@ describe("tokens", () => {
     const tools = size(JSON.stringify(toolsFor(pc.core, newTurn(null), "mind").list));
     console.log(`a check: ${size(c.system)} + ${size(c.prompt)} tokens; a thought: ${size(m.system)} + ${size(m.prompt)} + ${tools} for its tools`);
     expect(size(c.system + c.prompt)).toBeLessThan(1500);
-    expect(size(m.system + m.prompt) + tools).toBeLessThan(6000);
+    expect(size(m.system + m.prompt) + tools).toBeLessThan(6200);
   });
   it("of a long conversation the check is shown the end, each line with an end of its own", async () => {
     const { w, pc } = studio("small");

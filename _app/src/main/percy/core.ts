@@ -31,6 +31,7 @@ import { limitOptions, modelName, picture, planFacts } from "../../percy/picture
 import { AFTER_RESET_MS, FRESH_MS, leftOf, LOOK_AGAIN_MS, moveTo, needsReading, planView, resetOf, resetSoon, modelOf, type PlanFact } from "../../percy/plans.ts";
 import { chatRules, concerns, hideSecrets, newTurn, route, TOO_LONG, TRIES, visible, type Deed, type Route } from "../../percy/policy.ts";
 import type { Store } from "../../percy/store.ts";
+import { DEEDS, DEEDS_MAX, DEEDS_MS, deedsText, MOST_WORDS, OPEN_WORDS, portion, WORD, WORD_BACK_MS, WORD_MS, WORD_QUIET_MS, wordAsk, wordIn, WORDS_MAX, wordsText, type Spoken, type Word } from "../../percy/word.ts";
 import { cleanPercySettings, COMPANIES, imagesLabel, MOST_IMAGES, OLD_KINDS, PLAN, type Action, type Away, type Bounds, type Company, type Eye, type Job, type LogEntry, type Message, type Moment, type NotePoint, type Open, type OpenWith, type Order, type PercyFacts, type PercySettings, type PercyState, type PlanView, type Section } from "../../percy/types.ts";
 import { actOn } from "./browser.ts";
 import { PICTURE_TOKENS, type Asking, type CorePorts, type Thought, type Tools } from "./ports.ts";
@@ -362,6 +363,7 @@ export class Core {
       for (const m of this.store.all<Message>("msg")) if (m.waits) this.store.patch<Message>(`msg:${m.id}`, { waits: null, failed: true });
       // What he had noticed is old by then, too.
       for (const n of this.noticed()) this.store.set(`obs:${n.id}`, null);
+      for (const w of this.words()) this.store.set(`word:${w.id}`, null);
       this.store.set(`mind:${this.p.pc.id}`, null);
       this.store.set(`home:${this.p.pc.id}`, null);
       const away = this.away();
@@ -876,7 +878,8 @@ export class Core {
       note: noteText(own.points, now, true),
       eyes: eyesText(this.eyes().filter((e) => e.state === "on"), now),
       may: this.may(),
-      did: wake.kind === "back" && wake.stood ? this.didAlone(now, now - wake.stood.from, DID_MAX.away) : this.didAlone(now),
+      did: wake.kind === "back" && wake.stood ? this.didAlone(now, now - wake.stood.from, DID_MAX.away) : "",
+      word: this.hisRecord(now, wake.kind === "back" && !!wake.stood),
       said: this.saidToday(now),
       most: this.settings.most,
     };
@@ -906,6 +909,59 @@ export class Core {
     for (let size = 0; from > 0 && (size += list[from - 1].length + 1) <= most; ) from--;
     return [...(from ? [`- Before these: ${from} more.`] : []), ...list.slice(from)].join("\n");
   }
+
+  // ------------------------------------------------------------ his word
+
+  /** What he offered, promised or asked and nobody settled; and what he did, as it was recorded. `told`: what he did is told already. */
+  private hisRecord(now: number, told = false): string {
+    const all = this.talk();
+    const open = wordsText(this.words(), now, (w) => {
+      const m = all.find((x) => x.at === w.at && x.kind !== "you");
+      const after = all.filter((x) => x.kind === "you" && x.at > w.at).length;
+      return m?.kind === "said" && !m.read ? "they haven't read it yet" : after ? `they have written ${after === 1 ? "once" : `${after} times`} since` : "they have written nothing since";
+    });
+    const did = told ? "" : deedsText(this.store.all<LogEntry>("log"), now - DEEDS_MS, DEEDS_MAX, (ms) => this.when(ms));
+    return [
+      open ? `${OPEN_WORDS}:\n${fromOutside("your record", open, WORDS_MAX + 200)}` : "",
+      told ? "" : did ? `${DEEDS}:\n${fromOutside("your log", did, DEEDS_MAX + 500)}` : "The app has recorded nothing that you did in the last two days.",
+    ].filter(Boolean).join("\n\n");
+  }
+  private words(): Word[] {
+    return this.store.all<Word>("word").sort((a, b) => a.at - b.at);
+  }
+  /** Once the two of you have gone quiet: what he said since the last time that is still to be settled, and what was settled. */
+  private keepWord() {
+    const now = this.p.now();
+    if (this.atThought() || now < this.wordNot || !this.canJudge()) return;
+    const last = this.store.get<number>("worded:last") ?? now - WORD_BACK_MS;
+    const since = this.talk().filter((m) => m.at > last && ["you", "said", "answer"].includes(m.kind) && m.text.trim()).sort((a, b) => a.at - b.at);
+    if (!since.length || now - since.at(-1)!.at < WORD_QUIET_MS) return;
+    const open = this.words();
+    // (Nothing of his is open and he said nothing: nothing to keep.)
+    if (!open.length && since.every((m) => m.kind === "you")) return void this.store.set("worded:last", since.at(-1)!.at);
+    const said = portion(since.map((m): Spoken => ({ id: m.id, at: m.at, who: m.kind === "you" ? "they" : "he", text: hideSecrets(m.text) })));
+    this.background("word", async () => {
+      const did = deedsText(this.store.all<LogEntry>("log"), last, DEEDS_MAX, (ms) => this.when(ms));
+      const r = await this.thinkWithAny("mind", WORD, wordAsk({ now, open, said, did }), null, WORD_MS);
+      if (!this.on || this.stopped) return;
+      const a = r.kind === "ok" ? wordIn(r.text, open, said) : null;
+      if (!a) {
+        if (r.kind === "ok") this.p.log(`his word, as nobody can use it: ${r.text.slice(0, 200)}`);
+        this.wordNot = this.p.now() + LOOK_AGAIN_MS;
+        return;
+      }
+      for (const id of a.settled) this.store.set(`word:${id}`, null);
+      for (const w of a.fresh) {
+        const id = this.p.id();
+        this.store.set(`word:${id}`, { id, ...w } satisfies Word);
+      }
+      for (const w of this.words().slice(0, -MOST_WORDS)) this.store.set(`word:${w.id}`, null);
+      this.store.set("worded:last", said.at(-1)!.at);
+      this.p.dirty(false);
+    });
+  }
+  private wordNot = 0;
+
   private ownLog(now: number, since = 24 * 60 * MIN) {
     return this.store.all<LogEntry>("log").filter((e) => e.own && now - e.at <= since).sort((a, b) => a.at - b.at);
   }
@@ -1538,6 +1594,7 @@ export class Core {
     // One at a time, what is for you first.)
     this.wonder();
     if (this.watch.here) {
+      this.keepWord();
       this.stepBack();
       this.lookAtOne();
     }
@@ -2071,7 +2128,7 @@ export class Core {
     }
     return `${i >= 0 ? `(${i + 1} earlier messages aren't shown here. read_our_chat brings them.)\n` : ""}${lines.join("\n")}`;
   }
-  private when(ms: number) {
+  when(ms: number) {
     return new Date(ms).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   }
   /** His chat with you in full: further back than he is shown, or where these words came up. */
@@ -2160,6 +2217,7 @@ export class Core {
       `Projects: ${this.p.chats.projects().slice(0, 40).map((x) => JSON.stringify(x.label)).join(", ")}.`,
       own.points.length ? `What you know about them and their work:\n${fromOutside("what you know", noteText(own.points, now, true), NOTE_MAX)}` : "",
       own.eyes.length ? `What you keep an eye on, and what you stopped looking at lately:\n${fromOutside("your list", eyesText(own.eyes, now, true), EYES_MAX)}` : "",
+      this.hisRecord(now),
       seen ? `What you looked up for your latest answers and messages, as it was then (look again where it may have changed, and where you need more of it than is here):\n${seen}` : "",
       thread.length ? `Your chat so far:\n${this.threadText(thread)}` : "",
       call?.calledAbout ? `You are the one who called. What you wanted to tell them, as you gave it to your voice (they may not have heard all of it):\n${fromOutside("what you wanted to tell them", call.calledAbout, 4200)}` : "",

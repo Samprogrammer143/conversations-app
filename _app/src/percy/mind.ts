@@ -168,8 +168,10 @@ export interface MindFacts {
   /** What he keeps an eye on, with what he last found; and what he may do. */
   eyes: string;
   may: string;
-  /** What he did by himself lately, a line each. */
+  /** What he did by himself while he stood in for them, a line each. */
   did: string;
+  /** His own word that is still open, and what he did lately (word.ts), each with its heading. */
+  word?: string;
   said: number;
   most: number;
 }
@@ -212,7 +214,8 @@ export function mindAsk(f: MindFacts): string {
     f.note ? `What you know about them and their work:\n${fromOutside("what you know", f.note, NOTE_MAX)}` : "",
     f.eyes ? `What you keep an eye on, and how it was the last time:\n${fromOutside("your list", f.eyes, EYES_MAX)}` : "",
     f.may,
-    f.did ? `${f.wake.kind === "back" && f.wake.stood ? "What you did by yourself while they were away" : "What you did by yourself lately"}:\n${fromOutside("your log", f.did, DID_MAX.away + 200)}` : "",
+    f.word ?? "",
+    f.did ? `What you did by yourself while they were away:\n${fromOutside("your log", f.did, DID_MAX.away + 200)}` : "",
     `Today you have started ${f.said === 1 ? "1 message" : `${f.said} messages`} by yourself. The most they want in a day is ${f.most}.`,
   ]
     .filter(Boolean)

@@ -5074,7 +5074,7 @@ import path45 from "node:path";
 
 // src/percy/store.ts
 var DAY = 864e5;
-var KEEP2 = { awayEnd: 60 * DAY, msg: 60 * DAY, rx: 60 * DAY, act: 60 * DAY, log: 60 * DAY, job: 14 * DAY, fix: 7 * DAY, said: 14 * DAY, use: 40 * DAY, talk: 400 * DAY, day: 14 * DAY, read: 60 * DAY, origin: 14 * DAY, needs: 60 * DAY, jdg: 30 * DAY, ahead: 2 * DAY, obs: 60 * DAY, home: 3 * DAY, here: 21 * DAY, mind: 14 * DAY, eye: 90 * DAY, list: 30 * DAY, hold: DAY };
+var KEEP2 = { awayEnd: 60 * DAY, msg: 60 * DAY, rx: 60 * DAY, act: 60 * DAY, log: 60 * DAY, job: 14 * DAY, fix: 7 * DAY, said: 14 * DAY, use: 40 * DAY, talk: 400 * DAY, day: 14 * DAY, read: 60 * DAY, origin: 14 * DAY, needs: 60 * DAY, jdg: 30 * DAY, ahead: 2 * DAY, obs: 60 * DAY, home: 3 * DAY, here: 21 * DAY, mind: 14 * DAY, eye: 90 * DAY, list: 30 * DAY, word: 14 * DAY, hold: DAY };
 var REMOVED = 90 * DAY;
 function cleanPcFile(v) {
   const o = v;
@@ -15271,7 +15271,8 @@ ${fromOutside("what you know", f.note, NOTE_MAX)}` : "",
     f.eyes ? `What you keep an eye on, and how it was the last time:
 ${fromOutside("your list", f.eyes, EYES_MAX)}` : "",
     f.may,
-    f.did ? `${f.wake.kind === "back" && f.wake.stood ? "What you did by yourself while they were away" : "What you did by yourself lately"}:
+    f.word ?? "",
+    f.did ? `What you did by yourself while they were away:
 ${fromOutside("your log", f.did, DID_MAX.away + 200)}` : "",
     `Today you have started ${f.said === 1 ? "1 message" : `${f.said} messages`} by yourself. The most they want in a day is ${f.most}.`
   ].filter(Boolean).join("\n\n");
@@ -15602,6 +15603,67 @@ function limitOptions(a) {
   return out;
 }
 
+// src/percy/word.ts
+var MOST_WORDS = 30;
+var WORD_MAX = 240;
+var WORDS_MAX = 8e3;
+var WORD_QUIET_MS = 2 * 6e4;
+var WORD_BACK_MS = 2 * 864e5;
+var WORD_MS = 9e4;
+var SPOKEN_MAX = 4e4;
+var ONE_MAX = 4e3;
+var WORD = `${SELF}
+
+You keep the record of your own word: what you offered this person, what you promised them, and what you asked them, for as long as it is open. You are shown what stands in it now, what the two of you have said since, and what you did in that time as the app recorded it.
+
+Something is open from the moment you said it until it is settled: it has happened, they have answered it or turned it down, or it has lost its point. That they went on to something else doesn't settle it. Whether you did something is for the record of what you did to say, or for them; your own words alone don't settle it. What you only told them, with nothing left to come from you or from them, was never open.
+
+Answer with JSON only: {"new": [{"m": <the number of your message>, "what": "<one plain sentence, clear by itself in two weeks: what you offered, promised or asked, and about what>"}], "settled": [<the numbers of those that are settled now>]}. Both lists can be empty, and often are.`;
+function portion(list3) {
+  let room2 = SPOKEN_MAX;
+  const n = list3.findIndex((x) => (room2 -= Math.min(ONE_MAX, x.text.length) + 60) < 0);
+  return n < 0 ? list3 : list3.slice(0, Math.max(1, n));
+}
+function wordAsk(f) {
+  const at2 = (ms) => new Date(ms).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return [
+    `Now: ${at2(f.now)}.`,
+    f.open.length ? `Open in your record:
+${fromOutside("your record", f.open.map((w, i) => `- [${i + 1}] ${at2(w.at)}: ${w.what}`).join("\n"), WORDS_MAX + 2e3)}` : "Nothing is open in your record.",
+    `Said since:
+${f.said.map((x, i) => x.who === "they" ? `- ${at2(x.at)}, they wrote: ${plain(x.text, ONE_MAX)}` : `- [message ${i + 1}] ${at2(x.at)}, you wrote: ${fromOutside("what you said then", plain(x.text, ONE_MAX), ONE_MAX + 100)}`).join("\n")}`,
+    f.did ? `What you did in that time, as the app recorded it:
+${fromOutside("your log", f.did, DEEDS_MAX + 500)}` : "The app recorded nothing that you did in that time."
+  ].join("\n\n");
+}
+function wordIn(text4, open2, said) {
+  const o = jsonIn(text4);
+  if (!o || typeof o !== "object" || !(Array.isArray(o.new) || Array.isArray(o.settled))) return null;
+  const fresh2 = (Array.isArray(o.new) ? o.new : []).flatMap((x) => {
+    const m = said[Number(x?.m) - 1];
+    const what = line(x?.what, WORD_MAX);
+    return m?.who === "he" && what ? [{ at: m.at, what }] : [];
+  });
+  return { fresh: fresh2, settled: [...new Set((Array.isArray(o.settled) ? o.settled : []).flatMap((n) => open2[Number(n) - 1]?.id ?? []))] };
+}
+function wordsText(open2, now, since) {
+  const all = [...open2].sort((a, b) => a.at - b.at).map((w) => `- ${span(now - w.at)} ago: ${w.what}${since(w) ? ` (${since(w)})` : ""}`);
+  let from = all.length;
+  for (let size = 0; from > 0 && (size += all[from - 1].length + 1) <= WORDS_MAX; ) from--;
+  return all.slice(from).join("\n");
+}
+var OPEN_WORDS = "What you offered, promised or asked them that is still open, by your record (the last minutes aren't in it yet)";
+var DEEDS_MAX = 4500;
+var DEEDS_MS = 2 * 864e5;
+var DEEDS = "What you did lately, by the app's own record, which has all of it but what you looked up, noted down or said (\u201Cyou\u201D in it is them, \u201Che\u201D is you; older things are in my_log)";
+var HOW = { started: "under way", ok: "done", failed: "it didn't work", waiting: "not done, it waits for their yes", no: "not done, they said no" };
+function deedsText(log3, from, most, at2) {
+  const list3 = log3.filter((e) => e.at >= from && !e.quiet).sort((a, b) => a.at - b.at).map((e) => `- ${at2(e.at)}${e.by === "alone" ? ", by yourself" : ""}: ${plain(e.what, 200)}${e.chat ? ` (chat:${e.chat})` : ""}: ${e.undone ? "done, and they took it back" : HOW[e.outcome]}.${(e.answers ?? 0) > 1 && e.exact ? ` Among them: ${plain(e.exact.slice(-500), 500)}` : e.by === "alone" && e.why ? ` Why: ${plain(e.why, 160)}` : ""}`);
+  let n = list3.length;
+  for (let size = 0; n > 0 && (size += list3[n - 1].length + 1) <= most; ) n--;
+  return [...n ? [`- Before these: ${n} more.`] : [], ...list3.slice(n)].join("\n");
+}
+
 // src/main/percy/browser.ts
 var PAGE_CHANGED = "The page is no longer as it was when this was looked at, so nothing was done.";
 var same6 = (a, b) => !a || !b ? !a && !b : a.name === b.name && a.role === b.role && a.secret === b.secret && a.frame === b.frame && a.goes === b.goes && a.form === b.form;
@@ -15921,7 +15983,7 @@ ${fromOutside(`chat:${c.id}`, wants)}` : ""}` };
   });
   tool("my_log", "What Percy did lately, and why.", {}, [], false, async () => {
     const list3 = core.store.all("log").sort((x, y) => y.at - x.at).slice(0, 40);
-    return { text: list3.length ? list3.map((e) => `${new Date(e.at).toISOString().slice(0, 16)} ${e.what} (${e.why})${{ started: ": under way", ok: "", failed: ": failed", waiting: "", no: "" }[e.outcome]}${e.chat ? ` chat:${e.chat}` : ""}`).join("\n") : "Nothing yet." };
+    return { text: list3.length ? list3.map((e) => `${core.when(e.at)}: ${e.what} (${e.why})${e.quiet ? "" : `: ${e.undone ? "done, and they took it back" : HOW[e.outcome]}`}${(e.answers ?? 0) > 1 && e.exact ? `. Among them: ${plain(e.exact.slice(-500), 500)}` : ""}${e.chat ? ` chat:${e.chat}` : ""}`).join("\n") : "Nothing yet." };
   });
   const appOn = async (v) => {
     const name = str(v, 100);
@@ -16797,6 +16859,7 @@ var Core = class {
       for (const m of this.moments()) this.store.set(`moment:${m.id}`, null);
       for (const m of this.store.all("msg")) if (m.waits) this.store.patch(`msg:${m.id}`, { waits: null, failed: true });
       for (const n of this.noticed()) this.store.set(`obs:${n.id}`, null);
+      for (const w of this.words()) this.store.set(`word:${w.id}`, null);
       this.store.set(`mind:${this.p.pc.id}`, null);
       this.store.set(`home:${this.p.pc.id}`, null);
       const away = this.away();
@@ -17264,7 +17327,8 @@ var Core = class {
       note: noteText(own2.points, now, true),
       eyes: eyesText(this.eyes().filter((e) => e.state === "on"), now),
       may: this.may(),
-      did: wake.kind === "back" && wake.stood ? this.didAlone(now, now - wake.stood.from, DID_MAX.away) : this.didAlone(now),
+      did: wake.kind === "back" && wake.stood ? this.didAlone(now, now - wake.stood.from, DID_MAX.away) : "",
+      word: this.hisRecord(now, wake.kind === "back" && !!wake.stood),
       said: this.saidToday(now),
       most: this.settings.most
     };
@@ -17290,6 +17354,57 @@ var Core = class {
     for (let size = 0; from > 0 && (size += list3[from - 1].length + 1) <= most; ) from--;
     return [...from ? [`- Before these: ${from} more.`] : [], ...list3.slice(from)].join("\n");
   }
+  // ------------------------------------------------------------ his word
+  /** What he offered, promised or asked and nobody settled; and what he did, as it was recorded. `told`: what he did is told already. */
+  hisRecord(now, told2 = false) {
+    const all = this.talk();
+    const open2 = wordsText(this.words(), now, (w) => {
+      const m = all.find((x) => x.at === w.at && x.kind !== "you");
+      const after = all.filter((x) => x.kind === "you" && x.at > w.at).length;
+      return m?.kind === "said" && !m.read ? "they haven't read it yet" : after ? `they have written ${after === 1 ? "once" : `${after} times`} since` : "they have written nothing since";
+    });
+    const did = told2 ? "" : deedsText(this.store.all("log"), now - DEEDS_MS, DEEDS_MAX, (ms) => this.when(ms));
+    return [
+      open2 ? `${OPEN_WORDS}:
+${fromOutside("your record", open2, WORDS_MAX + 200)}` : "",
+      told2 ? "" : did ? `${DEEDS}:
+${fromOutside("your log", did, DEEDS_MAX + 500)}` : "The app has recorded nothing that you did in the last two days."
+    ].filter(Boolean).join("\n\n");
+  }
+  words() {
+    return this.store.all("word").sort((a, b) => a.at - b.at);
+  }
+  /** Once the two of you have gone quiet: what he said since the last time that is still to be settled, and what was settled. */
+  keepWord() {
+    const now = this.p.now();
+    if (this.atThought() || now < this.wordNot || !this.canJudge()) return;
+    const last2 = this.store.get("worded:last") ?? now - WORD_BACK_MS;
+    const since = this.talk().filter((m) => m.at > last2 && ["you", "said", "answer"].includes(m.kind) && m.text.trim()).sort((a, b) => a.at - b.at);
+    if (!since.length || now - since.at(-1).at < WORD_QUIET_MS) return;
+    const open2 = this.words();
+    if (!open2.length && since.every((m) => m.kind === "you")) return void this.store.set("worded:last", since.at(-1).at);
+    const said = portion(since.map((m) => ({ id: m.id, at: m.at, who: m.kind === "you" ? "they" : "he", text: hideSecrets(m.text) })));
+    this.background("word", async () => {
+      const did = deedsText(this.store.all("log"), last2, DEEDS_MAX, (ms) => this.when(ms));
+      const r = await this.thinkWithAny("mind", WORD, wordAsk({ now, open: open2, said, did }), null, WORD_MS);
+      if (!this.on || this.stopped) return;
+      const a = r.kind === "ok" ? wordIn(r.text, open2, said) : null;
+      if (!a) {
+        if (r.kind === "ok") this.p.log(`his word, as nobody can use it: ${r.text.slice(0, 200)}`);
+        this.wordNot = this.p.now() + LOOK_AGAIN_MS;
+        return;
+      }
+      for (const id of a.settled) this.store.set(`word:${id}`, null);
+      for (const w of a.fresh) {
+        const id = this.p.id();
+        this.store.set(`word:${id}`, { id, ...w });
+      }
+      for (const w of this.words().slice(0, -MOST_WORDS)) this.store.set(`word:${w.id}`, null);
+      this.store.set("worded:last", said.at(-1).at);
+      this.p.dirty(false);
+    });
+  }
+  wordNot = 0;
   ownLog(now, since = 24 * 60 * MIN2) {
     return this.store.all("log").filter((e) => e.own && now - e.at <= since).sort((a, b) => a.at - b.at);
   }
@@ -17856,6 +17971,7 @@ var Core = class {
     this.tidyPictures(now);
     this.wonder();
     if (this.watch.here) {
+      this.keepWord();
       this.stepBack();
       this.lookAtOne();
     }
@@ -18442,6 +18558,7 @@ ${planned.asked}` : "",
 ${fromOutside("what you know", noteText(own2.points, now, true), NOTE_MAX)}` : "",
       own2.eyes.length ? `What you keep an eye on, and what you stopped looking at lately:
 ${fromOutside("your list", eyesText(own2.eyes, now, true), EYES_MAX)}` : "",
+      this.hisRecord(now),
       seen2 ? `What you looked up for your latest answers and messages, as it was then (look again where it may have changed, and where you need more of it than is here):
 ${seen2}` : "",
       thread.length ? `Your chat so far:
@@ -47690,7 +47807,7 @@ var isGoogleSignInUrl = (u) => {
     return false;
   }
 };
-var HOW = {
+var HOW2 = {
   claude: { args: ["auth", "login", "--claudeai"], name: "Claude Code", mine: isClaudeSignInUrl },
   codex: { args: ["login", "--device-auth"], name: "Codex", mine: isChatGptSignInUrl, code: /^\s*([A-Z0-9]{4,5}-[A-Z0-9]{4,6})\s*$/m },
   agy: { args: ["login", "--no-browser"], name: "Antigravity", mine: isGoogleSignInUrl }
@@ -47700,7 +47817,7 @@ var keyOf = (s, tool) => `${s.id}:${tool}`;
 var lastWords = (out) => out.split("\n").map((l) => l.trim()).filter((l) => l && !/^paste /i.test(l)).pop()?.replace(/^error:\s*/i, "").slice(0, 300) ?? "";
 async function signInOnServer(s, tool, ended) {
   cancelSignIn(s, tool);
-  const how = HOW[tool];
+  const how = HOW2[tool];
   try {
     await s.connect(true);
   } catch (e) {

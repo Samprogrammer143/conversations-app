@@ -6,6 +6,7 @@
 
 import { companyOfId } from "../../shared/models.ts";
 import type { ModelChoice } from "../../shared/types.ts";
+import { HOW } from "../../percy/word.ts";
 import { REACTIONS } from "../../percy/reactions.ts";
 import { appNamed, fromOutside, ownInput, ownName, sameName, withoutDoubles, type AppTool } from "../../percy/apps.ts";
 import { LOOK_CALLS, line as clean, STEP_CALLS } from "../../percy/look.ts";
@@ -190,7 +191,7 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
   });
   tool("my_log", "What Percy did lately, and why.", {}, [], false, async () => {
     const list = core.store.all<LogEntry>("log").sort((x, y) => y.at - x.at).slice(0, 40);
-    return { text: list.length ? list.map((e) => `${new Date(e.at).toISOString().slice(0, 16)} ${e.what} (${e.why})${{ started: ": under way", ok: "", failed: ": failed", waiting: "", no: "" }[e.outcome]}${e.chat ? ` chat:${e.chat}` : ""}`).join("\n") : "Nothing yet." };
+    return { text: list.length ? list.map((e) => `${core.when(e.at)}: ${e.what} (${e.why})${e.quiet ? "" : `: ${e.undone ? "done, and they took it back" : HOW[e.outcome]}`}${(e.answers ?? 0) > 1 && e.exact ? `. Among them: ${plain(e.exact.slice(-500), 500)}` : ""}${e.chat ? ` chat:${e.chat}` : ""}`).join("\n") : "Nothing yet." };
   });
   const appOn = async (v: unknown) => {
     const name = str(v, 100);

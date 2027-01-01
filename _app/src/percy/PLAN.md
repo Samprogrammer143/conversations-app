@@ -250,3 +250,14 @@ Stages:
    - It stops when you write, change his boundaries or switch him off, and after 3 failures in a row; he is
      told what was done and what wasn't, and so is the Log.
    - What he does of his own accord has the limits it had.
+9. His word and his deeds (1 January 2027; `word.ts`).
+   - A chat grows longer than what he is shown of it, so an offer nobody answered was gone. Once the two of
+     you have been quiet for two minutes, a thought of its own goes over what was said since the last time
+     and keeps what he offered, promised or asked (`word:<id>`, one sentence each), until it has happened,
+     you answered it or turned it down, or it has lost its point. 30 at most, for 14 days. He is shown them
+     whenever he thinks or answers; what to do about them is his. Nothing wakes him for one.
+   - What he did stands beside it, from the log of the last two days, with how each thing ended, also what
+     failed or waits for your yes, and also what he did on your word. Both have a fixed room in letters.
+   - Against beta 30, 14 made-up situations three times each, graded without saying who wrote what: 42 of
+     42 (26 of 28 once more, with the final wording), and 30 of 42 before. A first try, with what was wanted, what came of it and what was said for each
+     of his chats, was no better than before and isn't in here: he reads chats well already.
