@@ -1,3 +1,5 @@
+import { LOGIN_PLAN } from "./login-destination";
+
 // Scripts the app runs in a page's isolated world (the page's own scripts can't see or change
 // them): reading the page for a model, finding what it means to click, and drawing the ring and
 // cursor that show you what it is doing. A password field's value is never read.
@@ -627,8 +629,8 @@ export const TAKE_LOGIN = String.raw`(() => { const l = window.__cvLogin || null
  * "moved": the page is now another site; "unsafe": the form would send it elsewhere;
  * "no-form": nothing to sign in with here.
  */
-export const FILL_LOGIN = (expectedOrigin: string, username: string, password: string) => String.raw`(() => {
-  if (location.origin !== ${JSON.stringify(expectedOrigin)}) return "moved";
+export const FILL_LOGIN = (expectedOrigin: string, choice?: { key: string; username: string; password: string | null }) => String.raw`(() => {
+  if (window !== top || location.origin !== ${JSON.stringify(expectedOrigin)} || window.origin !== location.origin) return "moved";
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
   if (location.protocol !== "https:" && !local) return "unsafe";
   const vis = (el) => { const r = el.getBoundingClientRect(); return r.width && r.height && getComputedStyle(el).visibility !== "hidden"; };
@@ -638,41 +640,41 @@ export const FILL_LOGIN = (expectedOrigin: string, username: string, password: s
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const safeForm = (form) => {
-    if (!form) return true;
-    if ((form.getAttribute("method") || "get").toLowerCase() !== "post" && form.getAttribute("action") !== null) return false;
-    try { return new URL(form.action, location.href).origin === location.origin; } catch { return false; }
-  };
-  const U = ${JSON.stringify(username)}, P = ${JSON.stringify(password)};
+  ${LOGIN_PLAN}
   const pw = [...document.querySelectorAll("input[type=password]")].find(vis);
-  if (!pw) {
-    // A username-first page: only a field that says it is the username, inside a sign-in form.
-    const user = [...document.querySelectorAll("form input")].filter((f) => vis(f) && typed(f)).find((f) => /(^|\s)(username|email)(\s|$)/i.test(f.autocomplete || ""));
-    if (!user || !U) return "no-form";
-    if (!safeForm(user.closest("form"))) return "unsafe";
-    set(user, U);
-    return "username";
+  const inputs = [...document.querySelectorAll("input")].filter(f => vis(f) && typed(f));
+  const user = pw ? inputs.filter(f => f.form === pw.form && (f.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING)).pop()
+    : inputs.find(f => f.form && /(^|\s)(username|email)(\s|$)/i.test(f.autocomplete || ""));
+  if (!pw && !user) return "no-form";
+  const form = (pw || user).form;
+  const choice = ${JSON.stringify(choice ?? null)};
+  if (!choice) {
+    const plan = planFor(form, user, pw);
+    if (!plan) return "unsafe";
+    const key = crypto.randomUUID();
+    window.__cvSignIn = { key, plan, pw, user };
+    return { key, step: pw ? "password" : "username", posts: plan.posts };
   }
-  const form = pw.closest("form");
-  const button = (form || document).querySelector("button[type=submit], input[type=submit], form button:not([type])");
-  if (form) {
-    // Where it really goes: the button's own formaction / formmethod win over the form's.
-    const action = button && form.contains(button) && button.hasAttribute("formaction") ? button.formAction : form.action;
-    const method = ((button && form.contains(button) && button.getAttribute("formmethod")) || form.getAttribute("method") || "get").toLowerCase();
-    try { if (new URL(action, location.href).origin !== location.origin) return "unsafe"; } catch { return "unsafe"; }
-    // GET to an address puts the password in it. (A GET form with no action is a script's sign-in;
-    // should it send itself anyway, the app stops any request with the password in it.)
-    if (method !== "post" && (form.hasAttribute("action") || (button && button.hasAttribute("formaction")))) return "unsafe";
-  }
-  const scope = form || document;
-  const user = [...scope.querySelectorAll("input")].filter((f) => vis(f) && typed(f) && f.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
+  const prior = window.__cvSignIn;
+  delete window.__cvSignIn;
+  if (!prior || prior.key !== choice.key || prior.pw !== pw || prior.user !== user || !prior.plan.valid()) return "unsafe";
+  const { plan } = prior;
+  const { username: U, password: P } = choice;
+  if (!pw && U) plan.watch();
   if (user && U) set(user, U);
-  set(pw, P);
+  if (!pw) return !U ? "no-form" : plan.valid() ? "username" : "unsafe";
+  if (!P || !plan.valid() || !vis(pw) || pw.type !== "password") return "unsafe";
+  plan.watch();
   window.__cvFilled = P;
   window.__cvFilledEls = window.__cvFilledEls || new WeakSet();
   window.__cvFilledEls.add(pw);
-  if (form && form.requestSubmit) button && form.contains(button) ? form.requestSubmit(button) : form.requestSubmit();
+  set(pw, P);
+  if (!plan.valid()) { pw.value = ""; return "unsafe"; }
+  const button = form ? plan.buttons.find(b => b.type === "submit") :
+    [...document.querySelectorAll("button[type=submit],input[type=submit]")].find(b => !b.form);
+  if (form) HTMLFormElement.prototype.requestSubmit.call(form, button);
   else if (button) button.click();
   else pw.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+  if (plan.blocked()) { pw.value = ""; return "unsafe"; }
   return "ok";
 })()`;

@@ -17,6 +17,7 @@ import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { BrowserPreferences, LoginOffer } from "../../shared/api";
 import { manualLogin, type LoginForm } from "./manual-login";
+import { allowedLoginPosts } from "./login-destination";
 import { browserOrigin, browserSiteAccess } from "./preferences";
 import { VaultLocked, type Vault } from "./vault";
 import { addressFor, isFrameUrl, isPageUrl, isWebUrl } from "./address";
@@ -397,7 +398,7 @@ export class BrowserPane extends EventEmitter {
   /** A sign-in you just made, waiting for your answer to the offer to save it (the password stays here). */
   private pendingSave = new Map<number, { origin: string; username: string; password: string }>();
   private formTimer?: NodeJS.Timeout;
-  private forms = new Map<number, { key: string; ids: string[]; busy: boolean }>();
+  private forms = new Map<number, { key: string; ids: string[]; posts: string[]; busy: boolean }>();
   private usernameFirst = new Map<number, { origin: string; id: string; until: number }>();
   /** A sign-in you just sent, kept until the next page shows it worked (no sign-in form left). */
   private candidate = new Map<number, { origin: string; username: string; password: string; at: number; seq: number; page: number }>();
@@ -406,6 +407,9 @@ export class BrowserPane extends EventEmitter {
   private noticeTimers = new Map<number, NodeJS.Timeout>();
   /** For a little while after a fill: the password's forms in an address, and the site it may be posted to. */
   private fillGuards = new Map<number, { password: string; origin: string; until: number }>();
+  // Pin the destination for as long as this document can submit the filled
+  // form, even after the short-lived credential guard has been discarded.
+  private loginPosts = new Map<number, { origin: string; posts: string[] }>();
   /** A page load stopped because the model wasn't allowed there (said in its next result). */
   private blockedNav = new Map<number, string>();
   /** Tabs drawn just out of sight for screenshots: place() leaves them be. */
@@ -428,9 +432,9 @@ export class BrowserPane extends EventEmitter {
       // A model's tab keeps to the model's rules, except where you just sent it yourself.
       const controlled = request.resourceType === "mainFrame" && !!owner && !this.yoursNow(id!);
       const cancel = controlled && !this.allowedForModel(request.url);
-      if (cancel) this.blockedNav.set(id!, request.url);
-      // Just after the app filled a saved password in: nothing may carry it in an address, nor post to another site.
-      done({ cancel: cancel || (id != null && this.carriesPassword(id, request.url, request.method)) });
+      const unsafe = id != null && this.carriesPassword(id, request.url, request.method, request.resourceType);
+      if (cancel && !unsafe) this.blockedNav.set(id!, request.url);
+      done({ cancel: cancel || unsafe });
     });
     // No camera, microphone, location, notifications or the like for web pages here.
     this.session.setPermissionRequestHandler((_wc, _p, done) => done(false));
@@ -497,6 +501,7 @@ export class BrowserPane extends EventEmitter {
     wc.on("did-start-loading", () => ((tab.loading = true), this.changed()));
     wc.on("did-stop-loading", () => ((tab.loading = false), this.changed()));
     wc.on("did-navigate", (_e, u) => {
+      this.loginPosts.delete(id);
       tab.url = u;
       const origin = browserOrigin(u);
       if (this.usernameFirst.get(id)?.origin !== origin) this.usernameFirst.delete(id);
@@ -606,6 +611,7 @@ export class BrowserPane extends EventEmitter {
     });
     wc.on("unresponsive", () => log("browser", "a tab's page isn't responding"));
     wc.setWindowOpenHandler(({ url, disposition, postBody }) => {
+      if ((postBody && this.loginPosts.has(wc.id)) || this.carriesPassword(wc.id, url, "GET", "mainFrame")) return { action: "deny" };
       const owner = this.owners.get(wc.id);
       if (owner && !this.yoursNow(wc.id)) return this.opensForModel(wc.id, url, !!postBody);
       if (!isPageUrl(url)) return { action: "deny" };
@@ -866,6 +872,7 @@ export class BrowserPane extends EventEmitter {
     this.usernameFirst.delete(id);
     this.candidate.delete(id);
     this.fillGuards.delete(id);
+    this.loginPosts.delete(id);
     clearTimeout(this.noticeTimers.get(id));
     this.noticeTimers.delete(id);
     this.forgetTab(id);
@@ -1114,7 +1121,7 @@ export class BrowserPane extends EventEmitter {
     if (wc.isLoadingMainFrame() || this.forms.get(id)?.busy) return;
     const form: LoginForm | null = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: manualLogin(origin) }]);
     if (origin !== this.personalOrigin(id) || this.forms.get(id)?.busy) return;
-    if (!form) {
+    if (!form || !allowedLoginPosts(origin, form.posts)) {
       if (t.tab.fillOffer) this.clearForm(id);
       return;
     }
@@ -1124,7 +1131,7 @@ export class BrowserPane extends EventEmitter {
     const first = this.usernameFirst.get(id);
     if (form.step === "password" && first?.origin === origin && first.until > Date.now())
       accounts.sort((a, b) => Number(b.id === first.id) - Number(a.id === first.id));
-    this.forms.set(id, { key: form.key, ids: accounts.map((l) => l.id), busy: false });
+    this.forms.set(id, { key: form.key, posts: form.posts, ids: accounts.map((l) => l.id), busy: false });
     t.tab.fillOffer = accounts.length ? { key: form.key, origin, step: form.step, usernames: accounts.map((l) => l.username) } : null;
     this.changed();
   }
@@ -1153,7 +1160,8 @@ export class BrowserPane extends EventEmitter {
       const password = await vault.forForm(login, origin, username, step === "password", hello);
       if (this.forms.get(id) !== form || this.personalOrigin(id) !== origin || wc.isLoadingMainFrame() ||
           (process.platform === "win32" && this.preferences().helloFirst !== hello)) return changed;
-      if (password) this.guardFill(id, origin, password);
+      if (password) this.guardFill(id, origin, password, form.posts);
+      else if (form.posts.length) this.loginPosts.set(id, { origin, posts: form.posts });
       const result = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: manualLogin(origin, { key, username, password }) }]);
       if (result !== step || this.forms.get(id) !== form) return changed;
       if (step === "username") this.usernameFirst.set(id, { id: login, origin, until: Date.now() + 120_000 });
@@ -1301,6 +1309,13 @@ export class BrowserPane extends EventEmitter {
     let login = logins.find((l) => l.quiet) ?? logins[0];
     if (!login || !origin) throw new AgentRefused(`There's no saved password for ${host}. Ask the user to sign in in the browser beside the chat; the app then offers to save it for next time.`);
     await this.freshAfterScript(id, wc, "signing in");
+    // No credentials leave the main process until the document and every
+    // possible submitter have been checked. The handle pins them across Hello.
+    const form: LoginForm | string = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin) }]).catch(() => "error");
+    if (form === "no-form") throw new AgentRefused("There's no sign-in form on this page. Open the site's sign-in page first.");
+    if (!form || typeof form === "string" || !allowedLoginPosts(origin, form.posts) || form.posts.some(url => !this.allowedForModel(url)))
+      throw new AgentRefused("This sign-in form could send the password somewhere other than a verified HTTPS address on this site. The app didn't fill it in.");
+    this.stillUsable(key, id, signal);
     const who = OPENAI.test(owner.model) ? "Codex" : "Claude";
     // Without Windows Hello locking them (or with "Ask for Windows Hello first" off), the chat's approval card asks.
     // The app's own card always comes first and names the site and the model: Windows Hello's prompt
@@ -1351,13 +1366,20 @@ export class BrowserPane extends EventEmitter {
     }
     // Turned off, or removed, in the meantime.
     if (quiet !== null && (await vault!.openQuietly(login.id, origin).catch(() => null)) === null) throw new AgentRefused("The user just stopped chats from signing in here without asking, so the app didn't. Try again to ask them.");
+    this.stillUsable(key, id, signal);
+    if (!this.preferences().signInForModels || this.modeNow(key, owner) === "plan" ||
+        this.scripted.has(id) || browserOrigin(wc.getURL()) !== origin)
+      throw new AgentRefused("The page or sign-in permissions changed. The app didn't fill the form.");
     this.blockedNav.delete(id);
-    this.guardFill(id, origin, password);
+    if (form.posts.some(url => !this.allowedForModel(url))) throw new AgentRefused("The sign-in destination is blocked for models.");
+    this.guardFill(id, origin, password, form.posts);
     if (quiet !== null) {
       this.quietSignIns.set(origin, [...(this.quietSignIns.get(origin) ?? []), Date.now()].slice(-QUIET_SIGN_INS));
       log("browser", `signed in to ${host} for ${who} without asking, as you set`);
     }
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, login.username, password) }]).catch(() => "error");
+    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FILL_LOGIN(origin, {
+      key: form.key, username: login.username, password: form.step === "password" ? password : null,
+    }) }]).catch(() => "error");
     password = "";
     if (r === "no-form") throw new AgentRefused("There's no sign-in form on this page. Open the site's sign-in page first.");
     if (r === "moved") throw new AgentRefused("The page moved to another site before the app signed in, so it didn't.");
@@ -1385,8 +1407,9 @@ export class BrowserPane extends EventEmitter {
   }
 
   /** For ten seconds after a fill, requests from this tab can't carry the password in their address, nor post it elsewhere. */
-  private guardFill(id: number, origin: string, password: string) {
-    const guard = { password: password.length >= 4 ? password : "", origin, until: Date.now() + 10_000 };
+  private guardFill(id: number, origin: string, password: string, posts: string[]) {
+    this.loginPosts.set(id, { origin, posts });
+    const guard = { password, origin, until: Date.now() + 10_000 };
     this.fillGuards.set(id, guard);
     // Requests are guarded for the full ten seconds (whatever pages come and go meanwhile); an
     // address that still shows a stopped request is blanked for a minute.
@@ -1414,11 +1437,18 @@ export class BrowserPane extends EventEmitter {
     }
   }
 
-  private carriesPassword(id: number, url: string, method: string): boolean {
+  private carriesPassword(id: number, url: string, method: string, resource: string): boolean {
     const g = this.fillGuards.get(id);
-    if (!g || g.until < Date.now()) return false;
-    if (BrowserPane.carries(url, g.password)) return true;
-    return method.toUpperCase() === "POST" && browserOrigin(url) !== g.origin;
+    const live = this.loginPosts.get(id);
+    const recent = g && g.until >= Date.now();
+    if (g && (recent || live) && BrowserPane.carries(url, g.password)) return true;
+    if (method.toUpperCase() !== "POST") return false;
+    // The exception is only for the checked top-level POST. Never extend it
+    // to a fetch, frame, popup, redirect to another URL or subsequent page.
+    if (live && resource === "mainFrame" && live.posts.length)
+      return !live.posts.includes(url.split("#")[0]) || !allowedLoginPosts(live.origin, live.posts);
+    const origin = live?.origin ?? (recent ? g.origin : null);
+    return !!origin && browserOrigin(url) !== origin;
   }
 
   /** Presses a model sends with real input (a canvas, a drag), so they aren't taken for yours. */
@@ -1448,12 +1478,7 @@ export class BrowserPane extends EventEmitter {
   private redact(id: number, text: string): string {
     const g = this.fillGuards.get(id);
     if (!g || !BrowserPane.carries(text, g.password)) return text;
-    try {
-      const u = new URL(text);
-      return `${u.origin}${u.pathname} (the rest of this address is hidden: it held a password)`;
-    } catch {
-      return "(hidden: it held a password)";
-    }
+    return "(hidden: it held a password)";
   }
 
   /** Whether the model's tab may load (and read) this page: anything but a blocked site (or an empty tab). */

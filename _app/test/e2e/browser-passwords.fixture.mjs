@@ -1,6 +1,7 @@
 import { app, BrowserWindow, webContents } from "electron";
-import { createHash } from "node:crypto";
-import http from "node:http";
+import { createHash, X509Certificate } from "node:crypto";
+import https from "node:https";
+import { selfSigned } from "../helpers/self-signed.mjs";
 import { BrowserPane } from "../../src/main/browser/pane";
 import { DEFAULT_BROWSER_PREFERENCES } from "../../src/main/browser/preferences";
 import { Vault } from "../../src/main/browser/vault";
@@ -23,8 +24,29 @@ const button = '<button id="go" type="button">Sign in</button>';
 const form = (inside, attrs = 'method="post"') => '<form id="login" ' + attrs + '>' + inside + button + '</form>';
 const both = form(user + pass);
 const after = (code) => '<script>go.onclick = () => { ' + code + ' };</script>';
-let other;
+const origin = "https://www.example.com";
+const account = "https://account.example.com";
+const other = "https://www.example.net";
+const tenants = ["github.io", "vercel.app"];
+const submit = '<button type="submit" id="submitter" form="login">Next</button>';
+const postTo = url => form(user + pass, 'method="post" action="' + url + '"') + submit;
 const pages = () => ({
+  "/account": postTo(account + "/accepted"),
+  "/redirect": postTo(account + "/redirect-post"),
+  "/script": '<form id="login">' + user + '<input type="password" id="pw"><button type="submit">Sign in</button></form>' +
+    '<script>login.onsubmit = e => { e.preventDefault(); document.title = "Handled" };</script>',
+  "/plain": '<form id="login">' + user + pass + '</form>',
+  "/override-ok": both + '<button type="submit" id="submitter" form="login" formaction="' + account + '/accepted">Next</button>',
+  "/similar": postTo("https://example.com.example.net/deny"),
+  "/github.io": postTo("https://pigeon-test-two.github.io/deny"),
+  "/vercel.app": postTo("https://pigeon-test-two.vercel.app/deny"),
+  "/http": postTo("http://account.example.com/deny"),
+  "/port": postTo(account + ":8443/deny"),
+  "/ip": postTo("https://127.0.0.1/deny"),
+  "/malformed": postTo("https:///account.example.com/deny"),
+  "/get-button": both + '<input type="image" form="login" formmethod="get">',
+  "/other-target": form(user + pass, 'method="post" target="_blank"'),
+  "/accepted": "<main>Success</main>",
   "/both": both,
   "/user": form(user),
   // The public Ads identifier page has no form, a WebAuthn token, a hidden
@@ -53,18 +75,25 @@ const pages = () => ({
   "/foreign": both + '<script>user.value = "foreign"; pw.value = "made-up-foreign"</script>' + after("login.remove()"),
   "/empty": "<main>Welcome</main>",
 });
-const site = async () => {
-  const server = http.createServer((req, res) => {
-    res.writeHead(200, { "Content-Type": "text/html" });
-    res.end("<!doctype html>" + (pages()[req.url] ?? ""));
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return "http://127.0.0.1:" + server.address().port;
-};
 
+const tls = selfSigned("www.example.com");
+const fingerprint = new X509Certificate(tls.cert).fingerprint256;
+let accepted = 0, denied = 0, redirected = 0;
+const server = https.createServer(tls, (req, res) => {
+  const pathname = req.url.split("?")[0];
+  if (req.method === "POST" && req.headers.host === "account.example.com") {
+    if (pathname === "/accepted") accepted++;
+    if (pathname === "/redirect-post") {
+      redirected++;
+      res.writeHead(307, { Location: other + "/deny" });
+      return res.end();
+    }
+  }
+  if (pathname === "/deny") denied++;
+  res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
+  res.end("<!doctype html>" + (pages()[pathname] ?? ""));
+});
 async function run() {
-  other = await site();
-  const origin = await site();
   const prefs = { ...DEFAULT_BROWSER_PREFERENCES };
   let duringHello = async () => {};
   let refused = false;
@@ -76,10 +105,14 @@ async function run() {
   });
   await vault.add(origin, "one", "made-up-one", true);
   await vault.add(origin, "two", "made-up-two", true);
+  for (const host of tenants) await vault.add("https://pigeon-test-one." + host, "two", "made-up-two", true);
   const win = new BrowserWindow({ show: false, x: -15000, y: -15000, skipTaskbar: true });
   await win.loadURL("about:blank");
   win.showInactive();
   const pane = new BrowserPane(() => win, "forms", () => prefs, () => vault);
+  // Trust only this test's ephemeral local certificate in this partition.
+  pane.session.setCertificateVerifyProc(({ certificate }, done) =>
+    done(new X509Certificate(certificate.data).fingerprint256 === fingerprint ? 0 : -2));
   pane.setBounds({ x: 0, y: 0, width: 800, height: 500 });
   const id = pane.open(origin + "/both");
   const wc = webContents.fromId(id);
@@ -150,6 +183,94 @@ async function run() {
   check("no personal login offer to a model-controlled tab", !offer());
   pane.owners.delete(id);
 
+  const blocked = ["/away", "/override", "/plain", "/get", "/similar", "/http", "/port", "/ip", "/malformed", "/get-button", "/other-target",
+    ...tenants.map(host => "https://pigeon-test-one." + host + "/" + host)];
+  for (const url of blocked) {
+    await go(url);
+    check("manual destination refused " + url, !offer() && await js("!pw.value"));
+  }
+  await go(account + "/both");
+  check("the other subdomain cannot use the saved login", !offer());
+  await go("/account");
+  check("offer on the exact site for a same-site POST", offer() && await js("!pw.value"));
+  await js("login.action = '" + account + "/deny'");
+  check("even a same-site URL changed after the offer is refused", !(await choose()).ok && await js("!pw.value"));
+  await go("/account");
+  duringHello = () => js("submitter.formAction = '" + other + "/deny'");
+  check("changing an external button during Hello is refused", !(await choose()).ok && await js("!pw.value"));
+  duringHello = async () => {};
+  await go("/account");
+  check("manual choice fills the same-site form", (await choose()).ok && await js("!!pw.value"));
+  await js(`fetch("${account}/accepted", { method: "POST", mode: "no-cors" }).catch(() => {}); true`);
+  await pause(250);
+  check("no cross-origin fetch permission accompanies a fill", !accepted);
+  await js("login.requestSubmit(submitter)");
+  await until("manual POST", () => accepted === 1 && wc.getURL() === account + "/accepted");
+  check("manual submission reached the selected endpoint", denied === 0);
+  await go("/override-ok");
+  check("a button can post to a verified sibling", (await choose()).ok);
+  await js("submitter.formAction = '" + other + "/deny'; login.requestSubmit(submitter)");
+  await pause(300);
+  check("a changed button after filling cannot send", !denied && wc.getURL() === origin + "/override-ok");
+  await go("/account");
+  await choose();
+  await js("login.onsubmit = () => { login.action = '" + other + "/deny' }; login.requestSubmit()");
+  await pause(300);
+  check("an onsubmit action change is stopped", !denied && wc.getURL() === origin + "/account");
+  await go("/account");
+  await choose();
+  pane.fillGuards.delete(id); // Even after the temporary URL guard expires.
+  await js("login.action = '" + account + "/deny'; login.submit()");
+  await pause(350);
+  check("a direct submit cannot switch paths after a long delay", !denied);
+  await go("/redirect");
+  await choose();
+  await js("login.requestSubmit()");
+  await until("first leg of redirect", () => redirected);
+  await pause(400);
+  check("a 307 cannot forward the approved POST off site", !denied);
+
+  // Exercise BrowserPane's actual model sign-in path with a fake local owner.
+  let approvals = 0, onApprove = async () => true;
+  const owner = { model: "gpt-test", signal: new AbortController().signal, confirm: async () => { approvals++; return onApprove(); } };
+  pane.owners.set(id, { key: "fixture", control: new AbortController(), owner });
+  const signIn = () => pane.agentSignIn("fixture", owner).catch(() => null);
+  for (const url of [...blocked, account + "/both"]) {
+    await go(url);
+    check("model destination refused " + url, !(await signIn()) && await js("!pw.value"));
+  }
+  await go("/account");
+  prefs.sites = [{ origin: account, access: "block" }];
+  check("a model's blocked sibling remains blocked before filling", !(await signIn()) && await js("!pw.value"));
+  prefs.sites = [];
+  onApprove = async () => false;
+  check("model approval is still required", !(await signIn()) && await js("!pw.value"));
+  onApprove = async () => { prefs.signInForModels = false; return true; };
+  check("turning sign-in off during approval stops the fill", !(await signIn()) && await js("!pw.value"));
+  prefs.signInForModels = true;
+  await go("/account");
+  onApprove = async () => { await js("login.action = '" + account + "/deny'"); return true; };
+  check("model rechecks the action after approval", !(await signIn()) && await js("!pw.value"));
+  onApprove = async () => true;
+  await go("/account");
+  await js("user.oninput = () => { login.action = '" + other + "/deny' }; true");
+  check("model rechecks the action after the username", !(await signIn()) && await js("!pw.value"));
+  await go("/account");
+  await js("pw.oninput = () => { submitter.formAction = '" + other + "/deny' }; true");
+  check("model rechecks the button after the password", !(await signIn()) && await js("!pw.value"));
+  await go("/account");
+  await js("login.onsubmit = () => { login.action = '" + other + "/deny' }; true");
+  check("a model submission also blocks a late change", !(await signIn()) && !denied && wc.getURL() === origin + "/account");
+  await go("/override-ok");
+  const prev = approvals;
+  const result = await signIn();
+  check("model approved for the page only, posts to the exact sibling URL", result && approvals === prev + 1 &&
+    accepted === 2 && !denied && wc.getURL() === account + "/accepted");
+  check("no password in the model result or state", !JSON.stringify([result, pane.state()]).includes("made-up"));
+  await go("/script");
+  check("script-only login with no named password still works", await signIn() && await js("document.title === 'Handled'"));
+  pane.owners.delete(id);
+
   async function send(url, framed = false) {
     await go(url);
     await pause(350);
@@ -217,9 +338,15 @@ async function run() {
 }
 
 app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
+app.commandLine.appendSwitch("no-proxy-server");
 app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
-app.whenReady().then(run).then(() => app.exit(0), (e) => {
-  // The script sent to Chromium can contain a test credential. Never dump it on failure.
-  console.error("FAIL", step, e.name, e.stack?.match(/test\.cjs:\d+:\d+/g));
-  app.exit(1);
+server.listen(0, "127.0.0.1", () => {
+  const local = "127.0.0.1:" + server.address().port;
+  const hosts = ["example.com", "example.net", ...tenants];
+  app.commandLine.appendSwitch("host-resolver-rules", hosts.map(h => "MAP *." + h + " " + local).join(", ") + ", MAP * ~NOTFOUND");
+  app.whenReady().then(run).then(() => app.exit(0), (e) => {
+    // The script sent to Chromium can contain a test credential. Never dump it on failure.
+    console.error("FAIL", step, e.name, e.stack?.match(/test\.cjs:\d+:\d+/g));
+    app.exit(1);
+  });
 });

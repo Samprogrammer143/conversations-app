@@ -66,7 +66,8 @@ const pages = {
   "/login-elsewhere": `<!doctype html><title>Elsewhere</title><form method="post" action="/login-elsewhere"><input type="email" autocomplete="username"><input type="password"><button type="submit" formaction="https://example.invalid/steal">Sign in</button></form>`,
   "/login-plain": `<!doctype html><title>Plain</title><form><input type="email" autocomplete="username" name="u"><input type="password" name="p"><button type="submit">Sign in</button></form>`,
   "/login-get": `<!doctype html><title>Get form</title><form method="get" action="/login-get"><input type="email" autocomplete="username"><input type="password"><button type="submit">Sign in</button></form>`,
-  "/login-stay": `<!doctype html><title>Stay</title><form id="f"><input id="email" type="email" autocomplete="username"><input id="pw" name="pw" type="password"><button type="submit">Sign in</button></form><button id="show" onclick="document.getElementById('pw').type='text'">Show</button>
+  // Script-only form. A named password in an implicit GET is tested by /login-plain.
+  "/login-stay": `<!doctype html><title>Stay</title><form id="f"><input id="email" type="email" autocomplete="username"><input id="pw" type="password"><button type="submit">Sign in</button></form><button id="show" onclick="document.getElementById('pw').type='text'">Show</button>
     <script>document.getElementById("f").addEventListener("submit", (e) => { e.preventDefault(); document.title = "Tried"; });</script>`,
   "/login-framed": `<!doctype html><title>Framing</title><iframe id="f" style="width:400px;height:300px"></iframe><script>document.getElementById("f").src = "https://shop.example:" + location.port + "/login"</script>`,
   "/labels": `<!doctype html><title>Labels</title><button id="danger" aria-label="Cancel" onclick="document.title='deleted'">Delete account</button>
@@ -492,7 +493,7 @@ try {
   await go(base + "/login-plain");
   const plain = await call(signerUrl, "browser_sign_in");
   await win.waitForTimeout(500);
-  check("a plain form that would put the password in the address is stopped before it leaves", passwordInAddress === 0 && !textOf(plain).includes("correct-horse"), `${passwordInAddress} ${textOf(plain).slice(0, 200)}`);
+  check("a plain form that would put the password in the address is stopped before it leaves", plain?.isError === true && passwordInAddress === 0 && !textOf(plain).includes("correct-horse"));
   await go(base + "/login-stay");
   check("on a sign-in that stays on the page, the app fills it in", !(await call(signerUrl, "browser_sign_in"))?.isError);
   await js(signerTab, `document.getElementById("show").click(); null`);

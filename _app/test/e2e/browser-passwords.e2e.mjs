@@ -1,5 +1,5 @@
 // node test/e2e/browser-passwords.e2e.mjs from _app. Isolated Chromium profile,
-// local sites on different ports, real browser pane and vault, stand-in OS prompts.
+// mock HTTPS sites, real browser pane and vault, stand-in OS prompts.
 import { build } from "esbuild";
 import electron from "electron";
 import { spawnSync } from "node:child_process";
