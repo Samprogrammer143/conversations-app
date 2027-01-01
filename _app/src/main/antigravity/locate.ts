@@ -114,10 +114,14 @@ export function toMeters(json: unknown): UsageMeter[] {
   groups.forEach((g, gi) => {
     const groupLabel = (g.name ?? "").replace(/\s*Models$/i, "").trim() || "All models";
     for (const b of g.buckets ?? []) {
-      if (typeof b.remaining_fraction !== "number") continue;
-      const five = /five|5.?h/i.test(`${b.window ?? ""} ${b.id ?? ""} ${b.name ?? ""}`);
-      const key = five ? (gi ? `session:${groupLabel.toLowerCase()}` : "session") : gi ? `week:${groupLabel.toLowerCase()}` : "week";
-      const label = five ? (gi ? `5-hour · ${groupLabel}` : "Current session") : `Weekly · ${groupLabel}`;
+      if (typeof b.remaining_fraction !== "number" || !Number.isFinite(b.remaining_fraction)) continue;
+      const words = [b.window, b.id, b.name].join(" ").replace(/[_-]/g, " ");
+      const five = /\b(?:five|5)\s*h(?:ours?|rs?)?\b/i.test(words);
+      const weekly = /\b(?:week(?:ly)?|(?:seven|7)\s*d(?:ays?)?)\b/i.test(words);
+      // A new or missing window type is not evidence of a weekly limit.
+      const window = five === weekly ? "other" : five ? "session" : "week";
+      const key = gi ? `${window}:${groupLabel.toLowerCase()}` : window;
+      const label = window === "session" ? (gi ? `5-hour session · ${groupLabel}` : "Current session") : `${window === "week" ? "Weekly" : "Unknown window"} · ${groupLabel}`;
       const resetsAt = b.reset_time && Number.isFinite(Date.parse(b.reset_time)) ? b.reset_time : null;
       out.push({ key, label, percent: Math.max(0, Math.min(100, Math.round((1 - b.remaining_fraction) * 100))), resetsAt });
     }

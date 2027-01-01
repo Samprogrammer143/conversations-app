@@ -2,11 +2,12 @@
 // chat, the plans, the other chats, what the user cares about, and how his last decisions went.
 
 import { companyOfId, parseModel, shortMenu } from "../shared/models.ts";
-import type { ModelChoice } from "../shared/types.ts";
+import type { ModelChoice, UsageMeter } from "../shared/types.ts";
 import { fromOutside } from "./apps.ts";
 import { plain, turnOf, type LiveChat } from "./checks.ts";
 import { span, type Judged, type Option } from "./judge.ts";
-import { leftOf, modelOf, resetSoon, type PlanFact } from "./plans.ts";
+import { leftOf, modelOf, needsReading, resetSoon, staleUsage, type PlanFact } from "./plans.ts";
+import { hideSecrets } from "./policy.ts";
 import { COMPANIES, PLAN, SECTIONS, type Company, type Job, type NotePoint } from "./types.ts";
 
 export interface PictureOf {
@@ -33,13 +34,43 @@ export function modelFact(model: string, models: ModelChoice[]): string {
   return `${m?.label ?? model} (${PLAN[companyOfId(model)]}${tier && tier !== "Other" ? `; ability: ${tier.toLowerCase()} of "most capable, strong, balanced, fastest"` : ""})`;
 }
 
+const limitTime = (ms: number) => new Date(ms).toJSON()?.replace(".000Z", "Z") ?? "unknown";
+
+/** Only the provider's window keys identify the two main limits. A model's week stays separate. */
+function planLimitLines({ view, usage }: PlanFact, now: number): string[] {
+  const meters = usage?.meters ?? [];
+  const read = usage && usage.at > 0 ? limitTime(usage.at) : "unknown";
+  const old = usage && staleUsage(usage, now);
+  const session = view.company === "OpenAI" ? "Session" : "Session (5-hour)";
+  const show = (label: string, m?: UsageMeter) => {
+    if (!m) return `  ${label}: unavailable (no reading).`;
+    const reset = m.resetsAt ? Date.parse(m.resetsAt) : NaN;
+    if (reset <= now) return `  ${label}: current usage unknown. Reset time passed at ${limitTime(reset)}, last read ${read}. Awaiting a new reading.`;
+    const valid = Number.isFinite(m.percent) && m.percent >= 0 && m.percent <= 100;
+    const used = Math.round(m.percent);
+    const amount = valid ? `${used}% used, ${100 - used}% left` : "usage unavailable";
+    const when = Number.isFinite(reset) ? `resets ${limitTime(reset)}` : "reset time unknown";
+    return `  ${label}: ${old ? "stale, current usage unknown. Last reading " : ""}${amount}, ${when}, read ${read}.`;
+  };
+  const main = (key: string, label: string) => {
+    const matches = meters.filter((m) => m.key === key);
+    return matches.length ? matches.map((m) => show(label, m)) : [show(label)];
+  };
+  return [
+    ...main("session", session),
+    ...main("week", "Weekly"),
+    ...meters.filter((m) => m.key !== "session" && m.key !== "week").map((m) => show(plain(hideSecrets(m.label), 80), m)),
+  ];
+}
+
 export function planFacts(plans: PlanFact[], now: number): string {
   return plans
-    .map(({ view: v }) => {
-      const kind = v.kind === "free" ? "a free plan, with the small allowance those have" : v.kind === "paid" ? `a paid plan${v.name ? ` (${v.name})` : ""}` : "it isn't known whether it is paid";
+    .map((plan) => {
+      const v = plan.view;
       if (v.signedIn === false) return `- ${PLAN[v.company]}: signed out, so it can't be used.`;
-      const meters = v.meters.map((m) => `${m.label} ${Math.round(m.percent)}% used${m.resetsAt ? `, resets ${at(Date.parse(m.resetsAt), now)}` : ""}`).join("; ");
-      return `- ${PLAN[v.company]}: ${kind}; ${v.left === null ? "how much is left isn't known" : `${Math.max(0, Math.round(v.left))}% left`}${meters ? ` (${meters})` : ""}.`;
+      const kind = v.kind === "free" ? "a free plan" : v.kind === "paid" ? "a paid plan" : "plan type unknown";
+      const name = v.name ? ` (${plain(hideSecrets(v.name), 48)})` : "";
+      return [`- ${PLAN[v.company]}: ${kind}${name}${v.signedIn === null ? ", sign-in unknown" : ""}.`, ...planLimitLines(plan, now)].join("\n");
     })
     .join("\n");
 }
@@ -104,7 +135,7 @@ export function limitOptions(a: { model: string; models: ModelChoice[]; plans: P
     const l = left(m.value);
     // On its own plan only a model that has room of its own; on another, unless that said no already.
     if (m.company === own ? l === null || l < 5 : !a.move || a.tried.includes(m.company) || (l !== null && l < 2)) continue;
-    out.push({ id: `move:${m.value}`, does: `carry on now with ${modelFact(m.value, models)}, ${l === null ? "whose room isn't known" : `which has ${Math.round(l)}% left`}. It gets the whole chat.` });
+    out.push({ id: `move:${m.value}`, does: `carry on now with ${modelFact(m.value, models)}. It gets the whole chat.` });
   }
   if (a.wait)
     for (const m of new Set([a.origin, model, ...(a.move ? COMPANIES.flatMap((c) => modelOf(c, a.origin, models) ?? []) : [])])) {
@@ -114,7 +145,8 @@ export function limitOptions(a: { model: string; models: ModelChoice[]; plans: P
       // (One with room is no wait: that is a move.)
       if (!p || p.view.signedIn === false || (out.some((o) => o.id === `move:${m}`) && l !== null && l >= 15)) continue;
       const r = resetSoon(p.usage, m, now);
-      out.push({ id: `wait:${m}`, does: `leave it stopped until ${PLAN[c]} has room again (${r ? at(r, now) : l !== null && l >= 15 ? "it has some now" : "nobody knows when; you would keep looking"}), then carry on with ${modelName(m, models)}.` });
+      const room = !needsReading(p.usage, now) && l !== null && l >= 15;
+      out.push({ id: `wait:${m}`, does: `leave it stopped until ${PLAN[c]} has room again (${r ? at(r, now) : room ? "it has some now" : "nobody knows when; you would keep looking"}), then carry on with ${modelName(m, models)}.` });
     }
   out.push({ id: "leave", does: "leave it stopped until the user says how to go on." });
   return out;

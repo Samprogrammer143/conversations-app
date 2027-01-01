@@ -217,28 +217,29 @@ type Window = { usedPercent?: number; windowDurationMins?: number | null; resets
 
 /** "Session" for a 5-hour window, "Weekly" for a week, otherwise by its length. */
 export function windowName(mins: number | null | undefined, fallback: string): string {
-  if (!mins) return fallback;
+  if (!mins || !Number.isFinite(mins) || mins < 0) return fallback;
   if (mins <= 6 * 60) return "Session";
-  if (mins >= 6 * 24 * 60 && mins <= 8 * 24 * 60) return "Weekly";
-  if (mins >= 27 * 24 * 60) return "Monthly";
+  if (mins === 7 * 24 * 60) return "Weekly";
+  if (mins >= 28 * 24 * 60 && mins <= 31 * 24 * 60) return "Monthly";
   if (mins >= 24 * 60) return `${Math.round(mins / (24 * 60))}-day`;
   return `${Math.round(mins / 60)}-hour`;
 }
 
 /**
  * Codex's rate-limit snapshot → the same meters as Claude's: a window of up to six hours is the
- * "session"; the others are weekly (or monthly, on the free plan), keyed so the pill's lower bar
- * takes the nearest of them.
+ * "session". Only an identified week counts as weekly. A monthly or unknown window
+ * can still be shown on its own.
  */
 export function toCodexUsage(snap: { primary?: Window; secondary?: Window; planType?: string | null } | null | undefined, at = Date.now()): PlanUsage | null {
   if (!snap) return null;
-  const windows = [snap.primary, snap.secondary].filter((w): w is NonNullable<Window> => !!w && typeof w.usedPercent === "number");
+  const windows = [snap.primary, snap.secondary].filter((w): w is Window & { usedPercent: number } => !!w && Number.isFinite(w.usedPercent));
   windows.sort((a, b) => (a.windowDurationMins ?? 0) - (b.windowDurationMins ?? 0));
   const meters: UsageMeter[] = windows.map((w) => {
-    const name = windowName(w.windowDurationMins, "Weekly");
-    const key = name === "Session" ? "session" : name === "Weekly" ? "week" : `week:${name.toLowerCase()}`;
+    const name = windowName(w.windowDurationMins, "Unknown window");
+    const key = name === "Session" ? "session" : name === "Weekly" ? "week" : "other";
     const label = name === "Session" ? "Current session" : name === "Weekly" ? "Weekly · All models" : name;
-    return { key, label, percent: Math.max(0, Math.min(100, Math.round(w.usedPercent ?? 0))), resetsAt: w.resetsAt ? new Date(w.resetsAt * 1000).toISOString() : null };
+    const reset = w.resetsAt ? new Date(w.resetsAt * 1000) : null;
+    return { key, label, percent: Math.max(0, Math.min(100, Math.round(w.usedPercent))), resetsAt: reset?.toJSON() ?? null };
   });
   return meters.length ? { at, plan: snap.planType ?? null, meters } : null;
 }
@@ -259,8 +260,8 @@ export async function codexUsage(fresh = false): Promise<PlanUsage | null> {
     const s = await codexHub.get();
     const r = await s.request<{ rateLimits?: Parameters<typeof toCodexUsage>[0] }>("account/rateLimits/read", {}, 15_000);
     lastCodexUsage = toCodexUsage(r.rateLimits) ?? lastCodexUsage;
-  } catch (e) {
-    log("codex", `usage: ${(e as Error).message}`);
+  } catch {
+    log("codex", "usage: could not read plan limits");
   }
   return lastCodexUsage;
 }

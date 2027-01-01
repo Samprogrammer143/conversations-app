@@ -84,6 +84,8 @@ export interface PlanReading {
 }
 export interface PlanPort {
   read(fresh: boolean): Promise<PlanReading[]>;
+  /** The sidebar may already have received a newer reading during Percy's cache interval. */
+  cached?(company: Company): PlanUsage | null;
 }
 export interface AppPort {
   list(): Promise<AppView[]>;

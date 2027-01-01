@@ -152,6 +152,7 @@ export interface MindFacts {
   quiet: string;
   /** How he can reach them when they are away, and whether this PC stays awake. */
   reach: string;
+  limits?: string;
   noticed: Noticed[];
   /** Their open chats and what is planned, a line each. */
   chats: string;
@@ -196,6 +197,7 @@ export function mindAsk(f: MindFacts): string {
   return [
     `Now: ${new Date(f.now).toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}. ${f.where}${f.quiet ? ` ${f.quiet}` : ""}`,
     f.reach,
+    f.limits ? `Plans:\n${f.limits}` : "",
     `Why you are looking now: ${WAKE[f.wake.kind](f.wake, f.now)}`,
     f.wake.kind === "alarm" && f.wake.why ? `What you thought when you set that time:\n${fromOutside("what you thought then", f.wake.why, 400)}` : "",
     f.noticed.some((n) => n.due) ? `What you had kept a moment for. What they asked of you for it still counts, unless they have said otherwise since:\n\n${dueText(f)}` : "",

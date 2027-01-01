@@ -31,6 +31,7 @@ import type { CorePorts } from "./percy/ports";
 import { browserPort, PERCY_TAB } from "./percy/browser-port";
 import { Telegram } from "./percy/telegram";
 import { MOST_IMAGES, type Company } from "../percy/types";
+import { needsReading } from "../percy/plans";
 import { isPictureId } from "./percy/pictures";
 import { IMAGE_TYPES, MAX_PICKED_IMAGE_BYTES, validAttachments } from "./attachments";
 import { app, BrowserWindow, clipboard, safeStorage, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, screen, session as electronSession, shell, Tray, type IpcMainInvokeEvent } from "electron";
@@ -118,7 +119,7 @@ import { startAgentServer } from "./agents/server";
 import { claudeEngine } from "./agents/claude-agent";
 import { codexEngine } from "./agents/codex-agent";
 import { codexHomeFor } from "./codex/locate";
-import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, closeWorkspaceCodexes, workspaceSignInWaiting, chatGptSignOut, codexAccount, codexUsage, installCodex, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
+import { cancelChatGptSignIn, cancelWorkspaceChatGptSignIn, closeWorkspaceCodexes, workspaceSignInWaiting, chatGptSignOut, codexAccount, codexUsage, installCodex, knownCodexUsage, startChatGptSignIn, startWorkspaceChatGptSignIn, toCodexUsage, workspaceCodexAccount } from "./codex/account";
 import { forgetCodexModels, isCodexModel } from "./codex/models";
 import { codexSharing } from "./codex/session";
 import { sharedServers } from "./codex/mcp";
@@ -4141,13 +4142,24 @@ function startPercy() {
         },
       },
       plans: {
+        cached: (c) => c === "Anthropic" ? lastUsage() : c === "OpenAI" ? knownCodexUsage() : knownAgyUsage(),
         read: async (fresh) => {
           const claude = claudeInstall();
           const google = async () => {
             if (fresh || !googleAsked || Date.now() - googleAsked.at > 5 * 60_000) googleAsked = { at: Date.now(), signedIn: (await agyAccount()).signedIn };
             return googleAsked.signedIn;
           };
-          const [own, own2, chatgpt, chatgpt2, g, g2] = await Promise.all([fresh ? updateUsage(20_000).catch(() => lastUsage()) : lastUsage(), claudeSignedIn(claude).catch(() => null), codexUsage(fresh).catch(() => null), codexAccount().catch(() => null), agyUsage(fresh).catch(() => null), google().catch(() => null)]);
+          // The window may be minimised, with no sidebar refresh. Use the same usage-only calls.
+          const ask = (u: PlanUsage | null) => fresh || needsReading(u, Date.now());
+          const signedIn = claudeSignedIn(claude).catch(() => null);
+          const [own, own2, chatgpt, chatgpt2, g, g2] = await Promise.all([
+            signedIn.then((yes) => yes && ask(lastUsage()) ? updateUsage(fresh ? 20_000 : 60_000).catch(() => lastUsage()) : lastUsage()),
+            signedIn,
+            codexUsage(ask(knownCodexUsage())).catch(() => null),
+            codexAccount().catch(() => null),
+            agyUsage(ask(knownAgyUsage())).catch(() => null),
+            google().catch(() => null),
+          ]);
           const one = (company: Company, usage: PlanUsage | null, name: string | null, signedIn: boolean | null) => ({ company, usage: signedIn === false ? null : usage, name, signedIn });
           return [one("Anthropic", own, own?.plan ?? null, own2), one("OpenAI", chatgpt, chatgpt2?.plan ?? chatgpt?.plan ?? null, chatgpt2?.signedIn ?? null), one("Google", g, g?.plan ?? null, g2)];
         },

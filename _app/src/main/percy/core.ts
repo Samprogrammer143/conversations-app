@@ -27,8 +27,8 @@ import { eyesText, FIRST_CALLS, LEAST_EVERY, line, LONGEST_EVERY, LOOK, LOOK_MS,
 import { BACK_MS, DEEDS_A_DAY, DID_MAX, JUST_BACK_MS, LONG_BACK_MS, LONGEST_KEPT_MS, mayDo, MIND, MIND_MS, mindAsk, mindIn, NOTICED_DAYS, PAUSE_MS, rhythm, AT_ONCE_MS, FAILS_IN_A_ROW, ringText, slotOf, WHO, type AwayEnd, type Mind, type Noticed, type Stood, type Wake } from "../../percy/mind.ts";
 import { recallText, remember, type Looked } from "../../percy/recall.ts";
 import { ABOUT_YOU, EYES_MAX, inOrder, like, MOST_POINTS, NOTE_MAX, noteText, quiet, same } from "../../percy/note.ts";
-import { limitOptions, modelName, picture } from "../../percy/picture.ts";
-import { AFTER_RESET_MS, FRESH_MS, leftOf, LOOK_AGAIN_MS, moveTo, planView, resetOf, resetSoon, modelOf, type PlanFact } from "../../percy/plans.ts";
+import { limitOptions, modelName, picture, planFacts } from "../../percy/picture.ts";
+import { AFTER_RESET_MS, FRESH_MS, leftOf, LOOK_AGAIN_MS, moveTo, needsReading, planView, resetOf, resetSoon, modelOf, type PlanFact } from "../../percy/plans.ts";
 import { CHAT_RULES, chatRules, forGood, hideSecrets, newTurn, route, TRIES, visible, type Deed } from "../../percy/policy.ts";
 import type { Store } from "../../percy/store.ts";
 import { cleanPercySettings, COMPANIES, imagesLabel, MOST_IMAGES, OLD_KINDS, PLAN, type Action, type Away, type Bounds, type Company, type Eye, type Job, type LogEntry, type Message, type Moment, type NotePoint, type Open, type OpenWith, type Order, type PercyFacts, type PercySettings, type PercyState, type PlanView, type Section } from "../../percy/types.ts";
@@ -830,6 +830,7 @@ export class Core {
 
   /** The moment as it is, in plain words: no advice. */
   private async mindFacts(wake: Wake, noticed: Noticed[], own: Own) {
+    const plans = await this.readPlans(false);
     const now = this.p.now();
     const live = this.live();
     const idle = now - this.p.touchedAt();
@@ -866,6 +867,7 @@ export class Core {
       where,
       quiet: q.dnd ? "Their PC is set to Do Not Disturb, or something is full screen: nothing can ring on it now." : (q.snoozedUntil ?? 0) > now ? `They have asked you for quiet until ${at(q.snoozedUntil!)}: nothing rings and nothing goes to their phone until then.` : "",
       reach: this.reach(),
+      limits: planFacts(plans, now),
       noticed,
       chats: live.map((c) => `- chat:${c.id} ${JSON.stringify(plain(c.title, 80))} (${PLAN[c.company]}${this.isMine(c.id) ? ", you started it" : ""}): ${c.needs ? `${this.reviews.current(c.id)?.notice ? "waits for your review" : "waits for the user"}${this.isMine(c.id) ? this.wants(c.id) : ""}` : c.state}${isBusy(c.state) ? `, this turn began ${span(now - c.startedAt)} ago` : ` for ${span(now - c.changedAt)}`}`).join("\n"),
       planned: planned.lines,
@@ -943,10 +945,31 @@ export class Core {
 
   async readPlans(fresh: boolean): Promise<PlanFact[]> {
     const now = this.p.now();
-    if (!fresh && now - this.plans.at < FRESH_MS) return this.plans.list;
     const s = this.settings;
+    const checked = this.plans.at;
+    if (!fresh && now >= checked && now - checked < FRESH_MS) {
+      // Reuse account checks, but pick up usage reported meanwhile without starting any program.
+      const cached = this.plans.list.map((p) => {
+        const v = p.view;
+        if (!this.p.plans.cached || v.signedIn !== true) return p;
+        const usage = this.p.plans.cached(v.company);
+        if (usage === p.usage) return p;
+        return { usage, view: planView(v.company, usage, usage?.plan ?? v.name, v.signedIn, s.plans[v.company], now) };
+      });
+      // Check once when a reading ages out or resets. A failed check mustn't cause a retry loop.
+      const due = cached.some(({ usage }) => {
+        if (!usage || usage.at > now) return false;
+        const since = Math.max(checked, usage.at);
+        return !needsReading(usage, since) && needsReading(usage, now);
+      });
+      if (!due) {
+        this.plans.list = cached;
+        return cached;
+      }
+    }
     const list = await this.p.plans.read(fresh);
-    this.plans = { at: now, list: list.map((r) => ({ usage: r.usage, view: planView(r.company, r.usage, r.name, r.signedIn, s.plans[r.company], now) })) };
+    const at = this.p.now();
+    this.plans = { at, list: list.map((r) => ({ usage: r.usage, view: planView(r.company, r.usage, r.name, r.signedIn, s.plans[r.company], at) })) };
     return this.plans.list;
   }
   async planViews(): Promise<PlanView[]> {
@@ -1124,11 +1147,12 @@ export class Core {
 
   private async pictureOf(chat: string | undefined, plans?: PlanFact[]) {
     const c = chat ? this.p.chats.info(chat) : null;
+    const readings = plans ?? (await this.readPlans(false));
     return picture({
       now: this.p.now(),
       pc: this.p.pc.name,
       touchedAt: this.p.touchedAt(),
-      plans: plans ?? (await this.readPlans(false)),
+      plans: readings,
       models: await this.p.chats.models(),
       live: this.live(),
       jobs: this.store.all<Job>("job"),
@@ -1193,7 +1217,7 @@ export class Core {
         const [models, origin] = [await this.p.chats.models(), this.store.get<Origin>(`origin:${c.id}`)?.model ?? model];
         const options = limitOptions({ model, models, plans, tried: [companyOfId(model)], now, move: this.p.chats.mayMove(c.id), wait: this.p.chats.mayResume(c.id), origin });
         if (options.length < 2) return;
-        const v = await this.judge({ what: `${PLAN[c.company]} has ${Math.round(left)}% left and may run out while the chat ${JSON.stringify(plain(c.title, 80))} is at work. Once it is out you can't think any more, so decide now what happens to this chat if it stops at that limit.`, options, chat: c.id, plans, quiet: true });
+        const v = await this.judge({ what: `${PLAN[c.company]} may run out while the chat ${JSON.stringify(plain(c.title, 80))} is at work. Once it is out you can't think any more, so decide now what happens to this chat if it stops at that limit.`, options, chat: c.id, plans, quiet: true });
         if (v) this.store.set(`ahead:${c.id}`, { at: this.p.now(), model, verdict: v } satisfies Ahead);
       });
     }
@@ -2113,8 +2137,8 @@ export class Core {
     const images = all.flatMap((m) => m.images ?? []);
     const sent = images.length;
     const pictures = !sent ? "" : shown === sent ? `\n(With it they sent ${sent === 1 ? "a picture, which you are" : `${sent} pictures, which you are`} given here: ${images.map((i) => JSON.stringify(i.name)).join(", ")}.)` : `\n(With it they sent ${imagesLabel(sent)}. ${shown ? `You are given ${shown} here; the rest` : sent === 1 ? "It" : "They"} can’t be had on this PC, so you can’t see ${sent - shown === 1 ? "it" : "them"}: say so.)`;
-    const now = this.p.now();
     const plans = await this.readPlans(false);
+    const now = this.p.now();
     const live = this.live();
     const thread = this.threadOf(all).filter((x) => !call || !x.id.startsWith(`${call.id}:`));
     // (He wrote while they were writing: they hadn't seen that yet.)
@@ -2125,7 +2149,7 @@ export class Core {
     const seen = recallText(this.lookedUp, now);
     return [
       `Now: ${new Date(now).toLocaleString("en-GB", { weekday: "long", dateStyle: undefined, day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })}, on ${this.p.pc.name}.`,
-      `Plans: ${plans.map(({ view: v }) => `${PLAN[v.company]}: ${v.signedIn === false ? "signed out" : `${v.kind}${v.name ? ` (${v.name})` : ""}, ${v.left === null ? "left unknown" : `${v.left}% left`}${v.resetsAt ? `, resets ${this.clock(Date.parse(v.resetsAt))}` : ""}`}`).join("; ")}.`,
+      `Plans:\n${planFacts(plans, now)}`,
       `Open chats: ${live.length ? live.map((c) => `chat:${c.id} ${JSON.stringify(c.title.slice(0, 80))} (${PLAN[c.company]}, ${c.needs ? "waits for the user" : c.state})`).join("; ") : "none"}.`,
       needs.length ? `Stuck, or waiting for them, right now:\n${fromOutside("what Pigeon sees", needs.map((t) => `- ${t}`).join("\n"), 3000)}` : "",
       this.may(),

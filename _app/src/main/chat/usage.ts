@@ -105,9 +105,6 @@ export function refreshUsage(claudePath: string | null, minGapMs = 60_000): Prom
         return lastUsage();
       }
       const next = toPlanUsage(raw);
-      // Logged only when the numbers move, not every five minutes.
-      const words = (u: PlanUsage | null | undefined) => (u ? u.meters.map((m) => `${m.key} ${m.percent}%`).join(", ") : "no plan limits");
-      if (words(next) !== words(lastUsage())) log("chat", `usage: ${words(next)}`);
       last = next;
       try {
         if (next) fs.writeFileSync(file(), JSON.stringify(next));
@@ -115,7 +112,7 @@ export function refreshUsage(claudePath: string | null, minGapMs = 60_000): Prom
       } catch {}
       return next;
     } catch (e) {
-      log("chat", `usage: ${(e as Error).message}`);
+      log("chat", "usage: could not read plan limits");
       // Claude Code halfway through an update: put it back, then the next check works.
       if (/binary not found/i.test((e as Error).message)) void refreshClaude(true);
       return lastUsage();

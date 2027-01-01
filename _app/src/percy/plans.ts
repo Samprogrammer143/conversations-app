@@ -1,6 +1,6 @@
 // What Percy knows of your plans, and where a chat may go when one is at its limit.
 
-import type { ModelChoice, PlanUsage } from "../shared/types.ts";
+import type { ModelChoice, PlanUsage, UsageMeter } from "../shared/types.ts";
 import { companyOfId, matchingModel, parseModel } from "../shared/models.ts";
 import { COMPANIES, type Company, type PlanView } from "./types.ts";
 
@@ -25,18 +25,28 @@ function metersFor(u: PlanUsage, model: string | null) {
   });
 }
 const future = (at: string | null, now: number) => (at && Date.parse(at) > now ? Date.parse(at) : null);
+const expired = (m: UsageMeter, now: number) => !!m.resetsAt && Date.parse(m.resetsAt) <= now;
 
-/** How much is left for a model (percent), after what has reset since the reading. Null: unknown. */
+/** Age belongs to the provider's reading, even when a cache lookup or retry just succeeded. */
+export function staleUsage(u: PlanUsage, now: number): boolean {
+  return !Number.isFinite(u.at) || u.at <= 0 || u.at > now || now - u.at >= FRESH_MS;
+}
+
+export function needsReading(u: PlanUsage | null, now: number): boolean {
+  return !u?.meters.length || staleUsage(u, now) || u.meters.some((m) => expired(m, now));
+}
+
+/** Routing only. A passed reset tells us nothing about usage in the new window. */
 export function leftOf(u: PlanUsage | null, model: string | null, now: number): number | null {
   if (!u) return null;
-  const all = metersFor(u, model);
+  const all = metersFor(u, model).filter((m) => !expired(m, now));
   if (!all.length) return null;
-  return 100 - Math.max(...all.map((m) => (m.resetsAt && Date.parse(m.resetsAt) <= now ? 0 : m.percent)));
+  return 100 - Math.max(...all.map((m) => m.percent));
 }
 
 /** When a plan at its limit has room again: once every full meter has reset. Null: not known, and never made up. */
 export function resetOf(u: PlanUsage | null, model: string | null, now: number): number | null {
-  const full = u ? metersFor(u, model).filter((m) => m.percent >= 95 && !(m.resetsAt && Date.parse(m.resetsAt) <= now)) : [];
+  const full = u ? metersFor(u, model).filter((m) => m.percent >= 95 && !expired(m, now)) : [];
   if (!full.length) return null;
   const ats = full.map((m) => future(m.resetsAt, now));
   return ats.some((a) => a === null) ? null : Math.max(...(ats as number[]));
@@ -46,7 +56,7 @@ export function resetOf(u: PlanUsage | null, model: string | null, now: number):
 export function resetSoon(u: PlanUsage | null, model: string | null, now: number): number | null {
   const known = resetOf(u, model, now);
   if (known || !u) return known;
-  const top = metersFor(u, model).filter((m) => !(m.resetsAt && Date.parse(m.resetsAt) <= now)).sort((a, b) => b.percent - a.percent)[0];
+  const top = metersFor(u, model).filter((m) => !expired(m, now)).sort((a, b) => b.percent - a.percent)[0];
   return top && top.percent >= 80 && top.percent < 95 ? future(top.resetsAt, now) : null;
 }
 
@@ -61,7 +71,7 @@ export function planView(company: Company, u: PlanUsage | null, name: string | n
     kind,
     corrected: !!yours,
     left: leftOf(u, null, now),
-    meters: (u?.meters ?? []).map((m) => ({ label: m.label, percent: m.resetsAt && Date.parse(m.resetsAt) <= now ? 0 : m.percent, resetsAt: m.resetsAt })),
+    meters: (u?.meters ?? []).filter((m) => !expired(m, now)).map(({ label, percent, resetsAt }) => ({ label, percent, resetsAt })),
     resetsAt: reset ? new Date(reset).toISOString() : null,
     at: u?.at ?? null,
   };

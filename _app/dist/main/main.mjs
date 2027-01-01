@@ -6792,6 +6792,8 @@ function mindAsk(f) {
   return [
     `Now: ${new Date(f.now).toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}. ${f.where}${f.quiet ? ` ${f.quiet}` : ""}`,
     f.reach,
+    f.limits ? `Plans:
+${f.limits}` : "",
     `Why you are looking now: ${WAKE[f.wake.kind](f.wake, f.now)}`,
     f.wake.kind === "alarm" && f.wake.why ? `What you thought when you set that time:
 ${fromOutside("what you thought then", f.wake.why, 400)}` : "",
@@ -6968,14 +6970,21 @@ function metersFor(u, model) {
   });
 }
 var future = (at2, now) => at2 && Date.parse(at2) > now ? Date.parse(at2) : null;
+var expired = (m, now) => !!m.resetsAt && Date.parse(m.resetsAt) <= now;
+function staleUsage(u, now) {
+  return !Number.isFinite(u.at) || u.at <= 0 || u.at > now || now - u.at >= FRESH_MS;
+}
+function needsReading(u, now) {
+  return !u?.meters.length || staleUsage(u, now) || u.meters.some((m) => expired(m, now));
+}
 function leftOf(u, model, now) {
   if (!u) return null;
-  const all = metersFor(u, model);
+  const all = metersFor(u, model).filter((m) => !expired(m, now));
   if (!all.length) return null;
-  return 100 - Math.max(...all.map((m) => m.resetsAt && Date.parse(m.resetsAt) <= now ? 0 : m.percent));
+  return 100 - Math.max(...all.map((m) => m.percent));
 }
 function resetOf(u, model, now) {
-  const full = u ? metersFor(u, model).filter((m) => m.percent >= 95 && !(m.resetsAt && Date.parse(m.resetsAt) <= now)) : [];
+  const full = u ? metersFor(u, model).filter((m) => m.percent >= 95 && !expired(m, now)) : [];
   if (!full.length) return null;
   const ats = full.map((m) => future(m.resetsAt, now));
   return ats.some((a) => a === null) ? null : Math.max(...ats);
@@ -6983,7 +6992,7 @@ function resetOf(u, model, now) {
 function resetSoon(u, model, now) {
   const known2 = resetOf(u, model, now);
   if (known2 || !u) return known2;
-  const top = metersFor(u, model).filter((m) => !(m.resetsAt && Date.parse(m.resetsAt) <= now)).sort((a, b) => b.percent - a.percent)[0];
+  const top = metersFor(u, model).filter((m) => !expired(m, now)).sort((a, b) => b.percent - a.percent)[0];
   return top && top.percent >= 80 && top.percent < 95 ? future(top.resetsAt, now) : null;
 }
 function planView(company, u, name, signedIn4, yours, now) {
@@ -6997,7 +7006,7 @@ function planView(company, u, name, signedIn4, yours, now) {
     kind,
     corrected: !!yours,
     left: leftOf(u, null, now),
-    meters: (u?.meters ?? []).map((m) => ({ label: m.label, percent: m.resetsAt && Date.parse(m.resetsAt) <= now ? 0 : m.percent, resetsAt: m.resetsAt })),
+    meters: (u?.meters ?? []).filter((m) => !expired(m, now)).map(({ label, percent, resetsAt }) => ({ label, percent, resetsAt })),
     resetsAt: reset ? new Date(reset).toISOString() : null,
     at: u?.at ?? null
   };
@@ -7031,12 +7040,39 @@ function modelFact(model, models) {
   const tier = parseModel(m ?? { value: model, label: model.replace(/^claude-([a-z]+).*/, "$1"), hint: "", current: false })?.tier;
   return `${m?.label ?? model} (${PLAN[companyOfId(model)]}${tier && tier !== "Other" ? `; ability: ${tier.toLowerCase()} of "most capable, strong, balanced, fastest"` : ""})`;
 }
+var limitTime = (ms) => new Date(ms).toJSON()?.replace(".000Z", "Z") ?? "unknown";
+function planLimitLines({ view, usage }, now) {
+  const meters = usage?.meters ?? [];
+  const read4 = usage && usage.at > 0 ? limitTime(usage.at) : "unknown";
+  const old = usage && staleUsage(usage, now);
+  const session = view.company === "OpenAI" ? "Session" : "Session (5-hour)";
+  const show2 = (label, m) => {
+    if (!m) return `  ${label}: unavailable (no reading).`;
+    const reset = m.resetsAt ? Date.parse(m.resetsAt) : NaN;
+    if (reset <= now) return `  ${label}: current usage unknown. Reset time passed at ${limitTime(reset)}, last read ${read4}. Awaiting a new reading.`;
+    const valid = Number.isFinite(m.percent) && m.percent >= 0 && m.percent <= 100;
+    const used = Math.round(m.percent);
+    const amount = valid ? `${used}% used, ${100 - used}% left` : "usage unavailable";
+    const when2 = Number.isFinite(reset) ? `resets ${limitTime(reset)}` : "reset time unknown";
+    return `  ${label}: ${old ? "stale, current usage unknown. Last reading " : ""}${amount}, ${when2}, read ${read4}.`;
+  };
+  const main = (key3, label) => {
+    const matches2 = meters.filter((m) => m.key === key3);
+    return matches2.length ? matches2.map((m) => show2(label, m)) : [show2(label)];
+  };
+  return [
+    ...main("session", session),
+    ...main("week", "Weekly"),
+    ...meters.filter((m) => m.key !== "session" && m.key !== "week").map((m) => show2(plain(hideSecrets(m.label), 80), m))
+  ];
+}
 function planFacts(plans, now) {
-  return plans.map(({ view: v }) => {
-    const kind = v.kind === "free" ? "a free plan, with the small allowance those have" : v.kind === "paid" ? `a paid plan${v.name ? ` (${v.name})` : ""}` : "it isn't known whether it is paid";
+  return plans.map((plan3) => {
+    const v = plan3.view;
     if (v.signedIn === false) return `- ${PLAN[v.company]}: signed out, so it can't be used.`;
-    const meters = v.meters.map((m) => `${m.label} ${Math.round(m.percent)}% used${m.resetsAt ? `, resets ${at(Date.parse(m.resetsAt), now)}` : ""}`).join("; ");
-    return `- ${PLAN[v.company]}: ${kind}; ${v.left === null ? "how much is left isn't known" : `${Math.max(0, Math.round(v.left))}% left`}${meters ? ` (${meters})` : ""}.`;
+    const kind = v.kind === "free" ? "a free plan" : v.kind === "paid" ? "a paid plan" : "plan type unknown";
+    const name = v.name ? ` (${plain(hideSecrets(v.name), 48)})` : "";
+    return [`- ${PLAN[v.company]}: ${kind}${name}${v.signedIn === null ? ", sign-in unknown" : ""}.`, ...planLimitLines(plan3, now)].join("\n");
   }).join("\n");
 }
 function steps(c) {
@@ -7096,7 +7132,7 @@ function limitOptions(a) {
     if (!p || p.view.signedIn === false || m.value === model) continue;
     const l = left(m.value);
     if (m.company === own2 ? l === null || l < 5 : !a.move || a.tried.includes(m.company) || l !== null && l < 2) continue;
-    out.push({ id: `move:${m.value}`, does: `carry on now with ${modelFact(m.value, models)}, ${l === null ? "whose room isn't known" : `which has ${Math.round(l)}% left`}. It gets the whole chat.` });
+    out.push({ id: `move:${m.value}`, does: `carry on now with ${modelFact(m.value, models)}. It gets the whole chat.` });
   }
   if (a.wait)
     for (const m of /* @__PURE__ */ new Set([a.origin, model, ...a.move ? COMPANIES.flatMap((c) => modelOf(c, a.origin, models) ?? []) : []])) {
@@ -7105,7 +7141,8 @@ function limitOptions(a) {
       const l = left(m);
       if (!p || p.view.signedIn === false || out.some((o) => o.id === `move:${m}`) && l !== null && l >= 15) continue;
       const r = resetSoon(p.usage, m, now);
-      out.push({ id: `wait:${m}`, does: `leave it stopped until ${PLAN[c]} has room again (${r ? at(r, now) : l !== null && l >= 15 ? "it has some now" : "nobody knows when; you would keep looking"}), then carry on with ${modelName(m, models)}.` });
+      const room2 = !needsReading(p.usage, now) && l !== null && l >= 15;
+      out.push({ id: `wait:${m}`, does: `leave it stopped until ${PLAN[c]} has room again (${r ? at(r, now) : room2 ? "it has some now" : "nobody knows when; you would keep looking"}), then carry on with ${modelName(m, models)}.` });
     }
   out.push({ id: "leave", does: "leave it stopped until the user says how to go on." });
   return out;
@@ -8667,6 +8704,7 @@ var Core = class {
   }
   /** The moment as it is, in plain words: no advice. */
   async mindFacts(wake, noticed, own2) {
+    const plans = await this.readPlans(false);
     const now = this.p.now();
     const live3 = this.live();
     const idle = now - this.p.touchedAt();
@@ -8698,6 +8736,7 @@ var Core = class {
       where,
       quiet: q.dnd ? "Their PC is set to Do Not Disturb, or something is full screen: nothing can ring on it now." : (q.snoozedUntil ?? 0) > now ? `They have asked you for quiet until ${at2(q.snoozedUntil)}: nothing rings and nothing goes to their phone until then.` : "",
       reach: this.reach(),
+      limits: planFacts(plans, now),
       noticed,
       chats: live3.map((c) => `- chat:${c.id} ${JSON.stringify(plain(c.title, 80))} (${PLAN[c.company]}${this.isMine(c.id) ? ", you started it" : ""}): ${c.needs ? `${this.reviews.current(c.id)?.notice ? "waits for your review" : "waits for the user"}${this.isMine(c.id) ? this.wants(c.id) : ""}` : c.state}${isBusy(c.state) ? `, this turn began ${span(now - c.startedAt)} ago` : ` for ${span(now - c.changedAt)}`}`).join("\n"),
       planned: planned.lines,
@@ -8767,10 +8806,29 @@ var Core = class {
   // ------------------------------------------------------------ plans
   async readPlans(fresh2) {
     const now = this.p.now();
-    if (!fresh2 && now - this.plans.at < FRESH_MS) return this.plans.list;
     const s = this.settings;
+    const checked = this.plans.at;
+    if (!fresh2 && now >= checked && now - checked < FRESH_MS) {
+      const cached3 = this.plans.list.map((p) => {
+        const v = p.view;
+        if (!this.p.plans.cached || v.signedIn !== true) return p;
+        const usage = this.p.plans.cached(v.company);
+        if (usage === p.usage) return p;
+        return { usage, view: planView(v.company, usage, usage?.plan ?? v.name, v.signedIn, s.plans[v.company], now) };
+      });
+      const due2 = cached3.some(({ usage }) => {
+        if (!usage || usage.at > now) return false;
+        const since = Math.max(checked, usage.at);
+        return !needsReading(usage, since) && needsReading(usage, now);
+      });
+      if (!due2) {
+        this.plans.list = cached3;
+        return cached3;
+      }
+    }
     const list3 = await this.p.plans.read(fresh2);
-    this.plans = { at: now, list: list3.map((r) => ({ usage: r.usage, view: planView(r.company, r.usage, r.name, r.signedIn, s.plans[r.company], now) })) };
+    const at2 = this.p.now();
+    this.plans = { at: at2, list: list3.map((r) => ({ usage: r.usage, view: planView(r.company, r.usage, r.name, r.signedIn, s.plans[r.company], at2) })) };
     return this.plans.list;
   }
   async planViews() {
@@ -8929,11 +8987,12 @@ var Core = class {
   running = /* @__PURE__ */ new Set();
   async pictureOf(chat2, plans) {
     const c = chat2 ? this.p.chats.info(chat2) : null;
+    const readings = plans ?? await this.readPlans(false);
     return picture({
       now: this.p.now(),
       pc: this.p.pc.name,
       touchedAt: this.p.touchedAt(),
-      plans: plans ?? await this.readPlans(false),
+      plans: readings,
       models: await this.p.chats.models(),
       live: this.live(),
       jobs: this.store.all("job"),
@@ -8996,7 +9055,7 @@ var Core = class {
         const [models, origin] = [await this.p.chats.models(), this.store.get(`origin:${c.id}`)?.model ?? model];
         const options3 = limitOptions({ model, models, plans, tried: [companyOfId(model)], now, move: this.p.chats.mayMove(c.id), wait: this.p.chats.mayResume(c.id), origin });
         if (options3.length < 2) return;
-        const v = await this.judge({ what: `${PLAN[c.company]} has ${Math.round(left)}% left and may run out while the chat ${JSON.stringify(plain(c.title, 80))} is at work. Once it is out you can't think any more, so decide now what happens to this chat if it stops at that limit.`, options: options3, chat: c.id, plans, quiet: true });
+        const v = await this.judge({ what: `${PLAN[c.company]} may run out while the chat ${JSON.stringify(plain(c.title, 80))} is at work. Once it is out you can't think any more, so decide now what happens to this chat if it stops at that limit.`, options: options3, chat: c.id, plans, quiet: true });
         if (v) this.store.set(`ahead:${c.id}`, { at: this.p.now(), model, verdict: v });
       });
     }
@@ -9835,8 +9894,8 @@ ${ON_THE_PHONE}`, await this.promptFor([m], own2, call), toolsFor(this, turn, "t
     const pictures = !sent ? "" : shown2 === sent ? `
 (With it they sent ${sent === 1 ? "a picture, which you are" : `${sent} pictures, which you are`} given here: ${images.map((i) => JSON.stringify(i.name)).join(", ")}.)` : `
 (With it they sent ${imagesLabel(sent)}. ${shown2 ? `You are given ${shown2} here; the rest` : sent === 1 ? "It" : "They"} can\u2019t be had on this PC, so you can\u2019t see ${sent - shown2 === 1 ? "it" : "them"}: say so.)`;
-    const now = this.p.now();
     const plans = await this.readPlans(false);
+    const now = this.p.now();
     const live3 = this.live();
     const thread = this.threadOf(all).filter((x) => !call || !x.id.startsWith(`${call.id}:`));
     const crossed = !call && thread.some((x) => x.kind !== "you" && !x.heard && !x.rang && x.at > all[0].at);
@@ -9846,7 +9905,8 @@ ${ON_THE_PHONE}`, await this.promptFor([m], own2, call), toolsFor(this, turn, "t
     const seen2 = recallText(this.lookedUp, now);
     return [
       `Now: ${new Date(now).toLocaleString("en-GB", { weekday: "long", dateStyle: void 0, day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })}, on ${this.p.pc.name}.`,
-      `Plans: ${plans.map(({ view: v }) => `${PLAN[v.company]}: ${v.signedIn === false ? "signed out" : `${v.kind}${v.name ? ` (${v.name})` : ""}, ${v.left === null ? "left unknown" : `${v.left}% left`}${v.resetsAt ? `, resets ${this.clock(Date.parse(v.resetsAt))}` : ""}`}`).join("; ")}.`,
+      `Plans:
+${planFacts(plans, now)}`,
       `Open chats: ${live3.length ? live3.map((c) => `chat:${c.id} ${JSON.stringify(c.title.slice(0, 80))} (${PLAN[c.company]}, ${c.needs ? "waits for the user" : c.state})`).join("; ") : "none"}.`,
       needs.length ? `Stuck, or waiting for them, right now:
 ${fromOutside("what Pigeon sees", needs.map((t) => `- ${t}`).join("\n"), 3e3)}` : "",
@@ -10776,10 +10836,13 @@ function toMeters(json3) {
   groups.forEach((g, gi) => {
     const groupLabel = (g.name ?? "").replace(/\s*Models$/i, "").trim() || "All models";
     for (const b of g.buckets ?? []) {
-      if (typeof b.remaining_fraction !== "number") continue;
-      const five = /five|5.?h/i.test(`${b.window ?? ""} ${b.id ?? ""} ${b.name ?? ""}`);
-      const key3 = five ? gi ? `session:${groupLabel.toLowerCase()}` : "session" : gi ? `week:${groupLabel.toLowerCase()}` : "week";
-      const label = five ? gi ? `5-hour \xB7 ${groupLabel}` : "Current session" : `Weekly \xB7 ${groupLabel}`;
+      if (typeof b.remaining_fraction !== "number" || !Number.isFinite(b.remaining_fraction)) continue;
+      const words2 = [b.window, b.id, b.name].join(" ").replace(/[_-]/g, " ");
+      const five = /\b(?:five|5)\s*h(?:ours?|rs?)?\b/i.test(words2);
+      const weekly = /\b(?:week(?:ly)?|(?:seven|7)\s*d(?:ays?)?)\b/i.test(words2);
+      const window = five === weekly ? "other" : five ? "session" : "week";
+      const key3 = gi ? `${window}:${groupLabel.toLowerCase()}` : window;
+      const label = window === "session" ? gi ? `5-hour session \xB7 ${groupLabel}` : "Current session" : `${window === "week" ? "Weekly" : "Unknown window"} \xB7 ${groupLabel}`;
       const resetsAt = b.reset_time && Number.isFinite(Date.parse(b.reset_time)) ? b.reset_time : null;
       out.push({ key: key3, label, percent: Math.max(0, Math.min(100, Math.round((1 - b.remaining_fraction) * 100))), resetsAt });
     }
@@ -33865,22 +33928,23 @@ async function chatGptSignOut() {
   }
 }
 function windowName(mins, fallback) {
-  if (!mins) return fallback;
+  if (!mins || !Number.isFinite(mins) || mins < 0) return fallback;
   if (mins <= 6 * 60) return "Session";
-  if (mins >= 6 * 24 * 60 && mins <= 8 * 24 * 60) return "Weekly";
-  if (mins >= 27 * 24 * 60) return "Monthly";
+  if (mins === 7 * 24 * 60) return "Weekly";
+  if (mins >= 28 * 24 * 60 && mins <= 31 * 24 * 60) return "Monthly";
   if (mins >= 24 * 60) return `${Math.round(mins / (24 * 60))}-day`;
   return `${Math.round(mins / 60)}-hour`;
 }
 function toCodexUsage(snap, at2 = Date.now()) {
   if (!snap) return null;
-  const windows2 = [snap.primary, snap.secondary].filter((w) => !!w && typeof w.usedPercent === "number");
+  const windows2 = [snap.primary, snap.secondary].filter((w) => !!w && Number.isFinite(w.usedPercent));
   windows2.sort((a, b) => (a.windowDurationMins ?? 0) - (b.windowDurationMins ?? 0));
   const meters = windows2.map((w) => {
-    const name = windowName(w.windowDurationMins, "Weekly");
-    const key3 = name === "Session" ? "session" : name === "Weekly" ? "week" : `week:${name.toLowerCase()}`;
+    const name = windowName(w.windowDurationMins, "Unknown window");
+    const key3 = name === "Session" ? "session" : name === "Weekly" ? "week" : "other";
     const label = name === "Session" ? "Current session" : name === "Weekly" ? "Weekly \xB7 All models" : name;
-    return { key: key3, label, percent: Math.max(0, Math.min(100, Math.round(w.usedPercent ?? 0))), resetsAt: w.resetsAt ? new Date(w.resetsAt * 1e3).toISOString() : null };
+    const reset = w.resetsAt ? new Date(w.resetsAt * 1e3) : null;
+    return { key: key3, label, percent: Math.max(0, Math.min(100, Math.round(w.usedPercent))), resetsAt: reset?.toJSON() ?? null };
   });
   return meters.length ? { at: at2, plan: snap.planType ?? null, meters } : null;
 }
@@ -33897,11 +33961,12 @@ async function codexUsage(fresh2 = false) {
     const s = await codexHub.get();
     const r = await s.request("account/rateLimits/read", {}, 15e3);
     lastCodexUsage = toCodexUsage(r.rateLimits) ?? lastCodexUsage;
-  } catch (e) {
-    log("codex", `usage: ${e.message}`);
+  } catch {
+    log("codex", "usage: could not read plan limits");
   }
   return lastCodexUsage;
 }
+var knownCodexUsage = () => lastCodexUsage;
 var installing2 = null;
 function installCodex(npm = process.platform === "win32" ? "npm.cmd" : "npm", timeoutMs = 15 * 6e4) {
   if (!installing2 && codexHub.openThreads > 0) return Promise.resolve({ ok: false, err: "Codex is answering in a chat. Install when it has finished." });
@@ -44948,8 +45013,6 @@ function refreshUsage(claudePath, minGapMs = 6e4) {
         return lastUsage2();
       }
       const next = toPlanUsage(raw);
-      const words2 = (u) => u ? u.meters.map((m) => `${m.key} ${m.percent}%`).join(", ") : "no plan limits";
-      if (words2(next) !== words2(lastUsage2())) log("chat", `usage: ${words2(next)}`);
       last = next;
       try {
         if (next) fs96.writeFileSync(file3(), JSON.stringify(next));
@@ -44958,7 +45021,7 @@ function refreshUsage(claudePath, minGapMs = 6e4) {
       }
       return next;
     } catch (e) {
-      log("chat", `usage: ${e.message}`);
+      log("chat", "usage: could not read plan limits");
       if (/binary not found/i.test(e.message)) void refreshClaude(true);
       return lastUsage2();
     } finally {
@@ -52979,14 +53042,24 @@ function startPercy() {
         }
       },
       plans: {
+        cached: (c) => c === "Anthropic" ? lastUsage2() : c === "OpenAI" ? knownCodexUsage() : knownAgyUsage(),
         read: async (fresh2) => {
           const claude2 = claudeInstall();
           const google = async () => {
             if (fresh2 || !googleAsked || Date.now() - googleAsked.at > 5 * 6e4) googleAsked = { at: Date.now(), signedIn: (await agyAccount()).signedIn };
             return googleAsked.signedIn;
           };
-          const [own2, own22, chatgpt, chatgpt2, g, g2] = await Promise.all([fresh2 ? updateUsage(2e4).catch(() => lastUsage2()) : lastUsage2(), claudeSignedIn(claude2).catch(() => null), codexUsage(fresh2).catch(() => null), codexAccount().catch(() => null), agyUsage(fresh2).catch(() => null), google().catch(() => null)]);
-          const one2 = (company, usage, name, signedIn4) => ({ company, usage: signedIn4 === false ? null : usage, name, signedIn: signedIn4 });
+          const ask = (u) => fresh2 || needsReading(u, Date.now());
+          const signedIn4 = claudeSignedIn(claude2).catch(() => null);
+          const [own2, own22, chatgpt, chatgpt2, g, g2] = await Promise.all([
+            signedIn4.then((yes) => yes && ask(lastUsage2()) ? updateUsage(fresh2 ? 2e4 : 6e4).catch(() => lastUsage2()) : lastUsage2()),
+            signedIn4,
+            codexUsage(ask(knownCodexUsage())).catch(() => null),
+            codexAccount().catch(() => null),
+            agyUsage(ask(knownAgyUsage())).catch(() => null),
+            google().catch(() => null)
+          ]);
+          const one2 = (company, usage, name, signedIn5) => ({ company, usage: signedIn5 === false ? null : usage, name, signedIn: signedIn5 });
           return [one2("Anthropic", own2, own2?.plan ?? null, own22), one2("OpenAI", chatgpt, chatgpt2?.plan ?? chatgpt?.plan ?? null, chatgpt2?.signedIn ?? null), one2("Google", g, g?.plan ?? null, g2)];
         }
       },
