@@ -9,6 +9,7 @@ import path from "node:path";
 import { BrowserWindow, nativeTheme, screen, shell, type Rectangle } from "electron";
 import { appDataDir } from "./paths";
 import { settings } from "./settings";
+import { addTextMenu } from "./text-menu";
 
 export interface WindowFiles {
   preload: string;
@@ -47,6 +48,8 @@ function loadPage(win: BrowserWindow, files: WindowFiles, hash: string) {
 }
 
 function lockDown(win: BrowserWindow) {
+  // Right-click in a text field: spelling suggestions, cut, copy and paste.
+  addTextMenu(win);
   // Links open in the browser; the window itself never navigates away.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);

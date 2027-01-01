@@ -89,6 +89,12 @@ jobs:
           node test/e2e/welcome-terms.e2e.mjs 2>&1 | tee -a ../out/e2e.txt; b=${PIPESTATUS[0]}
           exit $((a || b))
 
+      # With the Mac's own spellchecker. Its result is kept (out/text-menu.txt) but doesn't
+      # stop a release: what a spellchecker suggests is the system's to decide.
+      - name: Right-click in a text field (spelling suggestions)
+        continue-on-error: true
+        run: node test/e2e/text-menu.e2e.mjs ../out/shots --scratch 2>&1 | tee ../out/text-menu.txt; exit ${PIPESTATUS[0]}
+
       - name: Package the Mac app (unsigned, without the Agent SDK)
         id: package
         continue-on-error: true
@@ -212,6 +218,12 @@ jobs:
           node test/e2e/mac-smoke.e2e.mjs ../out/shots 2>&1 | tee ../out/e2e.txt; a=${PIPESTATUS[0]}
           node test/e2e/welcome-terms.e2e.mjs 2>&1 | tee -a ../out/e2e.txt; b=${PIPESTATUS[0]}
           exit $((a || b))
+
+      # With Windows' own spellchecker. Its result is kept (out/text-menu.txt) but doesn't
+      # stop a release: what a spellchecker suggests is the system's to decide.
+      - name: Right-click in a text field (spelling suggestions)
+        continue-on-error: true
+        run: node test/e2e/text-menu.e2e.mjs ../out/shots --scratch 2>&1 | tee ../out/text-menu.txt; exit ${PIPESTATUS[0]}
 
       - name: Keep the results
         if: always()

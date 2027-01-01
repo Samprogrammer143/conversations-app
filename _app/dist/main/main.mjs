@@ -32017,7 +32017,7 @@ function validAttachments(raw, most = MAX_IMAGES) {
 }
 
 // src/main/main.ts
-import { app as app7, BrowserWindow as BrowserWindow4, clipboard as clipboard2, safeStorage, dialog as dialog4, ipcMain as ipcMain3, Menu as Menu2, nativeImage, nativeTheme as nativeTheme3, net as net3, Notification as Notification2, powerMonitor, powerSaveBlocker, screen as screen4, session as electronSession3, shell as shell5, Tray } from "electron";
+import { app as app7, BrowserWindow as BrowserWindow4, clipboard as clipboard2, safeStorage, dialog as dialog4, ipcMain as ipcMain3, Menu as Menu3, nativeImage, nativeTheme as nativeTheme3, net as net3, Notification as Notification2, powerMonitor, powerSaveBlocker, screen as screen4, session as electronSession3, shell as shell5, Tray } from "electron";
 
 // src/shared/versions.ts
 function readVersion2(json3) {
@@ -45645,6 +45645,52 @@ ${SERVER_INSTRUCTIONS}` : codexSharing.instructions ? sharedInstructions(a.cwd) 
 import fs95 from "node:fs";
 import path98 from "node:path";
 import { BrowserWindow as BrowserWindow3, nativeTheme as nativeTheme2, screen as screen3, shell as shell3 } from "electron";
+
+// src/main/text-menu.ts
+import { Menu as Menu2 } from "electron";
+var MOST3 = 5;
+function textMenuTemplate(p, actions) {
+  if (!p.isEditable) return [];
+  const items = [];
+  const word = p.misspelledWord?.trim();
+  if (word) {
+    const suggestions = [...new Set((p.dictionarySuggestions ?? []).map((s) => s.trim()).filter(Boolean))].slice(0, MOST3);
+    if (suggestions.length) for (const s of suggestions) items.push({ label: s, click: () => actions.replace(s) });
+    else items.push({ label: "No spelling suggestions", enabled: false });
+    items.push({ type: "separator" }, { label: "Add to dictionary", click: () => actions.learn(word) }, { type: "separator" });
+  }
+  const can = p.editFlags;
+  items.push(
+    { label: "Undo", role: "undo", enabled: can.canUndo },
+    { label: "Redo", role: "redo", enabled: can.canRedo },
+    { type: "separator" },
+    { label: "Cut", role: "cut", enabled: can.canCut },
+    { label: "Copy", role: "copy", enabled: can.canCopy },
+    { label: "Paste", role: "paste", enabled: can.canPaste },
+    { type: "separator" },
+    { label: "Select all", role: "selectAll", enabled: can.canSelectAll }
+  );
+  return items;
+}
+function addTextMenu(win) {
+  const contents = win.webContents;
+  contents.on("context-menu", (_e, params) => {
+    const template2 = textMenuTemplate(params, {
+      replace: (word) => contents.replaceMisspelling(word),
+      learn: (word) => void contents.session.addWordToSpellCheckerDictionary(word)
+    });
+    if (!template2.length) return;
+    const menu = Menu2.buildFromTemplate(template2);
+    if (process.env.CONVERSATIONS_TEST_TEXT_MENU) {
+      globalThis.conversationsTextMenu = menu;
+      return;
+    }
+    if (win.isDestroyed()) return;
+    menu.popup({ window: win, x: params.x, y: params.y });
+  });
+}
+
+// src/main/windows.ts
 var isMac3 = process.platform === "darwin";
 var TRAFFIC_LIGHTS = { x: 18, y: 19 };
 var LIGHT = { window: "#f3f3f6", content: "#ffffff", symbols: "#1d1d1f" };
@@ -45668,6 +45714,7 @@ function loadPage(win, files2, hash2) {
   else void win.loadFile(files2.page, { hash: hash2 });
 }
 function lockDown(win) {
+  addTextMenu(win);
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) void shell3.openExternal(url);
     return { action: "deny" };
@@ -49601,7 +49648,7 @@ function chatGptApps(d) {
 }
 
 // src/main/connections/asks.ts
-var MOST3 = 50;
+var MOST4 = 50;
 var Asks = class {
   constructor(d) {
     this.d = d;
@@ -49625,7 +49672,7 @@ var Asks = class {
     this.all.delete(chat2);
     this.all.set(chat2, o);
     this.ready.delete(chat2);
-    while (this.all.size > MOST3) this.forget(this.all.keys().next().value);
+    while (this.all.size > MOST4) this.forget(this.all.keys().next().value);
     this.d.changed();
     return { text: `The user now sees a card in this chat to ${o.signIn ? "sign in to" : "connect"} ${o.title}. Say in one short sentence that it ${o.signIn ? "needs them to sign in again" : "isn\u2019t connected yet"}, and end your turn. Don\u2019t explain how: the card does that. Once they have done it, this chat carries on by itself and you have the app\u2019s tools.`, isError: false };
   }
@@ -53279,7 +53326,7 @@ function refreshTrayMenu() {
   trayPaused = paused;
   trayUpdate = updateReady;
   trayName = name;
-  trayMenu = Menu2.buildFromTemplate(trayMenuTemplate(paused));
+  trayMenu = Menu3.buildFromTemplate(trayMenuTemplate(paused));
   if (!isMac) tray.setContextMenu(trayMenu);
 }
 var trayMenu = null;
@@ -55687,7 +55734,7 @@ void app7.whenReady().then(async () => {
   settings.on("change", applySettings);
   if (app7.isPackaged && !askedFor(process.argv)) setStartAtLogin(settings.get().startAtLogin && !needsWelcome());
   if (isMac) {
-    Menu2.setApplicationMenu(macAppMenu({ settings: () => openSettings(), reportProblem: () => void shell5.openExternal(reportProblemUrl(APP_VERSION, "Mac")), quit: () => userQuit(), quitLabel: workspaceLabel() ? `Quit ${workspaceLabel()}` : `Quit ${app7.name}` }));
+    Menu3.setApplicationMenu(macAppMenu({ settings: () => openSettings(), reportProblem: () => void shell5.openExternal(reportProblemUrl(APP_VERSION, "Mac")), quit: () => userQuit(), quitLabel: workspaceLabel() ? `Quit ${workspaceLabel()}` : `Quit ${app7.name}` }));
     const dockIcon = appIcon("icon-mac.png");
     if (!dockIcon.isEmpty()) {
       try {
