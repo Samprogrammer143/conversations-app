@@ -31,7 +31,7 @@ import { limitOptions, modelName, picture, planFacts } from "../../percy/picture
 import { AFTER_RESET_MS, FRESH_MS, leftOf, LOOK_AGAIN_MS, moveTo, needsReading, planView, resetOf, resetSoon, modelOf, type PlanFact } from "../../percy/plans.ts";
 import { chatRules, concerns, hideSecrets, newTurn, route, TOO_LONG, TRIES, visible, type Deed, type Route } from "../../percy/policy.ts";
 import type { Store } from "../../percy/store.ts";
-import { DEEDS, DEEDS_MAX, DEEDS_MS, deedsText, MOST_WORDS, OPEN_WORDS, portion, WORD, WORD_BACK_MS, WORD_MS, WORD_QUIET_MS, wordAsk, wordIn, WORDS_MAX, wordsText, type Spoken, type Word } from "../../percy/word.ts";
+import { DEEDS, DEEDS_MAX, DEEDS_MAX_ALONE, DEEDS_MS, deedsText, HARD_MOST, OPEN_WORDS, portion, WORD, WORD_BACK_MS, WORD_MS, WORD_QUIET_MS, wordAsk, wordIn, WORDS_MAX, wordsText, type Spoken, type Word } from "../../percy/word.ts";
 import { cleanPercySettings, COMPANIES, imagesLabel, MOST_IMAGES, OLD_KINDS, PLAN, type Action, type Away, type Bounds, type Company, type Eye, type Job, type LogEntry, type Message, type Moment, type NotePoint, type Open, type OpenWith, type Order, type PercyFacts, type PercySettings, type PercyState, type PlanView, type Section } from "../../percy/types.ts";
 import { actOn } from "./browser.ts";
 import { PICTURE_TOKENS, type Asking, type CorePorts, type Thought, type Tools } from "./ports.ts";
@@ -879,7 +879,7 @@ export class Core {
       eyes: eyesText(this.eyes().filter((e) => e.state === "on"), now),
       may: this.may(),
       did: wake.kind === "back" && wake.stood ? this.didAlone(now, now - wake.stood.from, DID_MAX.away) : "",
-      word: this.hisRecord(now, wake.kind === "back" && !!wake.stood),
+      word: this.hisRecord(now, wake.kind === "back" && wake.stood ? 0 : DEEDS_MAX_ALONE),
       said: this.saidToday(now),
       most: this.settings.most,
     };
@@ -912,18 +912,18 @@ export class Core {
 
   // ------------------------------------------------------------ his word
 
-  /** What he offered, promised or asked and nobody settled; and what he did, as it was recorded. `told`: what he did is told already. */
-  private hisRecord(now: number, told = false): string {
+  /** What he offered, promised or asked and nobody settled; and what he did, as it was recorded, in so much room (none: it is told already). */
+  private hisRecord(now: number, most = DEEDS_MAX): string {
     const all = this.talk();
     const open = wordsText(this.words(), now, (w) => {
       const m = all.find((x) => x.at === w.at && x.kind !== "you");
       const after = all.filter((x) => x.kind === "you" && x.at > w.at).length;
       return m?.kind === "said" && !m.read ? "they haven't read it yet" : after ? `they have written ${after === 1 ? "once" : `${after} times`} since` : "they have written nothing since";
     });
-    const did = told ? "" : deedsText(this.store.all<LogEntry>("log"), now - DEEDS_MS, DEEDS_MAX, (ms) => this.when(ms));
+    const did = most && deedsText(this.store.all<LogEntry>("log"), now - DEEDS_MS, most, (ms) => this.when(ms));
     return [
       open ? `${OPEN_WORDS}:\n${fromOutside("your record", open, WORDS_MAX + 200)}` : "",
-      told ? "" : did ? `${DEEDS}:\n${fromOutside("your log", did, DEEDS_MAX + 500)}` : "The app has recorded nothing that you did in the last two days.",
+      !most ? "" : did ? `${DEEDS}:\n${fromOutside("your log", did, most + 500)}` : "The app has recorded nothing that you did in the last week.",
     ].filter(Boolean).join("\n\n");
   }
   private words(): Word[] {
@@ -955,7 +955,12 @@ export class Core {
         const id = this.p.id();
         this.store.set(`word:${id}`, { id, ...w } satisfies Word);
       }
-      for (const w of this.words().slice(0, -MOST_WORDS)) this.store.set(`word:${w.id}`, null);
+      // (What he let go, and what there was no room for, can still be found in his log.)
+      const over = this.words().slice(0, -HARD_MOST).map((w) => w.id);
+      for (const w of this.words().filter((w) => a.letGo.includes(w.id) || over.includes(w.id))) {
+        this.store.set(`word:${w.id}`, null);
+        this.end(this.begin({ what: `Let go of what was still open: ${w.what}`, why: "More was open than there is room for.", by: "alone", quiet: "left" }), true);
+      }
       this.store.set("worded:last", said.at(-1)!.at);
       this.p.dirty(false);
     });
@@ -2482,7 +2487,7 @@ export class Core {
     const who: Pick<LogEntry, "by" | "own"> = { by, ...(alone ? { own: true } : {}) };
     // (A tidy-up writes each of its changes down by itself, so each can be undone.)
     if (a.kind === "tidy") return this.tidy(a, a.own && !alone && a.why ? `${why}. ${a.why}` : why, mine, who);
-    const entry = { what: a.what ?? a.title, why: a.own && !alone && a.why ? `${why}. ${a.why}` : why, ...(a.what ? { exact: this.exactly(a) } : {}), ...(id ? { chat: id } : {}), ...who };
+    const entry = { what: a.what ?? a.title, why: a.own && !alone && a.why ? `${why}. ${a.why}` : why, ...(a.what ? { exact: this.exactly(a) } : {}), ...(id ? { chat: id } : {}), ...(a.kind === "app" ? { of: x.app } : a.kind === "browser" ? { of: BROWSER } : {}), ...who };
     const log = a.log ?? this.begin(entry);
     if (a.log) (this.store.patch<LogEntry>(`log:${a.log}`, { ...entry, outcome: "started" }), this.p.save());
     let r: { ok: boolean; err?: string; chat?: string; text?: string } = { ok: false, err: alone ? "It couldn’t be made sure that no other PC of theirs is at it." : ELSEWHERE };
@@ -2671,7 +2676,7 @@ export class Core {
     const same = this.store.all<LogEntry>("log").find((e) => e.chat === id && e.answers && e.steps && e.pc === this.p.pc.name && dayOf(e.at) === dayOf(now));
     if (!same) return this.begin({ what: `Let ${this.nameOf(id)} use ${plain(q.tool, 80)}`, exact: plain(exact, 300), steps: true, ...one });
     const n = same.answers! + 1;
-    this.store.patch<LogEntry>(`log:${same.id}`, { what: `Let ${this.nameOf(id)} do ${n} things it asked for`, answers: n, outcome: "started", exact: `${same.exact ?? ""}\n${plain(exact, 300)}`.slice(-ANSWERS_SHOWN) });
+    this.store.patch<LogEntry>(`log:${same.id}`, { what: `Let ${this.nameOf(id)} do ${n} things it asked for`, answers: n, last: now, outcome: "started", exact: `${same.exact ?? ""}\n${plain(exact, 300)}`.slice(-ANSWERS_SHOWN) });
     this.p.save();
     return same.id;
   }

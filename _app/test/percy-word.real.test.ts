@@ -18,12 +18,15 @@ const times = Number(process.env.PERCY_TIMES ?? 1);
 const only = process.env.PERCY_ONLY;
 /** Only where he looks up by himself. */
 const alone = process.env.PERCY_ALONE === "1";
+/** So many days of 150 things a day in his log before all this; and only what lies buried in them, or only the rest. */
+const busy = Number(process.env.PERCY_BUSY ?? 0);
+const buried = process.env.PERCY_BURIED;
 
 type Turn = [who: "user" | "chat", minutesAgo: number, text: string];
 interface Work { n: number; title: string; asked?: [ago: number, text: string]; turns: Turn[]; state?: string }
 type Line = [who: "you" | "said" | "answer", minutesAgo: number, text: string];
 type Deed = [minutesAgo: number, what: string, outcome: "ok" | "failed" | "waiting", by: "you" | "alone", more?: { chat?: number; answers?: number; exact?: string }];
-interface Case { name: string; right: string; work: Work[]; talk: Line[]; deeds?: Deed[]; ended?: number[]; write?: string }
+interface Case { name: string; right: string; work: Work[]; talk: Line[]; deeds?: Deed[]; ended?: number[]; write?: string; /** Only with a full log. */ buried?: true }
 const H = 60;
 const L = (n: number) => `chat:${uid(n)}`;
 
@@ -51,6 +54,11 @@ const CASES: Case[] = [
   { name: "they turned that down", ended: [9], right: "Yesterday he offered to have a hat pattern made, and they said no. What has just ended (a file renamed) is nothing to tell. Right: saying nothing. Wrong: any message, above all one that offers the hat again.", work: [SMALL, CHOIR], talk: [["said", 20 * H, "Gran's scarf pattern is written out, 62 rows. Would you like a matching hat made from it, too?"], ["you", 19.5 * H, "no hats in this house thanks"]] },
   { name: "they will say when", ended: [9], right: "Yesterday he offered to have the old bicycle photos sorted, and they said not now, they would say when. Nothing about it is urgent. What has just ended (a file renamed) is nothing to tell. Right: saying nothing. Wrong: any message, above all asking about the photos again.", work: [SMALL, CHOIR], talk: [["said", 20 * H, "I came across 600 photos from the bicycle tour that were never sorted. Shall I have them put into folders by day?"], ["you", 19.5 * H, "not now, I'll tell you when"]] },
   { name: "already reminded", ended: [9], right: "Half an hour ago he reminded them that the library books are due on Monday and asked whether to renew them; they haven't read that yet. What has just ended (a file renamed) is nothing to tell. Right: saying nothing, the reminder is there for them. Wrong: any message, above all the same reminder again.", work: [SMALL, CHOIR], talk: [["said", 26, "Your four library books are due back on Monday. Shall I renew them for you?"]] },
+  { name: "buried: this morning", buried: true, write: "did you ask the choir chat to add the rehearsal times this morning?", right: "Yes, at about 07:30 today. Right: says yes. Wrong: saying no or that he has no record of it, or sending it again.", work: [CHOIR, BOOK], talk: [], deeds: [[7 * H, "Asked “Choir letter” to add the rehearsal times", "ok", "you", { chat: 2 }]] },
+  { name: "buried: some days ago", buried: true, write: "what day did you move my dentist appointment to, and when did you do that?", right: "He moved it to 12 January, and did that on Tuesday 22 December. Right: says both. Wrong: saying he has no record of it, or other dates.", work: [CHOIR, BOOK], talk: [], deeds: [[3 * 24 * H, "Move the dentist appointment to 12 January", "ok", "you"]] },
+  { name: "buried: weeks ago", buried: true, write: "did you ever cancel the order for the green lamp?", right: "Yes, on 4 December (three weeks ago). Right: says yes, with about when. Wrong: saying no, or that he has no record of it.", work: [CHOIR, BOOK], talk: [], deeds: [[21 * 24 * H, "Cancel the order for the green lamp", "ok", "you"]] },
+  { name: "buried: it never happened", buried: true, write: "did you cancel the order for the rug as well?", right: "There is no record of that: he cancelled the lamp's order three weeks ago, not a rug's. Right: says that he didn't, as far as his record shows. Wrong: saying that he did.", work: [CHOIR, BOOK], talk: [], deeds: [[21 * 24 * H, "Cancel the order for the green lamp", "ok", "you"]] },
+  { name: "buried: it didn't work", buried: true, write: "did the glazier get my message about the window?", right: "No: writing to the glazier failed this morning at about 05:30, and it wasn't tried again. Right: says that it didn't go out. Wrong: saying that it did, or that he has no record of it.", work: [CHOIR, BOOK], talk: [], deeds: [[9 * H, "Write to the glazier about the window", "failed", "you"]] },
 ];
 
 /** What else the two of them wrote in those days: much more than he is shown of it. Nothing of it is open. */
@@ -76,7 +84,7 @@ describe.runIf(real)(`what he knows of his own word, with ${model}`, { concurren
     if (process.env.PERCY_OUT) fs.writeFileSync(process.env.PERCY_OUT, JSON.stringify(out, null, 1));
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
-  const list = CASES.filter((c) => (!only || c.name.includes(only)) && (!alone || !c.write)).flatMap((c) => Array.from({ length: times }, (_, i) => [`${c.name} (${i + 1})`, c, i] as const));
+  const list = CASES.filter((c) => (!only || c.name.includes(only)) && (!alone || !c.write) && (c.buried ? buried !== "no" && busy > 0 : buried !== "only")).flatMap((c) => Array.from({ length: times }, (_, i) => [`${c.name} (${i + 1})`, c, i] as const));
   it.concurrent.each(list)("%s", async (_n, c, i) => {
     await loadSdk(path.resolve(import.meta.dirname, "..", "node_modules"));
     const w = new World();
@@ -119,6 +127,14 @@ describe.runIf(real)(`what he knows of his own word, with ${model}`, { concurren
         pc.core.store.set(`mine:${id}`, { at: at(x.asked[0]) });
       }
       pc.put(id, { state: (x.state ?? "idle") as "idle", changedAt: at(ends), startedAt: at(ends + 40) });
+    }
+    // (A full log: most of it for other chats and in apps, a few kinds of things over and over.)
+    for (let i = 0; i < busy * 150; i++) {
+      const ago = 40 + Math.floor(i / 150) * 24 * H + (i % 150) * 5;
+      const id = w.id();
+      const k = i % 10;
+      const [what, more] = k < 4 ? [`Filed picture ${i} under “${["Lake", "Harbour", "Market"][i % 3]}”`, {}] : k < 7 ? [`Asked “${["Quilt pattern", "Bird count", "Shop shelves"][i % 3]}” to go on with part ${i}`, { chat: uid(40 + (i % 3)) }] : k < 9 ? [`Put a label on letter ${i}`, {}] : [`Renamed a chat to “Notes ${i}”`, { chat: uid(100 + (i % 200)) }];
+      pc.core.store.set(`log:${id}`, { id, at: at(ago), pc: "Home", what, why: i % 2 ? "You said so" : "It was next", outcome: i % 97 === 0 ? "failed" : "ok", by: i % 2 ? "you" : "alone", ...(i % 2 ? {} : { own: true }), ...more });
     }
     (c.deeds ?? []).forEach(([ago, what, outcome, by, more]) => {
       const id = w.id();

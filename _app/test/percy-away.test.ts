@@ -465,7 +465,8 @@ describe("coming back", () => {
     pc.w.now += 5 * DAY;
     pc.see("The hall asks again.");
     await pc.pass(MIN, false);
-    expect(pc.minds.at(-1)!.prompt).not.toContain("The first letter.");
+    // (Five days later it is still in his overview of the week.)
+    expect(pc.minds.at(-1)!.prompt).toContain("The first letter.");
     pc.mind = async (a) => decides(a.prompt, "hold");
     pc.core.endAway("said");
     await pc.pass(MIN);

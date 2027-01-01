@@ -6,7 +6,7 @@
 
 import { companyOfId } from "../../shared/models.ts";
 import type { ModelChoice } from "../../shared/types.ts";
-import { HOW } from "../../percy/word.ts";
+import { logText } from "../../percy/word.ts";
 import { REACTIONS } from "../../percy/reactions.ts";
 import { appNamed, fromOutside, ownInput, ownName, sameName, withoutDoubles, type AppTool } from "../../percy/apps.ts";
 import { LOOK_CALLS, line as clean, STEP_CALLS } from "../../percy/look.ts";
@@ -189,9 +189,12 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
     const part = r.earlier ? `More was said before this: read it with before ${r.from}, or look for it with find_chats.` : "This is from its very beginning.";
     return { text: `${part}${r.later ? " More was said after it." : ""}\n${fromOutside(`chat:${c.id}`, r.text, 13_000)}${wants ? `\n${fromOutside(`chat:${c.id}`, wants)}` : ""}` };
   });
-  tool("my_log", "What Percy did lately, and why.", {}, [], false, async () => {
-    const list = core.store.all<LogEntry>("log").sort((x, y) => y.at - x.at).slice(0, 40);
-    return { text: list.length ? list.map((e) => `${core.when(e.at)}: ${e.what} (${e.why})${e.quiet ? "" : `: ${e.undone ? "done, and they took it back" : HOW[e.outcome]}`}${(e.answers ?? 0) > 1 && e.exact ? `. Among them: ${plain(e.exact.slice(-500), 500)}` : ""}${e.chat ? ` chat:${e.chat}` : ""}`).join("\n") : "Nothing yet." };
+  tool("my_log", "Every single thing you did in the last 60 days, and how it ended: the latest, or what fits.", { words: S("Words that must all be in it; few find more."), chat: S("Only for this chat:<id>."), before: S("Only before this time, like 2026-05-30T14:00."), unsaid: { type: "boolean", description: "Instead: what you didn't say or let go, and why." } }, [], false, async (a) => {
+    const id = a.chat ? chatOf(a.chat)?.id : null;
+    if (a.chat && !id) return bad("There is no such chat here.");
+    const before = a.before ? Date.parse(str(a.before, 40)) : null;
+    if (before !== null && !Number.isFinite(before)) return bad("That time can't be read. Write it like 2026-05-30T14:00.");
+    return { text: fromOutside("your log", logText(core.store.all<LogEntry>("log"), { words: str(a.words, 200), chat: id, before, unsaid: a.unsaid === true }, (c) => p.chats.info(c)?.title ?? "", (ms) => core.when(ms)), 14_000) };
   });
   const appOn = async (v: unknown) => {
     const name = str(v, 100);

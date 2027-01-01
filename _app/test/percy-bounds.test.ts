@@ -1109,7 +1109,7 @@ describe("tokens", () => {
     const tools = size(JSON.stringify(toolsFor(pc.core, newTurn(null), "mind").list));
     console.log(`a check: ${size(c.system)} + ${size(c.prompt)} tokens; a thought: ${size(m.system)} + ${size(m.prompt)} + ${tools} for its tools`);
     expect(size(c.system + c.prompt)).toBeLessThan(1500);
-    expect(size(m.system + m.prompt) + tools).toBeLessThan(6200);
+    expect(size(m.system + m.prompt) + tools).toBeLessThan(6250);
   });
   it("of a long conversation the check is shown the end, each line with an end of its own", async () => {
     const { w, pc } = studio("small");

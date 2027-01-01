@@ -117,8 +117,8 @@ var require_cjs = __commonJS({
       return decoded.slice(0, end).toLowerCase();
     }
     function isScheme(url, start, end) {
-      const first = charCodeAt$2.call(url, start) | 32;
-      if (start === end || first < 97 || first > 122) {
+      const first2 = charCodeAt$2.call(url, start) | 32;
+      if (start === end || first2 < 97 || first2 > 122) {
         return false;
       }
       for (let i = start + 1; i < end; i += 1) {
@@ -3654,10 +3654,10 @@ var GROUND = STAGE_H - 1;
 var FEET = 3;
 var ROOM_W = 160;
 var ROOM_H = 40;
-function groundOf(s, size = "medium") {
+function groundOf(s, size2 = "medium") {
   const edge = s.work.y + s.work.height;
   const g = s.gap;
-  if (size === "small" && g && g.width >= ROOM_W && g.height >= ROOM_H && g.y >= edge - 1) return { screen: s.id, left: g.x, right: g.x + g.width, y: g.y + g.height - FEET, inside: true };
+  if (size2 === "small" && g && g.width >= ROOM_W && g.height >= ROOM_H && g.y >= edge - 1) return { screen: s.id, left: g.x, right: g.x + g.width, y: g.y + g.height - FEET, inside: true };
   return { screen: s.id, left: s.work.x, right: s.work.x + s.work.width, y: edge };
 }
 var chosenScreen = (screens, want) => screens.find((s) => s.id === want) ?? screens.find((s) => s.primary) ?? screens[0];
@@ -3666,9 +3666,9 @@ function screenAt(screens, x, y) {
   return [...screens].sort((a, b) => far(a) - far(b))[0];
 }
 var PER_PIXEL = { small: 1.6, medium: 2, large: 3 };
-var pixelSize = (size, scale) => Math.max(1, Math[size === "small" ? "floor" : "round"](PER_PIXEL[size] * scale));
-function stageSize(size, scale) {
-  const px = pixelSize(size, scale);
+var pixelSize = (size2, scale) => Math.max(1, Math[size2 === "small" ? "floor" : "round"](PER_PIXEL[size2] * scale));
+function stageSize(size2, scale) {
+  const px = pixelSize(size2, scale);
   return { width: Math.ceil(STAGE_W * px / scale), height: Math.ceil(STAGE_H * px / scale) };
 }
 var WALK_SPEED = 26;
@@ -3771,8 +3771,8 @@ var Walker = class {
     return this.moving;
   }
   /** Where his window goes. */
-  bounds(size) {
-    return { x: Math.round(this.x - size.width / 2), y: Math.round(this.ground.y - this.up - size.height), ...size };
+  bounds(size2) {
+    return { x: Math.round(this.x - size2.width / 2), y: Math.round(this.ground.y - this.up - size2.height), ...size2 };
   }
 };
 
@@ -3961,11 +3961,11 @@ var WindowsWatcher = class {
         this.changed(s);
       }
     });
-    const ended = (why2) => {
+    const ended2 = (why2) => {
       if (this.child === child) failed3(why2);
     };
-    child.on("error", (e) => ended(e.message));
-    child.on("exit", (code) => ended(`code ${code}`));
+    child.on("error", (e) => ended2(e.message));
+    child.on("exit", (code) => ended2(`code ${code}`));
   }
   follow(file4) {
     let last2 = "";
@@ -4203,11 +4203,11 @@ var Pet = class {
   make() {
     const at2 = this.home();
     if (!at2) return;
-    const size = this.size(at2.scale);
+    const size2 = this.size(at2.scale);
     this.director = new Director(new Walker(groundOf(at2, this.sizeName), stageSize(this.sizeName, at2.scale).width, this.lastPlace?.screen === at2.id ? this.lastPlace.x : void 0));
     this.director.walker.calm = this.calm;
     const win = new BrowserWindow({
-      ...size,
+      ...size2,
       show: false,
       frame: false,
       transparent: true,
@@ -5074,7 +5074,7 @@ import path45 from "node:path";
 
 // src/percy/store.ts
 var DAY = 864e5;
-var KEEP2 = { awayEnd: 60 * DAY, msg: 60 * DAY, rx: 60 * DAY, act: 60 * DAY, log: 60 * DAY, job: 14 * DAY, fix: 7 * DAY, said: 14 * DAY, use: 40 * DAY, talk: 400 * DAY, day: 14 * DAY, read: 60 * DAY, origin: 14 * DAY, needs: 60 * DAY, jdg: 30 * DAY, ahead: 2 * DAY, obs: 60 * DAY, home: 3 * DAY, here: 21 * DAY, mind: 14 * DAY, eye: 90 * DAY, list: 30 * DAY, word: 14 * DAY, hold: DAY };
+var KEEP2 = { awayEnd: 60 * DAY, msg: 60 * DAY, rx: 60 * DAY, act: 60 * DAY, log: 60 * DAY, job: 14 * DAY, fix: 7 * DAY, said: 14 * DAY, use: 40 * DAY, talk: 400 * DAY, day: 14 * DAY, read: 60 * DAY, origin: 14 * DAY, needs: 60 * DAY, jdg: 30 * DAY, ahead: 2 * DAY, obs: 60 * DAY, home: 3 * DAY, here: 21 * DAY, mind: 14 * DAY, eye: 90 * DAY, list: 30 * DAY, word: 60 * DAY, hold: DAY };
 var REMOVED = 90 * DAY;
 function cleanPcFile(v) {
   const o = v;
@@ -7129,12 +7129,12 @@ function recordedCwds(transcript, bytes = 256 * 1024) {
   try {
     const fd = fs18.openSync(transcript, "r");
     try {
-      const size = fs18.fstatSync(fd).size;
-      const head = Buffer.alloc(Math.min(bytes, size));
+      const size2 = fs18.fstatSync(fd).size;
+      const head = Buffer.alloc(Math.min(bytes, size2));
       text4 = head.toString("utf8", 0, fs18.readSync(fd, head, 0, head.length, 0));
-      if (size > bytes) {
-        const tail = Buffer.alloc(Math.min(bytes, size - head.length));
-        text4 += "\n" + tail.toString("utf8", 0, fs18.readSync(fd, tail, 0, tail.length, size - tail.length));
+      if (size2 > bytes) {
+        const tail = Buffer.alloc(Math.min(bytes, size2 - head.length));
+        text4 += "\n" + tail.toString("utf8", 0, fs18.readSync(fd, tail, 0, tail.length, size2 - tail.length));
       }
     } finally {
       fs18.closeSync(fd);
@@ -8177,7 +8177,7 @@ var Mirror = class {
     const there = believable(await this.files.sizes(this.remoteDir, this.id), this.id);
     const main = `${this.id}.jsonl`;
     if (!there.has(main)) there.set(main, 0);
-    for (const [rel, size] of there) await this.file(rel, size, rel === main);
+    for (const [rel, size2] of there) await this.file(rel, size2, rel === main);
   }
   /** The folder of a file here, made if need be: it is really in the chats' folder, not in one a link leads to. */
   folderOf(here) {
@@ -8200,7 +8200,7 @@ var Mirror = class {
     if (b.length > max) throw new Error("the server sent more than it was asked for");
     return { size: r.size, b };
   }
-  async file(rel, size, both) {
+  async file(rel, size2, both) {
     const key3 = `${this.id}|${rel}`;
     const there = `${this.remoteDir}/${rel}`;
     const here = path20.join(this.localDir, ...rel.split("/"));
@@ -8212,9 +8212,9 @@ var Mirror = class {
       }
     };
     let p = this.places.get(key3) ?? null;
-    if (!p || size < p.r || local2() < p.l) {
-      if (!size) p = { r: 0, l: 0 };
-      else if (!both || !local2()) return this.fetchWhole(key3, there, here, size);
+    if (!p || size2 < p.r || local2() < p.l) {
+      if (!size2) p = { r: 0, l: 0 };
+      else if (!both || !local2()) return this.fetchWhole(key3, there, here, size2);
       else return this.merge(key3, there, here);
     }
     for (let round = 0; round < 200; round++) {
@@ -8254,11 +8254,11 @@ var Mirror = class {
           this.places.set(key3, p);
         }
         if (r > from) {
-          size = Math.max(size, r);
+          size2 = Math.max(size2, r);
           continue;
         }
       }
-      if (size <= p.r) return;
+      if (size2 <= p.r) return;
       const got = await this.piece(there, p.r, CHUNK);
       const add = whole(got.b);
       if (!add.length) {
@@ -8271,7 +8271,7 @@ var Mirror = class {
       }
       if (both && local2() !== l) continue;
       p = this.put(key3, here, p, add);
-      size = got.size;
+      size2 = got.size;
     }
   }
   asHere(text4) {
@@ -8301,10 +8301,10 @@ var Mirror = class {
   /** How long the server's file was when it ended in the middle of a line. */
   brokenAt = -1;
   /** What goes before a line added after `b`, the end of the server's file of `size`: a line end, when one there was never finished. */
-  gap(b, size) {
+  gap(b, size2) {
     if (!b.length || b[b.length - 1] === 10) return Buffer.alloc(0);
-    if (this.brokenAt !== size) {
-      this.brokenAt = size;
+    if (this.brokenAt !== size2) {
+      this.brokenAt = size2;
       throw new Error("a line is being written on the server");
     }
     return Buffer.from("\n");
@@ -8313,9 +8313,9 @@ var Mirror = class {
   async send(there, r, b) {
     for (let at2 = 0; at2 < b.length; at2 += CHUNK) {
       const piece = b.subarray(at2, at2 + CHUNK);
-      const size = (await this.files.add(there, r, piece.toString("base64")))?.size;
-      if (size !== r + piece.length) throw new Error("the chat is being written on the server");
-      r = size;
+      const size2 = (await this.files.add(there, r, piece.toString("base64")))?.size;
+      if (size2 !== r + piece.length) throw new Error("the chat is being written on the server");
+      r = size2;
     }
     return r;
   }
@@ -8372,8 +8372,8 @@ var Mirror = class {
     return Buffer.concat(parts3);
   }
   /** The server's file as it is, in place of the one here. */
-  async fetchWhole(key3, there, here, size) {
-    const b = whole(await this.readRange(there, 0, size));
+  async fetchWhole(key3, there, here, size2) {
+    const b = whole(await this.readRange(there, 0, size2));
     if (!b.length) return;
     this.folderOf(here);
     const tmp = `${here}.${process.pid}.tmp`;
@@ -8857,10 +8857,10 @@ var Servers = class extends EventEmitter3 {
       const parent = path21.posix.basename(path21.posix.dirname(r.path));
       const mine = this.store.folders;
       const free2 = (n) => !mine.some((x) => folderKeyOf(path21.basename(x.dir)) === folderKeyOf(`${n} @ ${s.name}`));
-      const first = safeName(name) || "folder";
-      let label = first;
+      const first2 = safeName(name) || "folder";
+      let label = first2;
       if (!free2(label) && parent) label = safeName(`${label} (${parent})`);
-      for (let n = 2; !free2(label); n++) label = `${first.slice(0, 40).trim()} ${n}`;
+      for (let n = 2; !free2(label); n++) label = `${first2.slice(0, 40).trim()} ${n}`;
       f = { server: id, path: r.path, name: label, dir: path21.join(appDataDir(), "servers", id, standInMark(r.path), `${label} @ ${s.name}`) };
       mine.push(f);
     }
@@ -9193,8 +9193,8 @@ var plan = (c) => c === "OpenAI" ? "your ChatGPT plan" : c === "Google" ? "your 
 var companyWord = (c) => c === "OpenAI" ? "OpenAI" : c === "Google" ? "Gemini" : "Claude";
 function nameFor(given, prompt) {
   if (typeof given === "string" && given.trim()) return given.trim().split("\n")[0].slice(0, 60);
-  const first = prompt.trim().split("\n")[0].replace(/\s+/g, " ");
-  return first.length > 60 ? `${first.slice(0, 59)}\u2026` : first;
+  const first2 = prompt.trim().split("\n")[0].replace(/\s+/g, " ");
+  return first2.length > 60 ? `${first2.slice(0, 59)}\u2026` : first2;
 }
 async function connectApp(key3, app8) {
   const link = links.get(key3);
@@ -9393,8 +9393,8 @@ function launch(link, host, engine, model, prompt, name, wait2, context) {
   if (link.run) parents.set(run8, link.run);
   root.runs.set(run8.id, run8);
   runsById.set(run8.id, { run: run8, root });
-  const ended = [...root.runs.values()].filter((r) => r.status !== "running");
-  for (const r of ended.slice(0, Math.max(0, ended.length - KEEP_ENDED))) {
+  const ended2 = [...root.runs.values()].filter((r) => r.status !== "running");
+  for (const r of ended2.slice(0, Math.max(0, ended2.length - KEEP_ENDED))) {
     root.runs.delete(r.id);
     runsById.delete(r.id);
   }
@@ -9482,10 +9482,10 @@ function launch(link, host, engine, model, prompt, name, wait2, context) {
     }
     return run8.engine.done.catch((e) => ({ status: "failed", answer: null, error: { kind: "other", message: e.message } }));
   };
-  const carryOn = async (first) => {
+  const carryOn = async (first2) => {
     const tried = /* @__PURE__ */ new Set([model.company]);
     const passed = [];
-    let o = first;
+    let o = first2;
     let at2 = null;
     let said = null;
     const cut3 = /* @__PURE__ */ new Map();
@@ -10478,12 +10478,12 @@ function tailEntries(file4, max) {
   let fd = null;
   try {
     fd = fs26.openSync(file4, "r");
-    const size = fs26.fstatSync(fd).size;
-    const len = Math.min(size, max);
+    const size2 = fs26.fstatSync(fd).size;
+    const len = Math.min(size2, max);
     const buf = Buffer.alloc(len);
-    fs26.readSync(fd, buf, 0, len, size - len);
+    fs26.readSync(fd, buf, 0, len, size2 - len);
     const lines = buf.toString("utf8").split("\n");
-    if (len < size) lines.shift();
+    if (len < size2) lines.shift();
     const out = [];
     for (const line4 of lines) {
       if (!line4.trim()) continue;
@@ -10540,8 +10540,8 @@ function claudeHandover(entries2) {
   }
   const tail = entries2.slice(from).filter((e) => !e.isSidechain);
   if (!tail.some((e) => e.codex || e.importedFrom)) return [];
-  const size = tail.reduce((n, e) => n + contextChars(e), 0);
-  if (size <= CLAUDE_HANDOVER_MAX) return [];
+  const size2 = tail.reduce((n, e) => n + contextChars(e), 0);
+  if (size2 <= CLAUDE_HANDOVER_MAX) return [];
   const parent = lastUuid(entries2);
   const last2 = [...tail].reverse().find((e) => e.sessionId && e.cwd);
   if (!parent || !last2) return [];
@@ -10553,7 +10553,7 @@ function claudeHandover(entries2) {
 ${t.text}`)
   ].join("\n\n");
   const base2 = { isSidechain: false, timestamp: (/* @__PURE__ */ new Date()).toISOString(), userType: "external", entrypoint: "conversations", cwd: last2.cwd, sessionId: last2.sessionId };
-  const boundary = { ...base2, parentUuid: null, logicalParentUuid: parent, type: "system", subtype: "compact_boundary", content: "Conversation compacted", level: "info", compactMetadata: { trigger: "auto", preTokens: Math.round(size / 4) }, uuid: randomUUID7() };
+  const boundary = { ...base2, parentUuid: null, logicalParentUuid: parent, type: "system", subtype: "compact_boundary", content: "Conversation compacted", level: "info", compactMetadata: { trigger: "auto", preTokens: Math.round(size2 / 4) }, uuid: randomUUID7() };
   const summary2 = { ...base2, parentUuid: boundary.uuid, type: "user", message: { role: "user", content: text4 }, isVisibleInTranscriptOnly: true, isCompactSummary: true, uuid: randomUUID7() };
   return [boundary, summary2];
 }
@@ -11427,10 +11427,10 @@ var McpHub = class extends EventEmitter6 {
   async carry(b, req, res) {
     if (req.method !== "POST") return void res.writeHead(req.method === "DELETE" ? 200 : 405, { allow: "POST" }).end();
     const chunks = [];
-    let size = 0;
+    let size2 = 0;
     for await (const c of req) {
-      size += c.length;
-      if (size > MAX_BODY) return void res.writeHead(413).end();
+      size2 += c.length;
+      if (size2 > MAX_BODY) return void res.writeHead(413).end();
       chunks.push(c);
     }
     let said;
@@ -11439,11 +11439,11 @@ var McpHub = class extends EventEmitter6 {
     } catch {
       return void res.writeHead(400).end();
     }
-    const many = Array.isArray(said);
-    const out = (await Promise.all((many ? said : [said]).map((m) => answer(b, m)))).filter((x) => x);
+    const many2 = Array.isArray(said);
+    const out = (await Promise.all((many2 ? said : [said]).map((m) => answer(b, m)))).filter((x) => x);
     if (!out.length) return void res.writeHead(202).end();
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify(many ? out : out[0]));
+    res.end(JSON.stringify(many2 ? out : out[0]));
   }
   async handle(req, res) {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -11458,10 +11458,10 @@ var McpHub = class extends EventEmitter6 {
     const gone4 = new AbortController();
     res.on("close", () => gone4.abort());
     const chunks = [];
-    let size = 0;
+    let size2 = 0;
     for await (const c of req) {
-      size += c.length;
-      if (size > MAX_BODY) return void res.writeHead(413).end();
+      size2 += c.length;
+      if (size2 > MAX_BODY) return void res.writeHead(413).end();
       chunks.push(c);
     }
     const body = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : void 0;
@@ -12486,8 +12486,8 @@ var CodexSubAgents = class {
         turnId: null
       };
       this.subs.set(id, s);
-      const ended = [...this.subs.values()].filter((x) => x.run.status !== "running");
-      for (const x of ended.slice(0, Math.max(0, ended.length - KEEP_ENDED2))) this.subs.delete(x.run.id);
+      const ended2 = [...this.subs.values()].filter((x) => x.run.status !== "running");
+      for (const x of ended2.slice(0, Math.max(0, ended2.length - KEEP_ENDED2))) this.subs.delete(x.run.id);
       return s;
     }
     if (patch.model && !s.run.model) s.run = { ...s.run, model: patch.model, modelLabel: labelFor(patch.model) };
@@ -12497,9 +12497,9 @@ var CodexSubAgents = class {
   }
   setStatus(s, status, line4 = null) {
     if (s.run.status === status) return false;
-    const ended = status !== "running";
-    s.run = { ...s.run, status, line: ended ? line4 : s.run.line, endedAt: ended ? Date.now() : null };
-    if (ended) for (const st of s.steps) st.pending = false;
+    const ended2 = status !== "running";
+    s.run = { ...s.run, status, line: ended2 ? line4 : s.run.line, endedAt: ended2 ? Date.now() : null };
+    if (ended2) for (const st of s.steps) st.pending = false;
     return true;
   }
   /** An item on the chat's own thread; true when the agents changed. */
@@ -13097,8 +13097,8 @@ var CodexChatSession = class extends EventEmitter7 {
     this.lastActivity = Date.now();
     this.emit("status", this.status);
   }
-  start(first, attachments = [], context) {
-    this.send(first, attachments, context);
+  start(first2, attachments = [], context) {
+    this.send(first2, attachments, context);
   }
   send(text4, attachments = [], context) {
     if (this.ended) return;
@@ -13164,10 +13164,10 @@ ${context}` : text4, text_elements: [] }, ...attachments.map((a) => ({ type: "im
   /** Codex took a message into its turn: now it goes into the transcript, where it was read. */
   tookIn(item) {
     const content = Array.isArray(item.content) ? item.content : [];
-    const first = content.find((c) => c.type === "text")?.text ?? "";
+    const first2 = content.find((c) => c.type === "text")?.text ?? "";
     const i = typeof item.clientId === "string" && item.clientId ? this.steered.findIndex((m) => m.clientId === item.clientId) : this.steered.findIndex((m) => m.accepted && (m.context ? `${m.text}
 
-${m.context}` : m.text) === first);
+${m.context}` : m.text) === first2);
     if (i < 0 || !this.writer) return;
     const [msg] = this.steered.splice(i, 1);
     this.write([this.writer.user(msg.text, msg.attachments)]);
@@ -13439,8 +13439,8 @@ ${SERVER_INSTRUCTIONS}` : codexSharing.instructions ? sharedInstructions(this.cw
         this.setGoal(null);
         return;
       case "turn/completed": {
-        const ended = params.turn ?? {};
-        if (this.goalStepEnded && ended.id && ended.id !== this.turnId) {
+        const ended2 = params.turn ?? {};
+        if (this.goalStepEnded && ended2.id && ended2.id !== this.turnId) {
           this.goalStepEnded();
           this.goalStepEnded = null;
           return;
@@ -14695,14 +14695,14 @@ var Chats = class {
       const ts = t !== null && (x.kind === "user" || x.kind === "text") && x.ts ? Date.parse(x.ts) : NaN;
       return t === null ? null : { seq: x.seq, text: Number.isFinite(ts) ? `${new Date(ts).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}, ${t}` : t };
     };
-    const take = (from, room2, first) => {
+    const take = (from, room2, first2) => {
       const got = [];
       let more = false;
       for (const r of from) {
         const s = said(r.json);
         if (!s) continue;
         if (s.text.length + 1 > room2) {
-          if (got.length || !first) {
+          if (got.length || !first2) {
             more = true;
             break;
           }
@@ -15091,12 +15091,12 @@ function bubbles(text4) {
   const out = [];
   let before = "";
   for (const p of parts3) {
-    const together = out.length > 0 && (CARRIES_ON.test(p) || /:\**\s*$/.test(before) || /^#{1,6}\s[^\n]*$/.test(before) || LISTED.test(p) && LISTED.test(before));
-    if (together || out.length === MOST2) out[out.length - 1] += `
+    const together2 = out.length > 0 && (CARRIES_ON.test(p) || /:\**\s*$/.test(before) || /^#{1,6}\s[^\n]*$/.test(before) || LISTED.test(p) && LISTED.test(before));
+    if (together2 || out.length === MOST2) out[out.length - 1] += `
 
 ${p}`;
     else out.push(p);
-    if (!(together && CARRIES_ON.test(p))) before = p;
+    if (!(together2 && CARRIES_ON.test(p))) before = p;
   }
   return out;
 }
@@ -15119,8 +15119,8 @@ function cleanReaction(v) {
 }
 var placesOf = (m, by) => by === "him" ? m.kind === "you" ? 1 : 0 : m.kind === "answer" || m.kind === "said" || m.kind === "ask" ? bubbles(m.text).length : 0;
 function reactedText(m, list3, when2) {
-  const many = m.kind !== "you" && placesOf(m, "you") > 1;
-  return [...list3].sort((a, b) => a.n - b.n).map((r) => ` (${r.by === "you" ? "they" : "you"} reacted ${r.emoji} to ${many ? `paragraph ${r.n + 1} of it` : "it"}, ${when2(r.at)})`).join("");
+  const many2 = m.kind !== "you" && placesOf(m, "you") > 1;
+  return [...list3].sort((a, b) => a.n - b.n).map((r) => ` (${r.by === "you" ? "they" : "you"} reacted ${r.emoji} to ${many2 ? `paragraph ${r.n + 1} of it` : "it"}, ${when2(r.at)})`).join("");
 }
 
 // src/percy/note.ts
@@ -15302,8 +15302,8 @@ function callMatter(why2, tell) {
   return t ? { why: w, tell: t } : null;
 }
 function ringText(text4, names2) {
-  const first = text4.split(/\n\s*\n/)[0] ?? text4;
-  return plain(first.replace(/\*+|`+/g, "").replace(/chat:([0-9a-f-]{36})/gi, (_, id) => names2[id.toLowerCase()] ?? "a chat"), 200);
+  const first2 = text4.split(/\n\s*\n/)[0] ?? text4;
+  return plain(first2.replace(/\*+|`+/g, "").replace(/chat:([0-9a-f-]{36})/gi, (_, id) => names2[id.toLowerCase()] ?? "a chat"), 200);
 }
 
 // src/percy/look.ts
@@ -15605,8 +15605,9 @@ function limitOptions(a) {
 
 // src/percy/word.ts
 var MOST_WORDS = 30;
+var HARD_MOST = 45;
 var WORD_MAX = 240;
-var WORDS_MAX = 8e3;
+var WORDS_MAX = 1e4;
 var WORD_QUIET_MS = 2 * 6e4;
 var WORD_BACK_MS = 2 * 864e5;
 var WORD_MS = 9e4;
@@ -15619,6 +15620,7 @@ You keep the record of your own word: what you offered this person, what you pro
 Something is open from the moment you said it until it is settled: it has happened, they have answered it or turned it down, or it has lost its point. That they went on to something else doesn't settle it. Whether you did something is for the record of what you did to say, or for them; your own words alone don't settle it. What you only told them, with nothing left to come from you or from them, was never open.
 
 Answer with JSON only: {"new": [{"m": <the number of your message>, "what": "<one plain sentence, clear by itself in two weeks: what you offered, promised or asked, and about what>"}], "settled": [<the numbers of those that are settled now>]}. Both lists can be empty, and often are.`;
+var tooMany = (n) => `Your record has room for ${MOST_WORDS}, and ${n} are open. Add "let_go": [<numbers>] to your answer, with ${n - MOST_WORDS} or more of them: those this person would miss least. They stay in your log.`;
 function portion(list3) {
   let room2 = SPOKEN_MAX;
   const n = list3.findIndex((x) => (room2 -= Math.min(ONE_MAX, x.text.length) + 60) < 0);
@@ -15633,8 +15635,9 @@ ${fromOutside("your record", f.open.map((w, i) => `- [${i + 1}] ${at2(w.at)}: ${
     `Said since:
 ${f.said.map((x, i) => x.who === "they" ? `- ${at2(x.at)}, they wrote: ${plain(x.text, ONE_MAX)}` : `- [message ${i + 1}] ${at2(x.at)}, you wrote: ${fromOutside("what you said then", plain(x.text, ONE_MAX), ONE_MAX + 100)}`).join("\n")}`,
     f.did ? `What you did in that time, as the app recorded it:
-${fromOutside("your log", f.did, DEEDS_MAX + 500)}` : "The app recorded nothing that you did in that time."
-  ].join("\n\n");
+${fromOutside("your log", f.did, DEEDS_MAX + 500)}` : "The app recorded nothing that you did in that time.",
+    f.open.length > MOST_WORDS ? tooMany(f.open.length) : ""
+  ].filter(Boolean).join("\n\n");
 }
 function wordIn(text4, open2, said) {
   const o = jsonIn(text4);
@@ -15644,25 +15647,96 @@ function wordIn(text4, open2, said) {
     const what = line(x?.what, WORD_MAX);
     return m?.who === "he" && what ? [{ at: m.at, what }] : [];
   });
-  return { fresh: fresh2, settled: [...new Set((Array.isArray(o.settled) ? o.settled : []).flatMap((n) => open2[Number(n) - 1]?.id ?? []))] };
+  const ids = (v) => [...new Set((Array.isArray(v) ? v : []).flatMap((n) => open2[Number(n) - 1]?.id ?? []))];
+  const settled = ids(o.settled);
+  return { fresh: fresh2, settled, letGo: open2.length > MOST_WORDS ? ids(o.let_go).filter((id) => !settled.includes(id)) : [] };
 }
 function wordsText(open2, now, since) {
   const all = [...open2].sort((a, b) => a.at - b.at).map((w) => `- ${span(now - w.at)} ago: ${w.what}${since(w) ? ` (${since(w)})` : ""}`);
   let from = all.length;
-  for (let size = 0; from > 0 && (size += all[from - 1].length + 1) <= WORDS_MAX; ) from--;
-  return all.slice(from).join("\n");
+  for (let size2 = 0; from > 0 && (size2 += all[from - 1].length + 1) <= WORDS_MAX; ) from--;
+  return [...from ? [`- And ${from} older.`] : [], ...all.slice(from)].join("\n");
 }
 var OPEN_WORDS = "What you offered, promised or asked them that is still open, by your record (the last minutes aren't in it yet)";
 var DEEDS_MAX = 4500;
-var DEEDS_MS = 2 * 864e5;
-var DEEDS = "What you did lately, by the app's own record, which has all of it but what you looked up, noted down or said (\u201Cyou\u201D in it is them, \u201Che\u201D is you; older things are in my_log)";
+var DEEDS_MAX_ALONE = 2600;
+var DEEDS_MS = 7 * 864e5;
+var BESIDES_MAX = 420;
+var EACH_MAX = 2200;
+var DEEDS = "What you did lately, by the app's own record (\u201Cyou\u201D in it is them, \u201Che\u201D is you; what you looked up, noted down or said isn't in it). Only the latest stand by themselves; every single thing of the last 60 days is in my_log";
 var HOW = { started: "under way", ok: "done", failed: "it didn't work", waiting: "not done, it waits for their yes", no: "not done, they said no" };
-function deedsText(log3, from, most, at2) {
-  const list3 = log3.filter((e) => e.at >= from && !e.quiet).sort((a, b) => a.at - b.at).map((e) => `- ${at2(e.at)}${e.by === "alone" ? ", by yourself" : ""}: ${plain(e.what, 200)}${e.chat ? ` (chat:${e.chat})` : ""}: ${e.undone ? "done, and they took it back" : HOW[e.outcome]}.${(e.answers ?? 0) > 1 && e.exact ? ` Among them: ${plain(e.exact.slice(-500), 500)}` : e.by === "alone" && e.why ? ` Why: ${plain(e.why, 160)}` : ""}`);
-  let n = list3.length;
-  for (let size = 0; n > 0 && (size += list3[n - 1].length + 1) <= most; ) n--;
-  return [...n ? [`- Before these: ${n} more.`] : [], ...list3.slice(n)].join("\n");
+var ended = (e) => e.undone ? "done, and they took it back" : HOW[e.outcome];
+var lastOf = (e) => e.last ?? e.at;
+var isDeed = (e) => !e.quiet;
+var many = (n) => n === 1 ? "1 thing" : `${n} things`;
+var size = (e) => Math.max(1, e.answers ?? 1);
+var first = (e) => plain(e.what, 80).split(" ").slice(0, 2).join(" ");
+function together(list3, at2, by) {
+  const odd2 = list3.filter((e) => e.undone || e.outcome !== "ok" && !e.steps);
+  const [a, z] = [list3[0], list3.at(-1)];
+  const n = list3.reduce((k, e) => k + size(e), 0);
+  const name = by === "chat" ? `chat:${z.chat}` : by;
+  const when2 = at2(a.at) === at2(lastOf(z)) ? at2(a.at) : `${at2(a.at)} to ${at2(lastOf(z))}`;
+  return `- ${when2}, ${name}: ${many(n)}${n > 1 ? ", the last of them" : ""}: ${plain(z.what, 90)}${odd2.length ? `. Not simply done: ${odd2.slice(-3).map((e) => `${plain(e.what, 70)} (${ended(e)})`).join("; ")}${odd2.length > 3 ? `; and ${odd2.length - 3} more` : ""}` : "; all done"}.`;
 }
+function deedsText(log3, from, most, at2) {
+  const list3 = log3.filter((e) => lastOf(e) >= from && isDeed(e)).sort((a, b) => lastOf(a) - lastOf(b));
+  const each3 = list3.map((e) => `- ${at2(lastOf(e))}${e.by === "alone" ? ", by yourself" : ""}: ${plain(e.what, 160)}${e.chat ? ` (chat:${e.chat})` : ""}: ${ended(e)}.${size(e) > 1 && e.exact ? ` Among them: ${plain(e.exact.slice(-400), 400)}` : e.by === "alone" && e.why ? ` Why: ${plain(e.why, 100)}` : ""}`);
+  const room2 = (k2) => {
+    let n2 = each3.length;
+    for (let used = 0; n2 > 0 && (used += each3[n2 - 1].length + 1) <= k2; ) n2--;
+    return n2;
+  };
+  if (!room2(most)) return each3.join("\n");
+  const n = room2(Math.min(EACH_MAX, most / 2));
+  const before = list3.slice(0, n);
+  const chats = /* @__PURE__ */ new Map();
+  for (const e of before) if (e.chat) chats.set(e.chat, (chats.get(e.chat) ?? 0) + 1);
+  const groups = /* @__PURE__ */ new Map();
+  for (const e of before) {
+    const [key3, by] = e.chat && chats.get(e.chat) > 1 ? [`c:${e.chat}`, "chat"] : e.of ? [`o:${e.of}`, e.of] : [`w:${first(e)}`, `\u201C${first(e)} \u2026\u201D`];
+    const g = groups.get(key3);
+    if (g) g.list.push(e);
+    else groups.set(key3, { by, list: [e] });
+  }
+  const lines = [...groups.values()].sort((a, b) => lastOf(a.list.at(-1)) - lastOf(b.list.at(-1))).map((g) => ({ text: together(g.list, at2, g.by), ...g }));
+  let k = lines.length;
+  for (let used = each3.slice(n).reduce((x, t) => x + t.length + 1, 0) + BESIDES_MAX; k > 0 && (used += lines[k - 1].text.length + 1) <= most; ) k--;
+  const left = lines.slice(0, k).map((l) => ({ ...l, n: l.list.reduce((x, e) => x + size(e), 0) })).sort((a, b) => b.n - a.n);
+  const all = left.reduce((x, l) => x + l.n, 0);
+  const named = [];
+  for (const l of left) {
+    const t = `${l.by === "chat" ? `chat:${l.list[0].chat}` : l.by} (${l.n})`;
+    if ([...named, t].join(", ").length > BESIDES_MAX - 130) break;
+    named.push(t);
+  }
+  return [...left.length ? [`- Besides, since ${at2(Math.min(...left.map((l) => l.list[0].at)))}: ${all} more, for which see my_log: ${named.join(", ")}${named.length < left.length ? " and others" : ""}.`] : [], ...lines.slice(k).map((l) => l.text), ...each3.slice(n)].join("\n");
+}
+function logText(log3, q, name, at2) {
+  const all = log3.filter((e) => q.unsaid ? !isDeed(e) : isDeed(e)).sort((a, b) => lastOf(b) - lastOf(a));
+  if (!all.length) return "Nothing yet.";
+  const words2 = (q.words ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  const fits = all.filter((e) => {
+    if (q.chat && e.chat !== q.chat) return false;
+    if (q.before && lastOf(e) >= q.before) return false;
+    const t = words2.length ? `${e.what} ${e.why} ${e.exact ?? ""} ${e.of ?? ""} ${e.chat ? name(e.chat) : ""}`.toLowerCase() : "";
+    return words2.every((w) => t.includes(w));
+  });
+  const since = `The record goes back to ${at2(all.at(-1).at)}`;
+  if (!fits.length) return `Nothing in it fits that. ${since}, and holds ${many(all.length)}. Other words may find it.`;
+  const out = [];
+  let used = 0;
+  for (const e of fits) {
+    const t = `${at2(lastOf(e))}: ${plain(e.what, 300)} (${plain(e.why, 200)})${isDeed(e) ? `: ${ended(e)}` : ""}${e.exact && (words2.length || size(e) > 1) ? `. Exactly: ${plain(e.exact.slice(-600), 600)}` : ""}${e.chat ? ` chat:${e.chat}` : ""}`;
+    if ((out.length >= LOG_LINES || (used += t.length + 1) > LOG_MAX) && lastOf(e) !== lastOf(fits[out.length - 1] ?? e)) break;
+    out.push(t);
+  }
+  const more = fits.length - out.length;
+  return `${out.join("\n")}
+${more ? `${more} more that fit are older: ask again with before ${new Date(lastOf(fits[out.length - 1])).toISOString()}. ` : "That is all that fits. "}${since}.`;
+}
+var LOG_LINES = 40;
+var LOG_MAX = 12e3;
 
 // src/main/percy/browser.ts
 var PAGE_CHANGED = "The page is no longer as it was when this was looked at, so nothing was done.";
@@ -15691,9 +15765,9 @@ async function pageDeed(web, steps2) {
 async function actOn(web, p) {
   const off = web.off();
   if (off) return { ok: false, text: off };
-  const first = await web.targets(p.steps.map((s) => s.do === "key" ? null : s.ref));
-  if (typeof first === "string") return { ok: false, text: first };
-  if (first.url !== p.url || p.steps.some((s, i) => s.do !== "key" && !same6(first.targets[i], s.on))) return { ok: false, text: PAGE_CHANGED };
+  const first2 = await web.targets(p.steps.map((s) => s.do === "key" ? null : s.ref));
+  if (typeof first2 === "string") return { ok: false, text: first2 };
+  if (first2.url !== p.url || p.steps.some((s, i) => s.do !== "key" && !same6(first2.targets[i], s.on))) return { ok: false, text: PAGE_CHANGED };
   let done = 0;
   const tab = () => ((t) => typeof t === "string" ? void 0 : t.find((x) => x.current)?.id)(web.tabs());
   const from = tab();
@@ -15754,7 +15828,7 @@ var LONGEST = 2e4;
 function readingSql(text4, postgres) {
   if (text4.length > LONGEST) return null;
   let out = "";
-  let ended = false;
+  let ended2 = false;
   const words2 = [];
   const not = (t) => CHANGES2.has(t) || HIDDEN.test(t) || !postgres && COMMANDS.has(t);
   for (let i = 0; i < text4.length; ) {
@@ -15772,9 +15846,9 @@ function readingSql(text4, postgres) {
       i += line4.length;
       continue;
     }
-    if (ended) return null;
+    if (ended2) return null;
     if (rest[0] === ";") {
-      ended = true;
+      ended2 = true;
       i++;
       continue;
     }
@@ -15981,9 +16055,12 @@ ${fromOutside(a.title, r.result, 3e3)}` : ""}` };
 ${fromOutside(`chat:${c.id}`, r.text, 13e3)}${wants ? `
 ${fromOutside(`chat:${c.id}`, wants)}` : ""}` };
   });
-  tool("my_log", "What Percy did lately, and why.", {}, [], false, async () => {
-    const list3 = core.store.all("log").sort((x, y) => y.at - x.at).slice(0, 40);
-    return { text: list3.length ? list3.map((e) => `${core.when(e.at)}: ${e.what} (${e.why})${e.quiet ? "" : `: ${e.undone ? "done, and they took it back" : HOW[e.outcome]}`}${(e.answers ?? 0) > 1 && e.exact ? `. Among them: ${plain(e.exact.slice(-500), 500)}` : ""}${e.chat ? ` chat:${e.chat}` : ""}`).join("\n") : "Nothing yet." };
+  tool("my_log", "Every single thing you did in the last 60 days, and how it ended: the latest, or what fits.", { words: S("Words that must all be in it; few find more."), chat: S("Only for this chat:<id>."), before: S("Only before this time, like 2026-05-30T14:00."), unsaid: { type: "boolean", description: "Instead: what you didn't say or let go, and why." } }, [], false, async (a) => {
+    const id = a.chat ? chatOf(a.chat)?.id : null;
+    if (a.chat && !id) return bad("There is no such chat here.");
+    const before = a.before ? Date.parse(str(a.before, 40)) : null;
+    if (before !== null && !Number.isFinite(before)) return bad("That time can't be read. Write it like 2026-05-30T14:00.");
+    return { text: fromOutside("your log", logText(core.store.all("log"), { words: str(a.words, 200), chat: id, before, unsaid: a.unsaid === true }, (c) => p.chats.info(c)?.title ?? "", (ms) => core.when(ms)), 14e3) };
   });
   const appOn = async (v) => {
     const name = str(v, 100);
@@ -16322,13 +16399,13 @@ ${ways(x.goes_ahead === true, allowed3).replace(/^(?=.)/gm, "   ")}   ${task}`);
     const t = (await p.apps.tools(app8.name)).find((x) => x.name === a.tool);
     if (!t) return bad("That app has no such tool. Look with app_tools.");
     const input = a.input && typeof a.input === "object" ? a.input : {};
-    const many = talk && Array.isArray(a.inputs) && a.inputs.length ? a.inputs : null;
-    if (many && (a.input !== void 0 || many.length > MOST_AT_ONCE || many.some((x) => !x || typeof x !== "object" || Array.isArray(x)))) return bad(a.input !== void 0 ? "Either input or inputs, not both." : `Give at most ${MOST_AT_ONCE} inputs at a time, each complete.`);
-    if (many && !inOneGo(t.name, many, app8.name)) return bad("That one is done one at a time: it reaches somebody, or may not be put back. Give a single input.");
-    if (!t.reads && !refused3.has(app8.name) && (many ?? [input]).some((x) => useOf(app8.name, t, x))) return bad("That only reads: use read_app for it. It takes nobody's word.");
+    const many2 = talk && Array.isArray(a.inputs) && a.inputs.length ? a.inputs : null;
+    if (many2 && (a.input !== void 0 || many2.length > MOST_AT_ONCE || many2.some((x) => !x || typeof x !== "object" || Array.isArray(x)))) return bad(a.input !== void 0 ? "Either input or inputs, not both." : `Give at most ${MOST_AT_ONCE} inputs at a time, each complete.`);
+    if (many2 && !inOneGo(t.name, many2, app8.name)) return bad("That one is done one at a time: it reaches somebody, or may not be put back. Give a single input.");
+    if (!t.reads && !refused3.has(app8.name) && (many2 ?? [input]).some((x) => useOf(app8.name, t, x))) return bad("That only reads: use read_app for it. It takes nobody's word.");
     const said = (v) => v && typeof v === "object" ? Object.values(v).map(said).join(" ") : v === null || v === void 0 || typeof v === "boolean" ? "" : String(v);
     const what = t.name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").toLowerCase();
-    if (many) return propose("app", { title: `${app8.name}: ${what} (${many.length} times)`, details: many.map((x, i) => `${i + 1}. ${JSON.stringify(x)}`).join("\n"), args: { app: app8.name, tool: t.name, inputs: many } }, a);
+    if (many2) return propose("app", { title: `${app8.name}: ${what} (${many2.length} times)`, details: many2.map((x, i) => `${i + 1}. ${JSON.stringify(x)}`).join("\n"), args: { app: app8.name, tool: t.name, inputs: many2 } }, a);
     return propose("app", { title: `${app8.name}: ${what}`, details: Object.entries(input).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v, null, 2)}`).join("\n") || "No further input.", args: { app: app8.name, tool: t.name, input } }, a);
   });
   defs.at(-1).spec.withApps = `${talk ? "Does one step of a connected app on several things at once (inputs), or uses a" : "Uses a"} tool of it that isn't there by its own name, to change something. ${THERE}`;
@@ -17328,7 +17405,7 @@ var Core = class {
       eyes: eyesText(this.eyes().filter((e) => e.state === "on"), now),
       may: this.may(),
       did: wake.kind === "back" && wake.stood ? this.didAlone(now, now - wake.stood.from, DID_MAX.away) : "",
-      word: this.hisRecord(now, wake.kind === "back" && !!wake.stood),
+      word: this.hisRecord(now, wake.kind === "back" && wake.stood ? 0 : DEEDS_MAX_ALONE),
       said: this.saidToday(now),
       most: this.settings.most
     };
@@ -17351,24 +17428,24 @@ var Core = class {
     const how = { started: "under way", ok: "done", failed: "it didn't work", waiting: "waits for their yes", no: "they said no" };
     const list3 = this.ownLog(now, since).slice(most > DID_MAX.lately ? 0 : -15).map((e) => `- ${span(now - e.at)} ago: ${plain(e.what, 160)}${e.chat ? ` (chat:${e.chat})` : ""}: ${e.undone ? "done, and they took it back" : how[e.outcome]}. Why: ${plain(e.why, 200)}`);
     let from = list3.length;
-    for (let size = 0; from > 0 && (size += list3[from - 1].length + 1) <= most; ) from--;
+    for (let size2 = 0; from > 0 && (size2 += list3[from - 1].length + 1) <= most; ) from--;
     return [...from ? [`- Before these: ${from} more.`] : [], ...list3.slice(from)].join("\n");
   }
   // ------------------------------------------------------------ his word
-  /** What he offered, promised or asked and nobody settled; and what he did, as it was recorded. `told`: what he did is told already. */
-  hisRecord(now, told2 = false) {
+  /** What he offered, promised or asked and nobody settled; and what he did, as it was recorded, in so much room (none: it is told already). */
+  hisRecord(now, most = DEEDS_MAX) {
     const all = this.talk();
     const open2 = wordsText(this.words(), now, (w) => {
       const m = all.find((x) => x.at === w.at && x.kind !== "you");
       const after = all.filter((x) => x.kind === "you" && x.at > w.at).length;
       return m?.kind === "said" && !m.read ? "they haven't read it yet" : after ? `they have written ${after === 1 ? "once" : `${after} times`} since` : "they have written nothing since";
     });
-    const did = told2 ? "" : deedsText(this.store.all("log"), now - DEEDS_MS, DEEDS_MAX, (ms) => this.when(ms));
+    const did = most && deedsText(this.store.all("log"), now - DEEDS_MS, most, (ms) => this.when(ms));
     return [
       open2 ? `${OPEN_WORDS}:
 ${fromOutside("your record", open2, WORDS_MAX + 200)}` : "",
-      told2 ? "" : did ? `${DEEDS}:
-${fromOutside("your log", did, DEEDS_MAX + 500)}` : "The app has recorded nothing that you did in the last two days."
+      !most ? "" : did ? `${DEEDS}:
+${fromOutside("your log", did, most + 500)}` : "The app has recorded nothing that you did in the last week."
     ].filter(Boolean).join("\n\n");
   }
   words() {
@@ -17399,7 +17476,11 @@ ${fromOutside("your log", did, DEEDS_MAX + 500)}` : "The app has recorded nothin
         const id = this.p.id();
         this.store.set(`word:${id}`, { id, ...w });
       }
-      for (const w of this.words().slice(0, -MOST_WORDS)) this.store.set(`word:${w.id}`, null);
+      const over = this.words().slice(0, -HARD_MOST).map((w) => w.id);
+      for (const w of this.words().filter((w2) => a.letGo.includes(w2.id) || over.includes(w2.id))) {
+        this.store.set(`word:${w.id}`, null);
+        this.end(this.begin({ what: `Let go of what was still open: ${w.what}`, why: "More was open than there is room for.", by: "alone", quiet: "left" }), true);
+      }
       this.store.set("worded:last", said.at(-1).at);
       this.p.dirty(false);
     });
@@ -18513,9 +18594,9 @@ ${ON_THE_PHONE}`, await this.promptFor([m], own2, call), toolsFor(this, turn, "t
     const next = /* @__PURE__ */ new Set();
     const lines = jobs.map((j) => {
       const of = j.list ? this.store.all("job").filter((x) => x.list === j.list && x.state !== "cancelled") : [];
-      const first = !!j.list && j.state === "waiting" && !next.has(j.list) && !!next.add(j.list);
+      const first2 = !!j.list && j.state === "waiting" && !next.has(j.list) && !!next.add(j.list);
       const state2 = j.state === "running" ? `running now${j.chat ? `, in chat:${j.chat}` : ""}` : j.list && of.some((x) => x.state === "running" || x.state === "waiting" && x.order < j.order) ? "after the one before it" : j.at ? j.at <= now ? "about to start" : this.clock(j.at) : "when its plan has room";
-      return `- [${this.jobName(j)}] ${JSON.stringify(plain(j.title, 80))}${of.length > 1 ? ` (${j.order} of ${of.length} on a list)` : ""}: ${state2}${j.mode === "auto" && j.kind === "night" ? "; it goes ahead by itself" : ""}${first && j.prompt ? `
+      return `- [${this.jobName(j)}] ${JSON.stringify(plain(j.title, 80))}${of.length > 1 ? ` (${j.order} of ${of.length} on a list)` : ""}: ${state2}${j.mode === "auto" && j.kind === "night" ? "; it goes ahead by itself" : ""}${first2 && j.prompt ? `
   Its task: ${plain(j.prompt, 6e3)}` : ""}`;
     });
     const asked = [...new Set(jobs.flatMap((j) => j.list ? [j.list] : []))].flatMap((l) => this.store.get(`list:${l}`)?.words || []);
@@ -18591,8 +18672,8 @@ ${all.map((m) => m.text).filter(Boolean).join("\n\n")}${pictures}`
     switch (a.kind) {
       case "app": {
         const t = (await this.p.apps.tools(x.app).catch(() => [])).find((y) => y.name === x.tool);
-        const many = Array.isArray(a.args.inputs) ? a.args.inputs : null;
-        return { kind: "app", app: x.app, tool: x.tool, input: many ?? a.args.input ?? {}, ...many ? { times: many.length } : {}, ...t?.description ? { about: t.description } : {} };
+        const many2 = Array.isArray(a.args.inputs) ? a.args.inputs : null;
+        return { kind: "app", app: x.app, tool: x.tool, input: many2 ?? a.args.input ?? {}, ...many2 ? { times: many2.length } : {}, ...t?.description ? { about: t.description } : {} };
       }
       case "browser": {
         const page = pageOf(a.args);
@@ -18624,8 +18705,8 @@ ${all.map((m) => m.text).filter(Boolean).join("\n\n")}${pictures}`
     const all = this.talk().filter((m) => (m.kind === "you" || m.kind === "said" || m.kind === "answer") && m.text.trim()).map((m) => ({ at: m.at, text: m.kind === "you" ? `They ${m.heard ? "said on the phone (written down by ear)" : "wrote"}, ${when2(m.at)}:
 ${visible(hideSecrets(m.text)).slice(0, 2e4)}` : `The assistant ${m.heard ? "said on the phone" : "wrote"}, ${when2(m.at)}:
 ${fromOutside("the assistant", m.text, 3e3)}` }));
-    const ended = this.store.get("awayEnd");
-    if (ended && !this.away()) all.push({ at: ended.at, text: `(${when2(ended.at)}: the time they were away, which began ${when2(ended.from)}, ended. What they asked for that time holds no longer.)` });
+    const ended2 = this.store.get("awayEnd");
+    if (ended2 && !this.away()) all.push({ at: ended2.at, text: `(${when2(ended2.at)}: the time they were away, which began ${when2(ended2.from)}, ended. What they asked for that time holds no longer.)` });
     all.sort((a, b) => a.at - b.at);
     const out = [];
     let room2 = most;
@@ -18805,7 +18886,7 @@ ${a.details}`)).slice(0, 600);
     const mine = await take(`act:${a.id}`, ACT_CLAIM_MS) && (!id || a.kind === "start-chat" || await take(`chat:${id}`));
     const who = { by, ...alone ? { own: true } : {} };
     if (a.kind === "tidy") return this.tidy(a, a.own && !alone && a.why ? `${why2}. ${a.why}` : why2, mine, who);
-    const entry = { what: a.what ?? a.title, why: a.own && !alone && a.why ? `${why2}. ${a.why}` : why2, ...a.what ? { exact: this.exactly(a) } : {}, ...id ? { chat: id } : {}, ...who };
+    const entry = { what: a.what ?? a.title, why: a.own && !alone && a.why ? `${why2}. ${a.why}` : why2, ...a.what ? { exact: this.exactly(a) } : {}, ...id ? { chat: id } : {}, ...a.kind === "app" ? { of: x.app } : a.kind === "browser" ? { of: BROWSER } : {}, ...who };
     const log3 = a.log ?? this.begin(entry);
     if (a.log) this.store.patch(`log:${a.log}`, { ...entry, outcome: "started" }), this.p.save();
     let r = { ok: false, err: alone ? "It couldn\u2019t be made sure that no other PC of theirs is at it." : ELSEWHERE };
@@ -18922,7 +19003,7 @@ ${a.details}`)).slice(0, 600);
    * finds inside your boundaries, or asked for by you. Else it waits for you. `first`: the look each request
    * gets by itself; without it he answers in his chat with you, where your own word may have come since.
    */
-  async answerChat(id, allow, why2, over, first = null, talk = false) {
+  async answerChat(id, allow, why2, over, first2 = null, talk = false) {
     const no = (text4) => ({ ok: false, text: text4 });
     if (!this.isMine(id)) return no("The user started that chat, or went on with it: what it asks for is theirs to answer.");
     const q = this.p.chats.asking(id);
@@ -18931,7 +19012,7 @@ ${a.details}`)).slice(0, 600);
     const theirs = this.notHis(q);
     if (theirs) return q.question ? no(theirs) : waits(theirs);
     const review = this.reviews.current(id);
-    if (!first && review) {
+    if (!first2 && review) {
       if (review.looking) return no("It is being checked right now: it goes ahead by itself, or the user gets it.");
       if (!talk) return waits("This one is for them to decide.");
     }
@@ -18976,7 +19057,7 @@ ${a.details}`)).slice(0, 600);
     const same9 = this.store.all("log").find((e) => e.chat === id && e.answers && e.steps && e.pc === this.p.pc.name && dayOf2(e.at) === dayOf2(now));
     if (!same9) return this.begin({ what: `Let ${this.nameOf(id)} use ${plain(q.tool, 80)}`, exact: plain(exact, 300), steps: true, ...one2 });
     const n = same9.answers + 1;
-    this.store.patch(`log:${same9.id}`, { what: `Let ${this.nameOf(id)} do ${n} things it asked for`, answers: n, outcome: "started", exact: `${same9.exact ?? ""}
+    this.store.patch(`log:${same9.id}`, { what: `Let ${this.nameOf(id)} do ${n} things it asked for`, answers: n, last: now, outcome: "started", exact: `${same9.exact ?? ""}
 ${plain(exact, 300)}`.slice(-ANSWERS_SHOWN) });
     this.p.save();
     return same9.id;
@@ -19935,8 +20016,8 @@ var AgyChatSession = class extends EventEmitter9 {
     this.lastActivity = Date.now();
     this.emit("status", this.status);
   }
-  start(first, attachments = [], context) {
-    this.send(first, attachments, context);
+  start(first2, attachments = [], context) {
+    this.send(first2, attachments, context);
   }
   send(text4, attachments = [], context) {
     if (this.ended) return;
@@ -20162,9 +20243,9 @@ ${context}` : text4].filter(Boolean).join("\n\n") },
         return;
       }
       case "usage_update": {
-        const used = Number(u.used), size = Number(u.size);
+        const used = Number(u.used), size2 = Number(u.size);
         const turn = u._meta?.antigravity?.turnUsage;
-        this.set({ ...used > 0 && size > 0 ? { contextPercent: Math.min(100, Math.round(used / size * 100)) } : {}, ...typeof turn?.outputTokens === "number" ? { turnTokens: turn.outputTokens } : {} });
+        this.set({ ...used > 0 && size2 > 0 ? { contextPercent: Math.min(100, Math.round(used / size2 * 100)) } : {}, ...typeof turn?.outputTokens === "number" ? { turnTokens: turn.outputTokens } : {} });
         return;
       }
       default:
@@ -20890,12 +20971,12 @@ var AgentTracker = class {
         const report = r.workflow ? null : reportOf(m, status);
         if (report) this.results.set(id, report);
         const steps2 = usageOf(m).tool_uses;
-        const ended = this.end(id, status, status === "failed" ? firstLine2(str3(m.summary)) || null : null, Date.now());
+        const ended2 = this.end(id, status, status === "failed" ? firstLine2(str3(m.summary)) || null : null, Date.now());
         if (typeof steps2 === "number" && steps2 !== this.runs.get(id).steps) {
           this.runs.set(id, { ...this.runs.get(id), steps: steps2 });
           return true;
         }
-        return ended;
+        return ended2;
       }
       case "background_tasks_changed": {
         const tasks2 = Array.isArray(m.tasks) ? m.tasks : [];
@@ -20967,8 +21048,8 @@ var AgentTracker = class {
     const name = workflow ? workflowTitle(str3(m.workflow_name)) || clip2(firstLine2(about2), 120) || "A workflow" : clip2(firstLine2(str3(m.description)) || "An agent", 120);
     if (workflow?.about === name) workflow.about = null;
     this.runs.set(id, { id, description: name, ...workflow ? { workflow } : {}, type: str3(m.subagent_type) || null, status: "running", line: null, steps: 0, startedAt: Date.now(), endedAt: null });
-    const ended = [...this.runs.values()].filter((r) => r.status !== "running");
-    for (const r of ended.slice(0, Math.max(0, ended.length - KEEP_ENDED3))) this.forget(r.id);
+    const ended2 = [...this.runs.values()].filter((r) => r.status !== "running");
+    for (const r of ended2.slice(0, Math.max(0, ended2.length - KEEP_ENDED3))) this.forget(r.id);
   }
   end(id, status, line4, at2) {
     const r = this.runs.get(id);
@@ -21100,34 +21181,34 @@ function readAgentLog(file4) {
   return next;
 }
 async function readOnce(file4) {
-  let size;
+  let size2;
   let mtimeMs;
   try {
-    ({ size, mtimeMs } = await fs39.promises.stat(file4));
+    ({ size: size2, mtimeMs } = await fs39.promises.stat(file4));
   } catch {
     logs.delete(file4);
     return null;
   }
   let c = logs.get(file4);
-  if (c && c.size === size && c.mtimeMs === mtimeMs) return snapshot(c.state);
+  if (c && c.size === size2 && c.mtimeMs === mtimeMs) return snapshot(c.state);
   try {
     const h = await fs39.promises.open(file4, "r");
     try {
-      if (!c || size < c.offset) {
+      if (!c || size2 < c.offset) {
         c = { size: 0, mtimeMs: 0, offset: 0, state: newLog() };
-        if (size > HEAD_BYTES + TAIL_BYTES) {
+        if (size2 > HEAD_BYTES + TAIL_BYTES) {
           const head = Buffer.alloc(HEAD_BYTES);
           const { bytesRead: bytesRead2 } = await h.read(head, 0, HEAD_BYTES, 0);
           applyLines(c.state, head.subarray(0, bytesRead2));
           for (const o of c.state.open.values()) o.step.pending = false;
           c.state.open.clear();
-          c.offset = size - TAIL_BYTES;
+          c.offset = size2 - TAIL_BYTES;
         }
       }
-      const fresh2 = Buffer.alloc(size - c.offset);
+      const fresh2 = Buffer.alloc(size2 - c.offset);
       const { bytesRead } = await h.read(fresh2, 0, fresh2.length, c.offset);
       c.offset += applyLines(c.state, fresh2.subarray(0, bytesRead));
-      c.size = size;
+      c.size = size2;
       c.mtimeMs = mtimeMs;
     } finally {
       await h.close();
@@ -21699,8 +21780,8 @@ var ChatSession = class extends EventEmitter10 {
     this.touch();
     this.emit("status", this.status);
   }
-  start(first, attachments = [], context) {
-    this.send(first, attachments, context);
+  start(first2, attachments = [], context) {
+    this.send(first2, attachments, context);
     this.open();
   }
   /** Starts Claude Code with a "!" command's record and no turn: it waits for your next message. */
@@ -29846,9 +29927,9 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     if (this.forms.get(id)?.key === form.key) return;
     const vault = this.vault();
     const accounts = vault?.available ? vault.forOrigin(origin).filter((l) => l.username || form.step === "password") : [];
-    const first = this.usernameFirst.get(id);
-    if (form.step === "password" && first?.origin === origin && first.until > Date.now())
-      accounts.sort((a, b) => Number(b.id === first.id) - Number(a.id === first.id));
+    const first2 = this.usernameFirst.get(id);
+    if (form.step === "password" && first2?.origin === origin && first2.until > Date.now())
+      accounts.sort((a, b) => Number(b.id === first2.id) - Number(a.id === first2.id));
     this.forms.set(id, { key: form.key, posts: form.posts, ids: accounts.map((l) => l.id), busy: false });
     t.tab.fillOffer = accounts.length ? { key: form.key, origin, step: form.step, usernames: accounts.map((l) => l.username) } : null;
     this.changed();
@@ -30601,8 +30682,8 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
     const { id, wc, signal } = this.usable(key3, owner);
     this.requireReadable(wc);
     this.notInPlan(key3, owner);
-    const first = await this.aim(id, wc, how);
-    const target2 = await this.prepareTarget(wc, first.ref);
+    const first2 = await this.aim(id, wc, how);
+    const target2 = await this.prepareTarget(wc, first2.ref);
     if (target2.file) throw new AgentRefused("That's a file field: clicking it opens a file picker you can't see. Use file_upload with its ref instead.");
     if (target2.secret) throw new AgentRefused(PASSWORD_REFUSAL);
     if (target2.destination) this.requireSite(target2.destination);
@@ -30610,17 +30691,17 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
     const url = wc.getURL();
     const asks = this.answering(id, how.answer);
     const verb = how.button === "right" ? "Right-click" : ["Click", "Double-click", "Triple-click"][how.count - 1];
-    const what = frame ? `inside the frame from ${frame}` : first.canvas ? `the canvas at ${Math.round(how.coordinate[0])}, ${Math.round(how.coordinate[1])}` : target2.name || "the " + target2.type.toLowerCase();
+    const what = frame ? `inside the frame from ${frame}` : first2.canvas ? `the canvas at ${Math.round(how.coordinate[0])}, ${Math.round(how.coordinate[1])}` : target2.name || "the " + target2.type.toLowerCase();
     await this.gate(key3, owner, signal, { title: `${verb} ${what} on ${hostOf(url)}?`, body: (target2.destination ? url + "\n" + target2.destination : url) + asks.words, ...frame ? { why: `It's a page from ${frame} inside this one: what's there can't be checked, so clicking in it always asks.` } : {} }, { url, label: `${target2.name} ${asks.question}`.trim(), destination: target2.destination, ...frame ? { kind: "frame" } : {} });
     this.stillUsable(key3, id, signal);
     this.requireReadable(wc);
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
     await this.drawing(wc);
-    await this.show(id, wc, first.box, verb.toLowerCase().replace(/k$/, "king"), first.name || target2.name);
+    await this.show(id, wc, first2.box, verb.toLowerCase().replace(/k$/, "king"), first2.name || target2.name);
     this.stillUsable(key3, id, signal);
-    const aim = await this.reaim(id, wc, how, first.ref);
-    if (frame && this.frameSite(wc, await this.prepareTarget(wc, first.ref).catch(() => ({ frameUrl: "" }))) !== frame) throw new AgentRefused("The frame moved to another site while you were asked. Try again.");
-    if (frame) await this.perform(wc, HIT_TEST(first.ref, aim.point.x, aim.point.y));
+    const aim = await this.reaim(id, wc, how, first2.ref);
+    if (frame && this.frameSite(wc, await this.prepareTarget(wc, first2.ref).catch(() => ({ frameUrl: "" }))) !== frame) throw new AgentRefused("The frame moved to another site while you were asked. Try again.");
+    if (frame) await this.perform(wc, HIT_TEST(first2.ref, aim.point.x, aim.point.y));
     this.stillUsable(key3, id, signal);
     const at2 = this.inputPoint(wc, aim.point);
     const modifiers = how.modifiers;
@@ -30671,8 +30752,8 @@ ${answer2}`,
     const { id, wc, signal } = this.usable(key3, owner);
     this.requireReadable(wc);
     this.notInPlan(key3, owner);
-    const first = await this.aim(id, wc, how);
-    const target2 = await this.prepareTarget(wc, first.ref);
+    const first2 = await this.aim(id, wc, how);
+    const target2 = await this.prepareTarget(wc, first2.ref);
     const frame = target2.frame ? this.frameSite(wc, target2) : null;
     const url = wc.getURL();
     await this.gate(key3, owner, signal, { title: `Point at ${frame ? `the frame from ${frame}` : target2.name || "the " + target2.type.toLowerCase()} on ${hostOf(url)}?`, body: url }, { url, label: target2.name, ...frame ? { kind: "frame" } : {} });
@@ -30680,7 +30761,7 @@ ${answer2}`,
     this.requireReadable(wc);
     if (wc.getURL() !== url) throw new AgentRefused("The page changed while you were asked. Try again.");
     const aim = await this.aim(id, wc, how);
-    if (aim.ref !== first.ref) throw new AgentRefused("The browser target changed after approval. Read the page again.");
+    if (aim.ref !== first2.ref) throw new AgentRefused("The browser target changed after approval. Read the page again.");
     this.agentState(id, "working", "pointing");
     await this.drawing(wc);
     wc.sendInputEvent({ type: "mouseMove", ...this.inputPoint(wc, aim.point) });
@@ -31064,12 +31145,12 @@ ${script}`,
           throw new AgentRefused(`${path48.basename(p.real)} couldn't be read (${e.message}).`);
         }
       }
-      const size = (n) => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+      const size2 = (n) => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
       const total = picked.reduce((s, p) => s + p.st.size, 0);
       const shelf2 = picked.every(({ real: real4 }) => ["documents", "downloads", "desktop"].some((d) => real4.toLowerCase().startsWith(path48.join(home, d).toLowerCase() + path48.sep) || real4.toLowerCase().startsWith(path48.join(home, d).toLowerCase() + " ")));
       const url = wc.getURL();
       await this.gate(key3, owner, signal, {
-        title: picked.length === 1 ? `Upload ${shownName(path48.basename(picked[0].real))} (${size(total)}) to ${hostOf(url)}?` : `Upload ${picked.length} files (${size(total)}) to ${hostOf(url)}?`,
+        title: picked.length === 1 ? `Upload ${shownName(path48.basename(picked[0].real))} (${size2(total)}) to ${hostOf(url)}?` : `Upload ${picked.length} files (${size2(total)}) to ${hostOf(url)}?`,
         body: `${picked.map((p) => shownName(p.real)).join("\n")}
 
 ${url}`,
@@ -31136,9 +31217,9 @@ ${url}`,
       for (const frame2 of wc.mainFrame.framesInSubtree) {
         if (frame2 === wc.mainFrame || frame2.url.startsWith("about:")) continue;
         if (!frame2.url) throw refuse2();
-        const size = await frame2.executeJavaScript("[innerWidth, innerHeight]").catch(() => null);
-        if (!size) throw refuse2();
-        if (size[0] < 8 || size[1] < 8) continue;
+        const size2 = await frame2.executeJavaScript("[innerWidth, innerHeight]").catch(() => null);
+        if (!size2) throw refuse2();
+        if (size2[0] < 8 || size2[1] < 8) continue;
         let host = "";
         try {
           host = new URL(frame2.url).hostname;
@@ -31158,8 +31239,8 @@ ${url}`,
     };
     const grab = async () => {
       try {
-        const first = await timeout(wc.capturePage());
-        if (!first.isEmpty()) return first;
+        const first2 = await timeout(wc.capturePage());
+        if (!first2.isEmpty()) return first2;
       } catch {
       }
       wc.invalidate();
@@ -31512,8 +31593,8 @@ async function runIn(pane, key3, owner, name, args) {
     if (!m || Number(m[1]) < 1) throw new AgentRefused('Use an element reference ID from read_page or find (such as "ref_12").');
     return Number(m[1]);
   };
-  const point = (value, what, size = 2) => {
-    if (!Array.isArray(value) || value.length !== size || !value.every((n) => typeof n === "number" && Number.isFinite(n))) throw new AgentRefused(`${what} must be ${size} numbers.`);
+  const point = (value, what, size2 = 2) => {
+    if (!Array.isArray(value) || value.length !== size2 || !value.every((n) => typeof n === "number" && Number.isFinite(n))) throw new AgentRefused(`${what} must be ${size2} numbers.`);
     return value;
   };
   const chars = (value) => typeof value === "number" && value > 0 ? Math.min(Math.floor(value), 2e6) : MAX_CHARS2;
@@ -33734,21 +33815,21 @@ function placeAsk(projects2, chats) {
   const keys = new Map(projects2.slice(0, PROJECTS_MAX2).map((p, i) => [`P${i + 1}`, p]));
   const keyOf2 = new Map([...keys].map(([k, p]) => [p.id, k]));
   const numbers = new Map(chats.map((c, i) => [i + 1, c]));
-  const many = chats.length >= MANY;
+  const many2 = chats.length >= MANY;
   const titles = Math.max(2, Math.min(8, Math.floor(150 / Math.max(1, keys.size))));
   const data = {
     projects: [...keys].map(([key3, p]) => ({ key: key3, name: p.label, ...p.folder ? { folder: p.folder } : {}, "some of its chats": p.chats.slice(0, titles).map((t) => line3(t, 80)) })),
-    newChats: [...numbers].map(([n, c]) => ({ n, title: line3(c.title, 120), "is in": keyOf2.get(c.projectId) ?? "no project", wrote: c.said.slice(0, many ? 2 : 8).map((s) => line3(s, many ? 240 : 500)), ...c.worked?.length ? { "worked in": c.worked } : {} }))
+    newChats: [...numbers].map(([n, c]) => ({ n, title: line3(c.title, 120), "is in": keyOf2.get(c.projectId) ?? "no project", wrote: c.said.slice(0, many2 ? 2 : 8).map((s) => line3(s, many2 ? 240 : 500)), ...c.worked?.length ? { "worked in": c.worked } : {} }))
   };
-  const shape = `{${many ? `"new":[{"key":"N1","name":"\u2026"}],` : ""}"move":[{"chats":[1],"to":"P2${many ? " or N1" : ""}","why":"\u2026"}],"stay":[2],"unsure":[3]}`;
-  const news = many ? `
+  const shape = `{${many2 ? `"new":[{"key":"N1","name":"\u2026"}],` : ""}"move":[{"chats":[1],"to":"P2${many2 ? " or N1" : ""}","why":"\u2026"}],"stay":[2],"unsure":[3]}`;
+  const news = many2 ? `
 When ${NEW_NEEDS} or more of them are one piece of work that has no project, they can move to a new one with a short, plain name.` : "";
   return { prompt: `Where do the new chats belong?${news}
 
 Answer in this shape:
 ${shape}
 
-${JSON.stringify(data)}`, keys, numbers, many };
+${JSON.stringify(data)}`, keys, numbers, many: many2 };
 }
 function placeFrom(text4, ask) {
   let raw;
@@ -33879,10 +33960,10 @@ var AutoSort = class {
     const today = Math.floor(this.time() / DAY_MS);
     if (kept2.day.on !== today) kept2.day = { on: today, asked: 0 };
     if (!ready2.length || this.time() < kept2.rest.until || kept2.day.asked >= A_DAY) return false;
-    const first = ready2.slice(0, AT_ONCE);
-    const worked = new Map(await d.worked(first.map((c) => c.id)).catch(() => []));
+    const first2 = ready2.slice(0, AT_ONCE);
+    const worked = new Map(await d.worked(first2.map((c) => c.id)).catch(() => []));
     const then = new Map((d.chats() ?? []).map((c) => [c.id, c]));
-    const some = first.filter((c) => {
+    const some = first2.filter((c) => {
       const x = then.get(c.id);
       return !!x && !x.skip && !x.never && x.settled && x.projectId === c.projectId;
     });
@@ -34436,9 +34517,9 @@ var SyncScheduler = class extends EventEmitter14 {
     if (r.json && r.json.setUp !== void 0) this.engine = r.json;
     if (Date.now() - this.repoSizeAt > 10 * 6e4) {
       this.repoSizeAt = Date.now();
-      void repoSizeBytes(repoDir()).then((size) => {
-        if (size !== null && size !== this.repoSize) {
-          this.repoSize = size;
+      void repoSizeBytes(repoDir()).then((size2) => {
+        if (size2 !== null && size2 !== this.repoSize) {
+          this.repoSize = size2;
           this.emitStatus();
         }
       });
@@ -36819,9 +36900,9 @@ var ChatsDownload = class {
       moved2();
     }
     const done = this.here();
-    let size = 0;
-    for (const l of (await this.must(["ls-tree", "-r", "-l", tip])).split("\n")) size += Number(/^\d+ blob \S+\s+(\d+)/.exec(l)?.[1] ?? 0);
-    this.room(size);
+    let size2 = 0;
+    for (const l of (await this.must(["ls-tree", "-r", "-l", tip])).split("\n")) size2 += Number(/^\d+ blob \S+\s+(\d+)/.exec(l)?.[1] ?? 0);
+    this.room(size2);
     tell({ phase: "unpacking", done: 0, total: 1 });
     await this.must(["update-ref", `refs/heads/${branch2}`, tip]);
     await this.must(["symbolic-ref", "HEAD", `refs/heads/${branch2}`]);
@@ -37845,9 +37926,9 @@ var Reader = class {
   // Defer publishing until SQLite has closed and the source has been checked.
   // Preview queues contain only small fingerprints. Limit retained text when
   // copying a large selection from one database.
-  async whenStable(publish, size = 0) {
+  async whenStable(publish, size2 = 0) {
     if (!this.pending) return publish();
-    this.buffered += size;
+    this.buffered += size2;
     if (this.buffered > documentLimit) throw new Error("Select fewer projects");
     this.pending.push(publish);
   }
@@ -39236,13 +39317,13 @@ async function nameIfUnnamed(file4, sessionId, title) {
   let ends = "";
   let last2 = "\n";
   try {
-    const { size } = await fh.stat();
+    const { size: size2 } = await fh.stat();
     const take = async (at2, n) => {
-      const b = Buffer.alloc(Math.max(0, Math.min(n, size - at2)));
+      const b = Buffer.alloc(Math.max(0, Math.min(n, size2 - at2)));
       await fh.read(b, 0, b.length, at2);
       return b.toString("utf8");
     };
-    const tail = await take(Math.max(0, size - 256 * 1024), 256 * 1024);
+    const tail = await take(Math.max(0, size2 - 256 * 1024), 256 * 1024);
     ends = await take(0, 256 * 1024) + tail;
     last2 = tail.slice(-1);
   } finally {
@@ -39972,7 +40053,7 @@ var RUNNERS = /^(npx|npm|pnpm|yarn|bunx?|node|deno|uvx?|pipx?|python3?|py|docker
 function maskArgs(command, args) {
   const runner = RUNNERS.test(command.split(/[\\/]/).pop().replace(/\.(exe|cmd|bat)$/i, ""));
   let named = false;
-  let first = runner;
+  let first2 = runner;
   return args.map((a) => {
     const after = named;
     named = false;
@@ -39983,12 +40064,12 @@ function maskArgs(command, args) {
       return a;
     }
     if (after) return template(a) ?? DOTS;
-    if (first && /^[a-z][a-z0-9.]*([-_][a-z0-9.]+)*$/i.test(a) && !looksMade(a)) {
-      first = /^(run|exec|dlx|x|tool|compose|start)$/.test(a);
+    if (first2 && /^[a-z][a-z0-9.]*([-_][a-z0-9.]+)*$/i.test(a) && !looksMade(a)) {
+      first2 = /^(run|exec|dlx|x|tool|compose|start)$/.test(a);
       return a;
     }
     const shown2 = maskOne(a);
-    if (shown2 !== DOTS) first = false;
+    if (shown2 !== DOTS) first2 = false;
     return shown2;
   });
 }
@@ -40361,16 +40442,16 @@ function parseToml(text4) {
       statements.push({ kind: "pair", path: [...at2, ...k2], under: at2, value: v, start, end: Math.min(i, text4.length) });
       continue;
     }
-    const many = text4[i + 1] === "[";
-    i += many ? 2 : 1;
+    const many2 = text4[i + 1] === "[";
+    i += many2 ? 2 : 1;
     const k = key3();
-    if (!text4.startsWith(many ? "]]" : "]", i)) fail();
-    i += many ? 2 : 1;
+    if (!text4.startsWith(many2 ? "]]" : "]", i)) fail();
+    i += many2 ? 2 : 1;
     lineEnd();
     let t = root;
     for (const [n, name] of k.entries()) {
       const last2 = n === k.length - 1;
-      if (last2 && many) {
+      if (last2 && many2) {
         if (!own(t, name)) set(t, name, []);
         const list3 = t[name];
         if (!Array.isArray(list3) || list3.some((x) => !isTable(x) || closed.has(x))) fail();
@@ -40388,7 +40469,7 @@ function parseToml(text4) {
     headed.add(t);
     table = t;
     at2 = k;
-    statements.push({ kind: many ? "tables" : "table", path: k, under: at2, start, end: Math.min(i, text4.length) });
+    statements.push({ kind: many2 ? "tables" : "table", path: k, under: at2, start, end: Math.min(i, text4.length) });
   }
 }
 var tomlKey = (k) => /^[A-Za-z0-9_-]+$/.test(k) ? k : tomlString(k);
@@ -41308,9 +41389,9 @@ var RestOfSetup = class {
         let open2 = pending2;
         while (go.length) {
           const batch = [];
-          for (let size = 0; go.length && batch.length < BATCH.items; batch.push(go.shift())) {
-            size += Object.values(go[0].files ?? {}).reduce((n, b) => n + b.length, 0);
-            if (batch.length && size > BATCH.bytes) break;
+          for (let size2 = 0; go.length && batch.length < BATCH.items; batch.push(go.shift())) {
+            size2 += Object.values(go[0].files ?? {}).reduce((n, b) => n + b.length, 0);
+            if (batch.length && size2 > BATCH.bytes) break;
           }
           const changes = [];
           for (const x of batch) {
@@ -41516,7 +41597,7 @@ function startRest(app8) {
     if (news.length) app8.tell(`${news[0].from} has ${news.length === 1 ? "something" : `${news.length} things`} this ${process.platform === "darwin" ? "Mac" : "PC"} doesn\u2019t. See Settings > Sync & folders.`);
   };
   const quietly = (p) => void p.catch((e) => log("setup", `the rest of the setup: stopped (${e.name})`));
-  const first = setTimeout(() => quietly(rest().recover().then(look4)), 6e4);
+  const first2 = setTimeout(() => quietly(rest().recover().then(look4)), 6e4);
   const timer = setInterval(() => quietly(look4()), 30 * 6e4);
   return {
     handlers: {
@@ -41531,7 +41612,7 @@ function startRest(app8) {
     },
     sharing: () => rest().sharing(),
     declined: () => rest().declined(),
-    stop: () => (clearTimeout(first), clearInterval(timer))
+    stop: () => (clearTimeout(first2), clearInterval(timer))
   };
 }
 
@@ -42072,7 +42153,7 @@ var Kept = class {
     const id = `${Date.now()}-${randomUUID20().slice(0, 8)}`;
     const at2 = path90.join(this.dir, id);
     fs88.mkdirSync(at2, { recursive: true });
-    const size = fs88.statSync(file4).size;
+    const size2 = fs88.statSync(file4).size;
     const to = path90.join(at2, "file");
     if (move2) {
       try {
@@ -42087,7 +42168,7 @@ var Kept = class {
       if (hashOf(b) !== hash2) throw new Error("It changed meanwhile.");
       await whole2(to, locked2 ? this.lock.sealHere(b, `kept|${id}`) : b);
     }
-    const note = { id, project, path: rel, at: (/* @__PURE__ */ new Date()).toISOString(), why: why2, size, locked: locked2 && !move2 };
+    const note = { id, project, path: rel, at: (/* @__PURE__ */ new Date()).toISOString(), why: why2, size: size2, locked: locked2 && !move2 };
     await whole2(path90.join(at2, "about.json"), Buffer.from(JSON.stringify(note)));
     return id;
   }
@@ -42537,11 +42618,11 @@ var PersonalStore = class {
     if (!l.remade || Date.now() - this.lookedAt < 2e4) return "ready";
     this.lookedAt = Date.now();
     const over = Date.now() - l.remade > 10 * 6e4;
-    const first = await this.find().catch(() => void 0);
-    if (first === void 0) return "ready";
-    if (first && first.id !== l.repo.id) {
+    const first2 = await this.find().catch(() => void 0);
+    if (first2 === void 0) return "ready";
+    if (first2 && first2.id !== l.repo.id) {
       const tip = l.tip;
-      this.writeLocal({ ...l, repo: first });
+      this.writeLocal({ ...l, repo: first2 });
       try {
         const f = await this.bare.fetch();
         if (f.ok && f.tip && (await this.head(f.tip)).id === l.id) {
@@ -42730,12 +42811,12 @@ var PersonalStore = class {
         this.at = c;
         this.freshAt = Date.now();
         this.writeLocal({ ...this.local, tip: c });
-        const first = await this.find();
-        if (first && first.id !== repo.id) {
+        const first2 = await this.find();
+        if (first2 && first2.id !== repo.id) {
           this.k = null;
           this.at = null;
           fs90.rmSync(this.bare.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-          this.writeLocal({ v: 1, repo: first, id: "", k: "", tip: null });
+          this.writeLocal({ v: 1, repo: first2, id: "", k: "", tip: null });
           return await this.refresh(true);
         }
         return "ready";
@@ -43581,8 +43662,8 @@ var Project = class {
     const coming = `coming:${this.h.id}`;
     const byUs = (e) => e.value.by ? e.value.by === thisPc(this.h.dir) : e.pc === this.h.pc();
     r.coming = [...await store.read(coming)].filter(([p, e]) => !byUs(e) && !there.has(p) && Date.now() - Date.parse(e.at) < 14 * DAY2).map(([p, e]) => ({ path: p, size: e.value.size, pc: e.pc }));
-    const first = !s.arrived && s.first && rec.mode === "saved" ? got.rev : null;
-    const up = await this.sendUp({ rec, git: git4, tip, tree, locked: locked2, files: files2, seen: seenNow.seen, s, r, ups, removes, agreed, kind, yes, first });
+    const first2 = !s.arrived && s.first && rec.mode === "saved" ? got.rev : null;
+    const up = await this.sendUp({ rec, git: git4, tip, tree, locked: locked2, files: files2, seen: seenNow.seen, s, r, ups, removes, agreed, kind, yes, first: first2 });
     if (up === "again") return "again";
     const over = [...await store.read(coming)].filter(([p, e]) => byUs(e) && (rec.choices[p] === "out" || (files2.has(p) ? files2.get(p).kind !== "big" || s.base[p] === here.get(p) : !fs92.existsSync(path94.join(this.h.folder, ...p.split("/"))))));
     if (over.length) await store.write(over.map(([p, e]) => ({ kind: coming, id: p, value: null, expect: e.rev })));
@@ -43909,7 +43990,7 @@ var Project = class {
     a.r.before = [...out].filter((p) => recordOf(lockedNow.get(p))?.hash);
     if (!paths.length && !out.size) return null;
     let tip = a.tip;
-    let first = true;
+    let first2 = true;
     for (const part2 of paths.length ? batches(paths, (p) => a.files.get(p).size) : [[]]) {
       const s = await this.repos.standing(a.rec.repo, { fresh: true });
       if (s.standing !== "yours") return { did: s.standing === "unknown" ? "waiting" : "stopped", why: standingText(s.standing), again: s.standing === "unknown" ? 5 * 6e4 : null };
@@ -43932,12 +44013,12 @@ var Project = class {
           return wait2(p2);
         }
       }));
-      if (first) for (const p2 of out) puts.push({ path: p2, body: null });
-      const c = await a.git.commit(tip, puts, `Saved on ${this.h.pc()}${first && a.removes.some((p2) => a.yes.has(p2)) ? `
+      if (first2) for (const p2 of out) puts.push({ path: p2, body: null });
+      const c = await a.git.commit(tip, puts, `Saved on ${this.h.pc()}${first2 && a.removes.some((p2) => a.yes.has(p2)) ? `
 
 ${MEANT}` : ""}`);
       const went = part2.filter((p2) => !left.has(p2));
-      if (!went.length && !(first && out.size)) continue;
+      if (!went.length && !(first2 && out.size)) continue;
       const p = await a.git.push(c, this.h.signal);
       if (!p.ok) {
         if (p.why === "moved") return "again";
@@ -43950,10 +44031,10 @@ ${MEANT}` : ""}`);
         a.agreed(x, a.seen.get(x).hash);
         if (a.files.get(x).size > 1024 * 1024) a.s.churn[x] = (a.s.churn[x] ?? 0) + a.files.get(x).size;
       }
-      if (first) {
+      if (first2) {
         for (const x of out) if (a.removes.includes(x)) a.agreed(x, null);
       }
-      first = false;
+      first2 = false;
       a.r.up += went.length;
       this.save(a.s);
     }
@@ -44054,8 +44135,8 @@ ${MEANT}` : ""}`);
     return false;
   }
   /** This is the folder it was added from (`first`: its first files go up from here), or you said it's the same project: whatever GitHub has is this one's. */
-  claim(first = false) {
-    this.save({ ...this.state(), mine: true, first });
+  claim(first2 = false) {
+    this.save({ ...this.state(), mine: true, first: first2 });
   }
   /** The other PC never sent it: its first files come from here. Answers why not. */
   async takeOver(choices2 = {}) {
@@ -44132,16 +44213,16 @@ var stat2 = (at2) => {
   const st = fs92.statSync(at2);
   return { size: st.size, mtimeMs: st.mtimeMs };
 };
-function batches(list3, size) {
+function batches(list3, size2) {
   const out = [];
   let n = 0;
   for (const x of list3) {
-    if (!out.length || n + size(x) > BATCH2 || out[out.length - 1].length >= 5e3) {
+    if (!out.length || n + size2(x) > BATCH2 || out[out.length - 1].length >= 5e3) {
       out.push([]);
       n = 0;
     }
     out[out.length - 1].push(x);
-    n += size(x);
+    n += size2(x);
   }
   return out;
 }
@@ -44604,7 +44685,7 @@ var Follow = class {
         return Object.keys(choices2).length && !await proj.choose(choices2) ? "GitHub couldn\u2019t be reached. Try again in a moment." : null;
       }
       const mode = p.repo ? "own" : "saved";
-      const size = mode === "saved" ? await proj.measure().catch(() => null) : null;
+      const size2 = mode === "saved" ? await proj.measure().catch(() => null) : null;
       let repo = got?.rec.repo ?? null;
       if (repo && mode === "saved") {
         const st = (await this.repos.standing(repo, { fresh: true })).standing;
@@ -44614,7 +44695,7 @@ var Follow = class {
       const was = mode === "saved" && repo ? await proj.sameAsHere(true) : "nothing-there";
       if (was === "another") return `Another project called ${p.label} was saved before. Rename this one\u2019s folder, then add it.`;
       if (mode === "saved") repo ??= await this.makeRepo(p);
-      const w = await this.h.store.write([{ kind: "project", id: p.id, value: { v: 1, name: p.label, mode, repo: mode === "saved" ? repo : null, choices: { ...got?.rec.choices ?? {}, ...choices2 }, by: thisPc(this.h.dir), ...repo && repo.id === got?.rec.repo?.id && got?.rec.whole ? { whole: true } : {}, ...size ? { bytes: size.bytes, ...hugeProject(size) ? { huge: true } : {} } : {} }, expect: got?.rev ?? 0 }]);
+      const w = await this.h.store.write([{ kind: "project", id: p.id, value: { v: 1, name: p.label, mode, repo: mode === "saved" ? repo : null, choices: { ...got?.rec.choices ?? {}, ...choices2 }, by: thisPc(this.h.dir), ...repo && repo.id === got?.rec.repo?.id && got?.rec.whole ? { whole: true } : {}, ...size2 ? { bytes: size2.bytes, ...hugeProject(size2) ? { huge: true } : {} } : {} }, expect: got?.rev ?? 0 }]);
       if (w.ok) {
         if (was !== "unsure" && was !== "part") proj.claim(was === "nothing-there");
         fs94.rmSync(this.madeFile(p.id), { force: true });
@@ -45157,7 +45238,7 @@ var Follow = class {
       b.to = freeName(b.to);
       this.keepBringing();
     }
-    const proj = this.project(id, b.to, ({ bytes, size }) => far(bytes / Math.max(1, size)), signal);
+    const proj = this.project(id, b.to, ({ bytes, size: size2 }) => far(bytes / Math.max(1, size2)), signal);
     const r = await proj.sync();
     if (over()) return;
     this.get(id).outcome = r;
@@ -45321,7 +45402,7 @@ var Follow = class {
     this.h.changed();
   }
   // ------------------------------------------------------------ kept copies
-  keptOf = (id) => this.kept.list(id).map(({ id: id2, project, path: path119, at: at2, why: why2, size }) => ({ id: id2, project, path: path119, at: at2, why: why2, size }));
+  keptOf = (id) => this.kept.list(id).map(({ id: id2, project, path: path119, at: at2, why: why2, size: size2 }) => ({ id: id2, project, path: path119, at: at2, why: why2, size: size2 }));
   /** Back in its place; what's there now is kept in turn. */
   async putBack(keptId) {
     const k = this.kept.list().find((x) => x.id === keptId);
@@ -46488,8 +46569,8 @@ var ChatManager = class extends EventEmitter15 {
       const last2 = Buffer.alloc(1);
       let cut3 = false;
       try {
-        const { size } = fs97.fstatSync(fd);
-        cut3 = size > 0 && fs97.readSync(fd, last2, 0, 1, size - 1) === 1 && last2[0] !== 10;
+        const { size: size2 } = fs97.fstatSync(fd);
+        cut3 = size2 > 0 && fs97.readSync(fd, last2, 0, 1, size2 - 1) === 1 && last2[0] !== 10;
       } finally {
         fs97.closeSync(fd);
       }
@@ -46586,8 +46667,8 @@ var ChatManager = class extends EventEmitter15 {
       const fd = fs97.openSync(file4, "r");
       const end = Buffer.alloc(1);
       try {
-        const size = fs97.fstatSync(fd).size;
-        if (size) fs97.readSync(fd, end, 0, 1, size - 1);
+        const size2 = fs97.fstatSync(fd).size;
+        if (size2) fs97.readSync(fd, end, 0, 1, size2 - 1);
       } finally {
         fs97.closeSync(fd);
       }
@@ -47500,9 +47581,9 @@ var probeProcess = async (pid) => {
 function processNameFromPs(args) {
   const line4 = args.trim();
   if (!line4) return null;
-  const first = line4.split(/\s+/)[0];
-  if (/(^|\/)claude$/.test(first) || /\/claude-code\/|\/bin\/claude(\s|$)|\/claude\/versions\/[^/\s]+(\s|$)/.test(line4)) return "claude";
-  return first.split("/").pop() || "?";
+  const first2 = line4.split(/\s+/)[0];
+  if (/(^|\/)claude$/.test(first2) || /\/claude-code\/|\/bin\/claude(\s|$)|\/claude\/versions\/[^/\s]+(\s|$)/.test(line4)) return "claude";
+  return first2.split("/").pop() || "?";
 }
 function probePosix(pid) {
   return new Promise((resolve) => {
@@ -47862,7 +47943,7 @@ var HOW2 = {
 var logins2 = /* @__PURE__ */ new Map();
 var keyOf = (s, tool) => `${s.id}:${tool}`;
 var lastWords = (out) => out.split("\n").map((l) => l.trim()).filter((l) => l && !/^paste /i.test(l)).pop()?.replace(/^error:\s*/i, "").slice(0, 300) ?? "";
-async function signInOnServer(s, tool, ended) {
+async function signInOnServer(s, tool, ended2) {
   cancelSignIn(s, tool);
   const how = HOW2[tool];
   try {
@@ -47897,7 +47978,7 @@ async function signInOnServer(s, tool, ended) {
       if (code !== 0 && !l.cancelled) log("servers", `${how.name}'s sign-in on ${s.name} ended with ${code ?? err}`);
       answer2({ ok: false, err: err ?? (lastWords(l.out) || `${how.name} stopped (${code}).`) });
       await s.signedIn();
-      ended();
+      ended2();
     });
   });
 }
@@ -50650,9 +50731,9 @@ function lastReplyLine(file4) {
   try {
     const fd = fs113.openSync(file4, "r");
     try {
-      const size = fs113.fstatSync(fd).size;
-      const start = Math.max(0, size - TAIL);
-      const buf = Buffer.alloc(size - start);
+      const size2 = fs113.fstatSync(fd).size;
+      const start = Math.max(0, size2 - TAIL);
+      const buf = Buffer.alloc(size2 - start);
       fs113.readSync(fd, buf, 0, buf.length, start);
       text4 = buf.toString("utf8");
     } finally {
@@ -54343,13 +54424,13 @@ function registerIpc() {
     const paths = [];
     for (const p of r.filePaths) {
       const type = IMAGE_TYPES[path118.extname(p).toLowerCase()];
-      let size = 0;
+      let size2 = 0;
       try {
-        size = fs116.statSync(p).size;
+        size2 = fs116.statSync(p).size;
       } catch {
         continue;
       }
-      if (type && size <= MAX_PICKED_IMAGE_BYTES) images.push({ name: path118.basename(p), mediaType: type, data: fs116.readFileSync(p).toString("base64") });
+      if (type && size2 <= MAX_PICKED_IMAGE_BYTES) images.push({ name: path118.basename(p), mediaType: type, data: fs116.readFileSync(p).toString("base64") });
       else paths.push(p);
     }
     return { images, paths };

@@ -254,10 +254,15 @@ Stages:
    - A chat grows longer than what he is shown of it, so an offer nobody answered was gone. Once the two of
      you have been quiet for two minutes, a thought of its own goes over what was said since the last time
      and keeps what he offered, promised or asked (`word:<id>`, one sentence each), until it has happened,
-     you answered it or turned it down, or it has lost its point. 30 at most, for 14 days. He is shown them
-     whenever he thinks or answers; what to do about them is his. Nothing wakes him for one.
-   - What he did stands beside it, from the log of the last two days, with how each thing ended, also what
-     failed or waits for your yes, and also what he did on your word. Both have a fixed room in letters.
+     you answered it or turned it down, or it has lost its point. When more than 30 are open he says himself which ones to let go (they stay in his
+     log). He is shown them whenever he thinks or answers; what to do about them is his. Nothing wakes him for one.
+   - What he did stands beside it, from the log of the last seven days, with how each thing ended, also what
+     failed or waits for your yes, and also what he did on your word. The room for it is fixed, and a busy
+     day fills it, so what is older is told more roughly instead of left out: the latest each by itself,
+     before that one line for each chat, app or kind of thing, and then how much there is besides. The whole
+     log is kept for 60 days, and `my_log` looks through all of it (words, a chat, before a time).
+   - With 40 days of 150 things in the log (about 6,000), graded the same way: five things buried in it,
+     15 of 15 (3 of 15 before), and the 14 situations below 26 of 28, as with a nearly empty log.
    - Against beta 30, 14 made-up situations three times each, graded without saying who wrote what: 42 of
      42 (26 of 28 once more, with the final wording), and 30 of 42 before. A first try, with what was wanted, what came of it and what was said for each
      of his chats, was no better than before and isn't in here: he reads chats well already.

@@ -192,6 +192,10 @@ export interface LogEntry {
   own?: boolean;
   /** So many things one of his chats asked for, let through by the check: one line for that chat and day. */
   answers?: number;
+  /** When the last of those was. */
+  last?: number;
+  /** The app or the page it was done in. */
+  of?: string;
   /** The ordinary ones of a chat, together. */
   steps?: boolean;
   /** How to take it back, while that is possible. */
