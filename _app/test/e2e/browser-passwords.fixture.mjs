@@ -27,6 +27,15 @@ let other;
 const pages = () => ({
   "/both": both,
   "/user": form(user),
+  // The public Ads identifier page has no form, a WebAuthn token, a hidden
+  // password input and a separate Next button. The second page is simulated.
+  "/identifier": '<main><input type="text" id="identifierId" name="identifier" aria-label="Email or phone" autocomplete="username webauthn">' +
+    '<button>Forgot email?</button><input type="password" name="hiddenPassword" tabindex="-1" aria-hidden="true" style="display:none">' +
+    '<div id="identifierNext"><button type="button"><span>Next</span></button></div><button type="button">Create account</button></main>',
+  "/challenge": '<main><input type="text" autocomplete="username" hidden><input id="pw" type="password" name="Passwd" autocomplete="current-password"><button type="button">Next</button></main>',
+  "/token": '<form method="post"><input type="text" autocomplete="username webauthn" id="user"></form><button type="button">Next</button>',
+  "/register": '<input autocomplete="username webauthn"><input type="password" autocomplete="new-password" hidden><button type="button">Next</button>',
+  "/email-only": '<input type="email" autocomplete="email"><button type="button">Next</button>',
   "/pass": form(pass),
   "/new": form(user + '<input type="password" autocomplete="new-password">'),
   "/get": form(user + pass, 'method="get" action="/here"'),
@@ -108,6 +117,18 @@ async function run() {
   check("username first", offer()?.step === "username" && (await choose()).ok && await js("user.value === 'two'"));
   await go("/pass");
   check("same account first, still waits for an explicit second choice", offer()?.usernames[0] === "two" && await js("!pw.value") && (await choose()).ok && await js("pw.value === 'made-up-two'"));
+  await go("/identifier");
+  check("formless identifier offers a username without filling either input", offer()?.step === "username" &&
+    await js("!identifierId.value && !document.querySelector('input[type=password]').value"));
+  check("the person picks the username and the hidden password stays empty", (await choose()).ok &&
+    await js("identifierId.value === 'two' && !document.querySelector('input[type=password]').value"));
+  await go("/challenge");
+  check("the separate challenge waits for the same account to be chosen again", offer()?.step === "password" &&
+    offer().usernames[0] === "two" && await js("!pw.value") && (await choose()).ok && await js("pw.value === 'made-up-two'"));
+  await go("/token");
+  check("username is a token even when Next is outside the form", offer()?.step === "username" && (await choose()).ok);
+  for (const url of ["/register", "/email-only", other + "/identifier", other + "/challenge"])
+    await go(url), check("no identifier or password offer on " + url, !offer());
   for (const url of [other + "/both", "/away", "/get", "/override", "/new", "/signup", "/cross"])
     await go(url), check("no offer on " + url, !offer());
   await go("/both");

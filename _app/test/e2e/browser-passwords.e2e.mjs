@@ -12,5 +12,6 @@ const outfile = path.join(dir, "test.cjs");
 await build({ entryPoints: ["test/e2e/browser-passwords.fixture.mjs"], outfile, bundle: true, platform: "node", target: "node24", external: ["electron"] });
 const env = { ...process.env, CONVERSATIONS_DATA_DIR: dir };
 delete env.ELECTRON_RUN_AS_NODE;
-const run = spawnSync(electron, [`--user-data-dir=${dir}`, outfile], { env, windowsHide: true, stdio: "inherit", timeout: 120_000 });
+// Bound the whole process separately from the individual form deadlines.
+const run = spawnSync(electron, [`--user-data-dir=${dir}`, outfile], { env, windowsHide: true, stdio: "inherit", timeout: 240_000 });
 process.exitCode = run.status ?? 1;

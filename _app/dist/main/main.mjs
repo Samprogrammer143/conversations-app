@@ -22128,6 +22128,8 @@ function manualLogin(origin, choice) {
       !/otp|password|passcode|verification|search/i.test(f.name + " " + f.id);
     const marked = f => /(?:^|\s)(?:username|email)(?:\s|$)/i.test(f.autocomplete) ||
       /^(?:email|username|login|identifier)$/i.test(f.name || f.id);
+    // Autocomplete can end in a WebAuthn token, including on identifier-only pages.
+    const username = f => /(?:^|\s)username(?:\s|$)/i.test(f.autocomplete);
     const destination = (form, button, allowScript) => {
       try {
         const action = button?.getAttribute("formaction") ?? form.getAttribute("action");
@@ -22147,16 +22149,26 @@ function manualLogin(origin, choice) {
           /new.?pass|confirm|repeat|otp|passcode|pin\b/i.test(pw.name + " " + pw.id))) return null;
       const users = inputs.filter(f => loginName(f) && (pw ?
         f.form === pw.form && (f.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING) :
-        f.form && marked(f)));
+        (f.form ? marked(f) : !f.hasAttribute("form") && username(f))));
       const user = users.find(marked) || (users.length === 1 ? users[0] : null);
       if (!pw && (!user || users.length !== 1 || user.value)) return null;
       const form = (pw || user).form;
-      if (!form && (!pw || pw.autocomplete !== "current-password")) return null;
+      if (!form && pw && pw.autocomplete !== "current-password") return null;
+      if (!form && !pw) {
+        // Scripted username-first sign-in. Only an explicit username field,
+        // with a hidden password companion or its own visible Next button.
+        if (inputs.some(f => /new-password/i.test(f.autocomplete))) return null;
+        const companion = inputs.some(f => !f.form && f.type === "password" && f.getAttribute("aria-hidden") === "true" && !visible(f));
+        const next = [...document.querySelectorAll("button[type=button]")].some(b =>
+          !b.form && !b.hasAttribute("form") && !b.hasAttribute("formaction") && visible(b) &&
+          /^(?:sign\s*in|log\s*in|next|continue|proceed)$/i.test((b.innerText || b.getAttribute("aria-label") || "").trim()));
+        if (!companion && !next) return null;
+      }
       if (form) {
         const controls = [...form.elements];
         const buttons = controls.filter(b => /^(submit|image|button)$/.test(b.type));
         const words = buttons.map(b => b.textContent || b.value || b.getAttribute("aria-label")).join(" ");
-        if (!pw && !/(sign\s*in|log\s*in|next|continue|proceed)/i.test(words) && user.autocomplete !== "username") return null;
+        if (!pw && !/(sign\s*in|log\s*in|next|continue|proceed)/i.test(words) && !username(user)) return null;
         if (/(sign\s*up|register|create (?:an? )?account|reset password|change password)/i.test(words) ||
             controls.some(f => /new-password/.test(f.autocomplete || ""))) return null;
         // Check every submitter (even one outside the form), including overrides.
