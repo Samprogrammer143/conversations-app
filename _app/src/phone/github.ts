@@ -60,7 +60,10 @@ export async function findAllWorkspaces(): Promise<FoundWorkspace[]> {
   const out: FoundWorkspace[] = [];
   for (const token of allTokens()) {
     const login = await whoAmI(token).catch(() => "");
-    for (const w of await findWorkspaces(token)) if (!out.some((x) => x.room === w.room)) out.push({ ...w, token, login });
+    // The account's own repositories first: that one is the default, before one it was only invited to.
+    const own = (w: { repo: string }) => (login && w.repo.toLowerCase().startsWith(`${login.toLowerCase()}/`) ? 0 : 1);
+    const ws = (await findWorkspaces(token)).sort((x, y) => own(x) - own(y));
+    for (const w of ws) if (!out.some((x) => x.room === w.room)) out.push({ ...w, token, login });
   }
   localStorage.setItem("conversations.phone.workspaces", JSON.stringify(out));
   return out;
@@ -214,7 +217,9 @@ export const ORG_ACCESS_URL = `https://github.com/settings/connections/applicati
 
 /**
  * The chat repositories with the phone link on one account. Bounded: those named like chat
- * repositories, then the 20 most recently changed others; every request has a time limit.
+ * repositories, and the 20 most recently changed others; every request has a time limit.
+ * Both groups are always looked at: a chat repository can have any name, and
+ * stopping at the first group hid it behind a shared one that was named the usual way.
  */
 export async function findWorkspaces(token: string): Promise<(WorkspaceLink & { repo: string })[]> {
   const repos: Repo[] = [];
@@ -233,7 +238,6 @@ export async function findWorkspaces(token: string): Promise<(WorkspaceLink & { 
       const found = await Promise.all(group.slice(i, i + 8).map((r) => workspaceIn(token, r.full_name).catch(() => null)));
       for (const w of found) if (w) out.push(w);
     }
-    if (out.length) break;
   }
   return out;
 }
