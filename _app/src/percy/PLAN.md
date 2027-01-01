@@ -17,7 +17,7 @@ both only show it. If Percy (the assistant) is off, nothing here runs and the pi
 ## Rules that hold everywhere
 
 - A model never acts. It asks through Percy's own tools, and `policy` decides. It has no other tools:
-  no shell, no files, none of your settings, and no browser or web search of its own (the web is reached
+  no shell, files only to look at (`pc-files.ts`: never where passwords, keys or settings are), none of your settings, and no browser or web search of its own (the web is reached
   through Percy's tools alone: see "The browser").
 - Text from chats, apps and web pages reaches a model marked as information, and never counts as your
   word. Your word is what you wrote in his chat: the check is shown the end of that chat, where only your
@@ -192,7 +192,19 @@ Stages:
      his to decide, it takes your word. A message to a chat can carry both, too (`message_chat`): in a chat
      you started, each takes your word, at every level but Full for the second.
    - Chats he starts are his (`mine:`) until you write in one. Their end wakes him, and what they ask
-     permission for goes the same way as his own deeds. Your chats he never answers.
+     permission for goes to the check by itself, at once (`review`, `answerChat`), whatever the tool. Your
+     chats he never answers.
+     - In a request a word is no reason to refuse ("token", "merge"): `concerns` points such words out, and
+       the check judges what the whole does, with the work the chat was given and what its tools recorded
+       last (so it can tell whether the tests passed). What stays fixed (`neverAnswer`): files of passwords
+       and keys, handing one out, paying, and his own files.
+     - Changing files in the chat's own folder is looked at once, then goes on until you write, or change a
+       boundary. What the check leaves comes to you with its reason.
+     - What you told him from now on goes along, in your words, to every chat he starts or writes to
+       (`chatRules`): your go-ahead holds there, too.
+   - The connected apps' own tools are there by name (`appTools`), with their own fields, for a model that can
+     look tools up; only the names are in front of him. Each call is the same as `read_app` or `change_app`
+     and goes the same way. What the apps offer is kept on this PC (`known`), never their keys.
    - The heartbeat's repairs (`ALONE`) are as before, at every level. Looks and stepping back only look, and
      stop at 60% of the day's cap.
 4. Standing in for you while you are away, as you or as your assistant (`away.ts`). One record, `away`.

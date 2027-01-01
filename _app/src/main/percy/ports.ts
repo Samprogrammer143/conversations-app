@@ -40,6 +40,8 @@ export interface Asking {
   /** Its complete input; null: not all of it can be seen here. */
   input: Record<string, unknown> | null;
   destructive: boolean;
+  /** It only changes files in its own folder, and none that a program keeps its settings or keys in. */
+  inside?: boolean;
   /** It asks something, instead of for permission. */
   question: boolean;
 }
@@ -55,6 +57,8 @@ export interface ChatPort {
   read(id: string, at: { before?: number; around?: number }, max: number): { text: string; from: number; to: number; earlier: boolean; later: boolean };
   /** What was said there, the latest part; `yours`: only your own words. */
   text(id: string, max: number): { all: string; yours: string };
+  /** What it did last, as its tools recorded it: each with how it ended. Nothing the chat says about it. */
+  steps?(id: string, max: number): string;
   projects(): { id: string; label: string }[];
   tags(): { id: string; name: string }[];
   models(): Promise<ModelChoice[]>;
@@ -91,6 +95,8 @@ export interface AppPort {
   list(): Promise<AppView[]>;
   tools(app: string): Promise<AppTool[]>;
   call(app: string, tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
+  /** Every app with the tools it is known to have, without waiting for any: what isn't known, or is old, is asked for meanwhile. */
+  known?(): { view: AppView; tools: AppTool[] }[];
   /** An app to connect, or to sign in to again, for a card under his answer (a sentence: nothing to offer, and why). */
   offer?(words: string): Promise<AppOffer | string>;
   /** Connects to each of them once, to see which can be reached (for the page that lists them). */
@@ -123,14 +129,25 @@ export interface BrowserPort {
   close(): void;
 }
 
+/** Files on this PC, only to look at; never those that hold passwords or keys. */
+export interface FilePort {
+  open(path: string, from: number, max: number): { text: string; length: number } | { picture: Picture } | { err: string };
+  /** What is in a folder, the newest first. */
+  list(path: string): { entries: { name: string; folder: boolean; size: number; at: number }[]; more: number } | { err: string };
+}
+
 export interface ToolSpec {
   name: string;
   description: string;
+  /** Said of it where the apps' own tools are there, too. */
+  withApps?: string;
   inputSchema: Record<string, unknown>;
   readOnly: boolean;
 }
 export interface Tools {
   list: ToolSpec[];
+  /** The connected apps' own tools, by names of their own (`call` takes those, too): for a model that can look them up. */
+  apps?(): Promise<ToolSpec[]>;
   call(name: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean; images?: Picture[] }>;
 }
 export interface Thought {
@@ -165,6 +182,7 @@ export interface CorePorts {
   brain: Brain;
   pictures: PicturePort;
   apps: AppPort;
+  files?: FilePort;
   browser: BrowserPort;
   /** Their phone, if they gave him a way to it (Telegram); only his words go there, and nothing comes back. */
   phone: { state(): PhoneState; send(text: string): Promise<{ ok: boolean; err?: string }> };

@@ -2,15 +2,30 @@
 // the windows that would ask you something (at night nobody answers those).
 
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { ConversationRow, ModelChoice, TranscriptItem } from "../../shared/types";
 import type { LiveChat } from "../../percy/checks";
-import { isBusy } from "../../percy/checks";
+import { isBusy, plain } from "../../percy/checks";
 import { companyOfId } from "../../shared/models";
 import type { ChatManager } from "../chat/manager";
+import { insideFolder } from "../codex/session";
 import { chatForRef, itemsPage, listConversations, passages, search, sidebarData, tagList, type QueryContext } from "../index/queries";
 import { isStartingMode, type PermissionMode } from "../validate";
 import type { Asking, ChatInfo, ChatPort, Done } from "./ports";
+
+const WRITES = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
+/** Does this only write files in the chat's own folder, and none a program keeps its settings or keys in? */
+export function ownFiles(input: Record<string, unknown>, cwd: string): boolean {
+  const changes = Array.isArray(input.changes) ? (input.changes as { path?: unknown; to?: unknown }[]) : null;
+  const files = changes ? changes.flatMap((c) => [c.path, ...(c.to === undefined ? [] : [c.to])]) : [input.file_path ?? input.notebook_path];
+  // (A whole home folder, or a drive, is nobody's project.)
+  const root = path.resolve(cwd);
+  const home = path.relative(root, os.homedir());
+  if (root === path.parse(root).root || !(home.startsWith("..") || path.isAbsolute(home))) return false;
+  return files.length > 0 && files.every((f) => typeof f === "string" && insideFolder(f, root) && !path.relative(root, path.resolve(root, f)).split(/[\\/]/).some((part) => part.startsWith(".")));
+}
 
 export interface ChatDeps {
   db: () => DatabaseSync | null;
@@ -228,6 +243,21 @@ export class Chats implements ChatPort {
     };
     return { all: last(items.flatMap((x) => words(x) ?? [])), yours: last(items.flatMap((x) => (x.kind === "user" && !x.queued ? [x.text] : []))) };
   }
+  steps(id: string, max: number) {
+    const db = this.d.hidden?.(id) ? null : this.d.db();
+    const calls = (db ? itemsPage(db, id, null, 200).items : []).flatMap((x) => (x.kind === "tools" ? x.calls : []));
+    const out: string[] = [];
+    let room = max;
+    for (const c of calls.reverse()) {
+      // (What is still to come is the request itself.)
+      if (c.pending) continue;
+      const end = c.denied ? "it was refused" : c.interrupted ? "stopped" : c.isError ? "it failed" : "done";
+      const line = `- ${plain(c.name, 60)}: ${plain(c.detail ?? c.label, 300)} (${end})${c.resultPreview && c.kind !== "read" ? `\n  ${plain(c.resultPreview.slice(-400), 400)}` : ""}`;
+      if ((room -= line.length + 1) < 0) break;
+      out.push(line);
+    }
+    return out.reverse().join("\n");
+  }
   projects() {
     const db = this.d.db();
     return db ? sidebarData(db, this.d.ctx(), [], this.d.folders()).projects.filter((p) => p.folder && fs.existsSync(p.folder)).map((p) => ({ id: p.id, label: p.label })) : [];
@@ -289,7 +319,10 @@ export class Chats implements ChatPort {
   asking(id: string): Asking | null {
     const { chat } = this.d;
     const p = chat.pendingPermissions().filter((x) => x.conversationId === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
-    return p ? { id: p.requestId, tool: p.toolName, input: p.questions ? null : chat.pendingInput(p.requestId), destructive: p.destructive, question: !!p.questions } : null;
+    if (!p) return null;
+    const input = p.questions ? null : chat.pendingInput(p.requestId);
+    const cwd = input && WRITES.includes(p.toolName) ? this.info(id)?.cwd : null;
+    return { id: p.requestId, tool: p.toolName, input, destructive: p.destructive, question: !!p.questions, inside: !!input && !!cwd && ownFiles(input, cwd) };
   }
   reply(request: string, allow: boolean) {
     return this.d.respond(request, allow);

@@ -19,9 +19,9 @@ import { codexHub } from "../codex/server";
 import { denyFor, limitError, yesTo } from "../codex/session";
 import { log } from "../log";
 import { PICTURE_TOKENS, type Brain, type Thought } from "./ports";
-import { PERCY_SERVER, type ToolHost } from "./server";
+import { APPS_SERVER, PERCY_SERVER, type ToolHost } from "./server";
 
-type Ask = Parameters<Brain["think"]>[0] & { url: string | null; cwd: string };
+type Ask = Parameters<Brain["think"]>[0] & { url: string | null; /** Where the apps' own tools are. */ apps?: string | null; cwd: string };
 const LONGEST_MS = 10 * 60_000;
 /** However well it goes. */
 const LONGEST_EVER_MS = 60 * 60_000;
@@ -68,7 +68,7 @@ async function claude(a: Ask, claudePath: string | null): Promise<Thought> {
   const abort = new AbortController();
   const stop = () => abort.abort();
   a.signal.addEventListener("abort", stop, { once: true });
-  const env: Record<string, string | undefined> = { ...process.env, CLAUDE_SYNC_DISABLE: "1", ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
+  const env: Record<string, string | undefined> = { ...process.env, CLAUDE_SYNC_DISABLE: "1", ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...(a.apps ? { ENABLE_TOOL_SEARCH: "true" } : {}) };
   delete env.ELECTRON_RUN_AS_NODE;
   let text: string | null = null;
   let tokens = 0;
@@ -76,7 +76,7 @@ async function claude(a: Ask, claudePath: string | null): Promise<Thought> {
   let failed = false;
   /** Each reply's use, by its id: what is known of a turn that is ended early. */
   const uses = new Map<string, number>();
-  const mine = (name: string) => name.startsWith(`mcp__${PERCY_SERVER}__`);
+  const mine = (name: string) => name.startsWith(`mcp__${PERCY_SERVER}__`) || (!!a.apps && name.startsWith(`mcp__${APPS_SERVER}__`));
   // With pictures the question goes as Claude Code's chats send one: the pictures first, then the words.
   // (Its input then stays open until the answer is in: his tools are asked for over it.)
   let over = () => {};
@@ -95,10 +95,11 @@ async function claude(a: Ask, claudePath: string | null): Promise<Thought> {
       permissionMode: "default",
       persistSession: false,
       settingSources: [],
-      tools: [],
+      // (The apps' own tools are hundreds: only their names are there, and he looks up what he needs.)
+      tools: a.apps ? ["ToolSearch"] : [],
       strictMcpConfig: true,
       systemPrompt: a.system,
-      mcpServers: a.url ? { [PERCY_SERVER]: { type: "http" as const, url: a.url } } : {},
+      mcpServers: a.url ? { [PERCY_SERVER]: { type: "http" as const, url: a.url, alwaysLoad: true }, ...(a.apps ? { [APPS_SERVER]: { type: "http" as const, url: a.apps } } : {}) } : {},
       // (His tools have their own limits: this only ends a turn that goes round and round.)
       maxTurns: a.moved ? 500 : 120,
       abortController: abort,
@@ -310,10 +311,10 @@ export function engineBrain(d: { claudePath: () => string | null; dir: () => str
       const cwd = d.dir();
       fs.mkdirSync(cwd, { recursive: true });
       const c = companyOfId(a.model);
-      const turn = a.tools ? (await d.host()).open(a.tools, { pictures: PICTURES[c] }) : null;
+      const turn = a.tools ? (await d.host()).open(a.tools, { pictures: PICTURES[c], apps: c === "Anthropic" }) : null;
       // (One that can't be given your pictures is told there were some, and so are you: see `unseen`.)
       const blind = !!a.images?.length && !SEES[c];
-      const ask = { ...a, ...(blind ? { images: [], prompt: `${a.prompt}\n\n${NOT_SEEN}` } : {}), cwd, url: turn?.url ?? null };
+      const ask = { ...a, ...(blind ? { images: [], prompt: `${a.prompt}\n\n${NOT_SEEN}` } : {}), cwd, url: turn?.url ?? null, apps: turn?.apps ?? null };
       try {
         const r = await (c === "OpenAI" ? codex(ask) : c === "Google" ? gemini(ask) : claude(ask, d.claudePath()));
         return blind ? { ...r, unseen: true } : r;

@@ -15,9 +15,10 @@ import { Ring, RING_MS, RING_WORDS, type RingWord } from "./ring";
 import { Chats, type ChatDeps } from "./chats";
 import { Core } from "./core";
 import { engineBrain } from "./engines";
-import type { BrowserPort, CorePorts, PlanPort } from "./ports";
+import type { BrowserPort, CorePorts, Picture, PlanPort } from "./ports";
 import { startToolHost, type ToolHost } from "./server";
 import { PercyFiles, type FilesDeps } from "./sync";
+import { pcFiles } from "./pc-files";
 import { pictureFiles } from "./pictures";
 
 export interface ServiceDeps {
@@ -42,6 +43,8 @@ export interface ServiceDeps {
   /** He is to keep this PC awake, or no longer. */
   awake: () => void;
   claudePath: () => string | null;
+  /** A picture on this PC, made small enough to be shown to a model. */
+  picture?: (file: string) => Picture | null;
   retrySync: () => Promise<boolean>;
   online: () => boolean;
   windowInUse: () => boolean;
@@ -115,7 +118,8 @@ export class PercyService {
       plans: d.plans,
       brain: engineBrain({ claudePath: d.claudePath, dir: () => path.join(d.files.dir, "percy", "empty"), host: () => (this.host ??= startToolHost(d.version)) }),
       pictures: pictureFiles(path.join(d.files.dir, "percy", "img"), d.log),
-      apps: appsPort(d.hub, () => this.core.appsOff),
+      apps: appsPort(d.hub, () => this.core.appsOff, path.join(d.files.dir, "percy", "app-tools.json")),
+      files: pcFiles({ own: () => [d.files.dir, d.files.repo].filter((x): x is string => !!x), picture: d.picture ?? (() => null) }),
       browser: d.browser,
       phone: d.phone,
       telegram: () => d.telegram?.() ?? true,

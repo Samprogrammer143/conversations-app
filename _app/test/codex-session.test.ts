@@ -208,18 +208,18 @@ describe("a Codex chat", () => {
   });
 
   it.each([
-    [{}, true],
-    [{ reason: "Run outside the sandbox" }, false],
-    [{ additionalPermissions: { fileSystem: { read: ["../"] } } }, false],
-    [{ networkApprovalContext: { host: "example.test" } }, false],
-    [{ sandboxPermissions: "require_escalated" }, false],
-  ] as const)("only an ordinary command is complete enough for Percy (%j)", async (extra, ordinary) => {
+    [{}, {}],
+    [{ reason: "The user said yes" }, { outside_the_sandbox: true }],
+    [{ additionalPermissions: { fileSystem: { read: ["../"] } } }, { more_permissions: { fileSystem: { read: ["../"] } } }],
+    [{ networkApprovalContext: { host: "example.test" } }, { network: { host: "example.test" } }],
+    [{ sandboxPermissions: "require_escalated" }, { outside_the_sandbox: true }],
+  ] as const)("a command is shown with all that a yes would let it do, and not with its own reasons (%j)", async (extra, grants) => {
     useFake({ FAKE_CODEX_APPROVAL: JSON.stringify(extra) });
     const s = session();
     s.start("approve Get-Content glaze.txt");
     await until(s, () => !!s.status.permission);
     const id = s.status.permission!.requestId;
-    expect(s.pendingInput(id)).toEqual(ordinary ? { command: "Get-Content glaze.txt" } : null);
+    expect(s.pendingInput(id)).toEqual({ command: "Get-Content glaze.txt", ...grants });
     expect(s.respond(id, "deny")).toBe(true);
     await until(s, idle(s));
     s.close();

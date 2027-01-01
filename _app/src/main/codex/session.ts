@@ -209,7 +209,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   private replies = 0;
   private pending: Pending[] = [];
   /** The files each file change in progress touches (from item/started), to judge its approval by. */
-  private changes = new Map<string, string[]>();
+  private changes = new Map<string, { files: string[]; changes: ReturnType<typeof changesOf> }>();
   private streamText = "";
   /** Codex's own sub-agents (its multi-agent work), for the agents bar and panel. */
   private subagents: CodexSubAgents;
@@ -719,7 +719,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
         if (item.type !== "userMessage") this.replies++;
         if (item.type === "commandExecution") this.set({ state: "running-tool", activity: describe(unwrapShell(String(item.command ?? ""))), doing: doingOfItem(item) });
         else if (item.type === "fileChange") {
-          this.changes.set(String(item.id ?? ""), filesOf(item));
+          this.changes.set(String(item.id ?? ""), { files: filesOf(item), changes: changesOf(item) });
           this.set({ state: "running-tool", activity: "Editing files", doing: doingOfItem(item) });
         }
         else if (item.type === "mcpToolCall" && item.server === AGENTS_SERVER && item.tool === START_TOOL) {
@@ -914,7 +914,7 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
       const root = typeof params.grantRoot === "string" ? params.grantRoot : null;
       // Accept edits: a change goes ahead only when every file it touches is known and inside
       // the project; anything else (outside it, or files not known) still asks.
-      const files = this.changes.get(String(params.itemId ?? "")) ?? [];
+      const files = this.changes.get(String(params.itemId ?? ""))?.files ?? [];
       if (policy.autoAcceptEdits && !root && files.length && (this.remote ? await this.remote.inside(files) : files.every((f) => insideFolder(f, this.cwd)))) {
         server.respond(rpcId, decisionFor(method, "allow", params));
         return;
@@ -1009,15 +1009,25 @@ export class CodexChatSession extends EventEmitter implements SessionLike {
   pendingRequests(): PermissionRequest[] {
     return this.pending.filter((p) => "answer" in p || p.server.alive).map((p) => p.request);
   }
-  /** Only a command is there as a whole. What a change writes, and what leaving the sandbox would mean, is not. */
+  /** A command with all it would be let do, and a change with what it writes. Null: not all of it is here. */
   pendingInput(requestId: string): Record<string, unknown> | null {
     const p = this.pending.find((x) => x.request.requestId === requestId);
-    if (!p || "answer" in p || p.method !== "item/commandExecution/requestApproval" || !p.request.body) return null;
-    // A request to leave the sandbox may carry just a justification, even for
-    // an otherwise routine command. A command alone doesn't describe that grant.
+    if (!p || "answer" in p) return null;
     const a = p.params;
-    if (a.networkApprovalContext || a.additionalPermissions || a.reason || a.permissions || a.sandboxPermissions || a.sandbox_permissions || a.proposedNetworkPolicyAmendments) return null;
-    return { command: p.request.body };
+    if (p.method === "item/fileChange/requestApproval") {
+      const changes = this.changes.get(String(a.itemId ?? ""))?.changes;
+      // (Leave to write anywhere under a folder is more than this one change.)
+      return a.grantRoot || !changes?.length || changes.some((c) => typeof c.diff !== "string") ? null : { changes };
+    }
+    if (p.method !== "item/commandExecution/requestApproval" || !p.request.body) return null;
+    // A yes counts for this one command. What it lets that command do beyond the sandbox
+    // belongs to it: each grant is said, so that nobody judges the command alone.
+    const grants = {
+      ...(a.reason || a.sandboxPermissions || a.sandbox_permissions ? { outside_the_sandbox: true } : {}),
+      ...(a.networkApprovalContext ? { network: a.networkApprovalContext } : {}),
+      ...(a.additionalPermissions || a.permissions ? { more_permissions: a.additionalPermissions ?? a.permissions } : {}),
+    };
+    return { command: p.request.body, ...grants };
   }
 
   respond(requestId: string, answer: Decision): boolean {
@@ -1230,6 +1240,13 @@ export function filesOf(item: Record<string, unknown>): string[] {
     if (typeof c.kind?.move_path === "string") out.push(c.kind.move_path);
   }
   return out;
+}
+
+/** What it writes: each file, and the change to it. */
+function changesOf(item: Record<string, unknown>): { path: string; to?: string; kind: string; diff: unknown }[] {
+  return ((Array.isArray(item.changes) ? item.changes : []) as { path?: unknown; diff?: unknown; kind?: { type?: unknown; move_path?: unknown } }[]).flatMap((c) =>
+    typeof c.path === "string" ? [{ path: c.path, ...(typeof c.kind?.move_path === "string" ? { to: c.kind.move_path } : {}), kind: String(c.kind?.type ?? "update"), diff: c.diff }] : [],
+  );
 }
 
 /** Inside the project folder, following links: no "..", no other drive, no link out of it. */

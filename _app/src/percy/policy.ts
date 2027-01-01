@@ -5,7 +5,7 @@
 import type { AppOffer } from "../shared/connections.ts";
 import { limitOf } from "./bounds.ts";
 import { BROWSER, setsOff, type PageDeed, type SiteOffer } from "./browser.ts";
-import type { ActionKind, Bounds } from "./types.ts";
+import type { ActionKind, Bounds, Order } from "./types.ts";
 
 /** Your own words this turn, when you wrote to him; null: nobody asked (the heartbeat, the daily update). */
 export interface Turn {
@@ -83,6 +83,21 @@ function fileTargets(command: string): string {
   }
   return parts.join("'");
 }
+/** Files that only show what such a file looks like. */
+const SAMPLE_FILE = /\.env\.(example|sample|template|dist)\b/gi;
+/** `x.key` in a line of code is no file of keys. */
+const KEY_FIELD = /\.key(?=\s*[)\],.=:?!+(}])/gi;
+/** Files named after what is in them, whatever they hold it as. */
+const NAMED_FILE = /(^|[\s\\/"'=])[\w.-]*(passwords?|passwd|credentials?|secrets?)[\w-]*(\.(txt|json|csv|tsv|md|ya?ml|toml|ini|xlsx?|docx?|db|sqlite|dat|enc|bak))?(?=$|[\s"';|&<>)])/i;
+/** Is this the path of a file (or a folder) that holds passwords or keys? */
+export const holdsKeys = (file: string): boolean => {
+  const at = file.replace(SAMPLE_FILE, " ");
+  return SECRET_FILE.test(at) || NAMED_FILE.test(at) || /[\\/](secrets?|credentials?|passwords?)[\\/]/i.test(at) || HIS_OWN.test(file);
+};
+/** Saved keys handed out by a program, or standing in the environment. */
+const KEY_COMMAND = /\bauth\s+(token|print-\w+-token)\b|\bgit\s+credential\b|\bfind-(generic|internet)-password\b|\bget-secret-value\b|\benv\s+pull\b|\bsecrets?\s+(get|access|read|view|versions)\b|\bcmdkey\b|\bGet-(StoredCredential|Secret)\b/i;
+const KEY_NAME = "[\\w]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY)[\\w]*";
+const KEY_ENV = new RegExp(`(?:\\$env:|\\$\\{?|%)${KEY_NAME}(?!\\w*\\s*=)`, "i");
 const SQL_REMOVE = /\b(drop\s+(table|database|schema|view)|truncate\s+(table\s+)?\w|delete\s+from)\b/i;
 /** Words for what is gone for good, whatever it is done to. ("remove" and "trash" can often be put back.) */
 const GONE = /^(delete|deletes|purge|destroy|erase|drop|unlink|wipe|truncate|expunge|shred)$/;
@@ -153,6 +168,42 @@ export function forGood(name: string, args: unknown, app = ""): { why: string; s
     maybe ||= its.some((w) => GONE.test(w));
   }
   return maybe ? { why: "It looks like something that can’t be undone.", sure: false } : null;
+}
+
+// ------------------------------------------------------------ what a chat he started asks for
+
+const SHELLS = new Set(["Bash", "PowerShell"]);
+/** Tools that write what is in their input into a file: that text isn't carried out. */
+const WRITES = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+/**
+ * A chat's request: what is refused whatever anybody says about it. A command holds words of every kind
+ * ("token", "merge", "deploy"), so here only what really opens a file of keys, hands one out, pays, or
+ * reaches what Percy is counts; the rest is for the check to read as a whole (see `concerns`).
+ */
+function neverAnswer(name: string, args: unknown): string | null {
+  const words = nameWords(name);
+  if (SECRET.test(words.join(" "))) return NO_SECRETS;
+  if (pays(words)) return NO_PAY;
+  for (const { text, command, place } of parts(name, args)) {
+    if (HIS_OWN.test(text) && (place || !WRITES.has(name))) return NO_OWN;
+    if (!command && !place) continue;
+    const at = (SHELLS.has(name) ? fileTargets(text) : text).replace(SAMPLE_FILE, " ").replace(KEY_FIELD, " ");
+    if (SECRET_FILE.test(at) || (place && NAMED_FILE.test(at))) return NO_SECRETS;
+    if (SHELLS.has(name) && (KEY_COMMAND.test(text) || KEY_ENV.test(text) || NAMED_FILE.test(at.replace(/\b(rg|grep|findstr|select-string)\b[^;|&\n]*/gi, " ")))) return NO_SECRETS;
+  }
+  // (Whole keys, as their makers write them: nothing for another model to see.)
+  return hideKeys(JSON.stringify(args ?? "")) !== JSON.stringify(args ?? "") ? "There seems to be a password or a key in it." : null;
+}
+/** What the words in a chat's request could mean: said to the check, which decides what it really does. */
+export function concerns(d: Deed): string[] {
+  if (d.kind !== "answer" || d.tool === undefined) return [];
+  const run = [...parts(d.tool, d.input)].filter((p) => p.command || p.place).map((p) => p.text);
+  const undone = d.destructive ? "It can’t be undone." : WRITES.has(d.tool) ? null : forGood(d.tool, d.input, d.app)?.why;
+  return [
+    undone ?? "",
+    run.some((t) => SECRET.test(nameWords(t).join(" "))) ? "It may have to do with passwords or keys." : "",
+    run.some((t) => pays(nameWords(t))) ? "It may pay for or order something." : "",
+  ].filter(Boolean);
 }
 
 /** Words for what reaches somebody, or can do anything at all: each of those is looked at by itself. */
@@ -243,14 +294,17 @@ export interface Deed {
 /** More than this can't be looked at as a whole, so it is yours to look at. */
 export const DEED_MAX = 60_000;
 
+export const TOO_LONG = "It is too long to be looked at as a whole. Make it shorter, or split it up.";
+
 /** "ask": your boundaries alone never cover it; only your own word does. */
 export type Fixed = { go: "never"; why: string } | { go: "ask"; why: string } | { go: "judge" };
 
 /** What needs no judgement. Everything else goes to the check. */
 export function fixed(d: Deed, b: Bounds): Fixed {
   const full = b.level === "full";
+  const asks = d.kind === "answer";
   if (d.tool !== undefined) {
-    const no = neverTool(d.tool, d.input, d.reads === true);
+    const no = asks ? neverAnswer(d.tool, d.input) : neverTool(d.tool, d.input, d.reads === true);
     if (no) return { go: "never", why: no };
     const limit = d.app ? limitOf(b, d.app, d.kind === "answer") : null;
     if (limit === "never") return { go: "never", why: `The user switched ${d.app} off for Percy.` };
@@ -267,14 +321,15 @@ export function fixed(d: Deed, b: Bounds): Fixed {
     if (g) return { go: "ask", why: g };
   }
   if (HIS_OWN.test(`${d.text ?? ""}\n${d.more ?? ""}`)) return { go: "never", why: NO_OWN };
-  if (d.tool !== undefined && !full) {
+  // (What a chat asks for is the check's to read as a whole, with these words pointed out to it.)
+  if (d.tool !== undefined && !full && !asks) {
     const g = forGood(d.tool, d.input, d.app);
     if (d.destructive || g) return { go: "ask", why: g?.why ?? "It can’t be undone." };
   }
   // What can't be seen whole can't be judged; and a key in it is nothing for a model to see.
   const whole = `${d.input === undefined ? "" : JSON.stringify(d.input, null, 2)}${d.text ?? ""}${d.more ?? ""}`;
-  if (tooDeep(d.input) || whole.length > DEED_MAX) return { go: "never", why: "It is too long to be looked at as a whole. Make it shorter, or split it up." };
-  if (hideSecrets(whole) !== whole) return { go: "never", why: "There seems to be a password or a key in it. Leave that out: it is theirs to put in." };
+  if (tooDeep(d.input) || whole.length > DEED_MAX) return { go: "never", why: TOO_LONG };
+  if (!asks && hideSecrets(whole) !== whole) return { go: "never", why: "There seems to be a password or a key in it. Leave that out: it is theirs to put in." };
   // A chat that asks nobody would do whatever it is told.
   if (d.allows && !full) return { go: "ask", why: "It lets a chat do something that is otherwise left to the user." };
   // (At every level: how your own chats work is yours to say.)
@@ -308,6 +363,8 @@ const PAIR = /("(?:key|name)"\s*:\s*"[^"]{0,40}(?:password|passwd|secret|token|a
 const NAMED = /\b((?:[\w-]{0,40}(?:password|passwd|passphrase|secret|api[_-]?key|access[_-]?key|private[_-]?key|token))\\{0,7}["']?\s*[:=]\s*\\{0,7}["']?)([^\s"',;<>]{6,})/gi;
 const SPOKEN = /\b(pass(?:word|phrase)\s+is\s+)([^\s"',;<>]{6,})/gi;
 const IN_URL = /\b([a-z][a-z0-9+.-]{0,20}:\/\/[^\s:/@]{1,100}:)[^\s@/]{3,}@/gi;
+/** Only what is a key beyond doubt, by its own shape. */
+const hideKeys = (text: string) => KEYS.reduce((s, re) => s.replace(re, "[hidden]"), text);
 /** Passwords and keys that turn up in a text are blanked before he (or his memory) gets it. */
 export function hideSecrets(text: string): string {
   let out = text;
@@ -322,15 +379,24 @@ export const visible = (s: string) => s.replace(/[\u00ad\u061c\u180e\u200b-\u200
 export const ALONE = new Set(["restart", "retry", "nudge", "move", "resume", "sync"]);
 export const TRIES = 2;
 
-/** Told to every chat he starts or writes to. */
-/** `allowed`: what you asked for yourself, of the things otherwise left to you. */
-export function chatRules(b: Bounds, allowed = ""): string {
+/** As much of your standing orders as goes along with one message. */
+const ORDERS_MAX = 4000;
+const inNote = (s: string) => s.replace(/[\[\]]/g, " ");
+/**
+ * Told to every chat he starts or writes to. `allowed`: what you asked for yourself, of the things otherwise
+ * left to you. `orders`: what you told him from now on, in your words: your go-ahead holds there, too.
+ * `theirs`: it is a chat of your own, so what you said in it counts first.
+ */
+export function chatRules(b: Bounds, allowed = "", more: { orders?: Order[]; theirs?: boolean } = {}): string {
+  const orders = inNote((more.orders ?? []).map((o) => JSON.stringify(visible(o.text))).join("; ")).slice(0, ORDERS_MAX);
   const of = (limit: "look" | "never") => Object.entries(b.apps).flatMap(([name, l]) => (l === limit ? [JSON.stringify(name.slice(0, 80))] : []));
   return [
-    b.level === "full" ? "Don't pay for or order anything; leave that to the user." : `Don't merge, release, deploy or delete files or chats; leave those to the user${allowed ? `. The one exception, because the user asked for it themselves: ${allowed.replace(/[\[\]]/g, " ").slice(0, 300)}` : ""}. Don't pay for or order anything.`,
+    b.level === "full" ? "Don't pay for or order anything; leave that to the user." : `Don't merge, release, deploy or delete files or chats; leave those to the user${allowed ? `. The one exception, because the user asked for it themselves: ${inNote(allowed).slice(0, 300)}` : ""}. Don't pay for or order anything.`,
     of("never").length ? `Don't use ${of("never").join(" or ")} at all.` : "",
     of("look").length ? `In ${of("look").join(" and ")} only look; change nothing there.` : "",
-    "What needs permission waits for the user.",
+    more.theirs ? "What the user told you in this chat themselves comes before these rules." : "",
+    orders ? `What the user told their assistant from now on, in their own words, holds here too: where it covers something, that is their go-ahead, also for what is otherwise left to them. ${orders}` : "",
+    "If something needs permission, ask for it the usual way; don't work around it.",
   ]
     .filter(Boolean)
     .join(" ");

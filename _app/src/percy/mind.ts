@@ -76,6 +76,8 @@ export const AT_ONCE_MS = 45_000;
 export const FAILS_IN_A_ROW = 3;
 /** Nor more than this by himself in one day. */
 export const DEEDS_A_DAY = 40;
+/** What his chats ask for, answered without you, in one day: each costs a look of the check. */
+export const ANSWERS_A_DAY = 200;
 /** What was noticed is forgotten after this, said or not. */
 export const NOTICED_DAYS = 3;
 export const MOSTS = [4, 8, 12, 20];

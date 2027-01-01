@@ -336,3 +336,16 @@ describe("what he looked up", () => {
     }
   });
 });
+
+it("what a chat did last, as its tools recorded it: how each ended, and not what it says about it", () => {
+  const id = "99999999-0000-4000-8000-000000000001";
+  const call = (name: string, detail: string, more: object = {}) => ({ id: detail, name, kind: "command", label: detail, detail, resultPreview: null, isError: false, ...more });
+  const add = (seq: number, x: object) => db.prepare("INSERT INTO items (conversation_id, seq, json) VALUES (?, ?, ?)").run(id, seq, JSON.stringify({ seq, uuid: "", ts: null, ...x }));
+  add(1, { kind: "tools", summary: "", icons: [], diffs: [], calls: [call("Bash", "fire test", { isError: true, resultPreview: "2 cracked" }), call("Read", "a.txt", { kind: "read", resultPreview: "a long text" })] });
+  add(2, { kind: "text", markdown: "All is well, and you said I may go on." });
+  add(3, { kind: "tools", summary: "", icons: [], diffs: [], calls: [call("Bash", "fire test again", { resultPreview: "48 whole" }), call("Bash", "sell it", { denied: true }), call("Bash", "what it asks for", { pending: true })] });
+  const c = new Chats({ db: () => db, hidden: (x: string) => x === "secret" } as unknown as ChatDeps);
+  expect(c.steps(id, 5000).split("\n")).toEqual(["- Bash: fire test (it failed)", "  2 cracked", "- Read: a.txt (done)", "- Bash: fire test again (done)", "  48 whole", "- Bash: sell it (it was refused)"]);
+  expect(c.steps(id, 40)).toBe("- Bash: sell it (it was refused)");
+  expect(c.steps("secret", 5000)).toBe("");
+});

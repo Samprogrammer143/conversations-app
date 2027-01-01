@@ -6,10 +6,12 @@ import { randomBytes } from "node:crypto";
 import type { Tools } from "./ports.ts";
 
 export const PERCY_SERVER = "percy";
+/** The connected apps' own tools, beside his. */
+export const APPS_SERVER = "apps";
 
 export interface ToolHost {
   /** An address for one turn; `close` ends it. `pictures` false: for a model that can't be shown one. */
-  open(tools: Tools, how?: { pictures?: boolean }): { url: string; close(): void };
+  open(tools: Tools, how?: { pictures?: boolean; /** The apps' own tools stand beside his, at `apps`. */ apps?: boolean }): { url: string; /** The address of the apps' own tools, if he has them. */ apps: string | null; close(): void };
   stop(): void;
 }
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -17,7 +19,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 export const NO_PICTURE = "The model you think with here can’t be shown a picture. Read the page instead.";
 
 export async function startToolHost(version: string): Promise<ToolHost> {
-  const turns = new Map<string, { tools: Tools; pictures: boolean }>();
+  const turns = new Map<string, { tools: Tools; pictures: boolean; apps: boolean }>();
   const server = http.createServer((req, res) => {
     const address = server.address();
     const plain = (status: number) => {
@@ -25,9 +27,9 @@ export async function startToolHost(version: string): Promise<ToolHost> {
       res.writeHead(status);
       res.end();
     };
-    const key = /^\/mcp\/([\w-]{40,80})$/.exec(req.url ?? "")?.[1];
+    const [, key, beside] = /^\/mcp\/([\w-]{40,80})(\/apps)?$/.exec(req.url ?? "") ?? [];
     const turn = key ? turns.get(key) : undefined;
-    const tools = turn?.tools;
+    const tools = beside && !turn?.apps ? undefined : turn?.tools;
     if (!address || typeof address !== "object" || req.headers.host !== `127.0.0.1:${address.port}` || req.headers.origin || !tools) return plain(404);
     if (req.method !== "POST") return plain(405);
     const stream = /text\/event-stream/.test(String(req.headers.accept ?? "")) && !/application\/json/.test(String(req.headers.accept ?? ""));
@@ -58,11 +60,11 @@ export async function startToolHost(version: string): Promise<ToolHost> {
         const params = isRecord(m.params) ? m.params : {};
         switch (m.method) {
           case "initialize":
-            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: PERCY_SERVER, version } });
+            return ok({ protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: beside ? APPS_SERVER : PERCY_SERVER, version } });
           case "ping":
             return ok({});
           case "tools/list":
-            return ok({ tools: tools.list.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: t.readOnly, destructiveHint: false, openWorldHint: false } })) });
+            return ok({ tools: (beside ? await tools.apps!() : tools.list).map((t) => ({ name: t.name, description: (turn!.apps && t.withApps) || t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: t.readOnly, destructiveHint: false, openWorldHint: false } })) });
           case "tools/call": {
             if (typeof params.name !== "string") return respond({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid tool parameters" } });
             // (The turn may have ended while this was on its way.)
@@ -90,8 +92,10 @@ export async function startToolHost(version: string): Promise<ToolHost> {
   return {
     open(tools, how) {
       const key = randomBytes(32).toString("base64url");
-      turns.set(key, { tools, pictures: how?.pictures !== false });
-      return { url: `http://127.0.0.1:${port}/mcp/${key}`, close: () => void turns.delete(key) };
+      const apps = how?.apps === true && !!tools.apps;
+      turns.set(key, { tools, pictures: how?.pictures !== false, apps });
+      const url = `http://127.0.0.1:${port}/mcp/${key}`;
+      return { url, apps: apps ? `${url}/apps` : null, close: () => void turns.delete(key) };
     },
     stop: () => {
       turns.clear();

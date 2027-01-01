@@ -2480,6 +2480,12 @@ function isUsableFolder(p: string): boolean {
 const isProjectId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 400;
 const without = (o: Record<string, string>, key: string) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== key));
 
+/** A picture on this PC as a model is shown it. */
+function pictureFor(file: string): { data: string; mimeType: string } | null {
+  const buf = fs.readFileSync(file);
+  const out = decodable(buf) ? smaller(nativeImage.createFromBuffer(buf), 1568, 1_500_000, /\.png$/i.test(file)) : null;
+  return out && { data: out.buf.toString("base64"), mimeType: out.mediaType };
+}
 /** A thumbnail's width: twice the chat's 480 px, for sharp pictures on high-DPI screens. */
 const THUMB_WIDTH = 960;
 /** A picture made smaller, as PNG when that is small enough, else JPEG (null when it can't be read or made small enough). */
@@ -4203,6 +4209,7 @@ function startPercy() {
       browser: browserPort({ pane: browser, existing: () => browserPane, preferences: () => readBrowserPreferences(currentWorkspace().dataDir) }),
       hub: appsHub,
       claudePath: () => claudeInstall().path,
+      picture: pictureFor,
       retrySync: async () => {
         await scheduler.syncNow();
         return !["attention", "signin", "public"].includes(scheduler.status().phase);
@@ -4247,7 +4254,7 @@ const appsHub: AppsHub = {
     return h ? ((await currentHub()?.signIn(h.id))?.url ?? null) : null;
   },
   offer: async (words) => connections?.offer(words) ?? "Apps can’t be connected right now.",
-  claude: claudeApps({ claudePath: () => claudeInstall().path, signedIn: () => claudeSignedIn(claudeInstall()), cwd: () => os.homedir(), servers: () => percyServers().claude }),
+  claude: claudeApps({ claudePath: () => claudeInstall().path, signedIn: () => claudeSignedIn(claudeInstall()), cwd: () => os.homedir(), servers: () => percyServers().claude, file: () => path.join(currentWorkspace().dataDir, "percy", "account-tools.json") }),
 };
 /** The apps' sign-ins and keys, sealed with the saved passwords, so your other PCs have them too. */
 const appSecrets: SharedSecrets = {

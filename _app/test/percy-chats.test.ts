@@ -1,6 +1,8 @@
 // The chats as Percy sees them: one whose program died is still there, with its error.
+import os from "node:os";
+import path from "node:path";
 import { expect, it } from "vitest";
-import { Chats, type ChatDeps } from "../src/main/percy/chats.ts";
+import { Chats, ownFiles, type ChatDeps } from "../src/main/percy/chats.ts";
 
 it("a follow-up after the program closed keeps the actual starting mode, until a new choice", async () => {
   const modes: string[] = [];
@@ -58,11 +60,19 @@ it("what a chat asks permission for: the oldest first, with its whole input, and
   const chat = { pendingPermissions: () => pending, pendingInput: (id: string) => ({ command: `echo ${id}` }) };
   const answered: [string, boolean][] = [];
   const c = new Chats({ chat, respond: (r: string, allow: boolean) => (answered.push([r, allow]), true) } as unknown as ChatDeps);
-  expect(c.asking("a")).toEqual({ id: "1", tool: "Bash", input: { command: "echo 1" }, destructive: false, question: false });
+  expect(c.asking("a")).toEqual({ id: "1", tool: "Bash", input: { command: "echo 1" }, destructive: false, question: false, inside: false });
   expect(c.asking("b")).toMatchObject({ id: "3", input: null, question: true });
   expect(c.asking("c")).toBeNull();
   c.reply("1", false);
   expect(answered).toEqual([["1", false]]);
+});
+
+it("its own files: in its folder, none that starts with a dot, and never a whole home folder", () => {
+  const cwd = path.join(os.homedir(), "studio", "site");
+  const at = (...p: string[]) => path.join(cwd, ...p);
+  for (const input of [{ file_path: at("src", "glaze.ts") }, { notebook_path: at("a.ipynb") }, { changes: [{ path: at("a.ts") }, { path: at("b.ts"), to: at("c.ts") }] }, { file_path: "src/glaze.ts" }]) expect(ownFiles(input, cwd), JSON.stringify(input)).toBe(true);
+  for (const input of [{}, { file_path: 3 }, { changes: [] }, { file_path: at("..", "other", "a.ts") }, { file_path: at(".env") }, { file_path: at(".claude", "settings.json") }, { file_path: at(".git", "hooks", "x") }, { changes: [{ path: at("a.ts") }, { path: at("..", "b.ts") }] }, { changes: [{ path: at("a.ts"), to: at("..", "b.ts") }] }]) expect(ownFiles(input, cwd), JSON.stringify(input)).toBe(false);
+  for (const root of [os.homedir(), path.dirname(os.homedir()), path.parse(cwd).root]) expect(ownFiles({ file_path: at("a.ts") }, root), root).toBe(false);
 });
 
 it("a chat he starts by himself asks before it does things, whatever yours usually do", async () => {

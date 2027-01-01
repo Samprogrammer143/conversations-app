@@ -1,22 +1,21 @@
 import type { ChatStatus, PermissionRequest } from "../../shared/types.ts";
-import type { Noticed } from "../../percy/mind.ts";
 
-/** Time for Percy to read the request and for the independent check to answer. */
+/** Time for the check to answer: then you get the card. */
 export const REVIEW_MS = 90_000;
 
 /** Local to this run. The provider keeps the real request and is the only source of
  * pending cards. A review changes who sees it, never the provider's decision. */
 export class CommandReviews {
-  private pending = new Map<string, { request: PermissionRequest; notice: Noticed | null; timer?: ReturnType<typeof setTimeout>; show: () => void }>();
+  private pending = new Map<string, { request: PermissionRequest; looking: boolean; /** Why it was left for you. */ why?: string; timer?: ReturnType<typeof setTimeout>; show: () => void }>();
 
-  begin(request: PermissionRequest, notice: Noticed | null, show: () => void) {
+  begin(request: PermissionRequest, looking: boolean, show: () => void, why?: string) {
     const id = request.conversationId;
     const old = this.pending.get(id);
     if (old?.request === request) return;
     if (old) clearTimeout(old.timer);
-    const timer = notice ? setTimeout(() => this.pass(notice), REVIEW_MS) : undefined;
+    const timer = looking ? setTimeout(() => this.pass(request), REVIEW_MS) : undefined;
     timer?.unref?.();
-    this.pending.set(id, { request, notice, timer, show });
+    this.pending.set(id, { request, looking, timer, show, why });
   }
 
   userRequests(waiting: PermissionRequest[]) {
@@ -31,26 +30,28 @@ export class CommandReviews {
   current(id: string) {
     return this.pending.get(id);
   }
-  notices() {
-    return [...this.pending.values()].flatMap((r) => r.notice ? [r.notice] : []);
+  /** Those being looked at now. */
+  looking() {
+    return [...this.pending.values()].flatMap((r) => r.looking ? [r.request] : []);
   }
-  /** A timeout or an old thought must never reveal or answer the next request. */
-  pass(notice: Noticed) {
-    const r = this.pending.get(notice.chat!);
-    if (r?.notice !== notice) return;
+  /** It is yours to answer. A timeout or an old look must never reveal or answer the next request. */
+  pass(request: PermissionRequest, why?: string) {
+    const r = this.pending.get(request.conversationId);
+    if (r?.request !== request || !r.looking) return;
     clearTimeout(r.timer);
-    r.notice = null;
+    r.looking = false;
+    r.why = why;
     r.show();
   }
 
   checking(p: PermissionRequest) {
     const r = this.pending.get(p.conversationId);
-    return r?.request === p && !!r.notice;
+    return r?.request === p && r.looking;
   }
   status(st: ChatStatus) {
     // The desktop and already-installed phones both render a running tool's activity.
     return st.permission && this.checking(st.permission)
-      ? { ...st, state: "running-tool" as const, activity: "Percy is checking this command", permission: null }
+      ? { ...st, state: "running-tool" as const, activity: "Percy is checking this", permission: null }
       : st;
   }
 }

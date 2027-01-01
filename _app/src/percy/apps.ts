@@ -5,7 +5,7 @@ import { hideSecrets } from "./policy.ts";
 import type { AppView } from "./types.ts";
 
 /** The name without what only tells two ways to the same app apart: "Gmail (Claude)" and "gmail" are both gmail. */
-const sameName = (name: string) => name.replace(/ \(Claude( \d+)?\)$/, "").trim().toLowerCase();
+export const sameName = (name: string) => name.replace(/ \(Claude( \d+)?\)$/, "").trim().toLowerCase();
 /**
  * The app he means by a name. One app can be there twice (set up in Pigeon, and in the account of a
  * model): the very name first; when that one can't be used, the other way to the same app that works.
@@ -42,8 +42,29 @@ export function toTools(list: unknown): AppTool[] {
   return list.flatMap((t) => {
     const o = t as { name?: unknown; description?: unknown; inputSchema?: unknown; annotations?: unknown } | null;
     if (!o || typeof o.name !== "string" || !/^[\w.\-/:]{1,128}$/.test(o.name)) return [];
-    return [{ name: o.name, description: String(o.description ?? "").slice(0, 600), inputSchema: o.inputSchema ?? { type: "object" }, reads: onlyReads(o.name, o.annotations) }];
+    return [{ name: o.name, description: String(o.description ?? "").slice(0, 2000), inputSchema: o.inputSchema ?? { type: "object" }, reads: onlyReads(o.name, o.annotations) }];
   });
+}
+
+/** As long as a model lets a tool's whole name be, without what Claude Code puts before it. */
+const NAME_MAX = 50;
+const safe = (s: string) => s.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
+/** An app's tool by a name of its own: "Gmail__search_threads". `taken`: another one has that name. */
+export function ownName(app: string, tool: string, taken: (name: string) => boolean = () => false): string {
+  const whole = `${safe(app) || "app"}__${safe(tool)}`;
+  for (let i = 0; ; i++) {
+    const end = i ? `_${i + 1}` : "";
+    const name = whole.length + end.length <= NAME_MAX ? `${whole}${end}` : `${safe(app).slice(0, 14)}__${safe(tool).slice(-(NAME_MAX - 16 - end.length))}${end}`;
+    if (!taken(name)) return name;
+  }
+}
+/** Its input as a model's own tools have it, or null: one a model would refuse (he can still use it by its name). */
+export function ownInput(schema: unknown, more: Record<string, unknown> = {}, needed: string[] = []): Record<string, unknown> | null {
+  const s = (schema && typeof schema === "object" && !Array.isArray(schema) ? schema : {}) as Record<string, unknown>;
+  const { oneOf: _1, anyOf: _2, allOf: _3, not: _4, enum: _5, $schema: _6, ...rest } = s;
+  const properties = (rest.properties && typeof rest.properties === "object" ? rest.properties : {}) as Record<string, unknown>;
+  if (Object.keys(properties).some((k) => !/^[a-zA-Z0-9_.-]{1,64}$/.test(k) || k in more) || JSON.stringify(rest).length > 30_000) return null;
+  return { ...rest, type: "object", properties: { ...properties, ...more }, required: [...(Array.isArray(rest.required) ? rest.required.filter((x) => typeof x === "string") : []), ...needed] };
 }
 
 /** Text from outside, marked as that. The mark can't be closed from inside. */

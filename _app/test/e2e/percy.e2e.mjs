@@ -1108,7 +1108,11 @@ try {
     await size(860, 700);
     await win.waitForTimeout(500);
     await win.screenshot({ path: path.join(out, "percy-site-4-narrow.png") });
-    check("in a narrow window it has the whole of his chat's place", await win.evaluate(() => Math.abs(document.querySelector(".browser-pane").getBoundingClientRect().width - document.querySelector(".percy-chat").getBoundingClientRect().width) < 2));
+    check("in a narrow window his chat stays visible beside it", await win.evaluate(() => {
+      const chat = document.querySelector(".percy-chat").getBoundingClientRect().width;
+      const site = document.querySelector(".browser-pane").getBoundingClientRect().width;
+      return site > 300 && chat - site > 300;
+    }));
     await size(1280, 820);
     await win.evaluate((id) => (window.conversations.browser.close(id), window.conversations.browser.setShown(false)), yours);
     // Nothing of it was written down anywhere of his, or in the log.

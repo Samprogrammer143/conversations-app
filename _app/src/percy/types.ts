@@ -190,6 +190,10 @@ export interface LogEntry {
   exact?: string;
   /** He did it in his own time, or on his own judgement. */
   own?: boolean;
+  /** So many things one of his chats asked for, let through by the check: one line for that chat and day. */
+  answers?: number;
+  /** The ordinary ones of a chat, together. */
+  steps?: boolean;
   /** How to take it back, while that is possible. */
   undo?: { kind: "rename" | "tags" | "archive" | "cancel-job"; chat?: string; job?: string; value?: unknown } | null;
   undone?: boolean;

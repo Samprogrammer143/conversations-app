@@ -4,6 +4,9 @@
 // SSE servers, servers with a sign-in of their own) by claude-apps.ts. No model is needed for any.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline";
 import { toTools, type AppTool } from "../../percy/apps.ts";
 import { hideSecrets } from "../../percy/policy.ts";
@@ -30,6 +33,8 @@ export interface Hub {
 export interface ClaudeSide {
   /** What it last said of them; `fresh`: asked now. */
   list(fresh?: boolean): Promise<ClaudeApp[]>;
+  /** What is known of them without asking (asked meanwhile, when that is old). */
+  known?(): ClaudeApp[];
   call(app: string, tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>>;
   signIn(app: string): Promise<string | null>;
   reconnect(app: string): Promise<void>;
@@ -220,23 +225,73 @@ const IDLE_MS = 5 * 60_000;
 
 type Found = { from: AppView["from"]; via: "hub"; url: string; signIn: boolean } | { from: "server"; via: "own"; server: OwnServer } | { from: AppView["from"]; via: "claude"; app: ClaudeApp };
 
-export function appsPort(hub: Hub, off: () => string[]): AppPort {
+/** The tools each app was last seen with, in a file on this PC: so they are there at once, and no program is started only to ask for them. */
+export class Shelf<T> {
+  private all: Record<string, T> | null = null;
+  constructor(private file: () => string | null) {}
+  private read(): Record<string, T> {
+    if (this.all) return this.all;
+    try {
+      const v = JSON.parse(fs.readFileSync(this.file()!, "utf8")) as unknown;
+      this.all = v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, T>) : {};
+    } catch {
+      this.all = {};
+    }
+    return this.all;
+  }
+  get(key: string): T | null {
+    return this.read()[key] ?? null;
+  }
+  set(key: string, v: T) {
+    this.read()[key] = v;
+    this.write();
+  }
+  /** Only these stay. */
+  only(keys: Set<string>) {
+    const all = this.read();
+    const gone = Object.keys(all).filter((k) => !keys.has(k));
+    for (const k of gone) delete all[k];
+    if (gone.length) this.write();
+  }
+  private write() {
+    const file = this.file();
+    if (!file) return;
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify(this.all));
+      fs.renameSync(`${file}.tmp`, file);
+    } catch {}
+  }
+}
+/** A list older than this is asked for again, one app after the other, once he has used the old one. */
+const OLD_MS = 24 * 60 * 60_000;
+/** One that couldn't be reached is left for this long. */
+const AGAIN_MS = 60 * 60_000;
+
+export function appsPort(hub: Hub, off: () => string[], file: string | null = null): AppPort {
+  const shelf = new Shelf<{ at: number; tools: AppTool[] }>(() => file);
+  // (The server as it is set up can hold a key: only its print is written down.)
+  const printOf = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 24);
   const clients = new Map<string, { c: Client | Program }>();
   const kept = new Map<string, { at: number; tools: AppTool[] }>();
   /** Those that couldn't be reached the last time. */
   const failed = new Map<string, { at: number; why: string }>();
+  const shelfKey = (name: string, f: Found) => printOf(f.via === "hub" ? `hub ${name}` : keyOf(f));
   const keyOf = (f: Found) => (f.via === "hub" ? f.url : f.via === "own" ? JSON.stringify(f.server) : "");
 
-  const all = async (fresh = false): Promise<Map<string, Found>> => {
+  const found = (theirs: ClaudeApp[]): Map<string, Found> => {
     const out = new Map<string, Found>();
     for (const [name, s] of Object.entries(hub.servers())) out.set(name, { from: "server", via: "hub", ...s });
     for (const [name, server] of Object.entries(hub.own?.() ?? {})) if (!out.has(name)) out.set(name, { from: "server", via: "own", server });
-    const theirs = (await hub.claude?.list(fresh).catch(() => [])) ?? [];
     for (const app of theirs) {
       let name = app.name;
       for (let i = 1; out.has(name); i++) name = `${app.name} (Claude${i > 1 ? ` ${i}` : ""})`;
       out.set(name, { from: app.from, via: "claude", app });
     }
+    return out;
+  };
+  const all = async (fresh = false): Promise<Map<string, Found>> => {
+    const out = found((await hub.claude?.list(fresh).catch(() => [])) ?? []);
     // A server that has gone from your settings is closed.
     const used = new Set([...out.values()].map(keyOf));
     for (const [k, x] of clients) if (!used.has(k)) (x.c.stop(), clients.delete(k), kept.delete(k));
@@ -288,11 +343,31 @@ export function appsPort(hub: Hub, off: () => string[]): AppPort {
         if (!cursor) break;
       }
       kept.set(keyOf(f), { at: Date.now(), tools });
+      shelf.set(shelfKey(name, f), { at: Date.now(), tools });
       return tools;
     });
   };
+  let asking: Promise<void> | null = null;
+  let stopped = false;
   const port: AppPort = {
     list: () => list(),
+    known() {
+      const now = Date.now();
+      const old: [string, Found][] = [];
+      const out = [...found(hub.claude?.known?.() ?? [])].map(([name, f]) => {
+        const v = view(name, f);
+        if (f.via === "claude") return { view: v, tools: f.app.tools };
+        const k = kept.get(keyOf(f)) ?? shelf.get(shelfKey(name, f));
+        if (v.state !== "off" && v.state !== "sign-in" && (!k || now - k.at > OLD_MS) && now - (failed.get(name)?.at ?? 0) > AGAIN_MS) old.push([name, f]);
+        return { view: v, tools: k?.tools ?? [] };
+      });
+      shelf.only(new Set([...found([])].map(([name, f]) => shelfKey(name, f))));
+      if (old.length && !asking)
+        asking = (async () => {
+          for (const [name, f] of old) if (!stopped) await toolsOf(name, f, true).catch(() => {});
+        })().finally(() => (asking = null));
+      return out;
+    },
     ...(hub.offer ? { offer: (words: string) => hub.offer!(words) } : {}),
     tools: async (name) => toolsOf(name, await at(name)),
     async call(name, tool, args) {
@@ -325,6 +400,7 @@ export function appsPort(hub: Hub, off: () => string[]): AppPort {
       throw new Error("It has no sign-in here.");
     },
     stop() {
+      stopped = true;
       for (const x of clients.values()) x.c.stop();
       clients.clear();
       hub.claude?.stop();

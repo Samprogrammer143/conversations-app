@@ -81,6 +81,8 @@ export class World {
   started: { pc: string; text: string; model: string; project?: string; like?: string; ownCopy: boolean; context: string; asks: boolean; mode?: string }[] = [];
   chats = new Map<string, ChatInfo>();
   words = new Map<string, { all: string; yours: string }>();
+  /** What a chat's tools recorded. */
+  did = new Map<string, string>();
   plans: Record<Company, { usage: PlanUsage | null; name: string | null; signedIn: boolean | null }> = {
     Anthropic: { usage: usage(20, START + HOUR, START), name: "max", signedIn: true },
     OpenAI: { usage: usage(20, START + HOUR, START), name: "plus", signedIn: true },
@@ -240,6 +242,7 @@ export class Pc {
         find: (t, limit, chat) => this.reads ? this.reads.find(t, limit, chat) : [...w.chats.values()].filter((c) => (!chat || c.id === chat) && (w.words.get(c.id)?.all ?? "").toLowerCase().includes(t.toLowerCase())).slice(0, limit).map((c) => ({ chat: c.id, place: 1, at: null, yours: false, text: (w.words.get(c.id)?.all ?? "").slice(0, 300) })),
         read: (id, at, max) => this.reads ? this.reads.read(id, at, max) : ({ text: (w.words.get(id)?.all ?? "").slice(-max), from: 1, to: 1, earlier: false, later: false }),
         text: (id, max) => ({ all: (w.words.get(id)?.all ?? "").slice(-max), yours: (w.words.get(id)?.yours ?? "").slice(-max) }),
+        steps: (id, max) => (w.did.get(id) ?? "").slice(-max),
         projects: () => [{ id: "folder:site", label: "Site" }, { id: "folder:app", label: "App" }],
         tags: () => [{ id: "t1", name: "Bugs" }],
         models: async () => MODELS,
