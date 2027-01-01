@@ -5,6 +5,9 @@
 // Paste work.   node test/e2e/text-menu.e2e.mjs <shots dir> [--scratch]
 // --scratch: an empty profile of its own instead of the sandbox (GitHub's Macs and
 // Windows have no sandbox); the message box is then a new chat's, in a picked folder.
+// Where the app shows no message box (no Claude Code on the machine), or with --plain, a
+// plain text field put in the window stands in: the spellchecker, the menu, the
+// replacement and undo are the same; only the app's own draft isn't checked.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +24,7 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
   if (!ok) failed++;
 };
-const BOX = "textarea[aria-label=Message]";
+let BOX = "textarea[aria-label=Message]";
 const mod = process.platform === "darwin" ? "Meta" : "Control";
 // A made-up word no dictionary has or can guess at.
 const MADE_UP = "zxqvkjwpt";
@@ -59,7 +62,19 @@ try {
     if (row >= 0) await win.locator(".palette-row").nth(row).click();
   } else await win.evaluate(() => document.querySelector(".row")?.click());
   await win.waitForTimeout(1200);
-  await win.waitForSelector(`${BOX}:not([disabled])`, { timeout: 15_000 });
+  const hasBox = !process.argv.includes("--plain") && (await win.waitForSelector(`${BOX}:not([disabled])`, { timeout: 15_000 }).then(() => true, () => false));
+  if (!hasBox) {
+    console.log("(no message box here: a plain text field in the window stands in)");
+    await win.keyboard.press("Escape");
+    await win.evaluate(() => {
+      const t = document.createElement("textarea");
+      t.id = "text-menu-stand-in";
+      t.rows = 1;
+      t.style.cssText = "position:fixed;left:400px;top:600px;width:640px;z-index:2147483647;font:16px/24px sans-serif;padding:8px;border:1px solid #888;background:#fff;color:#000;resize:none";
+      document.body.appendChild(t);
+    });
+    BOX = "#text-menu-stand-in";
+  }
   console.log(`(spellchecker languages: ${(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.session.getSpellCheckerLanguages())).join(", ") || "the system's own"})`);
 
   /** Where `word` sits in the message box, in window pixels (the box holds one line here). */
