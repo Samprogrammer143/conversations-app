@@ -27,9 +27,10 @@ export function keptFrom(real: string, own: string[], home = os.homedir()): stri
   // (What programs keep about you: sign-ins, browsers, chats. Screenshots and the like land in Temp.)
   const temp = path.join(home, "AppData", "Local", "Temp");
   const rel = path.relative(temp, real);
-  const inTemp = rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  // (On a Mac each user's own is /var/folders/…/T.)
+  const inTemp = rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel)) || /^(\/private)?\/(var\/folders\/[^/]+\/[^/]+\/T|tmp)(\/|$)/.test(real);
   if (own.some(under) || (!inTemp && [path.join(home, "AppData"), path.join(home, "Library")].some(under))) return NO_KEYS;
-  if (/^[a-z]:\\(windows|programdata)(\\|$)/i.test(real) || /^\/(etc|private|var|root|proc|sys)(\/|$)/.test(real)) return "That belongs to the system: you don't look there.";
+  if (/^[a-z]:\\(windows|programdata)(\\|$)/i.test(real) || /^\/(etc|private|var|root|proc|sys)(\/|$)/.test(real) && !inTemp) return "That belongs to the system: you don't look there.";
   return null;
 }
 

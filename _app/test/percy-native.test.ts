@@ -175,7 +175,8 @@ describe("files on this PC", () => {
   it("never where passwords, keys and settings are", () => {
     const own = [at("Documents", "pigeon-data")];
     for (const p of [at(".ssh", "id_rsa"), at("site", ".env"), at("site", ".env.local"), at("site", ".git", "config"), at(".claude", "x.jsonl"), at("Documents", "passwords.txt"), at("Documents", "secrets", "a.txt"), at("a.pem"), at("AppData", "Roaming", "x.json"), at("Library", "x"), at("Documents", "pigeon-data", "percy", "own.json"), at("x", "_shared", "percy", "me.json")]) expect(keptFrom(p, own, home), p).not.toBeNull();
-    for (const p of [at("site", "src", "token.ts"), at("site", ".env.example"), at("site", ".github", "workflows", "ci.yml"), at("Pictures", "Screenshots", "a.png"), at("site", "password-reset.ts"), at("AppData", "Local", "Temp", "shot.png"), at("Documents")]) expect(keptFrom(p, own, home), p).toBeNull();
+    for (const p of ["/etc/hosts", "/private/var/db/x", "/var/folders/ab/cd/C/x", "/private/var/folders/ab/cd/T/.env", "C:\\Windows\\x.ini"]) expect(keptFrom(p, own, home), p).not.toBeNull();
+    for (const p of ["/var/folders/ab/cd/T/shot.png", "/private/var/folders/ab/cd/T/shot.png", "/private/tmp/a.txt", at("site", "src", "token.ts"), at("site", ".env.example"), at("site", ".github", "workflows", "ci.yml"), at("Pictures", "Screenshots", "a.png"), at("site", "password-reset.ts"), at("AppData", "Local", "Temp", "shot.png"), at("Documents")]) expect(keptFrom(p, own, home), p).toBeNull();
   });
   it("a text in parts, a picture, a folder; and nothing else", () => {
     const dir = folder();

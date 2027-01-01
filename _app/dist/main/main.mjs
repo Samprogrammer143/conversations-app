@@ -23102,9 +23102,9 @@ function keptFrom(real4, own2, home = os23.homedir()) {
   if (holdsKeys(real4) || parts3.some((p) => p.startsWith(".") && !/^\.(github|vscode|env\.(example|sample|template))$/i.test(p))) return NO_KEYS;
   const temp = path43.join(home, "AppData", "Local", "Temp");
   const rel = path43.relative(temp, real4);
-  const inTemp = rel === "" || !rel.startsWith("..") && !path43.isAbsolute(rel);
+  const inTemp = rel === "" || !rel.startsWith("..") && !path43.isAbsolute(rel) || /^(\/private)?\/(var\/folders\/[^/]+\/[^/]+\/T|tmp)(\/|$)/.test(real4);
   if (own2.some(under2) || !inTemp && [path43.join(home, "AppData"), path43.join(home, "Library")].some(under2)) return NO_KEYS;
-  if (/^[a-z]:\\(windows|programdata)(\\|$)/i.test(real4) || /^\/(etc|private|var|root|proc|sys)(\/|$)/.test(real4)) return "That belongs to the system: you don't look there.";
+  if (/^[a-z]:\\(windows|programdata)(\\|$)/i.test(real4) || /^\/(etc|private|var|root|proc|sys)(\/|$)/.test(real4) && !inTemp) return "That belongs to the system: you don't look there.";
   return null;
 }
 function pcFiles(d) {
