@@ -141,15 +141,6 @@
 .percy-chat > .browser-pane {
   --toolbar: 52px;
 }
-/* The browser beside him: he keeps the room that is left, and in a narrow window it covers him until it is put away. */
-@media (max-width: 899px) {
-  .percy-chat.browser-beside {
-    --browser-pane: 100%;
-  }
-  .percy-chat.browser-beside :is(.transcript, .composer-wrap, .scroll-fade, .detail-toolbar) {
-    visibility: hidden;
-  }
-}
 @media (max-width: 1000px) {
   .percy-self {
     position: static;

@@ -41,8 +41,8 @@ const Row = memo(function Row({ row, selected, last, renaming }: { row: Conversa
       className={`row${row.updated ? " is-updated" : ""}${last ? " last" : ""}`}
       onClick={() => {
         void select(row.id);
-        // On the phone a tap opens the chat (a tap doesn't move focus into the list, as a click does).
-        if (document.body.dataset.platform === "android") window.dispatchEvent(new Event("app:show-chat"));
+        // Also open an already selected row when the list and chat are stacked.
+        window.dispatchEvent(new Event("app:show-chat"));
       }}
       onContextMenu={(e) => {
         e.preventDefault();

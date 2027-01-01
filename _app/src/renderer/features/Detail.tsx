@@ -2,7 +2,6 @@ import { ProjectCard } from "./setup/Projects";
 import { AgentBar, AgentPanel } from "./Agents";
 import { agentKey, agentToOpen } from "../lib/agents";
 import { useEffect, useRef, useState } from "react";
-import { useLeaving } from "../lib/motion";
 import type { AgentRun, ChatStatus, ClaudeQuestion, ComposerPrefs, Effort, ModelChoice, PermissionRequest, SlashCommandInfo } from "../../shared/types";
 import { Icon } from "../components/Icon";
 import { Button, GlassCircle, IconButton, Spinner, Toggle, ToolbarButton } from "../components/controls";
@@ -1381,16 +1380,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
 export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
   const detail = useStore((s) => s.detail);
   const browserState = useStore((s) => s.browser);
-  // Beside the chat only where there is room (a narrow window keeps it as the chip).
-  const [roomForBrowser, setRoomForBrowser] = useState(() => window.innerWidth >= 900);
-  useEffect(() => {
-    const on = () => setRoomForBrowser(window.innerWidth >= 900);
-    window.addEventListener("resize", on);
-    return () => window.removeEventListener("resize", on);
-  }, []);
-  const browserShown = !!browserState?.shown && roomForBrowser;
-  // Collapsing the browser: the pane slides out (its page already hidden) rather than vanishing.
-  const pane = useLeaving(browserShown ? browserState : null);
+  const browserShown = !!browserState?.shown;
   const draft = useStore((s) => s.draft);
   const toast = useStore((s) => s.toast);
   const openMenu = useStore((s) => s.openMenu);
@@ -1512,7 +1502,7 @@ export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => voi
           }}
         />
       </div>}
-      {pane.shown && <BrowserPane state={pane.shown} leaving={pane.leaving} />}
+      {browserShown && <BrowserPane state={browserState} />}
       <div className={`scroll-fade${scroll.scrolled ? " on" : ""}`} />
       <div className={`scroll-edge${scrollEdge ? " on" : ""}`} />
       <Transcript

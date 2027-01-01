@@ -395,7 +395,11 @@ body.solid .sidebar,
 .app.collapsed .content {
   box-shadow: none;
 }
-/* The browser beside the chat takes the list's room: one column. */
+/* Keep the list alongside both panes. Below 900px Back still reaches it. */
+.content:not(.stacked):not(.no-list):has(.browser-beside) {
+  grid-template-columns: clamp(232px, 100% - 720px, var(--list)) minmax(0, 1fr);
+}
+
 .content.no-list {
   grid-template-columns: minmax(0, 1fr);
 }

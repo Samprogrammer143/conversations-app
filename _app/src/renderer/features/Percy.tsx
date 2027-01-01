@@ -25,7 +25,6 @@ import { api } from "../lib/api";
 import { dayLabel, modelLabel, SEP, time24 } from "../lib/format";
 import { fitPicked, readImage, type Pending } from "../lib/images";
 import { keyLabel } from "../lib/keys";
-import { useLeaving } from "../lib/motion";
 import { slots } from "../lib/slots";
 import { useStore } from "../lib/store";
 import { PercyAppCard, PercySiteCard } from "./AppCards";
@@ -765,14 +764,13 @@ function PercyChat({ s, sidebarToggle }: { s: PercyState; sidebarToggle: boolean
   const newest = s.messages.findLast((m) => m.kind === "answer" || m.kind === "said" || m.kind === "ask")?.id;
   // The browser beside him, once a card of his has opened a page there; put away again, his chat is as it was.
   const web = useStore((x) => (x.percyBrowser && x.browser?.shown ? x.browser : null));
-  const pane = useLeaving(web);
   // (A scroll bar that shows goes along with his chat's new width.)
   useEffect(() => void window.dispatchEvent(new Event("resize")), [!!web]);
   useEffect(() => () => void (useStore.getState().browser?.shown || useStore.setState({ percyBrowser: false })), []);
   return (
     <section className={`detail percy-chat${web ? " browser-beside" : ""}`} aria-label="Chat with Percy">
       <Top s={s} sidebarToggle={sidebarToggle} />
-      {pane.shown && <BrowserPane state={pane.shown} leaving={pane.leaving} />}
+      {web && <BrowserPane state={web} />}
       <div className="scroll-fade on" />
       <div
         ref={box}

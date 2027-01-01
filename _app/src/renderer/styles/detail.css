@@ -2187,7 +2187,7 @@
 /* The built-in browser beside the chat (Figma "Browser (for review)" B1): from the top of the
    window down, so its tabs line up with the window's controls; the chat keeps the rest. */
 .detail.browser-beside {
-  --browser-pane: max(420px, 56%);
+  --browser-pane: 52%;
 }
 .detail.browser-beside .transcript {
   margin-right: var(--browser-pane);
@@ -2200,18 +2200,41 @@
 .detail.browser-beside .detail-toolbar {
   padding-right: 16px;
 }
-/* Collapsing: a brisk slide to the right as it fades (its page is already hidden). */
-.browser-pane.leaving {
-  pointer-events: none;
-  animation: pane-out 180ms var(--ease-out) forwards;
+/* A choice menu can extend past the composer into the browser column. */
+.detail.browser-beside .composer-wrap:has(.menu) {
+  z-index: 12;
 }
-@keyframes pane-out {
-  to {
-    transform: translateX(40px);
-    opacity: 0;
-  }
+/* Leave the entire grab area outside the native page, including at fractional zoom. */
+.browser-divider {
+  position: absolute;
+  left: -8px;
+  top: 0;
+  bottom: 0;
+  width: 15px;
+  display: grid;
+  place-items: center;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  z-index: 1;
+}
+.browser-divider::after {
+  content: "";
+  width: 4px;
+  height: 54px;
+  border-radius: 4px;
+  background: var(--label-tertiary);
+}
+.browser-divider:is(:focus-visible, :hover, :active)::after {
+  background: var(--bg-accent);
+}
+.browser-divider:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 .browser-pane {
+  container-type: inline-size;
+  padding-left: 7px;
   position: absolute;
   z-index: 11;
   top: 0;
@@ -2364,6 +2387,16 @@
   gap: 2px;
   min-width: 0;
   flex: 0 1 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+@container (max-width: 435px) {
+  .browser-bar { gap: 1px; padding-inline: 3px; }
+  .browser-address { padding-inline: 6px; gap: 3px; }
+  .browser-sizes button { width: 22px; }
+  .browser-insecure { max-width: 44px; line-height: 11px; text-align: center; }
+  .browser-tabs { padding-left: 0; padding-right: var(--caption-buttons); }
+  .browser-tab { min-width: 46px; padding-inline: 3px; gap: 2px; }
 }
 .browser-tab:focus-visible {
   outline: 2px solid var(--focus-ring);

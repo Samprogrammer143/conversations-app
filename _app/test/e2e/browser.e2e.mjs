@@ -63,7 +63,7 @@ try {
   await win.evaluate((u) => window.conversations.browser.open(u), `${base}/`);
   const pane = await until(() => win.locator(".browser-pane").count());
   check("the browser opens beside the chat", !!pane);
-  check("…and takes the list's room", (await win.locator(".list-col").count()) === 0);
+  check("…and keeps the list", (await win.locator(".list-col").count()) === 1);
   const title = await until(async () => {
     const t = (await win.locator(".browser-tab.active").textContent()) ?? "";
     return /First page/.test(t) ? t : null;
@@ -135,7 +135,7 @@ try {
   // 6. Collapse to the chip, and back with Ctrl+Shift+B
   await win.locator('button[aria-label^="Collapse the browser"]').click();
   await win.waitForTimeout(400);
-  check("collapsed: the list comes back and a chip shows the site", (await win.locator(".list-col").count()) === 1 && /localhost/.test((await win.locator(".browser-chip").textContent()) ?? ""));
+  check("collapsed: the list stays and a chip shows the site", (await win.locator(".list-col").count()) === 1 && /localhost/.test((await win.locator(".browser-chip").textContent()) ?? ""));
   check("collapsed: the page is out of the window", (await views()).every((v) => !v.url?.startsWith(base)));
   await win.screenshot({ path: path.join(out, "browser-chip.png") });
   await win.keyboard.press("Control+Shift+b");

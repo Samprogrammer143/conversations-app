@@ -3,7 +3,7 @@
 // to. The page is a native view: it draws above anything here, so while a menu, sheet or toast
 // is open over its spot it is hidden (no bounds), and it comes back when they close.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BrowserState, LoginOffer } from "../../shared/api";
 import { Icon } from "../components/Icon";
 import { IconButton } from "../components/controls";
@@ -114,44 +114,116 @@ function AgentIndicator({ tabId, agent }: { tabId: number; agent: Agent }) {
 
 const isLocal = (u: string) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(u);
 
-export function BrowserPane({ state, leaving = false }: { state: BrowserState; leaving?: boolean }) {
+const WIDTH_KEY = "browser-pane-width";
+
+/** The preferred width is in CSS pixels. Clamping on resize never overwrites it. */
+function Divider() {
+  const grip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = grip.current!;
+    const detail = el.parentElement!.parentElement!;
+    let preferred = Number(localStorage.getItem(WIDTH_KEY)) || 0;
+    let width = 0, min = 0, max = 0;
+    let drag: { id: number; x: number; start: number } | null = null;
+    const apply = (value: number) => {
+      width = Math.round(Math.max(min, Math.min(max, value)));
+      detail.style.setProperty("--browser-pane", width + "px");
+      el.setAttribute("aria-valuenow", String(width));
+      el.setAttribute("aria-valuetext", width + " pixels");
+    };
+    const layout = () => {
+      const room = detail.clientWidth;
+      min = Math.min(360, Math.floor(room * 0.48));
+      max = room - Math.min(360, Math.floor(room * 0.46));
+      el.setAttribute("aria-valuemin", String(min));
+      el.setAttribute("aria-valuemax", String(max));
+      apply(preferred || room * 0.52);
+    };
+    const save = () => {
+      preferred = width;
+      localStorage.setItem(WIDTH_KEY, String(width));
+    };
+    const down = (e: PointerEvent) => {
+      if (e.button !== 0 || drag) return;
+      el.setPointerCapture(e.pointerId);
+      drag = { id: e.pointerId, x: e.clientX, start: width };
+    };
+    const move = (e: PointerEvent) => {
+      if (drag?.id === e.pointerId) apply(drag.start + drag.x - e.clientX);
+    };
+    const finish = () => {
+      if (!drag) return;
+      drag = null;
+      save();
+    };
+    const key = (e: KeyboardEvent) => {
+      const step = e.shiftKey ? 64 : 16;
+      const next = { ArrowLeft: width + step, ArrowRight: width - step, Home: min, End: max }[e.key];
+      if (typeof next !== "number") return;
+      e.preventDefault();
+      e.stopPropagation(); // Left and Right otherwise switch workspaces.
+      apply(next);
+      save();
+    };
+    layout();
+    const ro = new ResizeObserver(layout);
+    ro.observe(detail);
+    el.addEventListener("pointerdown", down);
+    el.addEventListener("pointermove", move);
+    el.addEventListener("lostpointercapture", finish);
+    el.addEventListener("keydown", key);
+    window.addEventListener("blur", finish);
+    return () => {
+      finish();
+      ro.disconnect();
+      el.removeEventListener("pointerdown", down);
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("lostpointercapture", finish);
+      el.removeEventListener("keydown", key);
+      window.removeEventListener("blur", finish);
+      detail.style.removeProperty("--browser-pane");
+    };
+  }, []);
+  return <div className="browser-divider no-drag" ref={grip} role="separator" aria-label="Browser width"
+    aria-orientation="vertical" tabIndex={0} title="Resize browser (Left or Right arrow)" />;
+}
+
+export function BrowserPane({ state }: { state: BrowserState }) {
   const spot = useRef<HTMLDivElement>(null);
   const active = state.tabs.find((t) => t.id === state.activeId) ?? null;
   const [typed, setTyped] = useState(active?.url ?? "");
   const [editing, setEditing] = useState(false);
-  const [size, setSize] = useState<(typeof SIZES)[number]["key"]>("desktop");
   const local = !!active && isLocal(active.url);
+  const [preview, setPreview] = useState<{ id: number; size: (typeof SIZES)[number]["key"] } | null>(null);
+  const size = !local ? "desktop" : preview && preview.id === active?.id ? preview.size : "phone";
   useEffect(() => {
     if (!editing) setTyped(active?.url ?? "");
   }, [active?.url, active?.id, editing]);
-  // Previews of your own app start at phone size; other sites at full width.
-  useEffect(() => setSize(local ? "phone" : "desktop"), [active?.id, local]);
+  useLayoutEffect(() => {
+    spot.current?.closest(".browser-pane")?.querySelector(".browser-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [active?.id]);
   // Tell the main process where the page goes; nowhere while something is over its spot. Only
   // when that changes: a streaming chat changes the DOM many times a second.
-  useEffect(() => {
+  useLayoutEffect(() => {
     // Toasts keep to the space beside the page (see .toasts).
     const root = document.documentElement.style;
-    // Leaving (collapsed, animating out): the page stays hidden, never placed again.
-    if (leaving) return void (root.removeProperty("--browser-left"), api.browser.setBounds(null));
-    let frame = 0;
     let last = "";
     const report = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const r = rectOf(spot.current);
-        // (With too little room beside it, toasts stay centred: one over the page hides it a while.)
-        if (r && r.x >= 280) root.setProperty("--browser-left", `${Math.round(r.x)}px`);
-        else root.removeProperty("--browser-left");
-        const b = r && !covered(r) ? r : null;
-        const k = JSON.stringify(b);
-        if (k === last) return;
-        last = k;
-        api.browser.setBounds(b);
-      });
+      const r = rectOf(spot.current);
+      // (With too little room beside it, toasts stay centred: one over the page hides it a while.)
+      if (r && r.x >= 280) root.setProperty("--browser-left", `${Math.round(r.x)}px`);
+      else root.removeProperty("--browser-left");
+      const b = r && !covered(r) ? r : null;
+      const k = JSON.stringify(b);
+      if (k === last) return;
+      last = k;
+      api.browser.setBounds(b);
     };
     report();
     const ro = new ResizeObserver(report);
     if (spot.current) ro.observe(spot.current);
+    // A centred phone preview can move without changing its own size.
+    if (spot.current?.parentElement) ro.observe(spot.current.parentElement);
     const mo = new MutationObserver((records) => (touchesOverlay(records) || records.some((m) => m.type === "attributes" && m.target instanceof Element && m.target.matches(OVERLAYS))) && report());
     mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
     // Menus that animate in from nothing: looked at again once they have their size.
@@ -159,7 +231,6 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
     document.addEventListener("transitionend", report, true);
     window.addEventListener("resize", report);
     return () => {
-      cancelAnimationFrame(frame);
       ro.disconnect();
       mo.disconnect();
       document.removeEventListener("animationend", report, true);
@@ -168,18 +239,19 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
       root.removeProperty("--browser-left");
       api.browser.setBounds(null);
     };
-  }, [size, active?.id, leaving]);
+  }, []);
   // The window buttons sit at the end of the tab strip: they take its colour while the browser is
   // open (the chat's own otherwise), in either theme.
   // (The main process picks the colour for the theme, so a theme change keeps it right.)
   useEffect(() => {
     if (isMac()) return;
-    api.window.setBrowserCaption(!leaving);
+    api.window.setBrowserCaption(true);
     return () => api.window.setBrowserCaption(false);
-  }, [leaving]);
+  }, []);
   const width = SIZES.find((s) => s.key === size)!.width;
   return (
-    <section className={`browser-pane${leaving ? " leaving" : ""}`} aria-label="Browser" aria-hidden={leaving || undefined}>
+    <section className="browser-pane" aria-label="Browser">
+      <Divider />
       <div className="browser-tabs drag">
         <div className="browser-tablist" role="tablist" aria-label="Browser tabs">
           {state.tabs.map((t, i) => (
@@ -267,7 +339,7 @@ export function BrowserPane({ state, leaving = false }: { state: BrowserState; l
         {local && (
           <div className="browser-sizes" role="radiogroup" aria-label="Preview size">
             {SIZES.map((s) => (
-              <button key={s.key} type="button" role="radio" aria-checked={size === s.key} aria-label={s.label} title={s.label} className={size === s.key ? "on" : ""} onClick={() => setSize(s.key)}>
+              <button key={s.key} type="button" role="radio" aria-checked={size === s.key} aria-label={s.label} title={s.label} className={size === s.key ? "on" : ""} onClick={() => setPreview({ id: active.id, size: s.key })}>
                 <Icon name={s.icon} size={14} />
               </button>
             ))}

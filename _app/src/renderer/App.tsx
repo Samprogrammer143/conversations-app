@@ -40,9 +40,6 @@ export function App() {
   const focus = useStore((s) => s.focus);
   const automations = useStore((s) => s.automations);
   const percy = useStore((s) => s.percy);
-  // The browser beside the chat takes the list's room (Figma B1); collapsed, the list comes back.
-  // Only beside a chat: a new chat, or none open, keeps the list.
-  const browserShown = useStore((s) => !!s.browser?.shown && !!s.detail && !s.draft);
   const usage = useStore((s) => s.usage);
   const settings = useStore((s) => s.settings);
   const [hidden, setHidden] = useState(false); // sidebar hidden by choice at full width
@@ -131,6 +128,8 @@ export function App() {
       } else if (mod(e) && e.shiftKey && key === "b") {
         // The browser: beside the chat, or collapsed to the chip (a first one opens on Google).
         e.preventDefault();
+        if (e.repeat) return;
+        if (stacked && id) setShowDetail(true);
         const b = s().browser;
         if (!b?.open) void api.browser.open("https://www.google.com/");
         else void api.browser.setShown(!b.shown);
@@ -201,7 +200,7 @@ export function App() {
   // Stacked layout: choosing a conversation moves to it.
   const selectedId = useStore((s) => s.selectedId);
   useEffect(() => {
-    if (stacked && selectedId && document.activeElement?.closest(".list-col")) setShowDetail(true);
+    if (selectedId && (!stacked || document.activeElement?.closest(".list-col"))) setShowDetail(true);
   }, [selectedId, stacked]);
 
   // Leaving Automations: the chats come back with a short slide, not an instant swap.
@@ -221,8 +220,8 @@ export function App() {
     <>
       <div className={`app${sidebarInline && !focus ? "" : " collapsed"}${focus ? " focus" : ""}`}>
         {sidebarInline && !focus && <Sidebar />}
-        <main className={`content${stacked || focus ? " stacked" : ""}${browserShown && !stacked && !focus && !automations || (percy && !focus && !stacked) ? " no-list" : ""}${back ? " view-back" : ""}`}>
-          {!focus && !percy && !(browserShown && !stacked && !automations) && (!stacked || !showDetail) && (automations ? <AutomationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} /> : <ConversationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} />)}
+        <main className={`content${stacked || focus ? " stacked" : ""}${percy && !focus && !stacked ? " no-list" : ""}${back ? " view-back" : ""}`}>
+          {!focus && !percy && (!stacked || !showDetail) && (automations ? <AutomationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} /> : <ConversationList showSidebarToggle={!sidebarInline} onOpen={() => stacked && setShowDetail(true)} />)}
           {(focus || percy || !stacked || showDetail) && (percy && !focus ? <PercyDetail sidebarToggle={!sidebarInline} /> : automations && !focus ? <AutomationDetail narrow={!wide} onBack={stacked ? () => setShowDetail(false) : undefined} /> : <Detail narrow={!wide && !focus} onBack={stacked && !focus ? () => setShowDetail(false) : undefined} />)}
         </main>
         {focus && (

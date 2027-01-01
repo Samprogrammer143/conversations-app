@@ -583,9 +583,12 @@ export class BrowserPane extends EventEmitter {
       if (this.candidate.has(id)) this.lookForLogin(id, 800, false);
     });
     if (!opts.made) void wc.loadURL(url).catch(() => {});
+    if (opts.show !== false) this.shown = true;
     if (!opts.background || this.activeId == null) this.select(id);
-    else this.changed();
-    if (opts.show !== false) this.setShown(true);
+    else {
+      this.place();
+      this.changed();
+    }
     return id;
   }
 
@@ -854,6 +857,7 @@ export class BrowserPane extends EventEmitter {
     for (const [a, b] of this.tied) if (b === id) this.tied.delete(a);
     for (const m of [this.said, this.question, this.reply, this.boxes]) m.delete(id);
     this.scripted.delete(id);
+    for (const child of this.popupsOf.get(id) ?? []) if (!child.isDestroyed()) child.destroy();
     this.popupsOf.delete(id);
     this.pressedAt.delete(id);
     const o = this.owners.get(id);
@@ -954,7 +958,8 @@ export class BrowserPane extends EventEmitter {
 
   /** Beside the chat, or collapsed to the chip. */
   setShown(shown: boolean) {
-    this.shown = shown && this.tabs.size > 0;
+    if (this.shown === shown || !this.tabs.size) return;
+    this.shown = shown;
     this.checkFormSoon();
     this.place();
     this.changed();
@@ -962,9 +967,24 @@ export class BrowserPane extends EventEmitter {
 
   /** Where the window's placeholder is (CSS px); null: nowhere to show it right now. */
   setBounds(b: Bounds | null) {
+    const old = this.bounds;
     this.bounds = b && b.width > 0 && b.height > 0 ? b : null;
     if (this.bounds) this.lastBounds = this.bounds;
+    // Resizing a visible page does not change any other tab or its audio.
+    if (old && this.bounds && this.activeId != null) {
+      const win = this.win();
+      const view = this.tabs.get(this.activeId)?.view;
+      if (win && view && win.contentView.children.includes(view)) {
+        this.fit(view, this.bounds, win.webContents.getZoomFactor());
+        return;
+      }
+    }
     this.place();
+  }
+
+  private fit(view: WebContentsView, b: Bounds, zoom: number) {
+    const x = Math.round(b.x * zoom), y = Math.round(b.y * zoom);
+    view.setBounds({ x, y, width: Math.round((b.x + b.width) * zoom) - x, height: Math.round((b.y + b.height) * zoom) - y });
   }
 
   /** A tab's size while it's out of the window: the spot's last size, or a laptop's. */
@@ -1005,10 +1025,11 @@ export class BrowserPane extends EventEmitter {
       if (on) {
         this.putDown(id);
         const joining = !win.contentView.children.includes(view);
-        if (joining) win.contentView.addChildView(view);
-        const b = this.bounds!;
-        view.setBounds({ x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.round(b.width * zoom), height: Math.round(b.height * zoom) });
-        view.setVisible(true);
+        this.fit(view, this.bounds!, zoom);
+        if (joining) {
+          win.contentView.addChildView(view);
+          view.setVisible(true);
+        }
         // A page out of sight a while can have let its last picture go: drawn again as it comes back
         // (otherwise it shows white until something on it changes).
         if (joining || redraw) view.webContents.invalidate();
@@ -1016,7 +1037,6 @@ export class BrowserPane extends EventEmitter {
         if (win.contentView.children.includes(view)) {
           view.setVisible(false);
           win.contentView.removeChildView(view);
-          view.setBounds(this.offstage());
         }
         if (this.awake.has(id)) this.putUp(id);
       }
