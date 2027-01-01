@@ -4140,7 +4140,7 @@ export function pushSession(args, { hold = false } = {}) {
   const at = path.resolve(argText(args.cwd) ?? process.cwd());
   const { id, transcript, guessed } = resolveSession({ session: args.session, transcript: args.transcript, cwd: at });
   // A chat named without its folder is filed from its own, never from wherever this was started.
-  const cwd = argText(args.cwd) || guessed ? at : path.resolve(uploadCwdFor(transcript));
+  const cwd = guessed || (!auto && argText(args.cwd)) ? at : path.resolve(uploadCwdFor(transcript, argText(args.cwd)));
   // A private chat is never uploaded, by itself or by hand. (Asked again after any wait below, and
   // once the lock is held: it can be made private meanwhile.)
   const keptPrivate = () => {
@@ -4454,9 +4454,10 @@ export function uploadPending({ exclude = null, limit = Infinity } = {}) {
   }
 }
 
-/** Where a transcript was last written from: the cwd of its last lines (or of its first). */
-function transcriptCwd(file) {
+/** Prefer the recorded folder that owns this transcript. Keep the last cwd as a fallback. */
+function transcriptCwd(file, name) {
   let fd;
+  let last = null;
   try {
     fd = fs.openSync(file, "r");
     const size = fs.fstatSync(fd).size;
@@ -4471,27 +4472,32 @@ function transcriptCwd(file) {
         if (!lines[i].includes('"cwd"')) continue;
         try {
           const c = JSON.parse(lines[i]).cwd;
-          if (typeof c === "string" && c) return c;
+          if (typeof c !== "string" || !c) continue;
+          last ??= c;
+          if (matchesProjectDir(c, name) && isDir(c)) return c;
         } catch {} // a line cut by the window read
       }
     }
   } catch {} finally {
     if (fd !== undefined) try { fs.closeSync(fd); } catch {}
   }
-  return null;
+  return last;
 }
 
 /**
- * The folder an upload of this transcript is filed from, the same whichever way it goes up:
- * where it was last written, when that folder is here; else the folder its projects folder's
- * name stands for; else where it was written all the same (its project is then named after
- * that folder); and only with nothing recorded at all, the home folder.
+ * A hook or queued upload can report a tool's latest directory. File the first upload
+ * under the chat's own folder, as the app does, even while that tool is elsewhere.
  */
 function uploadCwdFor(transcript, hint = null) {
+  const name = path.basename(path.dirname(transcript)).toLowerCase();
+  if (hint && matchesProjectDir(hint, name) && isDir(hint)) return hint;
+  const written = transcriptCwd(transcript, name);
+  if (written && matchesProjectDir(written, name) && isDir(written)) return written;
+  const local = localDirForProjectName(path.basename(path.dirname(transcript)));
+  if (local) return local;
   if (hint && isDir(hint)) return hint;
-  const written = transcriptCwd(transcript);
   if (written && isDir(written)) return written;
-  return localDirForProjectName(path.basename(path.dirname(transcript))) ?? hint ?? written ?? HOME;
+  return hint ?? written ?? HOME;
 }
 
 /**
@@ -4551,7 +4557,7 @@ function uploadMany(items, { onProgress = () => {}, onWait = () => {}, batchChat
     batch.forEach((c, k) => {
       let r;
       try {
-        r = pushSession({ session: c.id, transcript: c.transcript, cwd: uploadCwdFor(c.transcript, c.cwd), auto: true, retry: true }, { hold: true });
+        r = pushSession({ session: c.id, transcript: c.transcript, cwd: c.cwd, auto: true, retry: true }, { hold: true });
       } catch (e) {
         r = { ok: false, msg: String(e?.message || e) };
       }
@@ -4871,12 +4877,12 @@ export function refreshCurrent(cwd, id) {
 // other PCs' paths (a conversation downloaded from elsewhere, or a folder another
 // sync tool copied here), so only a cwd whose encoded name is this folder counts.
 const encodeCwd = (cwd) => path.resolve(cwd).replace(/[^A-Za-z0-9]/g, "-").toLowerCase();
+function matchesProjectDir(cwd, name) {
+  const enc = encodeCwd(cwd);
+  return enc === name || (enc.length > 200 && name.startsWith(enc.slice(0, 200)));
+}
 function ownCwdOf(dir) {
   const name = path.basename(dir).toLowerCase();
-  const matches = (cwd) => {
-    const enc = encodeCwd(cwd);
-    return enc === name || (enc.length > 200 && name.startsWith(enc.slice(0, 200)));
-  };
   let files = [];
   try {
     files = fs.readdirSync(dir)
@@ -4895,7 +4901,7 @@ function ownCwdOf(dir) {
       for (const m of buf.subarray(0, n).toString("utf8").matchAll(/"cwd":"((?:[^"\\]|\\.)*)"/g)) {
         let cwd;
         try { cwd = JSON.parse(`"${m[1]}"`); } catch { continue; }
-        if (matches(cwd)) return cwd;
+        if (matchesProjectDir(cwd, name)) return cwd;
       }
     } catch {}
   }

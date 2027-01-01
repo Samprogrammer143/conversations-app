@@ -191,8 +191,8 @@ function tx(db2, fn) {
 }
 
 // src/main/index/indexer.ts
-import fs4 from "node:fs";
-import path3 from "node:path";
+import fs5 from "node:fs";
+import path4 from "node:path";
 
 // src/shared/agent-call.ts
 var AGENTS_SERVER = "conversations_agents";
@@ -843,29 +843,29 @@ function activePath(entries, machineForCwd) {
     if (!kids.length) break;
     tip = kids[kids.length - 1];
   }
-  const path4 = [];
+  const path5 = [];
   const seen = /* @__PURE__ */ new Set();
   for (let e = tip; e && !seen.has(e.uuid); e = byUuid.get(parentOf(e) ?? "")) {
     seen.add(e.uuid);
-    path4.push(e);
+    path5.push(e);
   }
-  path4.reverse();
-  const onPath = new Set(path4.map((e) => e.uuid));
+  path5.reverse();
+  const onPath = new Set(path5.map((e) => e.uuid));
   const pcOf = (list) => machineForCwd(list.find((x) => x.type === "user" || x.type === "assistant")?.cwd);
-  for (let i = path4.length - 1; i >= 0; i--) {
-    const kids = children.get(path4[i].uuid) ?? [];
+  for (let i = path5.length - 1; i >= 0; i--) {
+    const kids = children.get(path5[i].uuid) ?? [];
     if (kids.length < 2) continue;
-    const mainPc = pcOf(path4.slice(i + 1));
+    const mainPc = pcOf(path5.slice(i + 1));
     for (const k of kids) {
       if (onPath.has(k.uuid)) continue;
       const branch = collectBranch(k, children);
       if (!branch.some(isTypedPrompt)) continue;
       const altPc = pcOf(branch);
       if (!altPc || !mainPc || altPc === mainPc) continue;
-      return { path: path4, alt: branch, forkIndex: i };
+      return { path: path5, alt: branch, forkIndex: i };
     }
   }
-  return { path: path4, alt: null, forkIndex: -1 };
+  return { path: path5, alt: null, forkIndex: -1 };
 }
 function collectBranch(start, children) {
   const out = [];
@@ -942,7 +942,7 @@ function parseTranscript(buf, ctx) {
   }
   info.pcs = [...pcs];
   info.headless = sawSdk && !sawInteractive;
-  const { path: path4, alt, forkIndex } = activePath(entries, ctx.machineForCwd);
+  const { path: path5, alt, forkIndex } = activePath(entries, ctx.machineForCwd);
   const items = [];
   const fts = [];
   let seq = 0;
@@ -1239,9 +1239,9 @@ function parseTranscript(buf, ctx) {
     }
   };
   if (alt && forkIndex >= 0) {
-    emitEntries(path4.slice(0, forkIndex + 1));
+    emitEntries(path5.slice(0, forkIndex + 1));
     closeTurn();
-    const mainRest = path4.slice(forkIndex + 1);
+    const mainRest = path5.slice(forkIndex + 1);
     const pcOf = (list) => ctx.machineForCwd(list.find((x) => x.type === "user" || x.type === "assistant")?.cwd) ?? "another PC";
     const firstTs = (list) => list.find((x) => x.timestamp)?.timestamp ?? null;
     const parts = [alt, mainRest].sort((a, b) => String(firstTs(a)).localeCompare(String(firstTs(b))));
@@ -1253,7 +1253,7 @@ function parseTranscript(buf, ctx) {
       closeTurn();
     });
   } else {
-    emitEntries(path4);
+    emitEntries(path5);
   }
   closeTurn();
   for (const it of items) {
@@ -1264,10 +1264,10 @@ function parseTranscript(buf, ctx) {
   info.customTitle = info.customTitle ?? null;
   info.title = info.customTitle || info.aiTitle || summary || info.firstPrompt || firstCommand || "Untitled conversation";
   info.preview = lastReply ? previewOf(lastReply) : info.lastPrompt ?? "";
-  for (let i = path4.length - 1; i >= 0; i--) {
-    const m = path4[i].message?.model;
-    if (path4[i].type === "assistant" && m && m !== "<synthetic>") {
-      info.model = path4[i].importedFrom ? null : m;
+  for (let i = path5.length - 1; i >= 0; i--) {
+    const m = path5[i].message?.model;
+    if (path5[i].type === "assistant" && m && m !== "<synthetic>") {
+      info.model = path5[i].importedFrom ? null : m;
       break;
     }
   }
@@ -1288,10 +1288,72 @@ function readLeftOut(file) {
   return null;
 }
 
-// src/main/sync/repo-read.ts
-import crypto from "node:crypto";
+// src/main/resume-folder.ts
 import fs2 from "node:fs";
 import path from "node:path";
+function encodeCwd(cwd) {
+  return path.resolve(cwd).replace(/[^A-Za-z0-9]/g, "-");
+}
+function cwdMatchesFolder(cwd, folderName) {
+  const enc = encodeCwd(cwd).toLowerCase();
+  const name = folderName.toLowerCase();
+  return enc === name || enc.length > 200 && name.startsWith(enc.slice(0, 200));
+}
+var isDir = (p) => {
+  try {
+    return fs2.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+function recordedCwds(transcript, bytes = 256 * 1024) {
+  let text = "";
+  try {
+    const fd = fs2.openSync(transcript, "r");
+    try {
+      const size = fs2.fstatSync(fd).size;
+      const head = Buffer.alloc(Math.min(bytes, size));
+      text = head.toString("utf8", 0, fs2.readSync(fd, head, 0, head.length, 0));
+      if (size > bytes) {
+        const tail = Buffer.alloc(Math.min(bytes, size - head.length));
+        text += "\n" + tail.toString("utf8", 0, fs2.readSync(fd, tail, 0, tail.length, size - tail.length));
+      }
+    } finally {
+      fs2.closeSync(fd);
+    }
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const m of text.matchAll(/"cwd":"((?:[^"\\]|\\.)*)"/g)) {
+    try {
+      const c = JSON.parse(`"${m[1]}"`);
+      if (typeof c === "string" && c && !out.includes(c)) out.push(c);
+    } catch {
+    }
+  }
+  return out;
+}
+function folderForTranscript(transcript, candidates, exists = isDir) {
+  const name = path.basename(path.dirname(transcript));
+  const fits = (c) => !!c && cwdMatchesFolder(c, name) && exists(c);
+  for (const c of candidates) if (fits(c)) return c;
+  const all = [...candidates, ...recordedCwds(transcript)];
+  for (const c of all) if (fits(c)) return c;
+  for (const c of all) for (const up of ancestors(c)) if (fits(up)) return up;
+  return null;
+}
+function ancestors(p) {
+  if (!p || !path.isAbsolute(p)) return [];
+  const out = [];
+  for (let dir = path.dirname(path.resolve(p)); dir !== path.dirname(dir); dir = path.dirname(dir)) out.push(dir);
+  return out;
+}
+
+// src/main/sync/repo-read.ts
+import crypto from "node:crypto";
+import fs3 from "node:fs";
+import path2 from "node:path";
 import zlib from "node:zlib";
 var NOT_PROJECTS = /* @__PURE__ */ new Set(["_sync", "_app", "_devices", "_state", "_tools", "_shared", "_browser"]);
 var isProjectFolder = (name) => !name.startsWith(".") && !name.startsWith("C--") && !name.startsWith("-") && !NOT_PROJECTS.has(name);
@@ -1349,7 +1411,7 @@ function rootFolderOf(meta) {
 var isNameKey = (key) => /^x-[0-9a-f]{10}$/.test(key);
 function readJson(p) {
   try {
-    return JSON.parse(fs2.readFileSync(p, "utf8"));
+    return JSON.parse(fs3.readFileSync(p, "utf8"));
   } catch {
     return null;
   }
@@ -1359,23 +1421,23 @@ function listRemoteSessions(repoDir) {
   const out = [];
   let keys = [];
   try {
-    keys = fs2.readdirSync(repoDir, { withFileTypes: true });
+    keys = fs3.readdirSync(repoDir, { withFileTypes: true });
   } catch {
     return out;
   }
   const placeRemote = /* @__PURE__ */ new Map();
   for (const d of keys) {
     if (!d.isDirectory() || !isProjectFolder(d.name)) continue;
-    const kdir = path.join(repoDir, d.name);
+    const kdir = path2.join(repoDir, d.name);
     let ids = [];
     try {
-      ids = fs2.readdirSync(kdir);
+      ids = fs3.readdirSync(kdir);
     } catch {
       continue;
     }
     for (const id of ids) {
       if (!isUuid(id)) continue;
-      const meta = readJson(path.join(kdir, id, "meta.json"));
+      const meta = readJson(path2.join(kdir, id, "meta.json"));
       if (!meta || meta.sessionId !== id) continue;
       const remote = normaliseRemote(meta.gitRemote);
       if (remote) {
@@ -1385,7 +1447,7 @@ function listRemoteSessions(repoDir) {
           if (!cur || at > cur.at || at === cur.at && remote < cur.remote) placeRemote.set(p, { remote, at });
         }
       }
-      out.push({ ...meta, key: d.name, dir: path.join(kdir, id), projectId: "", projectLabel: "" });
+      out.push({ ...meta, key: d.name, dir: path2.join(kdir, id), projectId: "", projectLabel: "" });
     }
   }
   for (const s of out) {
@@ -1401,12 +1463,12 @@ function listRemoteSessions(repoDir) {
   return out;
 }
 function readDevices(repoDir) {
-  const dir = path.join(repoDir, "_devices");
+  const dir = path2.join(repoDir, "_devices");
   const out = [];
   try {
-    for (const f of fs2.readdirSync(dir)) {
+    for (const f of fs3.readdirSync(dir)) {
       if (!f.endsWith(".json")) continue;
-      const d = readJson(path.join(dir, f));
+      const d = readJson(path2.join(dir, f));
       if (d?.name) out.push({ ...d, slug: f.replace(/\.json$/, "") });
     }
   } catch {
@@ -1451,19 +1513,19 @@ function readAllEdits(repoDir) {
     if (!cur[op.field] || op.hlc > cur[op.field].hlc) cur[op.field] = { value: op.value, hlc: op.hlc, ...typeof op.pc === "string" ? { pc: op.pc } : {} };
     into.set(at, cur);
   };
-  const team = readJson(path.join(repoDir, "_shared", "team.json"))?.team === true;
+  const team = readJson(path2.join(repoDir, "_shared", "team.json"))?.team === true;
   const nobodys = [];
   const given = /* @__PURE__ */ new Set();
-  const dir = path.join(repoDir, "_state");
+  const dir = path2.join(repoDir, "_state");
   let files = [];
   try {
-    files = fs2.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+    files = fs3.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
   } catch {
   }
   for (const f of files) {
     let text = "";
     try {
-      text = fs2.readFileSync(path.join(dir, f), "utf8");
+      text = fs3.readFileSync(path2.join(dir, f), "utf8");
     } catch {
       continue;
     }
@@ -1515,30 +1577,30 @@ function readAllEdits(repoDir) {
   return { edits: out, personal, projects };
 }
 function gitDirOf(dir) {
-  const dotgit = path.join(dir, ".git");
+  const dotgit = path2.join(dir, ".git");
   try {
-    const st = fs2.statSync(dotgit);
+    const st = fs3.statSync(dotgit);
     if (st.isDirectory()) return dotgit;
-    const m = fs2.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+)\s*$/m);
-    if (m) return path.resolve(dir, m[1].trim());
+    const m = fs3.readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+)\s*$/m);
+    if (m) return path2.resolve(dir, m[1].trim());
   } catch {
   }
   return null;
 }
 function gitInfo(start) {
-  let dir = path.resolve(start);
+  let dir = path2.resolve(start);
   for (let i = 0; i < 40; i++) {
     const gd = gitDirOf(dir);
     if (gd) {
       let configDir = gd;
       try {
-        const common = fs2.readFileSync(path.join(gd, "commondir"), "utf8").trim();
-        if (common) configDir = path.resolve(gd, common);
+        const common = fs3.readFileSync(path2.join(gd, "commondir"), "utf8").trim();
+        if (common) configDir = path2.resolve(gd, common);
       } catch {
       }
       let remote = null;
       try {
-        const cfg = fs2.readFileSync(path.join(configDir, "config"), "utf8");
+        const cfg = fs3.readFileSync(path2.join(configDir, "config"), "utf8");
         const sec = cfg.match(/\[remote "origin"\]([\s\S]*?)(?=\n\[|$)/);
         const url = sec?.[1].match(/^\s*url\s*=\s*(.+?)\s*$/m);
         remote = url ? url[1] : null;
@@ -1546,7 +1608,7 @@ function gitInfo(start) {
       }
       return { top: dir, remote };
     }
-    const up = path.dirname(dir);
+    const up = path2.dirname(dir);
     if (up === dir) break;
     dir = up;
   }
@@ -1560,56 +1622,56 @@ function folderKeyOf(base) {
 }
 function projectIdForCwd(cwd, home) {
   const g = gitInfo(cwd);
-  const top = g?.top ?? path.resolve(cwd);
-  const key = path.resolve(top).toLowerCase() === path.resolve(home).toLowerCase() ? "_home" : folderKeyOf(path.basename(top));
+  const top = g?.top ?? path2.resolve(cwd);
+  const key = path2.resolve(top).toLowerCase() === path2.resolve(home).toLowerCase() ? "_home" : folderKeyOf(path2.basename(top));
   const remote = normaliseRemote(g?.remote);
   return { projectId: remote ?? `folder:${key}`, folderKey: key, top };
 }
-var encodeCwd = (cwd) => path.resolve(cwd).replace(/[^A-Za-z0-9]/g, "-");
+var encodeCwd2 = (cwd) => path2.resolve(cwd).replace(/[^A-Za-z0-9]/g, "-");
 var PARTS_FILE = "transcript.parts.json";
 var PART_FILE = /^transcript\.\d{3}\.jsonl$/;
 function lastPartFile(manifestPath) {
   try {
-    const parts = JSON.parse(fs2.readFileSync(manifestPath, "utf8")).parts ?? [];
+    const parts = JSON.parse(fs3.readFileSync(manifestPath, "utf8")).parts ?? [];
     const name = String(parts[parts.length - 1]?.file ?? "");
-    return PART_FILE.test(name) ? path.join(path.dirname(manifestPath), name) : null;
+    return PART_FILE.test(name) ? path2.join(path2.dirname(manifestPath), name) : null;
   } catch {
     return null;
   }
 }
 var REPO_TRANSCRIPT_NAMES = [PARTS_FILE, "transcript.jsonl.gz", "transcript.jsonl"];
 function readRepoTranscript(file) {
-  if (path.basename(file) === PARTS_FILE) {
-    const manifest = JSON.parse(fs2.readFileSync(file, "utf8"));
+  if (path2.basename(file) === PARTS_FILE) {
+    const manifest = JSON.parse(fs3.readFileSync(file, "utf8"));
     const parts = Array.isArray(manifest.parts) ? manifest.parts : [];
     return Buffer.concat(
       parts.map((p) => {
         const name = String(p?.file ?? "");
         if (!PART_FILE.test(name)) throw new Error(`a part has a name it can't have: ${name}`);
-        return fs2.readFileSync(path.join(path.dirname(file), name));
+        return fs3.readFileSync(path2.join(path2.dirname(file), name));
       })
     );
   }
-  const buf = fs2.readFileSync(file);
+  const buf = fs3.readFileSync(file);
   return file.endsWith(".gz") ? zlib.gunzipSync(buf) : buf;
 }
-var isPackedTranscript = (file) => file.endsWith(".gz") || path.basename(file) === PARTS_FILE;
+var isPackedTranscript = (file) => file.endsWith(".gz") || path2.basename(file) === PARTS_FILE;
 
 // src/main/sync/team-read.ts
-import fs3 from "node:fs";
-import path2 from "node:path";
+import fs4 from "node:fs";
+import path3 from "node:path";
 function readJson2(p) {
   try {
-    return JSON.parse(fs3.readFileSync(p, "utf8"));
+    return JSON.parse(fs4.readFileSync(p, "utf8"));
   } catch {
     return null;
   }
 }
 function readPrivate(syncDir) {
-  const file = path2.join(syncDir, "private.json");
+  const file = path3.join(syncDir, "private.json");
   let any = false;
   for (const p of [file, `${file}.bak`]) {
-    if (!fs3.existsSync(p)) continue;
+    if (!fs4.existsSync(p)) continue;
     any = true;
     const chats = readJson2(p)?.chats;
     if (chats && typeof chats === "object" && !Array.isArray(chats)) return chats;
@@ -1622,7 +1684,7 @@ function cleanSent(v) {
   for (const [who, ids] of Object.entries(p?.sent ?? {})) if (isUuid(who) && Array.isArray(ids)) sent[who] = ids.filter((x) => typeof x === "string" && /^[0-9a-f]{8}$/.test(x));
   return { startedBy: isUuid(p?.startedBy) ? p.startedBy : null, sent };
 }
-var readSent = (dir) => cleanSent(readJson2(path2.join(dir, "people.json")));
+var readSent = (dir) => cleanSent(readJson2(path3.join(dir, "people.json")));
 function sentBy(sent, uuid) {
   if (!uuid) return null;
   const at = uuid.slice(0, 8).toLowerCase();
@@ -1662,7 +1724,7 @@ var Indexer = class {
     if (!this.longPrefix.has(p)) {
       let long2 = null;
       try {
-        long2 = fs4.realpathSync.native(p).toLowerCase();
+        long2 = fs5.realpathSync.native(p).toLowerCase();
       } catch {
       }
       this.longPrefix.set(p, long2);
@@ -1710,23 +1772,23 @@ var Indexer = class {
     if (left?.size) for (const s of remote) left.delete(s.sessionId.toLowerCase());
     let dirs = [];
     try {
-      dirs = fs4.readdirSync(this.opts.projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+      dirs = fs5.readdirSync(this.opts.projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
     } catch {
       return out;
     }
     for (const d of dirs) {
-      const dir = path3.join(this.opts.projectsDir, d);
+      const dir = path4.join(this.opts.projectsDir, d);
       let files = [];
       try {
-        files = fs4.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+        files = fs5.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
       } catch {
         continue;
       }
       for (const f of files) {
         if (left?.has(f.slice(0, -6).toLowerCase())) continue;
-        const p = path3.join(dir, f);
+        const p = path4.join(dir, f);
         try {
-          const st = fs4.statSync(p);
+          const st = fs5.statSync(p);
           out.push({ path: p, id: f.slice(0, -6), kind: "local", size: st.size, mtimeMs: Math.floor(st.mtimeMs) });
         } catch {
         }
@@ -1738,9 +1800,9 @@ var Indexer = class {
     const out = [];
     for (const s of remote) {
       for (const name of REPO_TRANSCRIPT_NAMES) {
-        const p = path3.join(s.dir, name);
+        const p = path4.join(s.dir, name);
         try {
-          const st = fs4.statSync(p);
+          const st = fs5.statSync(p);
           out.push({ path: p, id: s.sessionId, kind: "repo", size: st.size, mtimeMs: Math.floor(st.mtimeMs), meta: s });
           break;
         } catch {
@@ -1805,7 +1867,7 @@ var Indexer = class {
   /** Who sent what in each chat; only in a workspace that is (or was) a team's. The ids it changed for. */
   syncSenders(remote, secret) {
     const known = new Map(this.db.prepare("SELECT conversation_id AS id, sig FROM senders").all().map((r) => [r.id, r.sig]));
-    if (!known.size && !fs4.existsSync(path3.join(this.opts.repoDir, "_shared", "team.json"))) return [];
+    if (!known.size && !fs5.existsSync(path4.join(this.opts.repoDir, "_shared", "team.json"))) return [];
     const sigs = new Map(this.db.prepare("SELECT id, sig FROM conversations WHERE item_count >= 0").all().map((r) => [r.id, r.sig]));
     const changed = [];
     const last = this.db.prepare(`SELECT json FROM items WHERE conversation_id = ? AND (json LIKE '{"kind":"user"%' OR json LIKE '{"kind":"command"%' OR json LIKE '{"kind":"shell"%') ORDER BY seq DESC LIMIT 1`);
@@ -1814,7 +1876,7 @@ var Indexer = class {
     for (const s of remote) {
       const conv = sigs.get(s.sessionId);
       if (conv === void 0) continue;
-      const st = fs4.statSync(path3.join(s.dir, "people.json"), { throwIfNoEntry: false });
+      const st = fs5.statSync(path4.join(s.dir, "people.json"), { throwIfNoEntry: false });
       rows.push({ id: s.sessionId, sig: `${conv}|${st ? `${st.size}:${st.mtimeMs}` : "-"}|${s.updatedAt ?? ""}`, read: () => readSent(s.dir), machines: Object.keys(s.machines ?? {}), to: s.lastMessageAt ?? null });
     }
     for (const [id, c] of secret) if (sigs.has(id) && c.people) rows.push({ id, sig: `private|${sigs.get(id)}`, read: () => cleanSent(c.people), machines: [], to: null });
@@ -1836,12 +1898,12 @@ var Indexer = class {
   lastTimestamp(file, gz) {
     try {
       if (gz) return "";
-      const fd = fs4.openSync(file, "r");
-      const size = fs4.fstatSync(fd).size;
+      const fd = fs5.openSync(file, "r");
+      const size = fs5.fstatSync(fd).size;
       const len = Math.min(size, 256 * 1024);
       const buf = Buffer.alloc(len);
-      fs4.readSync(fd, buf, 0, len, size - len);
-      fs4.closeSync(fd);
+      fs5.readSync(fd, buf, 0, len, size - len);
+      fs5.closeSync(fd);
       const all = [...buf.toString("utf8").matchAll(/"timestamp":"([^"]+)"/g)];
       return all.length ? all[all.length - 1][1] : "";
     } catch {
@@ -1852,11 +1914,11 @@ var Indexer = class {
   /** The stand-in folders of folders on your servers, by the name Claude Code gives their chats' folder. */
   standIns() {
     const file = this.opts.serversFile;
-    const at = file && fs4.statSync(file, { throwIfNoEntry: false })?.mtimeMs || 0;
+    const at = file && fs5.statSync(file, { throwIfNoEntry: false })?.mtimeMs || 0;
     if (at !== this.standInsRead.at) {
       const map = /* @__PURE__ */ new Map();
       try {
-        if (at) for (const f of JSON.parse(fs4.readFileSync(file, "utf8")).folders ?? []) map.set(encodeCwd(f.dir).toLowerCase(), f.dir);
+        if (at) for (const f of JSON.parse(fs5.readFileSync(file, "utf8")).folders ?? []) map.set(encodeCwd2(f.dir).toLowerCase(), f.dir);
       } catch {
         return map;
       }
@@ -1870,14 +1932,18 @@ var Indexer = class {
     let primary = local ?? repo;
     if (local && repo) {
       const lt = this.lastTimestamp(local.path, false);
-      const newest = path3.basename(repo.path) === PARTS_FILE ? lastPartFile(repo.path) : null;
+      const newest = path4.basename(repo.path) === PARTS_FILE ? lastPartFile(repo.path) : null;
       const rt = newest ? this.lastTimestamp(newest, false) : this.lastTimestamp(repo.path, isPackedTranscript(repo.path));
       if (rt > lt) primary = repo;
     }
-    const buf = primary.kind === "repo" ? readRepoTranscript(primary.path) : fs4.readFileSync(primary.path);
+    const buf = primary.kind === "repo" ? readRepoTranscript(primary.path) : fs5.readFileSync(primary.path);
     const parsed = parseTranscript(buf, { machineForCwd: this.machineForCwd, sourcePath: primary.path });
-    const standIn = local ? this.standIns().get(path3.basename(path3.dirname(local.path)).toLowerCase()) : void 0;
+    const standIn = local ? this.standIns().get(path4.basename(path4.dirname(local.path)).toLowerCase()) : void 0;
     if (standIn) parsed.info.cwd = standIn;
+    else if (local) {
+      const session = this.db.prepare("SELECT cwd FROM app_sessions WHERE conversation_id = ?").get(id);
+      parsed.info.cwd = folderForTranscript(local.path, [session?.cwd, parsed.info.cwd]) ?? parsed.info.cwd;
+    }
     const appOwned = !!this.db.prepare("SELECT 1 FROM app_sessions WHERE conversation_id = ? UNION ALL SELECT 1 FROM edits WHERE conversation_id = ? AND app = 1").get(id, id);
     if (parsed.info.prompts === 0 && !appOwned || parsed.info.headless && !appOwned) {
       this.remove(id);
@@ -1890,19 +1956,19 @@ var Indexer = class {
     if (meta) projectId = meta.projectId;
     else {
       const cwd = parsed.info.cwd;
-      if (cwd && fs4.existsSync(cwd)) {
+      if (cwd && fs5.existsSync(cwd)) {
         const p = projectIdForCwd(cwd, this.opts.home);
         projectId = p.projectId;
         folderKey = p.folderKey;
       } else {
-        const key = cwd ? folderKeyOf(path3.basename(cwd)) : "unknown";
+        const key = cwd ? folderKeyOf(path4.basename(cwd)) : "unknown";
         folderKey = key;
         projectId = this.keyRemote.get(key) ?? `folder:${key}`;
       }
     }
     if (folderKey === "_root" && projectId.startsWith("folder:x-")) folderKey = projectId.slice("folder:".length);
     let label = meta && projectId === meta.projectId ? meta.projectLabel : projectLabel(projectId);
-    const base = path3.basename(parsed.info.cwd ?? "");
+    const base = path4.basename(parsed.info.cwd ?? "");
     if (!meta && isNameKey(folderKey ?? "") && folderKeyOf(base) === folderKey) label = base;
     if (projectId.startsWith("folder:") && folderKey && this.keyRemote.has(folderKey)) projectId = this.keyRemote.get(folderKey);
     const lastPc = parsed.info.lastPc ?? repo?.meta?.lastPushedFrom ?? null;

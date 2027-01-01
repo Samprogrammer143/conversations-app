@@ -8,6 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { parseTranscript } from "./parse";
 import { tx } from "./db";
 import { readLeftOut } from "../left-out";
+import { folderForTranscript } from "../resume-folder";
 import { PARTS_FILE, REPO_TRANSCRIPT_NAMES, encodeCwd, folderKeyOf, isNameKey, isPackedTranscript, lastPartFile, listRemoteSessions, normaliseRemote, projectIdForCwd, projectLabel, readAllEdits, readRepoTranscript, type Edits, type PersonalEdits, type RemoteSession } from "../sync/repo-read";
 import { cleanSent, readPrivate, readSent, sentBy, type PrivateChat } from "../sync/team-read";
 
@@ -308,6 +309,12 @@ export class Indexer {
     // makes it a chat of some folder of this PC.
     const standIn = local ? this.standIns().get(path.basename(path.dirname(local.path)).toLowerCase()) : undefined;
     if (standIn) parsed.info.cwd = standIn;
+    else if (local) {
+      // A shell step can end in a subfolder, another checkout or even a temporary folder.
+      // Use the same folder as resume. Keep the parsed path when there's no local match.
+      const session = this.db.prepare("SELECT cwd FROM app_sessions WHERE conversation_id = ?").get(id) as { cwd: string } | undefined;
+      parsed.info.cwd = folderForTranscript(local.path, [session?.cwd, parsed.info.cwd]) ?? parsed.info.cwd;
+    }
     // Chats started or carried on in the app are shown although they ran through
     // the SDK; the app marks them on this PC and, through _state, on every PC.
     const appOwned = !!this.db.prepare("SELECT 1 FROM app_sessions WHERE conversation_id = ? UNION ALL SELECT 1 FROM edits WHERE conversation_id = ? AND app = 1").get(id, id);

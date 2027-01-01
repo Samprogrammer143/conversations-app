@@ -31,11 +31,12 @@ const cwd = folder("work");
 const project = folder("c/projects/test");
 for (const [i, sessionId] of ids.entries()) {
   const messages = ["Sample chat " + i, "A sample conversation for testing."];
+  if (i === 1) for (let n = 2; n <= 107; n++) messages.push("Sample question " + n, "Sample reply " + n);
   const rows = messages.map((content, j) => {
-    const type = j ? "assistant" : "user";
-    return JSON.stringify({ sessionId, cwd, type, uuid: sessionId + j, parentUuid: j ? sessionId + 0 : null,
+    const type = j % 2 ? "assistant" : "user";
+    return JSON.stringify({ sessionId, cwd, type, uuid: sessionId + j, parentUuid: j ? sessionId + (j - 1) : null,
       timestamp: new Date(Date.now() + i * 1000 + j).toISOString(), entrypoint: "cli",
-      message: { role: type, content: j ? [{ type: "text", text: content }] : content } });
+      message: { role: type, content: j % 2 ? [{ type: "text", text: content }] : content } });
   });
   fs.writeFileSync(path.join(project, sessionId + ".jsonl"), rows.join("\n") + "\n");
 }
@@ -201,6 +202,8 @@ try {
   assert.equal((await probe()).page, chosen);
   await win.locator(".row").filter({ hasText: "Sample chat 1" }).click();
   await win.locator(".detail-title").getByText("Sample chat 1").waitFor();
+  await win.locator(".detail-title").getByText(/107 prompts/).waitFor();
+  await win.locator(".transcript").getByText("Sample reply 107").waitFor();
   await win.locator(".row").filter({ hasText: "Sample chat 0" }).click();
   await win.locator(".detail-title").getByText("Sample chat 0").waitFor();
   await win.locator(".browser-pane").waitFor();
@@ -225,6 +228,28 @@ try {
   });
   await win.locator(".browser-pane").waitFor({ state: "hidden" });
   assert.equal(await popups(), 0, "closing the opener also removes its popup");
+  // Hold back the first page after the header, then fail it. This instance
+  // closes immediately afterwards, before the rest of the browser tests.
+  const page = await win.evaluate((id) => window.conversations.list.items(id, null, 150), ids[1]);
+  assert.ok(page.firstSeq > 0);
+  await app.evaluate(({ ipcMain }, { page, id }) => {
+    ipcMain.removeHandler("list:items");
+    let first = true;
+    ipcMain.handle("list:items", async (_, chat) => {
+      if (chat === id && first) {
+        first = false;
+        await new Promise((resolve) => { globalThis.finishRead = resolve; });
+        throw new Error("Simulated read failure");
+      }
+      return page;
+    });
+  }, { page, id: ids[1] });
+  await win.locator(".row").filter({ hasText: "Sample chat 1" }).click();
+  await win.locator(".transcript").getByRole("status").filter({ hasText: "Loading messages…" }).waitFor();
+  await app.evaluate(() => globalThis.finishRead());
+  await win.locator(".transcript").getByRole("button", { name: "Try again" }).click();
+  await win.locator(".transcript").getByText("Sample reply 107").waitFor();
+  console.log("Long chat loaded after retry");
   await shutdown();
   await start();
   await win.evaluate((base) => window.conversations.browser.open(base + "/restart"), base);

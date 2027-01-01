@@ -320,6 +320,14 @@ describe("the order", () => {
 });
 
 describe("what another PC can use", () => {
+  it("never fills a project name from another folder that a chat later visited", () => {
+    const folder = path.join(home, "Studio");
+    fs.mkdirSync(folder, { recursive: true });
+    const id = "folder:drafts";
+    const input = { ids: [id], labels: { [id]: "Studio" }, folders: { [id]: folder }, servers: {}, home, generic: () => false };
+    expect(projectsHere({ ...input, names: {} })[0]).toMatchObject({ name: null, place: null });
+    expect(projectsHere({ ...input, names: { [id]: "My sketches" } })[0].name).toBe("My sketches");
+  });
   it("a place under your own folder, never a path of this PC", () => {
     expect(placeOf(path.join(home, "Documents", "web"), home)).toEqual(["Documents", "web"]);
     expect(placeOf(path.join(root, "elsewhere"), home)).toBeNull();

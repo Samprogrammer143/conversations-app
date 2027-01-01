@@ -32087,9 +32087,12 @@ function cleanRepo(url) {
   return isRepoAddress(v) ? v : null;
 }
 function factsOf(id, folder, home, generic) {
-  if (!folder || !fs52.existsSync(folder)) return { place: null, repo: null };
+  return verifiedFacts(id, folder, home, generic) ?? { place: null, repo: null };
+}
+function verifiedFacts(id, folder, home, generic) {
+  if (!folder || !fs52.existsSync(folder)) return null;
   const at2 = projectIdForCwd(folder, home);
-  if (at2.projectId !== id || generic(at2.top)) return { place: null, repo: null };
+  if (at2.projectId !== id || generic(at2.top)) return null;
   return { place: placeOf2(at2.top, home), repo: cleanRepo(gitInfo(at2.top)?.remote) };
 }
 function recordsOf(stored, pending2) {
@@ -32319,8 +32322,9 @@ function idsToShare(own2, listed, team2, side = listed) {
 }
 function projectsHere(a) {
   return a.ids.filter((id) => id !== NO_PROJECT && !a.servers[id]).map((id) => {
-    const { place: place2, repo } = factsOf(id, a.folders[id], a.home, a.generic);
-    const name = a.names[id] ?? (isFolderId(id) && !place2 && a.labels[id] && a.labels[id] !== id.slice("folder:".length) ? a.labels[id] : null);
+    const facts2 = verifiedFacts(id, a.folders[id], a.home, a.generic);
+    const { place: place2, repo } = facts2 ?? { place: null, repo: null };
+    const name = a.names[id] ?? (facts2 && isFolderId(id) && !place2 && a.labels[id] && a.labels[id] !== id.slice("folder:".length) ? a.labels[id] : null);
     return { id, shown: true, place: place2, repo, name: name?.slice(0, 80) ?? null };
   });
 }

@@ -58,9 +58,13 @@ export function cleanRepo(url: string | null | undefined): string | null {
 
 /** Where a project's folder is and its repository, when the folder is really that project's. */
 export function factsOf(id: string, folder: string | undefined, home: string, generic: (p: string) => boolean): { place: string[] | null; repo: string | null } {
-  if (!folder || !fs.existsSync(folder)) return { place: null, repo: null };
+  return verifiedFacts(id, folder, home, generic) ?? { place: null, repo: null };
+}
+
+function verifiedFacts(id: string, folder: string | undefined, home: string, generic: (p: string) => boolean) {
+  if (!folder || !fs.existsSync(folder)) return null;
   const at = projectIdForCwd(folder, home);
-  if (at.projectId !== id || generic(at.top)) return { place: null, repo: null };
+  if (at.projectId !== id || generic(at.top)) return null;
   return { place: placeOf(at.top, home), repo: cleanRepo(gitInfo(at.top)?.remote) };
 }
 
@@ -348,9 +352,11 @@ export function projectsHere(a: { ids: string[]; names: Record<string, string>; 
   return a.ids
     .filter((id) => id !== NO_PROJECT && !a.servers[id])
     .map((id) => {
-      const { place, repo } = factsOf(id, a.folders[id], a.home, a.generic);
-      // (A folder outside your own has no place to go by: its name is said, or other PCs would show the id's.)
-      const name = a.names[id] ?? (isFolderId(id) && !place && a.labels[id] && a.labels[id] !== id.slice("folder:".length) ? a.labels[id] : null);
+      const facts = verifiedFacts(id, a.folders[id], a.home, a.generic);
+      const { place, repo } = facts ?? { place: null, repo: null };
+      // A verified folder outside home needs its name. A mismatched working directory
+      // must never supply a permanent name for a different project.
+      const name = a.names[id] ?? (facts && isFolderId(id) && !place && a.labels[id] && a.labels[id] !== id.slice("folder:".length) ? a.labels[id] : null);
       return { id, shown: true, place, repo, name: name?.slice(0, 80) ?? null };
     });
 }

@@ -119,12 +119,44 @@ describe("the sidebar", () => {
     expect(p).toMatchObject({ label: "Contracts", count: 1, where: shownPath(contract) });
     expect(listConversations(db, { scope: { kind: "project", id: "folder:yacht-contract" }, filter: "all" }, c).rows[0].projectLabel).toBe("Contracts");
   });
+  it("keeps separate projects with the same display name, including one with no chats", () => {
+    const c = ctx(["folder:yacht-contract", "folder:design"], { "folder:yacht-contract": "Plan", "folder:design": "Plan" });
+    const same = sidebarData(db, c, [], folders).projects.filter((p) => p.label === "Plan");
+    expect(same.map((p) => [p.id, p.count])).toEqual([["folder:design", 0], ["folder:yacht-contract", 1]]);
+  });
   it("says when a project's folder is gone, or on another PC", () => {
     const c = ctx(["folder:not-here", "github.com/me/away"]);
     const sb = sidebarData(db, c, [], { "folder:not-here": path.join(root, "not-here") });
     expect(sb.projects.find((p) => p.id === "folder:not-here")).toMatchObject({ where: expect.stringMatching(/^Its folder is gone: .*not-here$/) });
     expect(sb.projects.find((p) => p.id === "github.com/me/away")?.where).toMatch(/^Not on this /);
   });
+});
+
+it("keeps a chat in its own folder while commands visit a subfolder, a nested clone and an unrelated directory", () => {
+  const cwd = path.join(docs, "Studio");
+  const scratch = path.join(cwd, "assets", "drafts");
+  const clone = path.join(cwd, "example");
+  fs.mkdirSync(scratch, { recursive: true });
+  repo(clone, "https://example.invalid/design/example.git");
+  const id = "bbbbbbbb-0000-4000-8000-000000000001";
+  const projectsDir = path.join(root, "changing-cwd");
+  const dir = path.join(projectsDir, cwd.replace(/[^a-z0-9]/gi, "-"));
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, id + ".jsonl");
+  const db = openDb(":memory:");
+  try {
+    const ix = new Indexer(db, { projectsDir, repoDir: path.join(root, "empty"), home, thisMachine: "PC" });
+    const add = (at: string, n: number) => {
+      const type = n === 0 ? "user" : "assistant";
+      fs.appendFileSync(file, JSON.stringify({ sessionId: id, type, cwd: at, uuid: String(n), parentUuid: n ? String(n - 1) : null,
+        message: { role: type, content: n ? [{ type: "text", text: "One more step" }] : "Sketch a garden" } }) + "\n");
+      ix.scan();
+      expect(db.prepare("SELECT project_id, cwd FROM conversations WHERE id=?").get(id)).toMatchObject({ project_id: "folder:studio", cwd });
+    };
+    [cwd, scratch, clone, home, cwd].forEach(add);
+  } finally {
+    db.close();
+  }
 });
 
 describe("which folders have a row of their own", () => {

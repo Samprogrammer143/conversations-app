@@ -5,7 +5,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { DiffBlock, ToolCall, ToolKind, TranscriptItem } from "../../shared/types";
 import { summariseCalls } from "../../shared/summary";
 import { Icon, ToolIcon } from "../components/Icon";
-import { IconButton } from "../components/controls";
+import { Button, IconButton } from "../components/controls";
 import { LiveMarkdown } from "../components/LiveMarkdown";
 import { Markdown } from "../components/Markdown";
 import { api } from "../lib/api";
@@ -462,6 +462,8 @@ export function Transcript({
   away?: Away | null;
 }) {
   const [items, setItems] = useState<TranscriptItem[]>([]);
+  const [readFailed, setReadFailed] = useState(false);
+  const hasMessages = useStore((s) => s.detail?.row.id === id && s.detail.totalItems > 0);
   // (Only with more than one person in the workspace.)
   const me = useStore((s) => s.sidebar?.people?.find((p) => p.me));
   const [firstSeq, setFirstSeq] = useState(0);
@@ -485,8 +487,17 @@ export function Transcript({
 
   const load = useCallback(
     async (reason: "open" | "update") => {
-      const page = await api.list.items(id, null, PAGE);
-      if (shownId.current !== id) return;
+      const mine = visit.current;
+      if (reason === "open") setReadFailed(false);
+      const page = await api.list.items(id, null, PAGE).catch(() => null);
+      if (shownId.current !== id || mine !== visit.current) return;
+      // A late or failed read mustn't erase a page we already have. The header
+      // arrives separately, so it can already report messages while we wait.
+      if (!page || (!page.items.length && useStore.getState().detail?.totalItems)) {
+        setReadFailed(true);
+        return;
+      }
+      setReadFailed(false);
       setItems((prev) => {
         if (reason === "update" && prev.length && page.items.length) {
           // Keep older pages already loaded; replace the tail with the fresh one.
@@ -495,7 +506,7 @@ export function Transcript({
         }
         return page.items;
       });
-      if (reason === "open") setFirstSeq(page.firstSeq);
+      if (reason === "open" || known.current === null) setFirstSeq(page.firstSeq);
       else setFirstSeq((f) => Math.min(f, page.firstSeq));
       const pendingTexts = useStore.getState().sent[id] ?? [];
       const now = Date.now();
@@ -544,6 +555,7 @@ export function Transcript({
     firstSeen.current = new Map();
     setNewCount(0);
     setItems([]);
+    setFirstSeq(0);
     void load("open");
     const off = api.on("index-changed", (ids) => {
       if (!ids || ids.includes(id)) void load("update");
@@ -684,6 +696,13 @@ export function Transcript({
       }}
     >
       <div className="column">
+        {hasMessages && !items.length && !sent.length && !live.length && (
+          readFailed ? (
+            <div className="small-notice" role="alert">
+              Couldn’t load messages. <Button className="btn-small" onClick={() => void load("open")}>Try again</Button>
+            </div>
+          ) : <div className="small-notice" role="status">Loading messages…</div>
+        )}
         {blocks.map((b, i) => {
           if (b.kind === "you")
             return (

@@ -125,6 +125,21 @@ try {
   const kept = JSON.parse(fs.readFileSync(path.join(A.sync, "private.json"), "utf8")).chats[S]?.edits;
   check("made private, it keeps the project it had (also: none)", kept && "project" in kept && kept.project === null, JSON.stringify(kept));
 
+  // A tool's working directory can change before the very first upload.
+  const scratch = path.join(cwd, "assets", "drafts");
+  fs.mkdirSync(scratch, { recursive: true });
+  for (const [i, flags] of [[], ["--auto", "--cwd", scratch]].entries()) {
+    const id = "cccccccc-0000-4000-8000-00000000000" + i;
+    const file = path.join(dir, id + ".jsonl");
+    const lines = [cwd, scratch].map((at, j) => JSON.stringify({ type: "user", promptSource: "typed", uuid: id.slice(0, -1) + (j + 4),
+      sessionId: id, cwd: at, timestamp: new Date().toISOString(), message: { role: "user", content: "Test note" } }));
+    fs.writeFileSync(file, lines.join("\n") + "\n");
+    const result = run(A, ["push", "--transcript", file, "--json", ...flags]);
+    const meta = path.join(A.sync, "repo", "notes", id, "meta.json");
+    check(`a first ${i ? "automatic" : "manual"} upload uses the transcript's own folder after a directory change`,
+      result.status === 0 && fs.existsSync(meta) && JSON.parse(fs.readFileSync(meta)).machines["PC-A"].cwd === cwd, result.stderr);
+  }
+
   // A team's: each person's own, starting from what was there before the team.
   const alex = team(A, { team: true, name: "Alex" })?.me;
   run(B, ["pull-all", "--json", "--no-local"]);
