@@ -15,14 +15,34 @@ export const PERCY_TAB = "percy";
 const TOOLS = new Set(["navigate", "read_page", "find", "get_page_text", "form_input", "computer"]);
 const ACTIONS = new Set(["screenshot", "scroll", "scroll_to", "left_click", "type", "key"]);
 /** The longest one step in the browser may take: after that he is told that it didn't answer, and thinks on. */
-const STEP_MS = 60_000;
+const STEP_MS = 30_000;
 /** His own tab and those his clicks opened, at most. */
 const TABS = 4;
 const NO_PAGE = "No page is open in your tab of the browser yet.";
 
 /** `existing`: the browser if it has been made already (his tab is closed without making one). */
-export function browserPort(d: { pane: () => BrowserPane; existing: () => BrowserPane | null; preferences: () => BrowserPreferences }): BrowserPort {
+export function browserPort(d: { pane: () => BrowserPane; existing: () => BrowserPane | null; preferences: () => BrowserPreferences }, stepMs = STEP_MS): BrowserPort {
   let stop = new AbortController();
+  async function bounded<T>(pane: BrowserPane, o: AgentOwner, id: number, action: Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        action,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            if (stop.signal === o.signal) {
+              pane.markStalled(PERCY_TAB, id);
+              stop.abort();
+              stop = new AbortController();
+            }
+            reject(new AgentRefused("This step timed out. The tab was left open. Open an address to continue in a fresh tab."));
+          }, stepMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   const off = () => (d.preferences().enabled ? null : "Models may not use the built-in browser here: the user switched that off in Pigeon’s settings.");
   /** `search`: the one thing that goes ahead where the browser would ask, a search of his own (its words are in the address). */
   const owner = (search: boolean, held: { why?: string }): AgentOwner => ({
@@ -51,18 +71,15 @@ export function browserPort(d: { pane: () => BrowserPane; existing: () => Browse
       try {
         const pane = d.pane();
         // (His own tab is opened when he first needs it. A click may have opened another: then he is in that one.)
-        const tab = pane.agentTabsContext(PERCY_TAB, o, true).availableTabs[0];
+        let tab = pane.agentTabsContext(PERCY_TAB, o, true).availableTabs[0];
         if (!tab) return fail("The browser couldn’t open a tab.");
-        // (A tab made this moment: a page opened now could be lost to its empty one.)
-        await pane.agentReady(PERCY_TAB, o);
+        if (tool === "navigate" && typeof args.url === "string" && !/^(back|forward)$/i.test(args.url.trim())) {
+          pane.recoverTab(PERCY_TAB, o, tab.tabId);
+          tab = pane.agentTabsContext(PERCY_TAB, o, true).availableTabs[0];
+        }
         // (Reading an empty tab never answers.)
         if (tool !== "navigate" && ["", "about:blank"].includes(pane.agentTabsContext(PERCY_TAB, o, false).availableTabs[0]?.url ?? "")) return fail(NO_PAGE);
-        let late: ReturnType<typeof setTimeout> | undefined;
-        const r = await Promise.race([
-          runTool(pane, PERCY_TAB, o, tool, { ...args, tabId: tab.tabId }),
-          new Promise<null>((ok) => (late = setTimeout(() => ok(null), STEP_MS))),
-        ]).finally(() => clearTimeout(late));
-        if (!r) return fail("The browser didn’t answer in a minute, so this step was given up. The page may be stuck: open it again, or another one.");
+        const r = await bounded(pane, o, tab.tabId, runTool(pane, PERCY_TAB, o, tool, { ...args, tabId: tab.tabId }));
         const text = r.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
         return { text: r.isError && held.why ? `${KEPT}: ${held.why}.` : text, isError: !!r.isError, images: r.content.flatMap((c) => (c.type === "image" ? [{ data: c.data, mimeType: c.mimeType }] : [])) };
       } catch (e) {
@@ -75,8 +92,10 @@ export function browserPort(d: { pane: () => BrowserPane; existing: () => Browse
       try {
         const pane = d.pane();
         const o = owner(false, {});
-        if (!pane.agentTabsContext(PERCY_TAB, o, false).availableTabs.length) return NO_PAGE;
-        const r = await pane.agentDescribe(PERCY_TAB, o, refs.map((x) => (x === null ? null : Number(/^ref_(\d{1,6})$/.exec(x)?.[1] ?? 0))));
+        const tab = pane.agentTabsContext(PERCY_TAB, o, false).availableTabs[0];
+        if (!tab) return NO_PAGE;
+        const ids = refs.map((x) => (x === null ? null : Number(/^ref_(\d{1,6})$/.exec(x)?.[1] ?? 0)));
+        const r = await bounded(pane, o, tab.tabId, pane.agentDescribe(PERCY_TAB, o, ids));
         return { url: r.url, title: r.title, targets: r.targets, asks: pane.agentQuestion(PERCY_TAB, o) };
       } catch (e) {
         return words(e);

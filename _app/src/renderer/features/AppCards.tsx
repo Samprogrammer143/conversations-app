@@ -93,7 +93,7 @@ export function PercySiteCard({ message, n, site }: { message: string; n: number
   const away = !!slots.here;
   const open = () => {
     setErr(null);
-    void api.percy.signIn(message, n).then((r) => (r.ok ? useStore.setState({ percyBrowser: true }) : setErr(r.err ?? "It couldn’t be opened.")), () => setErr("It couldn’t be opened. Try again."));
+    void api.percy.signIn(message, n).then((r) => (!r.ok && setErr(r.err ?? "It couldn’t be opened.")), () => setErr("It couldn’t be opened. Try again."));
   };
   return (
     <div className="percy-app percy-site" role="group" aria-label={site.site}>

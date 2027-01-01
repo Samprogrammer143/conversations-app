@@ -2,6 +2,13 @@
 
 // src/preload/page.ts
 var import_electron = require("electron");
+var edited = false;
+for (const event of ["beforeinput", "input", "change", "compositionstart", "drop"]) {
+  window.addEventListener(event, () => {
+    if (!edited) import_electron.ipcRenderer.send("page:edited");
+    edited = true;
+  }, true);
+}
 import_electron.contextBridge.executeInMainWorld({
   func: (ask, tell) => {
     const own = { confirm: window.confirm.bind(window), alert: window.alert.bind(window) };

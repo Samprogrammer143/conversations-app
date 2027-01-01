@@ -29,7 +29,7 @@ import { slots } from "../lib/slots";
 import { useStore } from "../lib/store";
 import { PercyAppCard, PercySiteCard } from "./AppCards";
 import { modelMenu, useModelList } from "./Automations";
-import { BrowserPane } from "./Browser";
+import { BrowserChip, BrowserPane } from "./Browser";
 import { ImageViewer, type ShownImage } from "./InlineImages";
 import { HisReaction, YourReaction } from "./Reactions";
 
@@ -297,6 +297,7 @@ export function mood(s: PercyState): { line: string; look: PoseName } {
 }
 
 function Top({ s, sidebarToggle }: { s: PercyState; sidebarToggle: boolean }) {
+  const browser = useStore((x) => x.browser?.scope === "percy" ? x.browser : null);
   const { line, look } = mood(s);
   const snoozed = !!s.snoozedUntil && s.snoozedUntil > Date.now();
   const snooze = (hours: number | null) => {
@@ -313,6 +314,7 @@ function Top({ s, sidebarToggle }: { s: PercyState; sidebarToggle: boolean }) {
   return (
     <div className={`detail-toolbar drag percy-top${sidebarToggle ? " with-back" : ""}`}>
       {sidebarToggle && <SidebarToggle />}
+      {browser?.open && !browser.shown && <BrowserChip state={browser} />}
       {/* Himself, in the middle; in one line where there is little room (P17 to P19). */}
       <div className="percy-self">
         <span className="percy-big">
@@ -763,10 +765,9 @@ function PercyChat({ s, sidebarToggle }: { s: PercyState; sidebarToggle: boolean
   const cap = s.settings.cap;
   const newest = s.messages.findLast((m) => m.kind === "answer" || m.kind === "said" || m.kind === "ask")?.id;
   // The browser beside him, once a card of his has opened a page there; put away again, his chat is as it was.
-  const web = useStore((x) => (x.percyBrowser && x.browser?.shown ? x.browser : null));
+  const web = useStore((x) => (x.browser?.scope === "percy" && x.browser.shown ? x.browser : null));
   // (A scroll bar that shows goes along with his chat's new width.)
   useEffect(() => void window.dispatchEvent(new Event("resize")), [!!web]);
-  useEffect(() => () => void (useStore.getState().browser?.shown || useStore.setState({ percyBrowser: false })), []);
   return (
     <section className={`detail percy-chat${web ? " browser-beside" : ""}`} aria-label="Chat with Percy">
       <Top s={s} sidebarToggle={sidebarToggle} />

@@ -1363,19 +1363,29 @@ function registerBrowser() {
     });
   };
   browserHandle("browser:state", () => browser().state());
+  browserHandle("browser:focus", (scope) => {
+    if (typeof scope !== "string" || scope.length > 32768 ||
+        !(scope === "home" || scope === PERCY_TAB || scope.startsWith("new:") || isUuid(scope))) throw new Error(BAD_ID);
+    return browser().focus(scope);
+  });
+  browserHandle("browser:adopt", (draft, id) => {
+    if (typeof draft === "string" && draft.startsWith("new:") && isUuid(id)) browserPane?.adopt(draft, id);
+  });
   browserHandle("browser:open", (url: unknown) => typeof url === "string" && url.length <= 8000 && isWebUrl(url) && browser().open(url) != null);
   browserHandle("browser:navigate", (typed: unknown) => typeof typed === "string" && typed.length <= 8000 && browser().navigate(typed));
   browserHandle("browser:back", () => browser().back());
   browserHandle("browser:forward", () => browser().forward());
   browserHandle("browser:reload", () => browser().reload());
   browserHandle("browser:select", (id: unknown) => (typeof id === "number" ? browser().select(id) : undefined));
-  browserHandle("browser:close", (id: unknown) => (typeof id === "number" ? browser().close(id) : undefined));
+  browserHandle("browser:close", (id: unknown) => (typeof id === "number" && browser().belongs(id) ? browser().close(id) : undefined));
   browserHandle("browser:chooseLogin", async (id: unknown, key: unknown, index: unknown) => {
     if (typeof id !== "number" || typeof key !== "string" || !(index === null || (typeof index === "number" && Number.isInteger(index)))) return { ok: false, err: "Invalid choice." };
+    if (!browser().belongs(id)) return { ok: false, err: "This tab is in another chat." };
     return browser().chooseLogin(id, key, index);
   });
   browserHandle("browser:answerSave", async (id: unknown, answer: unknown) => {
     if (typeof id !== "number" || (answer !== "save" && answer !== "never" && answer !== "dismiss")) return { ok: false, err: "Invalid answer." };
+    if (!browser().belongs(id)) return { ok: false, err: "This tab is in another chat." };
     const r = await browser().answerSave(id, answer);
     // A save (or a never) goes to the workspace's other PCs soon.
     if (r.ok && answer !== "dismiss") passwordSync?.schedule();
@@ -1391,6 +1401,7 @@ function registerBrowser() {
     else if (tab?.agent?.name) browserPane?.closeOwn(PERCY_TAB);
   });
   browserHooks.released = (key) => browserPane?.releaseKey(key);
+  browserHooks.identified = (key, id) => browserPane?.adopt("starting:" + key, id);
   // Another model as an agent (start_agent): the app's own model lists, Settings > Chats, and the
   // two engines the chats already use.
   configureAgents({
@@ -1470,6 +1481,10 @@ function registerBrowser() {
             return link.url;
           },
           testBrowserRelease: (conversationId: string) => links.get(conversationId)?.release(),
+          testBrowserTrim: () => browser().trim(Date.now() + 3600000),
+          testPercyWeb: browserPort({ pane: browser, existing: () => browserPane, preferences: () => readBrowserPreferences(currentWorkspace().dataDir) }, 1800),
+          testBrowserScope: (scope: string) => browser().focus(scope),
+          testBrowserState: (scope: string) => browser().stateFor(scope),
           // A pretend chat's mode changed mid-chat (as switching it in the composer does).
           testBrowserMode: (conversationId: string, mode: "default" | "acceptEdits" | "auto" | "plan") => { modes.set(conversationId, mode); },
           testBrowserResetPasswords: () => vaultFor(currentWorkspace().dataDir).reset(),
@@ -1487,8 +1502,8 @@ function registerBrowser() {
     (e) => log("browser", `the browser's tools didn't start: ${(e as Error).message}`),
   );
   // Only the main window places the page (never another window's renderer).
-  ipcMain.on("browser:bounds", (e, b: unknown) => {
-    if (!mainWin || e.sender !== mainWin.webContents) return;
+  ipcMain.on("browser:bounds", (e, b: unknown, scope: unknown) => {
+    if (!mainWin || e.sender !== mainWin.webContents || e.senderFrame !== mainWin.webContents.mainFrame || scope !== browserPane?.scope) return;
     const ok = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 20000;
     const r = b as { x?: unknown; y?: unknown; width?: unknown; height?: unknown } | null;
     browser().setBounds(r && ok(r.x) && ok(r.y) && ok(r.width) && ok(r.height) ? { x: r.x, y: r.y, width: r.width, height: r.height } : null);
@@ -2291,6 +2306,7 @@ async function saveEdits(id: string, edits: { field: EditField; value: EditValue
     broadcast("index-changed", [id]);
     return { ok: false, err: r.json?.err ?? r.stderr.split("\n")[0] ?? "The change couldn't be saved" };
   }
+  if (deleting) browserPane?.removeChat(id);
   const queued = !!r.json?.queued;
   scheduler.noteEdit(`${EDIT_TEXT[field](value)} a conversation${queued ? ` on this ${PC}` : ""}`, queued);
   index.scan("edit");
@@ -3722,7 +3738,7 @@ function registerIpc() {
       if (page) {
         let shown: number | null = null;
         try {
-          shown = browser().open(page, { show: true });
+          shown = browser().open(page, { show: true, scope: isUuid(rawId) ? rawId : undefined });
         } catch {}
         if (shown == null) void shell.openExternal(page).catch(() => {});
       }
@@ -4391,7 +4407,7 @@ function registerPercy() {
     const key = `${id(m)}/${String(n)}`;
     return (
       percy?.core.signIn(id(m), n, (url) => {
-        const tab = browser().bringUp(url, signInTabs.get(key));
+        const tab = browser().bringUp(PERCY_TAB, url, signInTabs.get(key));
         if (tab !== null) signInTabs.set(key, tab);
         return tab !== null;
       }) ?? { ok: false, err: "Percy isn’t here now." }

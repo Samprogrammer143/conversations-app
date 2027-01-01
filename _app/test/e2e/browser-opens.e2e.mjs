@@ -85,6 +85,8 @@ try {
   await win.evaluate(() => window.conversations.browser.setShown(false));
 
   // 1. New tabs, in a chat whose tab isn't on the screen
+  const focus = (scope) => app.evaluate((_, id) => globalThis.testBrowserScope(id), scope);
+  await focus("opens");
   const u = await chat("opens", "auto");
   const t = await open(u, "/start");
   const a = await click(u, t, "By address");
@@ -165,6 +167,7 @@ try {
 
   // A page a script ran in keeps no hold on another one that is given something of yours.
   await prefs({ setting: "allowScripts", value: true });
+  await focus("scripts");
   const s = await chat("scripts", "auto");
   const from = await open(s, "/start");
   const made = (await click(s, from, "By address")).is.tabId;
@@ -200,6 +203,7 @@ try {
   await unseen("beside nothing");
   check("what you were typing in keeps the keyboard", (await win.evaluate(() => document.activeElement.id)) === "typing" && (await main.evaluate((w) => w.webContents.isFocused() || !w.isFocused())));
   const pair = await Promise.all([unseen("two at once, one"), unseen("two at once, the other")]);
+  await focus("unseen-two at once, one");
   await win.evaluate(async (id) => (await window.conversations.browser.setShown(true), window.conversations.browser.select(id)), pair[0]);
   await main.evaluate((w) => w.hide());
   await wait(500);
@@ -208,7 +212,9 @@ try {
   await wait(500);
   const extra = () => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().filter((w) => w.getOpacity() === 0).length);
   check("one window of no size is what it takes", (await extra()) === 1);
-  for (const x of (await state()).tabs) await win.evaluate((id) => window.conversations.browser.close(id), x.id);
+  for (const scope of ["opens", "opens-other", "asks", "scripts", "unseen-beside nothing", "unseen-two at once, one", "unseen-two at once, the other", "unseen-window hidden"]) {
+    for (const x of (await focus(scope)).tabs) await win.evaluate((id) => window.conversations.browser.close(id), x.id);
+  }
   await wait(300);
   check("…and it goes with the tabs", (await extra()) === 0);
 } catch (e) {

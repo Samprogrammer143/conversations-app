@@ -12132,6 +12132,7 @@ function setBrowserPreferences(read4) {
 }
 var BROWSER_SERVER = "conversations_browser";
 var browserHooks = { released: (_key) => {
+}, identified: (_key, _id) => {
 } };
 function setToolServer(fn) {
   urlFor = fn;
@@ -12147,6 +12148,7 @@ function registerChat(who) {
   return {
     key: key3,
     url,
+    identified: (id) => browserHooks.identified(key3, id),
     cancel: () => turn.abort(),
     resume: () => {
       if (turn.signal.aborted) turn = new AbortController();
@@ -21639,6 +21641,7 @@ var ChatSession = class extends EventEmitter10 {
           const before = this.id;
           if (this.remote && !/^[\w-]{1,100}$/.test(m.session_id)) throw new Error("What the server sent made no sense.");
           this.id = m.session_id;
+          if (isNew) this.browserLink?.identified(this.id);
           const planning = (again || this.planningThere) && this.bypass && m.permissionMode === "plan";
           this.set({ model: m.model, permissionMode: planning ? "plan" : this.opts.rejoin?.mode ?? this.modeShown(m.permissionMode) });
           this.keep({ chatId: this.id, model: m.model });
@@ -26067,6 +26070,8 @@ var CHANNELS = [
   "agy:install",
   "agy:usage",
   "browser:state",
+  "browser:focus",
+  "browser:adopt",
   "browser:preferences",
   "browser:configure",
   "browser:passwords",
@@ -28411,10 +28416,19 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   preferences;
   vault;
   tabs = /* @__PURE__ */ new Map();
-  order = [];
-  activeId = null;
+  groups = /* @__PURE__ */ new Map();
+  membership = /* @__PURE__ */ new Map();
+  front = this.group("home");
+  get scope() {
+    return this.front.scope;
+  }
+  get activeId() {
+    return this.front.activeId;
+  }
+  get shown() {
+    return this.front.shown;
+  }
   bounds = null;
-  shown = false;
   session;
   popups = 0;
   lastPageTab = 0;
@@ -28447,24 +28461,138 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   get partition() {
     return this.session;
   }
-  state() {
-    const active = this.activeId != null ? this.tabs.get(this.activeId) : void 0;
+  group(scope) {
+    let g = this.groups.get(scope);
+    if (!g) {
+      g = { scope, activeId: null, shown: false, order: [] };
+      this.groups.set(scope, g);
+    }
+    return g;
+  }
+  forAgent(key3, owner) {
+    const pending2 = key3 === "percy" ? key3 : "starting:" + key3;
+    if (key3 !== "percy" && owner.conversationId && this.groups.has(pending2)) this.adopt(pending2, owner.conversationId);
+    return this.group(owner.conversationId ?? pending2);
+  }
+  belongs(id) {
+    return this.membership.get(id) === this.front;
+  }
+  // The session and history never leave this workspace. Save Chromium's stack
+  // in memory only. Live model leases (including pending approvals), edited
+  // documents and windows that depend on their opener cannot be discarded.
+  parked = /* @__PURE__ */ new Map();
+  edited = /* @__PURE__ */ new Set();
+  stalled = /* @__PURE__ */ new Set();
+  touched = /* @__PURE__ */ new Map();
+  trimTimer;
+  trimSoon() {
+    if (this.trimTimer || !this.tabs.size) return;
+    this.trimTimer = setTimeout(() => {
+      this.trimTimer = void 0;
+      this.trim();
+      this.trimSoon();
+    }, 6e4);
+    this.trimTimer.unref();
+  }
+  trim(now = Date.now()) {
+    const byAge = [...this.touched].sort((a, b) => a[1] - b[1]);
+    for (const [id, at2] of byAge) {
+      if (now - at2 < (this.tabs.size > MAX_TABS ? 6e4 : 10 * 6e4)) break;
+      const t = this.tabs.get(id);
+      if (!t || id === this.activeId && this.shown || this.owners.has(id) || this.awake.has(id) || this.edited.has(id) || this.pendingSave.has(id) || this.candidate.has(id) || this.fillGuards.has(id) || this.popupsOf.get(id)?.size || this.boxes.has(id) || this.tiedTo(id).length || this.scripted.has(id)) continue;
+      const wc = t.view.webContents;
+      if (wc.isDestroyed() || wc.isLoading() || wc.isCurrentlyAudible() || wc.isDevToolsOpened() || wc.mainFrame.frames.length) continue;
+      const entries2 = wc.navigationHistory.getAllEntries();
+      const index2 = wc.navigationHistory.getActiveIndex();
+      if (!entries2[index2] || !entries2.every((e) => isWebUrl(e.url))) continue;
+      this.parked.set(id, { tab: { ...t.tab, fillOffer: null, notice: null }, history: { entries: entries2, index: index2 } });
+      this.releaseView(id, t.view);
+    }
+  }
+  restoreTab(id, agent) {
+    const asleep = this.parked.get(id);
+    const group2 = this.membership.get(id);
+    if (!asleep || !group2) return id;
+    const url = asleep.history.entries[asleep.history.index].url;
+    const next = this.open(url, { scope: group2.scope, show: false, background: true, restore: asleep.history, agent });
+    if (next == null) return id;
+    group2.order.pop();
+    group2.order[group2.order.indexOf(id)] = next;
+    if (group2.activeId === id) group2.activeId = next;
+    for (const [chat2, old] of this.lastTab) if (old === id) this.lastTab.set(chat2, next);
+    this.membership.delete(id);
+    this.parked.delete(id);
+    return next;
+  }
+  focus(scope) {
+    if (scope === this.front.scope) return this.state();
+    if (this.activeId != null && this.tabs.has(this.activeId)) this.touched.set(this.activeId, Date.now());
+    if (!this.front.order.length) this.groups.delete(this.front.scope);
+    this.front = this.group(scope);
+    this.bounds = null;
+    if (this.shown && this.activeId != null) this.restoreTab(this.activeId);
+    this.place();
+    this.checkFormSoon();
+    this.changed();
+    this.trimSoon();
+    return this.state();
+  }
+  /** A draft or model that received its id after opening a tab. */
+  adopt(from, id) {
+    const g = this.groups.get(from);
+    if (!g || from === id) return;
+    const target2 = this.group(id);
+    for (const tab of g.order) {
+      this.membership.set(tab, target2);
+      const owner = this.owners.get(tab)?.owner;
+      if (owner && !owner.conversationId) owner.conversationId = id;
+    }
+    target2.order.unshift(...g.order);
+    if (g.activeId != null && (target2.activeId == null || from.startsWith("new:"))) target2.activeId = g.activeId;
+    target2.shown ||= g.shown;
+    this.groups.delete(from);
+    if (this.front === g) {
+      this.front = target2;
+      this.bounds = null;
+    }
+    this.place();
+    this.changed();
+  }
+  removeChat(id) {
+    const g = this.groups.get(id);
+    if (!g) return;
+    g.shown = false;
+    for (const tab of [...g.order]) this.close(tab);
+    if (g !== this.front) this.groups.delete(id);
+  }
+  stateFor(scope) {
+    return this.state(this.group(scope));
+  }
+  state(g = this.front) {
+    const active = g.activeId != null ? this.tabs.get(g.activeId) : void 0;
     const h = active?.view.webContents.navigationHistory;
     return {
-      open: this.tabs.size > 0,
-      shown: this.shown && this.tabs.size > 0,
-      tabs: this.order.map((id) => ({ ...this.tabs.get(id).tab })),
-      activeId: this.activeId,
+      scope: g.scope,
+      open: g.order.length > 0,
+      shown: g.shown && g.order.length > 0,
+      tabs: g.order.map((id) => ({ ...(this.tabs.get(id) ?? this.parked.get(id)).tab })),
+      activeId: g.activeId,
       canGoBack: !!h?.canGoBack(),
       canGoForward: !!h?.canGoForward()
     };
   }
+  lastSent = "";
   changed() {
-    this.emit("state", this.state());
+    const state2 = this.state();
+    const signature = JSON.stringify(state2);
+    if (signature === this.lastSent) return;
+    this.lastSent = signature;
+    this.emit("state", state2);
   }
   /** A new tab with this address, made the active one (unless background), and the pane shown (unless show is false). */
   open(url, opts = {}) {
-    if (!(isWebUrl(url) || opts.agent && url === "about:blank") || this.tabs.size >= MAX_TABS) return null;
+    const group2 = opts.agent ? this.forAgent(opts.agent.key, opts.agent.owner) : opts.scope ? this.group(opts.scope) : this.front;
+    if (!(isWebUrl(url) || opts.agent && url === "about:blank") || !opts.restore && group2.order.length >= MAX_TABS) return null;
     if (opts.agent && url !== "about:blank") this.requireSite(url);
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true }, ...opts.made ? { webContents: opts.made } : {} });
     view.setBorderRadius?.(0);
@@ -28473,7 +28601,11 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     const id = wc.id;
     const tab = { id, url, title: url, loading: true, agent: null };
     this.tabs.set(id, { view, tab });
-    this.order.push(id);
+    group2.order.push(id);
+    this.membership.set(id, group2);
+    wc.ipc.on("page:edited", () => this.edited.add(id));
+    this.touched.set(id, Date.now());
+    this.trimSoon();
     this.guard(wc);
     if (opts.agent) {
       this.owners.set(id, { ...opts.agent, idle: null, control: new AbortController() });
@@ -28557,22 +28689,32 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     wc.on("did-stop-loading", () => {
       if (this.candidate.has(id)) this.lookForLogin(id, 800, false);
     });
+    wc.audioMuted = group2 !== this.front;
+    if (opts.restore) {
+      void wc.navigationHistory.restore(opts.restore).catch(() => {
+      });
+      return id;
+    }
     if (!opts.made) void wc.loadURL(url).catch(() => {
     });
-    if (opts.show !== false) this.shown = true;
-    if (!opts.background || this.activeId == null) this.select(id);
-    else {
+    if (opts.show !== false) group2.shown = true;
+    if (!opts.background || group2.activeId == null) group2.activeId = id;
+    if (group2 === this.front) {
+      this.checkFormSoon();
       this.place();
       this.changed();
     }
     return id;
   }
   /** A page you asked for: in the tab it was opened in before, if that is still there, else in a new one of yours. Null: no more fit. */
-  bringUp(url, before) {
-    if (before === void 0 || !this.tabs.has(before)) return this.open(url);
-    this.select(before);
-    this.setShown(true);
-    return before;
+  bringUp(scope, url, before) {
+    const group2 = this.group(scope);
+    if (before === void 0 || this.membership.get(before) !== group2) return this.open(url, { scope });
+    group2.shown = true;
+    group2.activeId = this.restoreTab(before);
+    this.place();
+    this.changed();
+    return group2.activeId;
   }
   /** What a page may not do: open windows of its own (they open as tabs here), or leave the web. */
   guard(wc) {
@@ -28598,7 +28740,11 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
       }
       if (isWebUrl(url) && now - this.lastPageTab > 1e3) {
         this.lastPageTab = now;
-        setImmediate(() => this.open(url, { show: false, background: true }));
+        const opener = wc.id;
+        setImmediate(() => {
+          const source2 = this.membership.get(opener);
+          if (source2) this.open(url, { scope: source2.scope, show: false, background: true });
+        });
       }
       return { action: "deny" };
     });
@@ -28618,6 +28764,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
       const mine = this.popupsOf.get(wc.id) ?? /* @__PURE__ */ new Set();
       mine.add(child);
       this.popupsOf.set(wc.id, mine);
+      if (!this.belongs(wc.id)) child.hide();
       child.once("closed", () => {
         this.popups = Math.max(0, this.popups - 1);
         mine.delete(child);
@@ -28650,9 +28797,9 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     }
     if (!this.allowedForModel(url || "about:blank")) return void this.blockedNav.set(from, url), no;
     const { key: key3 } = o;
-    const mine = this.ownTabs(key3);
-    const oldest = mine.length >= (o.owner.tabs ?? OWN_TABS) ? mine.find((id) => id !== from && !this.lastInput.has(id)) : void 0;
-    if (this.tabs.size >= MAX_TABS || oldest === void 0 && mine.length >= (o.owner.tabs ?? OWN_TABS)) {
+    const mine = this.ownTabs(key3, o.owner);
+    const oldest = mine.length >= (o.owner.tabs ?? OWN_TABS) ? mine.find((id) => id !== from && !this.lastInput.has(id) && !this.edited.has(id) && !this.stalled.has(id)) : void 0;
+    if (this.membership.get(from).order.length >= MAX_TABS || oldest === void 0 && mine.length >= (o.owner.tabs ?? OWN_TABS)) {
       this.say(from, `The page tried to open a new tab (${at2}), but there are too many open, so it was blocked. Ask the user to close some.`);
       return no;
     }
@@ -28665,7 +28812,8 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
       this.agentState(id, "idle");
       if (oldest !== void 0) setImmediate(() => this.tabs.has(oldest) && this.close(oldest));
     };
-    const how = { show: false, background: !!o.owner.quiet || this.activeId !== from, agent: { key: key3, owner: o.owner } };
+    const parent = this.membership.get(from);
+    const how = { show: false, background: !!o.owner.quiet || parent.activeId !== from, agent: { key: key3, owner: o.owner } };
     if (this.scripted.has(from)) {
       if (sends || !isWebUrl(url)) {
         this.say(from, `The page tried to open a new tab (${at2}), which isn't possible after a script has run in it, so it was blocked. Load the page again and press it once more.`);
@@ -28757,18 +28905,19 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     const text4 = this.boxes.get(id);
     return text4 === void 0 ? "" : `The page is showing the user a box: \u201C${text4.replace(/\s+/g, " ").trim().slice(0, 300)}\u201D. It waits for them to answer it on their screen, and does nothing else until then. Tell them.`;
   }
-  ownTabs(key3) {
-    return this.order.filter((id) => this.owners.get(id)?.key === key3);
+  ownTabs(key3, owner) {
+    const group2 = owner && this.forAgent(key3, owner);
+    return [...this.owners].filter(([id, o]) => o.key === key3 && (!group2 || this.membership.get(id) === group2)).map(([id]) => id);
   }
   /** Every tab a key has, and which it works in. */
   agentTabs(key3, owner) {
     const now = this.ownTab(key3, owner);
-    return this.ownTabs(key3).map((id) => ({ ...this.tabInfo(id), current: id === now }));
+    return this.ownTabs(key3, owner).map((id) => ({ ...this.tabInfo(id), current: id === now }));
   }
   /** Works in another of its own tabs from now on, or closes one (never the last). */
   agentTurnTo(key3, owner, id, shut) {
     if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
-    const mine = this.ownTabs(key3);
+    const mine = this.ownTabs(key3, owner);
     if (!mine.includes(id)) throw new AgentRefused("That is none of your own tabs.");
     if (!shut) return void this.current.set(key3, id);
     if (mine.length === 1) throw new AgentRefused("It is your only tab: it stays.");
@@ -28789,21 +28938,44 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     wc.on("will-attach-webview", (e) => e.preventDefault());
   }
   select(id) {
-    if (!this.tabs.has(id)) return;
-    this.activeId = id;
+    if (!this.belongs(id)) return;
+    this.front.activeId = this.restoreTab(id);
+    this.touched.set(this.front.activeId, Date.now());
     this.checkFormSoon();
     this.place();
     this.changed();
   }
   close(id) {
+    const group2 = this.membership.get(id);
+    if (!group2) return;
+    this.membership.delete(id);
+    group2.order = group2.order.filter((x) => x !== id);
+    if (group2.activeId === id) group2.activeId = group2.order.at(-1) ?? null;
+    if (!group2.order.length) group2.shown = false;
+    if (group2 === this.front && group2.activeId != null && group2.shown && this.parked.has(group2.activeId)) this.restoreTab(group2.activeId);
+    if (this.parked.delete(id)) {
+      this.forgetTab(id);
+      this.changed();
+      return;
+    }
     const t = this.tabs.get(id);
     if (!t) return;
+    this.releaseView(id, t.view);
+    this.forgetTab(id);
+    this.checkFormSoon();
+    this.place();
+    this.changed();
+  }
+  releaseView(id, view) {
+    this.stalled.delete(id);
+    this.edited.delete(id);
+    this.touched.delete(id);
     this.putDown(id);
     const win = this.win();
-    if (win?.contentView.children.includes(t.view)) win.contentView.removeChildView(t.view);
+    if (win?.contentView.children.includes(view)) win.contentView.removeChildView(view);
     this.tabs.delete(id);
     this.sleep(id);
-    if (t.view.webContents && !t.view.webContents.isDestroyed()) t.view.webContents.close();
+    if (view.webContents && !view.webContents.isDestroyed()) view.webContents.close();
     this.tied.delete(id);
     for (const [a, b] of this.tied) if (b === id) this.tied.delete(a);
     for (const m of [this.said, this.question, this.reply, this.boxes]) m.delete(id);
@@ -28830,13 +29002,6 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     this.loginPosts.delete(id);
     clearTimeout(this.noticeTimers.get(id));
     this.noticeTimers.delete(id);
-    this.forgetTab(id);
-    this.order = this.order.filter((x) => x !== id);
-    if (this.activeId === id) this.activeId = this.order[this.order.length - 1] ?? null;
-    if (!this.tabs.size) this.shown = false;
-    this.checkFormSoon();
-    this.place();
-    this.changed();
   }
   navigate(typed) {
     const url = addressFor(typed);
@@ -28900,8 +29065,10 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   }
   /** Beside the chat, or collapsed to the chip. */
   setShown(shown2) {
-    if (this.shown === shown2 || !this.tabs.size) return;
-    this.shown = shown2;
+    if (this.shown === shown2 || !this.front.order.length) return;
+    if (!shown2 && this.activeId != null) this.touched.set(this.activeId, Date.now());
+    this.front.shown = shown2;
+    if (shown2 && this.activeId != null) this.restoreTab(this.activeId);
     this.checkFormSoon();
     this.place();
     this.changed();
@@ -28953,7 +29120,12 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
       for (const ev of ["hide", "show", "minimize", "restore"]) win.on(ev, () => this.place(ev === "show" || ev === "restore"));
     }
     const away = !win.isVisible() || win.isMinimized();
-    for (const { view } of this.tabs.values()) view.webContents.audioMuted = away;
+    for (const [id, { view }] of this.tabs) view.webContents.audioMuted = away || !this.belongs(id);
+    for (const [id, children2] of this.popupsOf) for (const child of children2) {
+      if (child.isDestroyed()) continue;
+      if (!this.belongs(id) && child.isVisible()) child.hide();
+      else if (this.belongs(id) && !away && !child.isVisible()) child.showInactive();
+    }
     for (const [id, { view }] of this.tabs) {
       const on2 = id === this.activeId && this.shown && !!this.bounds && !(this.awake.has(id) && !win.isVisible());
       if (on2) {
@@ -28978,15 +29150,17 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
   /** Which tab is whose (a chat's key). */
   owners = /* @__PURE__ */ new Map();
   ownTab(key3, owner) {
+    const group2 = owner && this.forAgent(key3, owner);
     const current2 = this.current.get(key3);
-    if (current2 != null && this.tabs.has(current2) && this.owners.get(current2)?.key === key3) return current2;
+    const matches2 = (id) => !group2 || this.membership.get(id) === group2;
+    if (current2 != null && matches2(current2) && this.tabs.has(current2) && this.owners.get(current2)?.key === key3) return current2;
     let found2 = null;
-    for (const [id, o] of this.owners) if (o.key === key3 && this.tabs.has(id)) found2 = id;
+    for (const [id, o] of this.owners) if (o.key === key3 && matches2(id) && this.tabs.has(id)) found2 = id;
     const before = owner?.conversationId ? this.lastTab.get(owner.conversationId) : void 0;
-    if (found2 == null && owner && before != null && this.tabs.has(before) && !this.owners.has(before)) {
-      this.forgetTab(before);
-      this.owners.set(before, { key: key3, owner, idle: null, control: new AbortController() });
-      found2 = before;
+    if (found2 == null && owner && before != null && this.membership.get(before) === group2 && !this.owners.has(before)) {
+      found2 = this.restoreTab(before, { key: key3, owner });
+      this.forgetTab(found2);
+      this.owners.set(found2, { key: key3, owner, idle: null, control: new AbortController() });
     }
     return found2;
   }
@@ -29004,6 +29178,7 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     const id = this.ownTab(key3, owner);
     this.modeNow(key3, owner);
     if (id == null) throw new AgentRefused(NO_TAB);
+    if (this.stalled.has(id)) throw new AgentRefused("This tab stopped answering. Open an address to continue in a fresh tab.");
     const o = this.owners.get(id);
     o.owner = owner;
     this.youActed.delete(id);
@@ -29512,13 +29687,14 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     if (own2 == null) throw new AgentRefused(NO_TAB);
     const asked = typeof tabId === "string" && /^\d+$/.test(tabId) ? Number(tabId) : tabId;
     if (asked === own2) return;
-    if (typeof asked === "number" && this.ownTabs(key3).includes(asked)) return void this.current.set(key3, asked);
+    if (typeof asked === "number" && this.ownTabs(key3, owner).includes(asked)) return void this.current.set(key3, asked);
     throw new AgentRefused(typeof asked === "number" ? `Tab ${asked} isn't this chat's tab: each chat has its own in the Pigeon browser. Use tabId ${own2} (from tabs_context_mcp).` : `tabId is required: this chat's tab is ${own2} (from tabs_context_mcp).`);
   }
   /** A new empty tab for a chat (in its place beside the chat only when you've chosen that). */
   openBlank(key3, owner) {
     if (!this.preferences().enabled) throw new AgentRefused("Browser access is disabled for this workspace.");
-    const id = this.open("about:blank", { show: !owner.quiet && (this.preferences().showForModels || this.shown), background: owner.quiet || this.shown, agent: { key: key3, owner } });
+    const group2 = this.forAgent(key3, owner);
+    const id = this.open("about:blank", { show: !owner.quiet && (this.preferences().showForModels || group2.shown), background: owner.quiet || group2.activeId != null, agent: { key: key3, owner } });
     if (id == null) throw new AgentRefused(`The browser has ${MAX_TABS} tabs open, its most. Ask the user to close some.`);
     this.agentState(id, "idle");
     return id;
@@ -29536,16 +29712,32 @@ var BrowserPane = class _BrowserPane extends EventEmitter11 {
     if (id == null && !createIfEmpty) return { availableTabs: [], note: "This chat has no tab yet. Call tabs_context_mcp with createIfEmpty: true (or tabs_create_mcp) to open one." };
     if (id == null) id = this.openBlank(key3, owner);
     this.stillUsable(key3, id, owner.signal);
-    const more = this.ownTabs(key3).filter((x) => x !== id);
+    const more = this.ownTabs(key3, owner).filter((x) => x !== id);
     return { availableTabs: [id, ...more].map((x) => this.tabInfo(x)), note: "Each chat has a tab of its own in the Pigeon browser (beside the chat): use its tabId with the other tools." + (more.length ? " The others were opened by pages in it." : "") };
   }
-  /**
-   * A tab that was opened this moment is still loading its empty page, and a page opened in it now can
-   * be lost to that (the tab then stays empty, and reading it never answers). This waits until the
-   * empty page is there (at most a few seconds).
-   */
-  async agentReady(key3, owner) {
-    const { wc } = this.usable(key3, owner);
+  markStalled(key3, id) {
+    const o = this.owners.get(id);
+    if (o?.key !== key3 || !o.owner.quiet) return;
+    this.stalled.add(id);
+    this.agentState(id, "idle");
+  }
+  /** Preserve the old document. Never replay a click, form input or history
+   * movement against a different page, even after a timeout. */
+  recoverTab(key3, owner, id) {
+    if (!this.stalled.has(id)) return;
+    if (!owner.quiet || owner.signal.aborted || this.ownTab(key3, owner) !== id) throw new AgentRefused(NO_TAB);
+    if (this.ownTabs(key3).length >= (owner.tabs ?? OWN_TABS)) throw new AgentRefused("Close another of your tabs before opening a fresh page.");
+    const next = this.openBlank(key3, owner);
+    this.current.set(key3, next);
+    const group2 = this.membership.get(next);
+    if (group2.activeId === id) {
+      group2.activeId = next;
+      this.place();
+      this.changed();
+    }
+  }
+  /** Wait briefly for a new tab's initial about:blank so it cannot replace the requested page. */
+  async agentReady(wc) {
     if (wc.getURL()) return;
     await new Promise((ok) => {
       const t = setTimeout(done, 3e3);
@@ -29606,7 +29798,16 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
     await this.settled(wc);
     this.stillUsable(key3, id, signal);
     this.requireReadable(wc);
-    const value = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code }]);
+    let timer;
+    const value = await Promise.race([
+      wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code }]),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          if (owner.quiet && !signal.aborted) this.markStalled(key3, id);
+          reject(new AgentRefused("The page stopped answering while being read. Try opening the address again."));
+        }, 1e4);
+      })
+    ]).finally(() => clearTimeout(timer));
     this.stillUsable(key3, id, signal);
     this.requireReadable(wc);
     return { id, wc, value };
@@ -29640,6 +29841,10 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
   async agentNavigate(key3, owner, raw, force) {
     const { id, wc, signal } = this.usable(key3, owner);
     this.notInPlan(key3, owner);
+    if (!wc.getURL()) {
+      await this.agentReady(wc);
+      this.stillUsable(key3, id, signal);
+    }
     const t = raw.trim();
     const word = t.toLowerCase();
     if (word === "back" || word === "forward") {
@@ -29668,10 +29873,19 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
     this.stillUsable(key3, id, signal);
     let kept2 = false;
     const unload = (e) => {
-      if (force) e.preventDefault();
+      if (force && !owner.quiet) e.preventDefault();
       else kept2 = true;
     };
+    let committed = false;
+    const commit = () => {
+      committed = true;
+    };
+    const inPage = (_event, _url, main) => {
+      if (main) commit();
+    };
     wc.on("will-prevent-unload", unload);
+    wc.on("did-navigate", commit);
+    wc.on("did-navigate-in-page", inPage);
     try {
       this.blockedNav.delete(id);
       this.agentState(id, "working", `opening ${hostOf(url)}`);
@@ -29681,9 +29895,15 @@ ${steps2.map((s) => `- ${s}`).join("\n")}`,
       await this.settled(wc);
     } finally {
       wc.off("will-prevent-unload", unload);
+      wc.off("did-navigate", commit);
+      wc.off("did-navigate-in-page", inPage);
+    }
+    this.stillUsable(key3, id, signal);
+    if (owner.quiet && !committed) {
+      if (kept2 || wc.isLoadingMainFrame()) this.markStalled(key3, id);
+      throw new AgentRefused(kept2 ? "The page kept unsaved changes. Open the address again in a fresh tab." : "The new page did not open. Try opening the address again.");
     }
     if (kept2) throw new AgentRefused(`The page shows a "Leave site?" dialog because of unsaved changes, so it didn't navigate. Call navigate again with force: true to discard them and go anyway.`);
-    this.stillUsable(key3, id, signal);
     return this.result(id, wc);
   }
   // ------------------------------------------------------------ acting (the computer tool, form_input)
@@ -30453,12 +30673,15 @@ ${url}`,
   }
   /** The chat closed: its tab stays, as an ordinary tab. */
   releaseKey(key3) {
+    const current2 = this.current.get(key3);
+    this.current.delete(key3);
     for (const [id, o] of [...this.owners]) {
       if (o.key !== key3) continue;
       o.control.abort();
       if (o.idle) clearTimeout(o.idle);
       this.owners.delete(id);
-      if (o.owner.conversationId) this.lastTab.set(o.owner.conversationId, id);
+      const scope = this.membership.get(id)?.scope;
+      if (scope && !scope.startsWith("starting:") && (current2 == null || current2 === id)) this.lastTab.set(scope, id);
       const t = this.tabs.get(id);
       if (t) t.tab.agent = null;
     }
@@ -30468,7 +30691,9 @@ ${url}`,
   }
   /** The window closed: every tab goes. */
   dispose() {
-    for (const id of [...this.order]) this.close(id);
+    clearTimeout(this.trimTimer);
+    this.front.shown = false;
+    for (const id of [...this.membership.keys()]) this.close(id);
   }
 };
 var hostOf = (u) => {
@@ -30658,11 +30883,13 @@ function truncated(text4, max, hint) {
 var queues = /* @__PURE__ */ new Map();
 var refused2 = (text4) => ({ isError: true, content: [{ type: "text", text: text4 }] });
 function runTool2(pane, key3, owner, name, args) {
-  const run8 = (queues.get(key3) ?? Promise.resolve()).then(() => owner.signal.aborted ? refused2("This browser request was cancelled.") : runToolNow(pane, key3, owner, name, args));
+  const previous = queues.get(key3);
+  const wait2 = previous && !(owner.quiet && previous.signal.aborted) ? previous.tail : Promise.resolve();
+  const run8 = wait2.then(() => owner.signal.aborted ? refused2("This browser request was cancelled.") : runToolNow(pane, key3, owner, name, args));
   const tail = run8.catch(() => {
   });
-  queues.set(key3, tail);
-  void tail.then(() => queues.get(key3) === tail && queues.delete(key3));
+  queues.set(key3, { tail, signal: owner.signal });
+  void tail.then(() => queues.get(key3)?.tail === tail && queues.delete(key3));
   return run8;
 }
 var IN_TAB = /* @__PURE__ */ new Set(["navigate", "read_page", "find", "computer", "form_input", "get_page_text", "javascript_tool", "file_upload"]);
@@ -30906,11 +31133,31 @@ async function startToolServer(pane, owners2, version) {
 var PERCY_TAB = "percy";
 var TOOLS3 = /* @__PURE__ */ new Set(["navigate", "read_page", "find", "get_page_text", "form_input", "computer"]);
 var ACTIONS = /* @__PURE__ */ new Set(["screenshot", "scroll", "scroll_to", "left_click", "type", "key"]);
-var STEP_MS2 = 6e4;
+var STEP_MS2 = 3e4;
 var TABS = 4;
 var NO_PAGE = "No page is open in your tab of the browser yet.";
-function browserPort(d) {
+function browserPort(d, stepMs = STEP_MS2) {
   let stop = new AbortController();
+  async function bounded(pane, o, id, action) {
+    let timer;
+    try {
+      return await Promise.race([
+        action,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            if (stop.signal === o.signal) {
+              pane.markStalled(PERCY_TAB, id);
+              stop.abort();
+              stop = new AbortController();
+            }
+            reject(new AgentRefused("This step timed out. The tab was left open. Open an address to continue in a fresh tab."));
+          }, stepMs);
+        })
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   const off = () => d.preferences().enabled ? null : "Models may not use the built-in browser here: the user switched that off in Pigeon\u2019s settings.";
   const owner = (search2, held) => ({
     model: "percy",
@@ -30937,16 +31184,14 @@ function browserPort(d) {
       const o = owner(tool === "navigate" && typeof args.url === "string" && args.url.startsWith(SEARCH), held);
       try {
         const pane = d.pane();
-        const tab = pane.agentTabsContext(PERCY_TAB, o, true).availableTabs[0];
+        let tab = pane.agentTabsContext(PERCY_TAB, o, true).availableTabs[0];
         if (!tab) return fail("The browser couldn\u2019t open a tab.");
-        await pane.agentReady(PERCY_TAB, o);
+        if (tool === "navigate" && typeof args.url === "string" && !/^(back|forward)$/i.test(args.url.trim())) {
+          pane.recoverTab(PERCY_TAB, o, tab.tabId);
+          tab = pane.agentTabsContext(PERCY_TAB, o, true).availableTabs[0];
+        }
         if (tool !== "navigate" && ["", "about:blank"].includes(pane.agentTabsContext(PERCY_TAB, o, false).availableTabs[0]?.url ?? "")) return fail(NO_PAGE);
-        let late;
-        const r = await Promise.race([
-          runTool2(pane, PERCY_TAB, o, tool, { ...args, tabId: tab.tabId }),
-          new Promise((ok) => late = setTimeout(() => ok(null), STEP_MS2))
-        ]).finally(() => clearTimeout(late));
-        if (!r) return fail("The browser didn\u2019t answer in a minute, so this step was given up. The page may be stuck: open it again, or another one.");
+        const r = await bounded(pane, o, tab.tabId, runTool2(pane, PERCY_TAB, o, tool, { ...args, tabId: tab.tabId }));
         const text4 = r.content.flatMap((c) => c.type === "text" ? [c.text] : []).join("\n");
         return { text: r.isError && held.why ? `${KEPT}: ${held.why}.` : text4, isError: !!r.isError, images: r.content.flatMap((c) => c.type === "image" ? [{ data: c.data, mimeType: c.mimeType }] : []) };
       } catch (e) {
@@ -30959,8 +31204,10 @@ function browserPort(d) {
       try {
         const pane = d.pane();
         const o = owner(false, {});
-        if (!pane.agentTabsContext(PERCY_TAB, o, false).availableTabs.length) return NO_PAGE;
-        const r = await pane.agentDescribe(PERCY_TAB, o, refs.map((x) => x === null ? null : Number(/^ref_(\d{1,6})$/.exec(x)?.[1] ?? 0)));
+        const tab = pane.agentTabsContext(PERCY_TAB, o, false).availableTabs[0];
+        if (!tab) return NO_PAGE;
+        const ids = refs.map((x) => x === null ? null : Number(/^ref_(\d{1,6})$/.exec(x)?.[1] ?? 0));
+        const r = await bounded(pane, o, tab.tabId, pane.agentDescribe(PERCY_TAB, o, ids));
         return { url: r.url, title: r.title, targets: r.targets, asks: pane.agentQuestion(PERCY_TAB, o) };
       } catch (e) {
         return words2(e);
@@ -51923,19 +52170,28 @@ function registerBrowser() {
     });
   };
   browserHandle("browser:state", () => browser().state());
+  browserHandle("browser:focus", (scope) => {
+    if (typeof scope !== "string" || scope.length > 32768 || !(scope === "home" || scope === PERCY_TAB || scope.startsWith("new:") || isUuid2(scope))) throw new Error(BAD_ID);
+    return browser().focus(scope);
+  });
+  browserHandle("browser:adopt", (draft, id) => {
+    if (typeof draft === "string" && draft.startsWith("new:") && isUuid2(id)) browserPane?.adopt(draft, id);
+  });
   browserHandle("browser:open", (url) => typeof url === "string" && url.length <= 8e3 && isWebUrl(url) && browser().open(url) != null);
   browserHandle("browser:navigate", (typed) => typeof typed === "string" && typed.length <= 8e3 && browser().navigate(typed));
   browserHandle("browser:back", () => browser().back());
   browserHandle("browser:forward", () => browser().forward());
   browserHandle("browser:reload", () => browser().reload());
   browserHandle("browser:select", (id) => typeof id === "number" ? browser().select(id) : void 0);
-  browserHandle("browser:close", (id) => typeof id === "number" ? browser().close(id) : void 0);
+  browserHandle("browser:close", (id) => typeof id === "number" && browser().belongs(id) ? browser().close(id) : void 0);
   browserHandle("browser:chooseLogin", async (id, key3, index2) => {
     if (typeof id !== "number" || typeof key3 !== "string" || !(index2 === null || typeof index2 === "number" && Number.isInteger(index2))) return { ok: false, err: "Invalid choice." };
+    if (!browser().belongs(id)) return { ok: false, err: "This tab is in another chat." };
     return browser().chooseLogin(id, key3, index2);
   });
   browserHandle("browser:answerSave", async (id, answer2) => {
     if (typeof id !== "number" || answer2 !== "save" && answer2 !== "never" && answer2 !== "dismiss") return { ok: false, err: "Invalid answer." };
+    if (!browser().belongs(id)) return { ok: false, err: "This tab is in another chat." };
     const r = await browser().answerSave(id, answer2);
     if (r.ok && answer2 !== "dismiss") passwordSync?.schedule();
     return r;
@@ -51948,6 +52204,7 @@ function registerBrowser() {
     else if (tab?.agent?.name) browserPane?.closeOwn(PERCY_TAB);
   });
   browserHooks.released = (key3) => browserPane?.releaseKey(key3);
+  browserHooks.identified = (key3, id) => browserPane?.adopt("starting:" + key3, id);
   configureAgents({
     models: () => chat.models(),
     settings: () => {
@@ -52019,6 +52276,10 @@ function registerBrowser() {
             return link.url;
           },
           testBrowserRelease: (conversationId) => links2.get(conversationId)?.release(),
+          testBrowserTrim: () => browser().trim(Date.now() + 36e5),
+          testPercyWeb: browserPort({ pane: browser, existing: () => browserPane, preferences: () => readBrowserPreferences(currentWorkspace().dataDir) }, 1800),
+          testBrowserScope: (scope) => browser().focus(scope),
+          testBrowserState: (scope) => browser().stateFor(scope),
           // A pretend chat's mode changed mid-chat (as switching it in the composer does).
           testBrowserMode: (conversationId, mode) => {
             modes.set(conversationId, mode);
@@ -52039,8 +52300,8 @@ function registerBrowser() {
     },
     (e) => log("browser", `the browser's tools didn't start: ${e.message}`)
   );
-  ipcMain3.on("browser:bounds", (e, b) => {
-    if (!mainWin || e.sender !== mainWin.webContents) return;
+  ipcMain3.on("browser:bounds", (e, b, scope) => {
+    if (!mainWin || e.sender !== mainWin.webContents || e.senderFrame !== mainWin.webContents.mainFrame || scope !== browserPane?.scope) return;
     const ok = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 2e4;
     const r = b;
     browser().setBounds(r && ok(r.x) && ok(r.y) && ok(r.width) && ok(r.height) ? { x: r.x, y: r.y, width: r.width, height: r.height } : null);
@@ -52709,6 +52970,7 @@ async function saveEdits(id, edits) {
     broadcast("index-changed", [id]);
     return { ok: false, err: r.json?.err ?? r.stderr.split("\n")[0] ?? "The change couldn't be saved" };
   }
+  if (deleting) browserPane?.removeChat(id);
   const queued = !!r.json?.queued;
   scheduler.noteEdit(`${EDIT_TEXT[field](value)} a conversation${queued ? ` on this ${PC}` : ""}`, queued);
   index.scan("edit");
@@ -53976,7 +54238,7 @@ The files of this project are on this computer now, in ${cwd}. The empty stand-i
       if (page) {
         let shown2 = null;
         try {
-          shown2 = browser().open(page, { show: true });
+          shown2 = browser().open(page, { show: true, scope: isUuid2(rawId) ? rawId : void 0 });
         } catch {
         }
         if (shown2 == null) void shell5.openExternal(page).catch(() => {
@@ -54573,7 +54835,7 @@ function registerPercy() {
   handle("percy:signIn", (m, n) => {
     const key3 = `${id(m)}/${String(n)}`;
     return percy?.core.signIn(id(m), n, (url) => {
-      const tab = browser().bringUp(url, signInTabs.get(key3));
+      const tab = browser().bringUp(PERCY_TAB, url, signInTabs.get(key3));
       if (tab !== null) signInTabs.set(key3, tab);
       return tab !== null;
     }) ?? { ok: false, err: "Percy isn\u2019t here now." };

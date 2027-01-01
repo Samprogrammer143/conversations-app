@@ -194,15 +194,19 @@ function truncated(text: string, max: number, hint: string): string {
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
 /** A chat's calls run one after another (a model calling tools in parallel can't interleave input). */
-const queues = new Map<string, Promise<unknown>>();
+const queues = new Map<string, { tail: Promise<unknown>; signal: AbortSignal }>();
 const refused = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
 export function runTool(pane: BrowserPane, key: string, owner: AgentOwner, name: string, args: Record<string, unknown>): Promise<{ content: Content[]; isError?: boolean }> {
-  const run = (queues.get(key) ?? Promise.resolve()).then(() => owner.signal.aborted
+  // Percy aborts his entire queue on timeout. The renderer may never finish
+  // the old read, so his replacement tab must not wait for that promise.
+  const previous = queues.get(key);
+  const wait = previous && !(owner.quiet && previous.signal.aborted) ? previous.tail : Promise.resolve();
+  const run = wait.then(() => owner.signal.aborted
     ? refused("This browser request was cancelled.")
     : runToolNow(pane, key, owner, name, args));
   const tail = run.catch(() => {});
-  queues.set(key, tail);
-  void tail.then(() => queues.get(key) === tail && queues.delete(key));
+  queues.set(key, { tail, signal: owner.signal });
+  void tail.then(() => queues.get(key)?.tail === tail && queues.delete(key));
   return run;
 }
 

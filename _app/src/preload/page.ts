@@ -5,6 +5,16 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 
+// Just the fact that something changed, never field values. Capture in the
+// isolated world, including pasted text, editable elements and file pickers.
+let edited = false;
+for (const event of ["beforeinput", "input", "change", "compositionstart", "drop"]) {
+  window.addEventListener(event, () => {
+    if (!edited) ipcRenderer.send("page:edited");
+    edited = true;
+  }, true);
+}
+
 contextBridge.executeInMainWorld({
   func: (ask: (message: string, preset: string) => string | null, tell: (open: boolean, message: string) => void) => {
     const own = { confirm: window.confirm.bind(window), alert: window.alert.bind(window) };

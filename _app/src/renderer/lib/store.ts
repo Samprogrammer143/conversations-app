@@ -31,8 +31,6 @@ interface State {
   /** What he knows, what he keeps an eye on, his log, settings or apps, in the chat's place (null: the chat). */
   percyPage: "knows" | "eyes" | "log" | null;
   percyAt: { id: string; n: number } | null;
-  /** The browser stands beside his chat: opened from a card of his there. */
-  percyBrowser: boolean;
   setPercy(open: boolean, message?: string | null): void;
   /** Out of Percy's or the Automations view, to a chat. */
   openChat(id: string): void;
@@ -194,7 +192,6 @@ export const useStore = create<State>((set, get) => ({
   percy: false,
   percyPage: null,
   percyAt: null,
-  percyBrowser: false,
   automations: false,
   automationId: null,
   filter: "all",
@@ -410,8 +407,6 @@ export const useStore = create<State>((set, get) => ({
     window.addEventListener("online", networkChanged);
     window.addEventListener("offline", networkChanged);
     api.on("usage", (u) => set({ usage: u }));
-    void api.browser.state().then((b) => set({ browser: b })).catch(() => {});
-    api.on("browser-state", (b) => set({ browser: b }));
     void api.chat.usage().then((u) => {
       if (u && (!get().usage || u.at > get().usage!.at)) set({ usage: u });
     });

@@ -296,6 +296,7 @@ const IDLE_AFTER_MS = 4000;
 const ISOLATED_WORLD = 1001;
 
 export interface BrowserState {
+  scope: string;
   /** The browser has tabs (the chip or the pane shows). */
   open: boolean;
   /** Shown beside the chat (otherwise collapsed to the chip). */
@@ -380,12 +381,25 @@ export function parseKeys(text: string, platform = process.platform): KeyPress[]
   });
 }
 
+interface TabGroup {
+  scope: string;
+  activeId: number | null;
+  shown: boolean;
+  order: number[];
+}
+
+// One window and one Chromium session per workspace. Only the tab strip and
+// its selection belong to a conversation. Never register a second set of
+// session-wide request/permission handlers when changing conversations.
 export class BrowserPane extends EventEmitter {
   private tabs = new Map<number, { view: WebContentsView; tab: BrowserTab }>();
-  private order: number[] = [];
-  private activeId: number | null = null;
+  private groups = new Map<string, TabGroup>();
+  private membership = new Map<number, TabGroup>();
+  private front = this.group("home");
+  get scope() { return this.front.scope; }
+  private get activeId() { return this.front.activeId; }
+  private get shown() { return this.front.shown; }
   private bounds: Bounds | null = null;
-  private shown = false;
   private session: Session;
   private popups = 0;
   private lastPageTab = 0;
@@ -459,28 +473,152 @@ export class BrowserPane extends EventEmitter {
     return this.session;
   }
 
-  state(): BrowserState {
-    const active = this.activeId != null ? this.tabs.get(this.activeId) : undefined;
+  private group(scope: string): TabGroup {
+    let g = this.groups.get(scope);
+    if (!g) {
+      g = { scope, activeId: null, shown: false, order: [] };
+      this.groups.set(scope, g);
+    }
+    return g;
+  }
+
+  private forAgent(key: string, owner: AgentOwner) {
+    // No id yet: never borrow whichever chat the user happens to be reading.
+    const pending = key === "percy" ? key : "starting:" + key;
+    if (key !== "percy" && owner.conversationId && this.groups.has(pending)) this.adopt(pending, owner.conversationId);
+    return this.group(owner.conversationId ?? pending);
+  }
+
+  belongs(id: number) { return this.membership.get(id) === this.front; }
+
+  // The session and history never leave this workspace. Save Chromium's stack
+  // in memory only. Live model leases (including pending approvals), edited
+  // documents and windows that depend on their opener cannot be discarded.
+  private parked = new Map<number, { tab: BrowserTab; history: Electron.RestoreOptions }>();
+  private edited = new Set<number>();
+  private stalled = new Set<number>();
+  private touched = new Map<number, number>();
+  private trimTimer?: NodeJS.Timeout;
+  private trimSoon() {
+    if (this.trimTimer || !this.tabs.size) return;
+    this.trimTimer = setTimeout(() => {
+      this.trimTimer = undefined;
+      this.trim();
+      this.trimSoon();
+    }, 60_000);
+    this.trimTimer.unref();
+  }
+
+  trim(now = Date.now()) {
+    const byAge = [...this.touched].sort((a, b) => a[1] - b[1]);
+    for (const [id, at] of byAge) {
+      if (now - at < (this.tabs.size > MAX_TABS ? 60_000 : 10 * 60_000)) break;
+      const t = this.tabs.get(id);
+      if (!t || (id === this.activeId && this.shown) || this.owners.has(id) || this.awake.has(id) ||
+          this.edited.has(id) || this.pendingSave.has(id) || this.candidate.has(id) || this.fillGuards.has(id) ||
+          this.popupsOf.get(id)?.size || this.boxes.has(id) || this.tiedTo(id).length || this.scripted.has(id)) continue;
+      const wc = t.view.webContents;
+      if (wc.isDestroyed() || wc.isLoading() || wc.isCurrentlyAudible() || wc.isDevToolsOpened() || wc.mainFrame.frames.length) continue;
+      const entries = wc.navigationHistory.getAllEntries();
+      const index = wc.navigationHistory.getActiveIndex();
+      if (!entries[index] || !entries.every((e) => isWebUrl(e.url))) continue;
+      this.parked.set(id, { tab: { ...t.tab, fillOffer: null, notice: null }, history: { entries, index } });
+      this.releaseView(id, t.view);
+    }
+  }
+
+  private restoreTab(id: number, agent?: { key: string; owner: AgentOwner }): number {
+    const asleep = this.parked.get(id);
+    const group = this.membership.get(id);
+    if (!asleep || !group) return id;
+    const url = asleep.history.entries[asleep.history.index!]!.url;
+    const next = this.open(url, { scope: group.scope, show: false, background: true, restore: asleep.history, agent });
+    if (next == null) return id;
+    group.order.pop();
+    group.order[group.order.indexOf(id)] = next;
+    if (group.activeId === id) group.activeId = next;
+    for (const [chat, old] of this.lastTab) if (old === id) this.lastTab.set(chat, next);
+    this.membership.delete(id);
+    this.parked.delete(id);
+    return next;
+  }
+
+  focus(scope: string) {
+    if (scope === this.front.scope) return this.state();
+    if (this.activeId != null && this.tabs.has(this.activeId)) this.touched.set(this.activeId, Date.now());
+    if (!this.front.order.length) this.groups.delete(this.front.scope);
+    this.front = this.group(scope);
+    this.bounds = null; // Wait for this chat's own placeholder.
+    if (this.shown && this.activeId != null) this.restoreTab(this.activeId);
+    this.place();
+    this.checkFormSoon();
+    this.changed();
+    this.trimSoon();
+    return this.state();
+  }
+
+  /** A draft or model that received its id after opening a tab. */
+  adopt(from: string, id: string) {
+    const g = this.groups.get(from);
+    if (!g || from === id) return;
+    const target = this.group(id);
+    for (const tab of g.order) {
+      this.membership.set(tab, target);
+      const owner = this.owners.get(tab)?.owner;
+      if (owner && !owner.conversationId) owner.conversationId = id;
+    }
+    target.order.unshift(...g.order);
+    if (g.activeId != null && (target.activeId == null || from.startsWith("new:"))) target.activeId = g.activeId;
+    target.shown ||= g.shown;
+    this.groups.delete(from);
+    if (this.front === g) {
+      this.front = target;
+      this.bounds = null;
+    }
+    this.place();
+    this.changed();
+  }
+
+  removeChat(id: string) {
+    const g = this.groups.get(id);
+    if (!g) return;
+    // Closing the whole group must not restore a sleeping neighbour.
+    g.shown = false;
+    for (const tab of [...g.order]) this.close(tab);
+    if (g !== this.front) this.groups.delete(id);
+  }
+
+  stateFor(scope: string) { return this.state(this.group(scope)); }
+
+  state(g = this.front): BrowserState {
+    const active = g.activeId != null ? this.tabs.get(g.activeId) : undefined;
     const h = active?.view.webContents.navigationHistory;
     return {
-      open: this.tabs.size > 0,
-      shown: this.shown && this.tabs.size > 0,
-      tabs: this.order.map((id) => ({ ...this.tabs.get(id)!.tab })),
-      activeId: this.activeId,
+      scope: g.scope,
+      open: g.order.length > 0,
+      shown: g.shown && g.order.length > 0,
+      tabs: g.order.map((id) => ({ ...(this.tabs.get(id) ?? this.parked.get(id))!.tab })),
+      activeId: g.activeId,
       canGoBack: !!h?.canGoBack(),
       canGoForward: !!h?.canGoForward(),
     };
   }
 
+  private lastSent = "";
   private changed() {
-    this.emit("state", this.state());
+    const state = this.state();
+    const signature = JSON.stringify(state);
+    if (signature === this.lastSent) return;
+    this.lastSent = signature;
+    this.emit("state", state);
   }
 
   /** A new tab with this address, made the active one (unless background), and the pane shown (unless show is false). */
-  open(url: string, opts: { show?: boolean; background?: boolean; agent?: { key: string; owner: AgentOwner }; made?: WebContents } = {}): number | null {
+  open(url: string, opts: { scope?: string; show?: boolean; background?: boolean; agent?: { key: string; owner: AgentOwner }; made?: WebContents; restore?: Electron.RestoreOptions } = {}): number | null {
     // (A model may also have an empty tab: its chat's own, before it opens a page. `made`: the page itself,
     // which another one of its tabs opened, with whatever that one sends it.)
-    if (!(isWebUrl(url) || (opts.agent && url === "about:blank")) || this.tabs.size >= MAX_TABS) return null;
+    const group = opts.agent ? this.forAgent(opts.agent.key, opts.agent.owner) : opts.scope ? this.group(opts.scope) : this.front;
+    if (!(isWebUrl(url) || (opts.agent && url === "about:blank")) || (!opts.restore && group.order.length >= MAX_TABS)) return null;
     // A model's tab: its site checked before anything is made, so a refusal leaves nothing behind.
     if (opts.agent && url !== "about:blank") this.requireSite(url);
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true }, ...(opts.made ? { webContents: opts.made } : {}) });
@@ -492,7 +630,11 @@ export class BrowserPane extends EventEmitter {
     const id = wc.id;
     const tab: BrowserTab = { id, url, title: url, loading: true, agent: null };
     this.tabs.set(id, { view, tab });
-    this.order.push(id);
+    group.order.push(id);
+    this.membership.set(id, group);
+    wc.ipc.on("page:edited", () => this.edited.add(id));
+    this.touched.set(id, Date.now());
+    this.trimSoon();
     this.guard(wc);
     if (opts.agent) {
       this.owners.set(id, { ...opts.agent, idle: null, control: new AbortController() });
@@ -582,10 +724,16 @@ export class BrowserPane extends EventEmitter {
     wc.on("did-stop-loading", () => {
       if (this.candidate.has(id)) this.lookForLogin(id, 800, false);
     });
+    wc.audioMuted = group !== this.front;
+    if (opts.restore) {
+      void wc.navigationHistory.restore(opts.restore).catch(() => {});
+      return id;
+    }
     if (!opts.made) void wc.loadURL(url).catch(() => {});
-    if (opts.show !== false) this.shown = true;
-    if (!opts.background || this.activeId == null) this.select(id);
-    else {
+    if (opts.show !== false) group.shown = true;
+    if (!opts.background || group.activeId == null) group.activeId = id;
+    if (group === this.front) {
+      this.checkFormSoon();
       this.place();
       this.changed();
     }
@@ -593,11 +741,14 @@ export class BrowserPane extends EventEmitter {
   }
 
   /** A page you asked for: in the tab it was opened in before, if that is still there, else in a new one of yours. Null: no more fit. */
-  bringUp(url: string, before?: number): number | null {
-    if (before === undefined || !this.tabs.has(before)) return this.open(url);
-    this.select(before);
-    this.setShown(true);
-    return before;
+  bringUp(scope: string, url: string, before?: number): number | null {
+    const group = this.group(scope);
+    if (before === undefined || this.membership.get(before) !== group) return this.open(url, { scope });
+    group.shown = true;
+    group.activeId = this.restoreTab(before);
+    this.place();
+    this.changed();
+    return group.activeId;
   }
 
   /** What a page may not do: open windows of its own (they open as tabs here), or leave the web. */
@@ -631,7 +782,11 @@ export class BrowserPane extends EventEmitter {
       // one a second from a page, and a cap on tabs.
       if (isWebUrl(url) && now - this.lastPageTab > 1000) {
         this.lastPageTab = now;
-        setImmediate(() => this.open(url, { show: false, background: true }));
+        const opener = wc.id;
+        setImmediate(() => {
+          const source = this.membership.get(opener);
+          if (source) this.open(url, { scope: source.scope, show: false, background: true });
+        });
       }
       return { action: "deny" };
     });
@@ -652,6 +807,7 @@ export class BrowserPane extends EventEmitter {
       const mine = this.popupsOf.get(wc.id) ?? new Set<BrowserWindow>();
       mine.add(child);
       this.popupsOf.set(wc.id, mine);
+      if (!this.belongs(wc.id)) child.hide();
       child.once("closed", () => {
         this.popups = Math.max(0, this.popups - 1);
         mine.delete(child);
@@ -685,10 +841,10 @@ export class BrowserPane extends EventEmitter {
     }
     if (!this.allowedForModel(url || "about:blank")) return void this.blockedNav.set(from, url), no;
     const { key } = o;
-    const mine = this.ownTabs(key);
+    const mine = this.ownTabs(key, o.owner);
     // Too many: the oldest it isn't in goes, but never one you have been in yourself.
-    const oldest = mine.length >= (o.owner.tabs ?? OWN_TABS) ? mine.find((id) => id !== from && !this.lastInput.has(id)) : undefined;
-    if (this.tabs.size >= MAX_TABS || (oldest === undefined && mine.length >= (o.owner.tabs ?? OWN_TABS))) {
+    const oldest = mine.length >= (o.owner.tabs ?? OWN_TABS) ? mine.find((id) => id !== from && !this.lastInput.has(id) && !this.edited.has(id) && !this.stalled.has(id)) : undefined;
+    if (this.membership.get(from)!.order.length >= MAX_TABS || (oldest === undefined && mine.length >= (o.owner.tabs ?? OWN_TABS))) {
       this.say(from, `The page tried to open a new tab (${at}), but there are too many open, so it was blocked. Ask the user to close some.`);
       return no;
     }
@@ -702,7 +858,8 @@ export class BrowserPane extends EventEmitter {
       if (oldest !== undefined) setImmediate(() => this.tabs.has(oldest) && this.close(oldest));
     };
     // In front only where you were looking at the one it came from.
-    const how = { show: false, background: !!o.owner.quiet || this.activeId !== from, agent: { key, owner: o.owner } };
+    const parent = this.membership.get(from)!;
+    const how = { show: false, background: !!o.owner.quiet || parent.activeId !== from, agent: { key, owner: o.owner } };
     // A page a script ran in must not hold on to another: that one is opened afresh, by its address.
     if (this.scripted.has(from)) {
       if (sends || !isWebUrl(url)) {
@@ -799,18 +956,19 @@ export class BrowserPane extends EventEmitter {
     return text === undefined ? "" : `The page is showing the user a box: “${text.replace(/\s+/g, " ").trim().slice(0, 300)}”. It waits for them to answer it on their screen, and does nothing else until then. Tell them.`;
   }
 
-  private ownTabs(key: string): number[] {
-    return this.order.filter((id) => this.owners.get(id)?.key === key);
+  private ownTabs(key: string, owner?: AgentOwner): number[] {
+    const group = owner && this.forAgent(key, owner);
+    return [...this.owners].filter(([id, o]) => o.key === key && (!group || this.membership.get(id) === group)).map(([id]) => id);
   }
   /** Every tab a key has, and which it works in. */
   agentTabs(key: string, owner: AgentOwner) {
     const now = this.ownTab(key, owner);
-    return this.ownTabs(key).map((id) => ({ ...this.tabInfo(id), current: id === now }));
+    return this.ownTabs(key, owner).map((id) => ({ ...this.tabInfo(id), current: id === now }));
   }
   /** Works in another of its own tabs from now on, or closes one (never the last). */
   agentTurnTo(key: string, owner: AgentOwner, id: number, shut: boolean) {
     if (owner.signal.aborted) throw new AgentRefused("This browser request was cancelled.");
-    const mine = this.ownTabs(key);
+    const mine = this.ownTabs(key, owner);
     if (!mine.includes(id)) throw new AgentRefused("That is none of your own tabs.");
     if (!shut) return void this.current.set(key, id);
     if (mine.length === 1) throw new AgentRefused("It is your only tab: it stays.");
@@ -835,24 +993,48 @@ export class BrowserPane extends EventEmitter {
   }
 
   select(id: number) {
-    if (!this.tabs.has(id)) return;
-    this.activeId = id;
+    if (!this.belongs(id)) return;
+    this.front.activeId = this.restoreTab(id);
+    this.touched.set(this.front.activeId, Date.now());
     this.checkFormSoon();
     this.place();
     this.changed();
   }
 
   close(id: number) {
+    const group = this.membership.get(id);
+    if (!group) return;
+    this.membership.delete(id);
+    group.order = group.order.filter((x) => x !== id);
+    if (group.activeId === id) group.activeId = group.order.at(-1) ?? null;
+    if (!group.order.length) group.shown = false;
+    if (group === this.front && group.activeId != null && group.shown && this.parked.has(group.activeId)) this.restoreTab(group.activeId);
+    if (this.parked.delete(id)) {
+      this.forgetTab(id);
+      this.changed();
+      return;
+    }
     const t = this.tabs.get(id);
     if (!t) return;
+    this.releaseView(id, t.view);
+    this.forgetTab(id);
+    this.checkFormSoon();
+    this.place();
+    this.changed();
+  }
+
+  private releaseView(id: number, view: WebContentsView) {
+    this.stalled.delete(id);
+    this.edited.delete(id);
+    this.touched.delete(id);
     this.putDown(id);
     const win = this.win();
-    if (win?.contentView.children.includes(t.view)) win.contentView.removeChildView(t.view);
+    if (win?.contentView.children.includes(view)) win.contentView.removeChildView(view);
     // (Off the list before anything looks through it: a page that closed itself has nothing left to place.)
     this.tabs.delete(id);
     this.sleep(id);
     // (A page that closed itself is gone already.)
-    if (t.view.webContents && !t.view.webContents.isDestroyed()) t.view.webContents.close();
+    if (view.webContents && !view.webContents.isDestroyed()) view.webContents.close();
     this.tied.delete(id);
     for (const [a, b] of this.tied) if (b === id) this.tied.delete(a);
     for (const m of [this.said, this.question, this.reply, this.boxes]) m.delete(id);
@@ -879,13 +1061,6 @@ export class BrowserPane extends EventEmitter {
     this.loginPosts.delete(id);
     clearTimeout(this.noticeTimers.get(id));
     this.noticeTimers.delete(id);
-    this.forgetTab(id);
-    this.order = this.order.filter((x) => x !== id);
-    if (this.activeId === id) this.activeId = this.order[this.order.length - 1] ?? null;
-    if (!this.tabs.size) this.shown = false;
-    this.checkFormSoon();
-    this.place();
-    this.changed();
   }
 
   navigate(typed: string): boolean {
@@ -958,8 +1133,10 @@ export class BrowserPane extends EventEmitter {
 
   /** Beside the chat, or collapsed to the chip. */
   setShown(shown: boolean) {
-    if (this.shown === shown || !this.tabs.size) return;
-    this.shown = shown;
+    if (this.shown === shown || !this.front.order.length) return;
+    if (!shown && this.activeId != null) this.touched.set(this.activeId, Date.now());
+    this.front.shown = shown;
+    if (shown && this.activeId != null) this.restoreTab(this.activeId);
     this.checkFormSoon();
     this.place();
     this.changed();
@@ -1018,7 +1195,12 @@ export class BrowserPane extends EventEmitter {
     }
     // No sound from pages while the window is away (minimized or hidden to the tray).
     const away = !win.isVisible() || win.isMinimized();
-    for (const { view } of this.tabs.values()) view.webContents.audioMuted = away;
+    for (const [id, { view }] of this.tabs) view.webContents.audioMuted = away || !this.belongs(id);
+    for (const [id, children] of this.popupsOf) for (const child of children) {
+      if (child.isDestroyed()) continue;
+      if (!this.belongs(id) && child.isVisible()) child.hide();
+      else if (this.belongs(id) && !away && !child.isVisible()) child.showInactive();
+    }
     for (const [id, { view }] of this.tabs) {
       // (In a hidden window nothing is drawn: a tab a model works in is better off out of it.)
       const on = id === this.activeId && this.shown && !!this.bounds && !(this.awake.has(id) && !win.isVisible());
@@ -1048,17 +1230,19 @@ export class BrowserPane extends EventEmitter {
   /** Which tab is whose (a chat's key). */
   private owners = new Map<number, { key: string; owner: AgentOwner; idle: NodeJS.Timeout | null; control: AbortController }>();
   private ownTab(key: string, owner?: AgentOwner): number | null {
+    const group = owner && this.forAgent(key, owner);
     const current = this.current.get(key);
-    if (current != null && this.tabs.has(current) && this.owners.get(current)?.key === key) return current;
+    const matches = (id: number) => !group || this.membership.get(id) === group;
+    if (current != null && matches(current) && this.tabs.has(current) && this.owners.get(current)?.key === key) return current;
     let found: number | null = null;
-    for (const [id, o] of this.owners) if (o.key === key && this.tabs.has(id)) found = id;
+    for (const [id, o] of this.owners) if (o.key === key && matches(id) && this.tabs.has(id)) found = id;
     // The same conversation in a new session (resumed, the app restarted): its old tab again,
     // if no one else has it.
     const before = owner?.conversationId ? this.lastTab.get(owner.conversationId) : undefined;
-    if (found == null && owner && before != null && this.tabs.has(before) && !this.owners.has(before)) {
-      this.forgetTab(before);
-      this.owners.set(before, { key, owner, idle: null, control: new AbortController() });
-      found = before;
+    if (found == null && owner && before != null && this.membership.get(before) === group && !this.owners.has(before)) {
+      found = this.restoreTab(before, { key, owner });
+      this.forgetTab(found);
+      this.owners.set(found, { key, owner, idle: null, control: new AbortController() });
     }
     return found;
   }
@@ -1078,6 +1262,7 @@ export class BrowserPane extends EventEmitter {
     const id = this.ownTab(key, owner);
     this.modeNow(key, owner);
     if (id == null) throw new AgentRefused(NO_TAB);
+    if (this.stalled.has(id)) throw new AgentRefused("This tab stopped answering. Open an address to continue in a fresh tab.");
     const o = this.owners.get(id)!;
     o.owner = owner;
     // The model acts here again: what you set off yourself no longer leaves its rules aside.
@@ -1646,7 +1831,7 @@ export class BrowserPane extends EventEmitter {
     if (own == null) throw new AgentRefused(NO_TAB);
     const asked = typeof tabId === "string" && /^\d+$/.test(tabId) ? Number(tabId) : tabId;
     if (asked === own) return;
-    if (typeof asked === "number" && this.ownTabs(key).includes(asked)) return void this.current.set(key, asked);
+    if (typeof asked === "number" && this.ownTabs(key, owner).includes(asked)) return void this.current.set(key, asked);
     throw new AgentRefused(typeof asked === "number"
       ? `Tab ${asked} isn't this chat's tab: each chat has its own in the Pigeon browser. Use tabId ${own} (from tabs_context_mcp).`
       : `tabId is required: this chat's tab is ${own} (from tabs_context_mcp).`);
@@ -1655,7 +1840,8 @@ export class BrowserPane extends EventEmitter {
   /** A new empty tab for a chat (in its place beside the chat only when you've chosen that). */
   private openBlank(key: string, owner: AgentOwner): number {
     if (!this.preferences().enabled) throw new AgentRefused("Browser access is disabled for this workspace.");
-    const id = this.open("about:blank", { show: !owner.quiet && (this.preferences().showForModels || this.shown), background: owner.quiet || this.shown, agent: { key, owner } });
+    const group = this.forAgent(key, owner);
+    const id = this.open("about:blank", { show: !owner.quiet && (this.preferences().showForModels || group.shown), background: owner.quiet || group.activeId != null, agent: { key, owner } });
     if (id == null) throw new AgentRefused(`The browser has ${MAX_TABS} tabs open, its most. Ask the user to close some.`);
     this.agentState(id, "idle");
     return id;
@@ -1675,17 +1861,35 @@ export class BrowserPane extends EventEmitter {
     if (id == null && !createIfEmpty) return { availableTabs: [], note: "This chat has no tab yet. Call tabs_context_mcp with createIfEmpty: true (or tabs_create_mcp) to open one." };
     if (id == null) id = this.openBlank(key, owner);
     this.stillUsable(key, id, owner.signal);
-    const more = this.ownTabs(key).filter((x) => x !== id);
+    const more = this.ownTabs(key, owner).filter((x) => x !== id);
     return { availableTabs: [id, ...more].map((x) => this.tabInfo(x)), note: "Each chat has a tab of its own in the Pigeon browser (beside the chat): use its tabId with the other tools." + (more.length ? " The others were opened by pages in it." : "") };
   }
 
-  /**
-   * A tab that was opened this moment is still loading its empty page, and a page opened in it now can
-   * be lost to that (the tab then stays empty, and reading it never answers). This waits until the
-   * empty page is there (at most a few seconds).
-   */
-  async agentReady(key: string, owner: AgentOwner): Promise<void> {
-    const { wc } = this.usable(key, owner);
+  markStalled(key: string, id: number) {
+    const o = this.owners.get(id);
+    if (o?.key !== key || !o.owner.quiet) return;
+    this.stalled.add(id);
+    this.agentState(id, "idle");
+  }
+
+  /** Preserve the old document. Never replay a click, form input or history
+   * movement against a different page, even after a timeout. */
+  recoverTab(key: string, owner: AgentOwner, id: number) {
+    if (!this.stalled.has(id)) return;
+    if (!owner.quiet || owner.signal.aborted || this.ownTab(key, owner) !== id) throw new AgentRefused(NO_TAB);
+    if (this.ownTabs(key).length >= (owner.tabs ?? OWN_TABS)) throw new AgentRefused("Close another of your tabs before opening a fresh page.");
+    const next = this.openBlank(key, owner);
+    this.current.set(key, next);
+    const group = this.membership.get(next)!;
+    if (group.activeId === id) {
+      group.activeId = next;
+      this.place();
+      this.changed();
+    }
+  }
+
+  /** Wait briefly for a new tab's initial about:blank so it cannot replace the requested page. */
+  private async agentReady(wc: WebContents): Promise<void> {
     if (wc.getURL()) return;
     await new Promise<void>((ok) => {
       const t = setTimeout(done, 3000);
@@ -1746,7 +1950,18 @@ export class BrowserPane extends EventEmitter {
     await this.settled(wc);
     this.stillUsable(key, id, signal);
     this.requireReadable(wc);
-    const value = (await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code }])) as T;
+    // A renderer can stop responding even after did-stop-loading. A read
+    // must not strand every subsequent command on this chat's tool queue.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const value = await Promise.race([
+      wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code }]) as Promise<T>,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          if (owner.quiet && !signal.aborted) this.markStalled(key, id);
+          reject(new AgentRefused("The page stopped answering while being read. Try opening the address again."));
+        }, 10_000);
+      }),
+    ]).finally(() => clearTimeout(timer));
     this.stillUsable(key, id, signal);
     this.requireReadable(wc);
     return { id, wc, value };
@@ -1786,6 +2001,10 @@ export class BrowserPane extends EventEmitter {
   async agentNavigate(key: string, owner: AgentOwner, raw: string, force: boolean) {
     const { id, wc, signal } = this.usable(key, owner);
     this.notInPlan(key, owner);
+    if (!wc.getURL()) {
+      await this.agentReady(wc);
+      this.stillUsable(key, id, signal);
+    }
     const t = raw.trim();
     const word = t.toLowerCase();
     if (word === "back" || word === "forward") {
@@ -1815,10 +2034,15 @@ export class BrowserPane extends EventEmitter {
     // A page asking to keep unsaved changes ("Leave site?") stops the load, unless force says to discard them.
     let kept = false;
     const unload = (e: Electron.Event) => {
-      if (force) e.preventDefault();
+      if (force && !owner.quiet) e.preventDefault();
       else kept = true;
     };
+    let committed = false;
+    const commit = () => { committed = true; };
+    const inPage = (_event: Electron.Event, _url: string, main: boolean) => { if (main) commit(); };
     wc.on("will-prevent-unload", unload);
+    wc.on("did-navigate", commit);
+    wc.on("did-navigate-in-page", inPage);
     try {
       this.blockedNav.delete(id);
       this.agentState(id, "working", `opening ${hostOf(url)}`);
@@ -1827,9 +2051,16 @@ export class BrowserPane extends EventEmitter {
       await this.settled(wc);
     } finally {
       wc.off("will-prevent-unload", unload);
+      wc.off("did-navigate", commit);
+      wc.off("did-navigate-in-page", inPage);
+    }
+    this.stillUsable(key, id, signal);
+    // A stopped spinner is not evidence that the new document arrived.
+    if (owner.quiet && !committed) {
+      if (kept || wc.isLoadingMainFrame()) this.markStalled(key, id);
+      throw new AgentRefused(kept ? "The page kept unsaved changes. Open the address again in a fresh tab." : "The new page did not open. Try opening the address again.");
     }
     if (kept) throw new AgentRefused('The page shows a "Leave site?" dialog because of unsaved changes, so it didn\'t navigate. Call navigate again with force: true to discard them and go anyway.');
-    this.stillUsable(key, id, signal);
     return this.result(id, wc);
   }
 
@@ -2650,12 +2881,15 @@ export class BrowserPane extends EventEmitter {
 
   /** The chat closed: its tab stays, as an ordinary tab. */
   releaseKey(key: string) {
+    const current = this.current.get(key);
+    this.current.delete(key);
     for (const [id, o] of [...this.owners]) {
       if (o.key !== key) continue;
       o.control.abort();
       if (o.idle) clearTimeout(o.idle);
       this.owners.delete(id);
-      if (o.owner.conversationId) this.lastTab.set(o.owner.conversationId, id);
+      const scope = this.membership.get(id)?.scope;
+      if (scope && !scope.startsWith("starting:") && (current == null || current === id)) this.lastTab.set(scope, id);
       const t = this.tabs.get(id);
       if (t) t.tab.agent = null;
     }
@@ -2666,7 +2900,9 @@ export class BrowserPane extends EventEmitter {
 
   /** The window closed: every tab goes. */
   dispose() {
-    for (const id of [...this.order]) this.close(id);
+    clearTimeout(this.trimTimer);
+    this.front.shown = false;
+    for (const id of [...this.membership.keys()]) this.close(id);
   }
 }
 

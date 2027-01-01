@@ -113,6 +113,8 @@ async function run() {
   // Trust only this test's ephemeral local certificate in this partition.
   pane.session.setCertificateVerifyProc(({ certificate }, done) =>
     done(new X509Certificate(certificate.data).fingerprint256 === fingerprint ? 0 : -2));
+  const conversationId = "login-fixture";
+  pane.focus(conversationId);
   pane.setBounds({ x: 0, y: 0, width: 800, height: 500 });
   const id = pane.open(origin + "/both");
   const wc = webContents.fromId(id);
@@ -232,7 +234,7 @@ async function run() {
 
   // Exercise BrowserPane's actual model sign-in path with a fake local owner.
   let approvals = 0, onApprove = async () => true;
-  const owner = { model: "gpt-test", signal: new AbortController().signal, confirm: async () => { approvals++; return onApprove(); } };
+  const owner = { model: "gpt-test", conversationId, signal: new AbortController().signal, confirm: async () => { approvals++; return onApprove(); } };
   pane.owners.set(id, { key: "fixture", control: new AbortController(), owner });
   const signIn = () => pane.agentSignIn("fixture", owner).catch(() => null);
   for (const url of [...blocked, account + "/both"]) {
@@ -263,6 +265,8 @@ async function run() {
   check("a model submission also blocks a late change", !(await signIn()) && !denied && wc.getURL() === origin + "/account");
   await go("/override-ok");
   const prev = approvals;
+  const foreign = await pane.agentSignIn("fixture", { ...owner, conversationId: "another-chat" }).catch(() => null);
+  check("another chat cannot use this sign-in tab even with the same key", !foreign && approvals === prev && await js("!pw.value"));
   const result = await signIn();
   check("model approved for the page only, posts to the exact sibling URL", result && approvals === prev + 1 &&
     accepted === 2 && !denied && wc.getURL() === account + "/accepted");

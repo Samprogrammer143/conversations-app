@@ -784,6 +784,7 @@ export class ChatSession extends EventEmitter {
           // (It names files here.)
           if (this.remote && !/^[\w-]{1,100}$/.test(m.session_id)) throw new Error("What the server sent made no sense.");
           this.id = m.session_id;
+          if (isNew) this.browserLink?.identified(this.id);
           // (One gone on with says what it started with: the mode may have been changed since.)
           // (A plan it makes by itself while you bypass is one all the same: nothing goes ahead unasked.)
           const planning = (again || this.planningThere) && this.bypass && m.permissionMode === "plan";

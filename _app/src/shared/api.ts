@@ -475,6 +475,8 @@ export interface ConversationsApi {
   /** The built-in browser (Figma "Browser (for review)"): pages beside the chat, one profile per workspace. */
   browser: {
     state(): Promise<BrowserState>;
+    focus(scope: string): Promise<BrowserState>;
+    adopt(draft: string, conversationId: string): Promise<void>;
     preferences(workspaceId: string): Promise<BrowserPreferences>;
     configure(workspaceId: string, change: BrowserPreferenceChange): Promise<BrowserPreferences>;
     /** Settings > PCs & security: a workspace's saved sign-ins (no passwords), and removing one. */
@@ -532,7 +534,7 @@ export interface ConversationsApi {
     /** Stops the chat that is using this tab. */
     stopAgent(tabId: number): Promise<void>;
     /** Where the page goes in the window (CSS px); null: nowhere right now. */
-    setBounds(bounds: { x: number; y: number; width: number; height: number } | null): void;
+    setBounds(bounds: { x: number; y: number; width: number; height: number } | null, scope: string): void;
   };
   /** Settings > PCs & phones: what may open this workspace. */
   devices: {
@@ -854,6 +856,8 @@ export const CHANNELS = [
   "agy:install",
   "agy:usage",
   "browser:state",
+  "browser:focus",
+  "browser:adopt",
   "browser:preferences",
   "browser:configure",
   "browser:passwords",
@@ -1035,6 +1039,7 @@ export interface LoginOffer {
 }
 
 export interface BrowserState {
+  scope: string;
   open: boolean;
   shown: boolean;
   tabs: { id: number; url: string; title: string; loading: boolean; agent: { company: "Anthropic" | "OpenAI" | "Google"; model: string; conversationId: string | null; state: "working" | "waiting" | "idle"; action: string | null; /** Who it is, when it isn't a chat's model (Percy). */ name?: string } | null; fillOffer?: LoginOffer | null; saveOffer?: { host: string; username: string; update: boolean } | null; notice?: string | null }[];

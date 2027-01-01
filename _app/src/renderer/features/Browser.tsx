@@ -217,7 +217,7 @@ export function BrowserPane({ state }: { state: BrowserState }) {
       const k = JSON.stringify(b);
       if (k === last) return;
       last = k;
-      api.browser.setBounds(b);
+      api.browser.setBounds(b, state.scope);
     };
     report();
     const ro = new ResizeObserver(report);
@@ -237,9 +237,9 @@ export function BrowserPane({ state }: { state: BrowserState }) {
       document.removeEventListener("transitionend", report, true);
       window.removeEventListener("resize", report);
       root.removeProperty("--browser-left");
-      api.browser.setBounds(null);
+      api.browser.setBounds(null, state.scope);
     };
-  }, []);
+  }, [state.scope]);
   // The window buttons sit at the end of the tab strip: they take its colour while the browser is
   // open (the chat's own otherwise), in either theme.
   // (The main process picks the colour for the theme, so a theme change keeps it right.)

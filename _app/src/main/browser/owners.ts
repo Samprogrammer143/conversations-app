@@ -12,7 +12,7 @@ export function setBrowserPreferences(read: () => BrowserPreferences) {
   preferences = read;
 }
 export const BROWSER_SERVER = "conversations_browser";
-export const browserHooks = { released: (_key: string) => {} };
+export const browserHooks = { released: (_key: string) => {}, identified: (_key: string, _id: string) => {} };
 
 export function setToolServer(fn: ((key: string) => string) | null) {
   urlFor = fn;
@@ -29,6 +29,7 @@ export function registerChat(who: () => Omit<AgentOwner, "signal"> | null) {
   return {
     key,
     url,
+    identified: (id: string) => browserHooks.identified(key, id),
     cancel: () => turn.abort(),
     resume: () => {
       if (turn.signal.aborted) turn = new AbortController();

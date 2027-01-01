@@ -1,9 +1,9 @@
 import { FollowSheet } from "./features/setup/Projects";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LEAVE_MS } from "./lib/motion";
 import { Sidebar, UsageMeters } from "./features/Sidebar";
 import { ConversationList } from "./features/ConversationList";
-import { Detail } from "./features/Detail";
+import { composerKey, Detail } from "./features/Detail";
 import { AutomationDetail, AutomationList } from "./features/Automations";
 import { PercyDetail } from "./features/Percy";
 import { PairingCard } from "./features/setup/PairingCard";
@@ -40,6 +40,19 @@ export function App() {
   const focus = useStore((s) => s.focus);
   const automations = useStore((s) => s.automations);
   const percy = useStore((s) => s.percy);
+  const browserScope = useStore((s) => s.percy && !s.focus ? "percy" :
+    s.draft ? composerKey(null, s.draft.projectId, s.draft.folder ?? null) : s.selectedId ?? "home");
+  useLayoutEffect(() => {
+    // Ignore a late state or an old placeholder when cycling through chats.
+    let current = true;
+    useStore.setState({ browser: null });
+    const accept = (browser: import("../shared/api").BrowserState) => {
+      if (current && browser.scope === browserScope) useStore.setState({ browser });
+    };
+    const off = api.on("browser-state", accept);
+    void api.browser.focus(browserScope).then(accept).catch(() => {});
+    return () => { current = false; off(); };
+  }, [browserScope]);
   const usage = useStore((s) => s.usage);
   const settings = useStore((s) => s.settings);
   const [hidden, setHidden] = useState(false); // sidebar hidden by choice at full width
@@ -129,7 +142,7 @@ export function App() {
         // The browser: beside the chat, or collapsed to the chip (a first one opens on Google).
         e.preventDefault();
         if (e.repeat) return;
-        if (stacked && id) setShowDetail(true);
+        if (stacked && (id || s().draft)) setShowDetail(true);
         const b = s().browser;
         if (!b?.open) void api.browser.open("https://www.google.com/");
         else void api.browser.setShown(!b.shown);

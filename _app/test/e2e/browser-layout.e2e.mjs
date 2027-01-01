@@ -40,6 +40,7 @@ for (const [i, sessionId] of ids.entries()) {
   fs.writeFileSync(path.join(project, sessionId + ".jsonl"), rows.join("\n") + "\n");
 }
 const server = http.createServer((q, s) => {
+  if (q.url === "/hang") return; // Never send even the response headers.
   s.writeHead(200, { "content-type": "text/html" });
   s.end(`<!doctype html><title>Sample ${q.url}</title><body style="background:#cdf"><h1>Test page</h1><input><a target="_blank" href="/popup">More</a>`);
 });
@@ -210,6 +211,14 @@ try {
   }, base);
   for (let i = 0; i < 40 && !(await popups()); ++i) await wait(100);
   assert.equal(await popups(), 1);
+  const visiblePopup = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+    .some((w) => w.webContents.getURL().endsWith("/popup") && w.isVisible()));
+  await win.locator(".row").filter({ hasText: "Sample chat 1" }).click();
+  await win.locator(".browser-pane").waitFor({ state: "hidden" });
+  assert.equal(await visiblePopup(), false);
+  await win.locator(".row").filter({ hasText: "Sample chat 0" }).click();
+  await win.locator(".browser-pane").waitFor();
+  assert.equal(await visiblePopup(), true);
   await win.evaluate(async () => {
     const b = window.conversations.browser;
     await b.close((await b.state()).activeId);
@@ -222,6 +231,8 @@ try {
   await win.locator(".browser-pane").waitFor();
   assert.equal((await probe()).page, chosen);
   console.log("Browser layout passed", { chosen });
+  const { checkChats } = await import("./browser-chats.fixture.mjs");
+  await checkChats({ app, win, ids, base });
 } finally {
   await shutdown();
   server.close();

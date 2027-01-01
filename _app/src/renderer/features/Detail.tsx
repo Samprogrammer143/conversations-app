@@ -958,6 +958,7 @@ function Composer({
       } else if (images.length) pendingImages.set(sentKey, [...images, ...(pendingImages.get(sentKey) ?? [])].slice(0, 10));
       toast({ text: r.err ?? (shell ? "Couldn't run that command" : "Couldn't send"), icon: "alert" });
     } else if (!id && r.conversationId) {
+      if (document.body.dataset.platform !== "android") void api.browser.adopt(sentKey, r.conversationId);
       useStore.getState().adoptComposer(sentKey, r.conversationId, mode ?? defaultMode);
       noteSent(r.conversationId, shown);
       // Opened only if you are still on that new chat.
@@ -1286,6 +1287,7 @@ function SignInBanner() {
 /** A new chat: no transcript yet, just where it will run and the composer. */
 function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
   const draft = useStore((s) => s.draft)!;
+  const browser = useStore((s) => s.browser);
   const info = useStore((s) => s.info);
   const select = useStore((s) => s.select);
   const project = useStore((s) => (s.draft?.projectId ? s.sidebar?.projects.find((p) => p.id === s.draft!.projectId) : undefined));
@@ -1313,7 +1315,8 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
   }, [waitingFor, select]);
 
   return (
-    <section className="detail" aria-label="New chat">
+    <section className={`detail${browser?.shown ? " browser-beside" : ""}`} aria-label="New chat">
+      {browser?.shown && <BrowserPane state={browser} />}
       {DraftHeader ? <DraftHeader /> : <div className={`detail-toolbar drag${onBack ? " with-back" : ""}`}>
         {onBack && <IconButton icon="arrow-left" label={`Back (${keyLabel("Alt+Left")})`} onClick={onBack} />}
         <div className="detail-title">
@@ -1324,6 +1327,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
             {project?.server?.name ?? info?.machine ?? `this ${pcWord()}`}
           </span>
         </div>
+        {browser?.open && !browser.shown && <BrowserChip state={browser} />}
         {/* (On the phone there's no folder picker: the phone offers the PC's projects instead.) */}
         {onPhone ? (
           <ToolbarButton icon="folder-open" title="Choose the project this chat runs in" onClick={() => window.dispatchEvent(new Event("app:pick-project"))}>
@@ -1379,7 +1383,7 @@ function Draft({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
 
 export function Detail({ narrow, onBack }: { narrow: boolean; onBack?: () => void }) {
   const detail = useStore((s) => s.detail);
-  const browserState = useStore((s) => s.browser);
+  const browserState = useStore((s) => s.browser?.scope === detail?.row.id ? s.browser : null);
   const browserShown = !!browserState?.shown;
   const draft = useStore((s) => s.draft);
   const toast = useStore((s) => s.toast);

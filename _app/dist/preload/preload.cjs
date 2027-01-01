@@ -289,6 +289,8 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
     },
     browser: {
       state: () => invoke("browser:state"),
+      focus: (scope) => invoke("browser:focus", scope),
+      adopt: (draft, conversationId) => invoke("browser:adopt", draft, conversationId),
       preferences: (workspaceId) => invoke("browser:preferences", workspaceId),
       configure: (workspaceId, change) => invoke("browser:configure", workspaceId, change),
       passwords: (workspaceId) => invoke("browser:passwords", workspaceId),
@@ -325,7 +327,7 @@ function makeApi({ invoke, send, on, windowKind, platform }) {
       close: (id) => invoke("browser:close", id),
       setShown: (shown) => invoke("browser:setShown", shown),
       stopAgent: (id) => invoke("browser:stopAgent", id),
-      setBounds: (b) => send("browser:bounds", b)
+      setBounds: (b, scope) => send("browser:bounds", b, scope)
     },
     devices: {
       list: (workspaceId) => invoke("devices:list", workspaceId),

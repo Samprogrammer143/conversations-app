@@ -152,13 +152,15 @@ const until = async (fn, ms = 10_000) => {
   return null;
 };
 const state = () => win.evaluate(() => window.conversations.browser.state());
-const tabOf = async (conversationId) => (await state()).tabs.find((t) => t.agent?.conversationId === conversationId);
+let selectedChat;
+const inChat = (id) => app.evaluate((_, id) => globalThis.testBrowserState(id), id);
+const tabOf = async (conversationId) => (await inChat(conversationId)).tabs.find((t) => t.agent?.conversationId === conversationId);
 const js = (id, code) => app.evaluate(({ webContents }, [i, c]) => webContents.fromId(i).executeJavaScript(c), [id, code]);
 const titleOf = (id) => app.evaluate(({ webContents }, i) => webContents.fromId(i).getTitle(), id);
 const askedOf = (id) => app.evaluate(({}, i) => globalThis.testBrowserAsked(i), id);
-const hold = (id = "chat-claude") => app.evaluate(({}, chatId) => globalThis.testBrowserHoldNext(chatId), id);
-const pending = (id = "chat-claude") => until(() => app.evaluate(({}, chatId) => globalThis.testBrowserPending(chatId), id));
-const answer = (allow, id = "chat-claude") => app.evaluate(({}, data) => globalThis.testBrowserAnswer(data.id, data.allow), { allow, id });
+const hold = (id = selectedChat) => app.evaluate(({}, chatId) => globalThis.testBrowserHoldNext(chatId), id);
+const pending = (id = selectedChat) => until(() => app.evaluate(({}, chatId) => globalThis.testBrowserPending(chatId), id));
+const answer = (allow, id = selectedChat) => app.evaluate(({}, data) => globalThis.testBrowserAnswer(data.id, data.allow), { allow, id });
 const chat = (model, id, mode) => app.evaluate(({}, [m, i, d]) => globalThis.testBrowserChat(m, i, d), [model, id, mode]);
 const setMode = (id, mode) => app.evaluate(({}, [i, m]) => globalThis.testBrowserMode(i, m), [id, mode]);
 const prefs = (change) => app.evaluate(({}, c) => globalThis.testBrowserPrefs(c), change);
@@ -173,7 +175,8 @@ try {
   await win.waitForTimeout(800);
 
   // 1. The server: a chat's address answers like an MCP server; anything else doesn't.
-  const claudeUrl = await until(() => app.evaluate(() => globalThis.testBrowserChat?.("claude-opus-5-5", "chat-claude") ?? null));
+  selectedChat = (await state()).scope;
+  const claudeUrl = await until(() => chat("claude-opus-5-5", selectedChat, false));
   check("a chat gets its own tools address on this PC", typeof claudeUrl === "string" && claudeUrl.startsWith("http://127.0.0.1:"));
   const init = await rpc(claudeUrl, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
   check("…which answers initialize", init.body?.result?.serverInfo?.name === "conversations-browser");
@@ -207,7 +210,7 @@ try {
   check("a model can't open other kinds of address", (await call(claudeUrl, "navigate", { url: "file:///C:/Windows/win.ini", tabId: t1wc }))?.isError === true);
   const opened = await call(claudeUrl, "navigate", { url: `${base}/form`, tabId: t1wc });
   check("navigate opens the page", /Sign up/.test(textOf(opened)), textOf(opened));
-  const t1 = await tabOf("chat-claude");
+  const t1 = await tabOf(selectedChat);
   check("…in a tab that's the chat's own, marked as Claude's", t1?.id === t1wc && t1?.agent?.company === "Anthropic" && t1?.agent?.state === "working", JSON.stringify(t1?.agent));
   check("…kept to the chip, not opened over the chat", (await state()).shown === false && (await until(() => win.locator(".browser-chip .agent-ind.working.claude").count())) > 0);
   const noTab = await call(claudeUrl, "read_page", { tabId: t1wc + 1000 });
@@ -220,15 +223,15 @@ try {
   check("read_page gives the page as a tree with refs", nameRef && pwRef && goRef && stealRef && /heading "Sign up" \[ref_\d+\]/.test(tree) && /^Page: Sign up/.test(tree) && /Viewport: \d+x\d+/.test(tree), tree.slice(0, 400));
   const again = textOf(await call(claudeUrl, "read_page", { tabId: t1wc }));
   check("…refs stay the same across reads", refIn(again, "button", "Go") === goRef);
-  const askedBefore = (await askedOf("chat-claude")).length;
+  const askedBefore = (await askedOf(selectedChat)).length;
   await call(claudeUrl, "computer", { action: "left_click", ref: nameRef, tabId: t1wc });
   await call(claudeUrl, "computer", { action: "type", text: "Ada", tabId: t1wc });
   check("type types into the field clicked", (await js(t1wc, `document.getElementById("name").value`)) === "Ada");
   const clicked = await call(claudeUrl, "computer", { action: "left_click", ref: goRef, tabId: t1wc });
   check("left_click on a ref clicks it", /Clicked Ada/.test(textOf(clicked)), textOf(clicked));
-  const askedNow = await askedOf("chat-claude");
+  const askedNow = await askedOf(selectedChat);
   check("on Ask first every action asked (navigate, click, type, click)", askedBefore === 1 && askedNow.length === 4 && /^Click Your name on localhost/.test(askedNow[1].title) && /^Type into Your name/.test(askedNow[2].title), JSON.stringify(askedNow));
-  check("…but reading never asks", (await askedOf("chat-claude")).length === 4);
+  check("…but reading never asks", (await askedOf(selectedChat)).length === 4);
 
   // 4. Passwords: never typed by a model, however it gets there
   const pwClick = await call(claudeUrl, "computer", { action: "left_click", ref: pwRef, tabId: t1wc });
@@ -263,7 +266,7 @@ try {
   check("another chat gets its own tab, marked as Codex's", t2 && t2.id === codexTab && t2.id !== t1wc && t2.agent?.company === "OpenAI", JSON.stringify(t2?.agent));
   const borrowed = await call(codexUrl, "computer", { action: "screenshot", tabId: t1wc });
   check("…it can't use the first chat's tab", borrowed?.isError === true && /isn't this chat's tab/.test(textOf(borrowed)), textOf(borrowed));
-  check("…and the first chat's tab is untouched", /Clicked Ada/.test((await tabOf("chat-claude"))?.title ?? ""));
+  check("…and the first chat's tab is untouched", /Clicked Ada/.test((await tabOf(selectedChat))?.title ?? ""));
 
   // 6. The logo in the address bar: you share the tab, so its menu only stops the model
   await win.evaluate(() => window.conversations.browser.setShown(true));
@@ -354,7 +357,7 @@ try {
   const declined = call(claudeUrl, "computer", { action: "type", text: "declined text", tabId: t1wc });
   const card = await pending();
   check("the card names the field and the site and shows the exact text", card.title.includes("First") && card.title.includes(new URL(base).host) && card.body.endsWith("declined text"), JSON.stringify(card));
-  check("the logo shows waiting while a tool call is held", (await tabOf("chat-claude"))?.agent?.state === "waiting");
+  check("the logo shows waiting while a tool call is held", (await tabOf(selectedChat))?.agent?.state === "waiting");
   await answer(false);
   const denied = await declined;
   check("denying a browser action leaves the field intact", denied?.isError === true && (await js(t1wc, "document.querySelector('#a').value")) === "one");
@@ -426,7 +429,7 @@ try {
     wc.sendInputEvent({ type: "mouseUp", x: 5, y: 5, button: "left", clickCount: 1 });
   }, t1wc);
   await win.waitForTimeout(300);
-  check("clicking in a model's tab doesn't take it from the model", !(await call(claudeUrl, "read_page", { tabId: t1wc }))?.isError && (await tabOf("chat-claude"))?.agent?.conversationId === "chat-claude");
+  check("clicking in a model's tab doesn't take it from the model", !(await call(claudeUrl, "read_page", { tabId: t1wc }))?.isError && (await tabOf(selectedChat))?.agent?.conversationId === selectedChat);
   await win.evaluate(() => window.conversations.browser.setShown(false));
 
   // Passwords (Figma B6, B7): you sign in, the app offers to save; the model signs in without seeing it.
@@ -769,7 +772,7 @@ try {
   await app.evaluate(() => globalThis.testBrowserRelease("chat-third"));
   check("a closed chat cannot act on pending or queued navigations", (await pendingOpen)?.isError === true && (await queuedOpen)?.isError === true);
   await win.waitForTimeout(200);
-  check("a closed chat's tab loses its logo", (await state()).tabs.every((t) => t.agent?.conversationId !== "chat-third"));
+  check("a closed chat's tab loses its logo", (await inChat("chat-third")).tabs.every((t) => t.agent?.conversationId !== "chat-third"));
   check("…and its address no longer acts", (await call(thirdUrl, "read_page", { tabId: thirdTabId }))?.isError === true);
   const againUrl = await chat("claude-sonnet-5-5", "chat-third", false);
   const back = JSON.parse(textOf(await call(againUrl, "tabs_context_mcp")));
@@ -1106,6 +1109,7 @@ try {
   await app.evaluate(({}, i) => globalThis.testBrowserRelease(i), "chat-points");
 
   // 15. The most tabs: a model is told, nothing breaks
+  await app.evaluate(() => globalThis.testBrowserScope("chat-fourth"));
   for (let i = (await state()).tabs.length; i < 12; i++) await win.evaluate((u) => window.conversations.browser.open(u), `${base}/two?${i}`);
   const fourthUrl = await chat("claude-opus-5-5", "chat-fourth", false);
   const full = await call(fourthUrl, "tabs_context_mcp", { createIfEmpty: true });
