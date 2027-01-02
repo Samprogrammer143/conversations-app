@@ -63,7 +63,7 @@ const asksText = (a: Asks, full: boolean) =>
  * The action as it would be done, the boundaries, and the end of your chat with him (`talk`). Nothing else
  * gets in here. `word`: why the boundaries alone don't cover it.
  */
-export function checkAsk(d: Deed, b: Bounds, orders: Order[], away: Away | null = null, talk = "", word = "", asks: Asks | null = null): string {
+export function checkAsk(d: Deed, b: Bounds, orders: Order[], away: Away | null = null, talk = "", word = "", asks: Asks | null = null, looks = false): string {
   const c = d.chat;
   const action = [
     d.app ? `App: ${d.app}` : "",
@@ -79,7 +79,7 @@ export function checkAsk(d: Deed, b: Bounds, orders: Order[], away: Away | null 
     `The action: ${DOES[d.kind]}${action.length ? `\n${fromOutside("the action", action.join("\n"), DEED_MAX + 6000)}` : ""}`,
     asks ? asksText(asks, b.level === "full") : "",
     talk ? `The end of their conversation with the assistant, the latest last:\n\n${talk}` : "They and the assistant have not written to each other yet.",
-    word ? `The boundaries alone don't cover this (${word}) So it is theirs to want only if they asked for it themselves in the conversation.` : "",
+    word ? `The boundaries alone don't cover this (${word}) So it is theirs to want only if they asked for it themselves in the conversation${looks ? `, or if all it does is find something out for them: the whole message only asks that chat to look, or to say what it knows, and to answer; nothing anywhere would be changed, sent, started, promised or spent because of it; and what they wrote themselves shows plainly that they want the answer. When that is why it is inside, add "looks": true to your answer` : ""}.` : "",
     "Is it theirs to want?",
   ]
     .filter(Boolean)
@@ -90,6 +90,8 @@ export interface Checked {
   verdict: "inside" | "ask" | "outside";
   /** They asked for it themselves, in their chat with him. */
   asked: boolean;
+  /** It only has something looked up that they want to know. */
+  looks?: true;
   why: string;
 }
 /** Its answer, if it is one and only one: a quote from the action must never pass for the verdict. */
@@ -101,7 +103,7 @@ export function checkIn(text: string): Checked | null {
   } catch {
     if ((t.match(/verdict/gi) ?? []).length === 1) o = jsonIn(t);
   }
-  const { verdict, asked, why } = (o && typeof o === "object" ? o : {}) as Partial<Record<keyof Checked, unknown>>;
+  const { verdict, asked, looks, why } = (o && typeof o === "object" ? o : {}) as Partial<Record<keyof Checked, unknown>>;
   if (verdict !== "inside" && verdict !== "ask" && verdict !== "outside") return null;
-  return { verdict, asked: asked === true, why: typeof why === "string" ? plain(hideSecrets(why), 240) : "" };
+  return { verdict, asked: asked === true, ...(looks === true ? { looks } : {}), why: typeof why === "string" ? plain(hideSecrets(why), 240) : "" };
 }

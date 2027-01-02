@@ -297,7 +297,7 @@ export const DEED_MAX = 60_000;
 export const TOO_LONG = "It is too long to be looked at as a whole. Make it shorter, or split it up.";
 
 /** "ask": your boundaries alone never cover it; only your own word does. */
-export type Fixed = { go: "never"; why: string } | { go: "ask"; why: string } | { go: "judge" };
+export type Fixed = { go: "never"; why: string } | { go: "ask"; why: string; /** Or it only asks to have something looked up, which the check can see for itself. */ looks?: true } | { go: "judge" };
 
 /** What needs no judgement. Everything else goes to the check. */
 export function fixed(d: Deed, b: Bounds): Fixed {
@@ -334,19 +334,19 @@ export function fixed(d: Deed, b: Bounds): Fixed {
   if (d.allows && !full) return { go: "ask", why: "It lets a chat do something that is otherwise left to the user." };
   // (At every level: how your own chats work is yours to say.)
   if (d.kind === "send" && d.sets && !d.chat?.mine) return { go: "ask", why: "It changes whether one of the user's own chats asks them first." };
-  if (d.kind === "send" && d.chat?.free && !d.chat.mine && !full) return { go: "ask", why: "That chat does things without asking the user first." };
+  if (d.kind === "send" && d.chat?.free && !d.chat.mine && !full) return { go: "ask", why: "That chat does things without asking the user first.", ...(d.allows || d.sets || b.level === "watch" ? {} : { looks: true as const }) };
   return { go: "judge" };
 }
 
 /** Who wants it: he himself, in his own time or while you talk with him; or you ("yes": your own word for it is there). */
 export type Who = "alone" | "talk" | "yes";
 /** `word`: your boundaries alone don't cover it, and this is why. Only your own word in his chat does. */
-export type Route = { to: "never"; why: string } | { to: "check"; word?: string } | { to: "done" };
+export type Route = { to: "never"; why: string } | { to: "check"; word?: string; looks?: true } | { to: "done" };
 export function route(d: Deed, b: Bounds, who: Who): Route {
   const f = fixed(d, b);
   if (f.go === "never") return { to: "never", why: f.why };
   if (d.reads || who === "yes") return { to: "done" };
-  if (f.go === "ask") return { to: "check", word: f.why };
+  if (f.go === "ask") return { to: "check", word: f.why, ...(f.looks ? { looks: f.looks } : {}) };
   return b.level === "watch" ? { to: "check", word: "The user lets Percy only look by himself for now." } : { to: "check" };
 }
 

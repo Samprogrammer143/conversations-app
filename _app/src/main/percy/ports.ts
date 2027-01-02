@@ -59,6 +59,8 @@ export interface ChatPort {
   text(id: string, max: number): { all: string; yours: string };
   /** What it did last, as its tools recorded it: each with how it ended. Nothing the chat says about it. */
   steps?(id: string, max: number): string;
+  /** The apps and web addresses its tools really got into, the most used first: names only. */
+  reach?(id: string): string[];
   projects(): { id: string; label: string }[];
   tags(): { id: string; name: string }[];
   models(): Promise<ModelChoice[]>;

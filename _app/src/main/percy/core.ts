@@ -24,7 +24,7 @@ import { NOTIFY_GAP_MS, unread } from "../../percy/messages.ts";
 import { cleanReaction, placesOf, reactedText, reactionKey, reactionName, type Reaction } from "../../percy/reactions.ts";
 import { phoneText, reachWords } from "../../percy/telegram.ts";
 import { eyesText, FIRST_CALLS, LEAST_EVERY, line, LONGEST_EVERY, LOOK, LOOK_MS, lookAsk, lookIn, MOST_EYES, STEP, STEP_CALLS, STEP_MS, stepAsk, YOU_REMOVED } from "../../percy/look.ts";
-import { ANSWERS_A_DAY, BACK_MS, DID_MAX, JUST_BACK_MS, LONG_BACK_MS, LONGEST_KEPT_MS, mayDo, MIND, MIND_MS, mindAsk, mindIn, NOTICED_DAYS, PAUSE_MS, rhythm, AT_ONCE_MS, FAILS_IN_A_ROW, ringText, slotOf, WHO, type AwayEnd, type Mind, type Noticed, type Stood, type Wake } from "../../percy/mind.ts";
+import { ANSWERS_A_DAY, BACK_MS, DID_MAX, HANDS, HANDS_MAX, HOURS, JUST_BACK_MS, LONG_BACK_MS, LONGEST_KEPT_MS, mayDo, MIND, MIND_MS, mindAsk, mindIn, NOTICED_DAYS, PAUSE_MS, rhythm, AT_ONCE_MS, FAILS_IN_A_ROW, ringText, slotOf, WHO, type AwayEnd, type Mind, type Noticed, type Stood, type Wake } from "../../percy/mind.ts";
 import { recallText, remember, type Looked } from "../../percy/recall.ts";
 import { ABOUT_YOU, EYES_MAX, inOrder, like, MOST_POINTS, NOTE_MAX, noteText, quiet, same } from "../../percy/note.ts";
 import { limitOptions, modelName, picture, planFacts } from "../../percy/picture.ts";
@@ -73,6 +73,10 @@ const MIND_THREAD = 24_000;
 const LIST_HOLD_MS = 6 * MIN;
 /** The PC slept (or Pigeon hung): what was quiet then says nothing. */
 const GAP_MS = 3 * MIN;
+/** Touched within this, you are at a PC. */
+const AT_PC_MS = 5 * MIN;
+/** So many of your latest chats are looked through for what they got into. */
+const HANDS_LOOK = 40;
 /** His heart stood still this long: he is told that he saw nothing meanwhile. */
 const ASLEEP_MS = 15 * MIN;
 /** How often the time of his last heartbeat is written down, for after a restart. */
@@ -581,13 +585,9 @@ export class Core {
   private presence(now: number) {
     const l = this.p.local.get();
     const touched = Math.min(now, this.p.touchedAt());
-    const here = now - touched < 5 * MIN;
-    if (here) {
-      // (The half hours you are at a PC: the shape of your days, for him to see.)
-      const key = `here:${dayOf(now)}/${this.p.pc.id}`;
-      const slots = this.store.get<number[]>(key) ?? [];
-      if (!slots.includes(slotOf(now))) this.store.set(key, [...slots, slotOf(now)]);
-    }
+    const here = now - touched < AT_PC_MS;
+    // (The half hours you are at a PC: the shape of your days, for him to see.)
+    if (here) this.stamp(`here:${dayOf(now)}/${this.p.pc.id}`, now);
     if (now - touched < PAUSE_MS) this.pauseSeen = false;
     if (!this.p.percyOpen()) this.openSeen = false;
     if (touched <= l.seenAt) return;
@@ -821,12 +821,50 @@ export class Core {
 
   /** When you have been at your PCs these days. */
   private rhythmNow(now: number): string {
-    const days = new Map<string, number[]>();
+    const days = new Map<string, { slots: number[]; phone: number[] }>();
     for (const k of this.store.keys("here")) {
       const day = k.split("/")[0];
-      if (now - new Date(day).getTime() < 9 * 24 * 60 * MIN) days.set(day, [...(days.get(day) ?? []), ...(this.store.get<number[]>(`here:${k}`) ?? [])]);
+      if (now - new Date(day).getTime() >= 9 * 24 * 60 * MIN) continue;
+      const d = days.get(day) ?? { slots: [], phone: [] };
+      d[k.startsWith("phone:", day.length + 1) ? "phone" : "slots"].push(...(this.store.get<number[]>(`here:${k}`) ?? []));
+      days.set(day, d);
     }
-    return rhythm([...days].map(([day, slots]) => ({ day, slots })));
+    return rhythm([...days].map(([day, d]) => ({ day, ...d })));
+  }
+  private stamp(key: string, now: number) {
+    const slots = this.store.get<number[]>(key) ?? [];
+    if (!slots.includes(slotOf(now))) this.store.set(key, [...slots, slotOf(now)]);
+  }
+  /** You wrote or said something: awake, wherever you are. (At a PC that is known already.) */
+  private active() {
+    const now = this.p.now();
+    if (now - this.p.touchedAt() >= AT_PC_MS) this.stamp(`here:${dayOf(now)}/phone:${this.p.pc.id}`, now);
+  }
+  /** What your chats got into lately, a line each. */
+  private handsNow(): string {
+    const lines: string[] = [];
+    let room = HANDS_MAX;
+    for (const c of this.p.chats.recent(HANDS_LOOK)) {
+      const got = c.archived ? [] : (this.p.chats.reach?.(c.id) ?? []);
+      if (!got.length) continue;
+      const line = `- chat:${c.id} ${JSON.stringify(plain(c.title, 60))}: ${got.join(", ")}`;
+      if ((room -= line.length + 1) < 0) break;
+      lines.push(line);
+    }
+    return lines.join("\n");
+  }
+
+  // ------------------------------------------------------------ chats you keep from him
+
+  isHidden(id: string) {
+    return !!this.store.get(`hide:${id.toLowerCase()}`);
+  }
+  /** You hide a chat from him, or show it to him again. Nothing of his leads here. */
+  hide(id: string, on: boolean) {
+    this.store.set(`hide:${id.toLowerCase()}`, on ? { at: this.p.now() } : null);
+    if (on) for (const j of this.store.all<Job>("job")) if (j.chat === id && j.kind === "resume" && j.state === "waiting") this.store.patch<Job>(`job:${j.id}`, { state: "cancelled", endedAt: this.p.now(), note: "You hid this chat from him" });
+    this.p.dirty(true);
+    this.tell();
   }
 
   /** The moment as it is, in plain words: no advice. */
@@ -874,6 +912,7 @@ export class Core {
       planned: planned.lines,
       asked: planned.asked,
       rhythm: this.rhythmNow(now),
+      hands: this.handsNow(),
       thread: thread.join("\n"),
       note: noteText(own.points, now, true),
       eyes: eyesText(this.eyes().filter((e) => e.state === "on"), now),
@@ -1044,6 +1083,7 @@ export class Core {
 
   /** You wrote in this chat: it is yours again. (Also one he had started: what it asks for is yours to answer from now on.) */
   sent(id: string) {
+    this.active();
     const m = this.store.get<Mine>(`mine:${id}`);
     if (m && !m.yours) this.store.set(`mine:${id}`, { ...m, yours: this.p.now() } satisfies Mine);
     this.wentOn(id, true);
@@ -1887,6 +1927,7 @@ export class Core {
   write(text: string, pictures: Attachment[] = []): Promise<void> {
     const words = text.trim().slice(0, 20_000);
     if ((!words && !pictures.length) || !this.on) return Promise.resolve();
+    this.active();
     this.markRead(null);
     // The pictures are files on this PC; the message keeps only which they are.
     const images = pictures.slice(0, MOST_IMAGES).flatMap((a) => {
@@ -2033,6 +2074,7 @@ export class Core {
   /** You said something on the phone that is for him: what he makes of it, to be said. Null: there is nothing to say (he wrote it). */
   heardYou(words: string, call: LiveCall): Promise<string | null> {
     this.line = call;
+    if (this.on) this.active();
     const r = this.phoning.then(() => this.heardNow(words, call));
     this.phoning = r.catch(() => {});
     return r;
@@ -2209,6 +2251,8 @@ export class Core {
     const needs = this.needsYou();
     const kept = this.noticed();
     const seen = recallText(this.lookedUp, now);
+    const hours = this.rhythmNow(now);
+    const hands = this.handsNow();
     return [
       `Now: ${new Date(now).toLocaleString("en-GB", { weekday: "long", dateStyle: undefined, day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })}, on ${this.p.pc.name}.`,
       `Plans:\n${planFacts(plans, now)}`,
@@ -2216,6 +2260,8 @@ export class Core {
       needs.length ? `Stuck, or waiting for them, right now:\n${fromOutside("what Pigeon sees", needs.map((t) => `- ${t}`).join("\n"), 3000)}` : "",
       this.may(),
       this.reach(),
+      hands ? `${HANDS}:\n${fromOutside("the chats' names", hands, HANDS_MAX + 200)}` : "",
+      hours ? `${HOURS}:\n${hours}` : "",
       kept.length ? `What you have noticed lately and not told them:\n${fromOutside("what you noticed", kept.map((n) => `- ${this.clock(n.at)}: ${plain(n.text, 300)}`).join("\n"), 3000)}` : "",
       planned.lines ? `Planned:\n${fromOutside("your plans", planned.lines, 14_000)}` : "",
       planned.asked ? `What they asked you for that is still under way, in their own words:\n${planned.asked}` : "",
@@ -2311,13 +2357,13 @@ export class Core {
    * with him, and nothing else. `word`: why your boundaries alone don't cover it.
    * Whatever isn't a clear answer means that he has to ask you.
    */
-  async check(d: Deed, word = "", asks: Asks | null = null): Promise<Checked> {
+  async check(d: Deed, word = "", asks: Asks | null = null, looks = false): Promise<Checked> {
     // (What you wrote last is part of it: a "stop" that came while it looked counts.)
     const as = () => this.asNow();
     let before = as();
     const ask = (why: string): Checked => ({ verdict: "ask", asked: false, why });
     try {
-      const look = () => this.thinkWithAny("mind", CHECK, checkAsk(d, this.bounds, this.orders(), this.away(), this.talkFor(asks ? CHECK_TALK_STEP : CHECK_TALK), word, asks), null, CHECK_MS);
+      const look = () => this.thinkWithAny("mind", CHECK, checkAsk(d, this.bounds, this.orders(), this.away(), this.talkFor(asks ? CHECK_TALK_STEP : CHECK_TALK), word, asks, looks), null, CHECK_MS);
       let r = await look();
       // (On the phone they go on talking meanwhile: it looks again, with that too.)
       for (let i = 0; i < 2 && this.line && as() !== before; i++) (before = as()), (r = await look());
@@ -2478,7 +2524,7 @@ export class Core {
     // changed your boundaries since.
     const r0 = route(await this.deedOf(a), this.bounds, alone ? "alone" : "yes");
     // (By himself: what has come to take your word since the check looked isn't his to do any more.)
-    const no = r0.to === "never" ? r0.why : alone && (r0.to !== "check" || r0.word) ? "The user’s boundaries have changed meanwhile." : null;
+    const no = r0.to === "never" ? r0.why : alone && (r0.to !== "check" || (r0.word && !(a.looks && r0.looks))) ? "The user’s boundaries have changed meanwhile." : null;
     if (no) {
       if (a.log) this.end(a.log, false, { why: no });
       return this.store.patch<Action>(`act:${a.id}`, { state: "failed", result: no })!;
@@ -2497,7 +2543,7 @@ export class Core {
     let part = "";
     if (mine)
       try {
-        const context = `[Pigeon app: from Percy, ${alone ? "the user's assistant, by himself; the user hasn't seen it" : "on the user's word"}. ${chatRules(this.bounds, a.kind === "start-chat" || a.kind === "send" ? x.allowed : "", { orders: this.orders(), theirs: !!id && !this.isMine(id) })}]`;
+        const context = `[Pigeon app: from Percy, ${alone ? "the user's assistant, by himself; the user hasn't seen it" : "on the user's word"}. ${chatRules(this.bounds, a.kind === "start-chat" || a.kind === "send" ? x.allowed : "", { orders: this.orders(), theirs: !!id && !this.isMine(id) })}${a.looks ? " This is only a question: look up what it takes to answer it, and answer. Change, send, start and spend nothing for it, here or anywhere else." : ""}]`;
         switch (a.kind) {
           case "start-chat":
             // (One he starts by himself asks before it changes things, unless you let him do everything.)
@@ -2862,7 +2908,7 @@ export class Core {
     return this.moments().find((m) => this.momentName(m) === n) ?? null;
   }
   /** He keeps one, or changes it (`id`). `words`: what you had just written to him. What comes back is for him. */
-  keepMoment(id: string | null, m: Pick<Moment, "at" | "what" | "know" | "words">): { ok: boolean; text: string } {
+  keepMoment(id: string | null, m: Pick<Moment, "at" | "what" | "know" | "words">): { ok: boolean; text: string; name?: string } {
     const now = this.p.now();
     const old = id ? this.store.get<Moment>(`moment:${id}`) : null;
     if (id && !old) return { ok: false, text: "That moment has come already, or it was taken off." };
@@ -2875,7 +2921,7 @@ export class Core {
     this.p.dirty(true);
     this.tell();
     this.setMomentTimer();
-    return { ok: true, text: `Kept: you are woken ${this.dayClock(m.at)}, as long as this PC is on then.` };
+    return { ok: true, text: `Kept: you are woken ${this.dayClock(m.at)}, as long as this PC is on then.`, name: this.momentName(next) };
   }
   /** Taken off, by you on the page or by him because you said so. */
   dropMoment(id: string, why: string): boolean {

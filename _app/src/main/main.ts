@@ -527,6 +527,8 @@ let scheduler: SyncScheduler;
 /** Chats kept private on this PC. */
 const secretIds = () => privateIds(() => (index.ready ? (index.db.prepare("SELECT conversation_id AS id FROM edits WHERE private = 1").all() as { id: string }[]).map((r) => r.id) : []));
 const isSecret = (id: string) => secretIds().has(id.toLowerCase());
+/** Percy doesn't get to see it: private, or hidden from him by you. */
+const notForPercy = (id: string) => isSecret(id) || !!percy?.hidden(id);
 
 // One person at a time in a chat (turns.ts), through the same link the phone uses.
 const turns = new Turns({
@@ -3528,7 +3530,7 @@ function registerIpc() {
     if (id && copyBusy.has(id)) return turns.drop(id), { ok: false, err: COPY_BUSY };
     // You sent something: the app may move this chat at a limit again.
     if (id) limits.sent(id);
-    if (id && !isSecret(id)) percy?.sent(id);
+    if (id && !notForPercy(id)) percy?.sent(id);
     if (id) copySending.add(id);
     let sent: Awaited<ReturnType<typeof chat.send>>;
     try {
@@ -4140,7 +4142,7 @@ function startPercy() {
         db: () => (index.ready ? index.db : null),
         // (Private chats stay on this PC, and his notes don't.)
         ctx: () => ctx(true),
-        hidden: isSecret,
+        hidden: notForPercy,
         folders,
         chat,
         looking: (id) => id === openInWindow && mainInUse(),
@@ -4468,6 +4470,9 @@ function registerPercy() {
       return { ok: false, err: (e as Error).message };
     }
   });
+  // (Whether a chat is kept from him; null: he isn't on here, or the chat is private and he never sees it.)
+  handle("percy:hidden", (c: unknown) => (percy?.on && !isSecret(id(c)) ? percy.hidden(id(c)) : null));
+  handle("percy:hide", (c: unknown, on: unknown) => void percy?.hide(id(c), on === true));
   handle("percy:snooze", (until: unknown) => percy?.snooze(typeof until === "number" && Number.isFinite(until) ? until : null));
 }
 
@@ -4505,7 +4510,7 @@ function showStatus(st: ChatStatus) {
 // window or phone, and on hand-back replay only the still-current request.
 function reviewFirst(st: ChatStatus) {
   const p = st.permission;
-  if (!p || !percy?.on || isSecret(p.conversationId) || remoteOf(p.conversationId)) return;
+  if (!p || !percy?.on || notForPercy(p.conversationId) || remoteOf(p.conversationId)) return;
   percy.review(p, () => {
     const current = chat.status(p.conversationId);
     if (current?.permission !== p || !chat.pendingPermissions().includes(p)) return;
@@ -4870,7 +4875,7 @@ void app.whenReady().then(async () => {
     reviewFirst(st);
     showStatus(visibleStatus(st)!);
     void appAsks.look();
-    if (!st.conversationId || !isSecret(st.conversationId)) percy?.status(st);
+    if (!st.conversationId || !notForPercy(st.conversationId)) percy?.status(st);
     // The list's Live marks follow the app's own running chats.
     const busy = chat.runningIds();
     // A reply just finished: its project is saved, and the meters moved.
@@ -4924,7 +4929,7 @@ void app.whenReady().then(async () => {
   });
   servers.connectAll();
   chat.on("closed", () => scheduler?.retrySoon());
-  chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => automations.runner.switchPending(id, percy?.on && model && !remoteOf(id) && !isSecret(id) ? percy.atLimit(id, model, mode, cwd) : limits.atLimit(id, model, mode, cwd)));
+  chat.on("limit", (id: string, model: string | null, mode: string, cwd: string) => automations.runner.switchPending(id, percy?.on && model && !remoteOf(id) && !notForPercy(id) ? percy.atLimit(id, model, mode, cwd) : limits.atLimit(id, model, mode, cwd)));
   chat.on("handoff-failed", (_id: string, text: string) => broadcast("toast", { text }));
   chat.on("changed", () => updateTrayBadge());
   chat.on("permission", showApproval);

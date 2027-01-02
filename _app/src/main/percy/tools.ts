@@ -50,6 +50,10 @@ export interface Hands {
   /** What they asked for and he got done in it, each thing once; and when that last was (0: nothing yet). */
   asked: Set<string>;
   moved: number;
+  /** The moments he kept in it, often in the same breath as what they are about: before he knew how that went. */
+  kept?: Set<string>;
+  /** What he wanted to do in it and what wasn't done. */
+  undone?: Set<string>;
 }
 export const newHands = (): Hands => ({ did: [], tried: 0, over: false, asked: new Set(), moved: 0 });
 /** His own records as he was shown them in this turn: [k3] is the third point, [e2] the second thing on his list. */
@@ -98,6 +102,11 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
   type Said = { what?: unknown; why?: unknown };
   /** Something he wants to do: never, or held against your boundaries and your own words in his chat. What isn't clearly yours to want, he asks you about there. */
   const propose = async (kind: ActionKind, a: { title: string; details: string; args: Args; chat?: string }, said: Said): Promise<Answer> => {
+    // (What he wrote down for later in the same breath may say that this was done.)
+    const bad = (text: string): Answer => {
+      (hands.undone ??= new Set()).add(a.title);
+      return { text: `${text}${hands.kept?.size ? ` (You had written down ${[...hands.kept].map((m) => `[${m}]`).join(" and ")} before you knew this: where it says otherwise, put it right.)` : ""}`, isError: true };
+    };
     if (hands.over) return bad(LATE);
     const what = clean(said.what, 120);
     const why = clean(said.why, 240);
@@ -115,10 +124,11 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
       if (outside) turn.read = true;
       if (r.unsure) return bad(`No answer came, so ${UNSURE}: it may have been. Look before you say how it went, or do it again. ${outside && r.result ? fromOutside(a.title, r.result, 1000) : (r.result ?? "")}`.trim());
       if (r.state !== "done") return bad(`It didn't work: ${outside && r.result ? fromOutside(a.title, r.result, 1000) : (r.result ?? "no reason given")}`);
+      hands.undone?.delete(a.title);
       return { text: `Done: ${a.title}.${r.chat ? ` It is chat:${r.chat}.` : ""}${r.result ? `\n${fromOutside(a.title, r.result, 3000)}` : ""}` };
     };
     if (way.to === "done") return done(await core.doNow(act, "It only looks"));
-    const v = await core.check(deed, way.word);
+    const v = await core.check(deed, way.word, null, way.looks);
     if (hands.over || !core.on) return bad(LATE);
     if (v.verdict === "outside") return bad(`Nothing was done: that is outside of what they let you do. ${v.why}`.trim());
     if (v.verdict === "inside" && v.asked) {
@@ -128,10 +138,12 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
       if (r.state === "done" && !hands.asked.has(key)) (hands.asked.add(key), (hands.moved = p.now()));
       return done(r);
     }
+    // (By no word of yours, so it goes as his own, and the chat is told that it is a question and nothing more.)
+    const looks = v.verdict === "inside" && way.looks && v.looks;
     if (Array.isArray(a.args.inputs)) return bad(`Nothing was done. Several at once is only for what they asked for themselves. ${v.why}`.trim());
-    if (v.verdict === "inside" && !way.word) {
+    if (v.verdict === "inside" && (!way.word || looks)) {
       if (core.doneAlone() >= DEEDS_A_DAY) return bad("Nothing was done: that is as much as you may do by yourself in one day. If it matters, ask them.");
-      const r = await core.doNow(act, why || "It is inside the boundaries you set.", true);
+      const r = await core.doNow({ ...act, ...(looks ? { looks: true as const } : {}) }, why || (looks ? "It only asks that chat to look something up for you." : "It is inside the boundaries you set."), true);
       hands.did.push(`${what || a.title}${r.state === "done" ? "" : ` (${r.unsure ? UNSURE : "it didn't work"})`}`);
       return done(r);
     }
@@ -790,6 +802,8 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
       if (hands.over) return bad(LATE);
       const old = str(a.id, 40) ? core.momentNamed(str(a.id, 40)) : null;
       if (a.id && !old) return bad("There is no such moment.");
+      // (Put right, or gone: it is as he wants it now.)
+      if (old) hands.kept?.delete(core.momentName(old));
       if (a.drop === true) return old && core.dropMoment(old.id, "From your chat with him.") ? { text: "Taken off." } : bad("Which one? Give its id.");
       const now = p.now();
       const minutes = typeof a.in_minutes === "number" && Number.isFinite(a.in_minutes) ? a.in_minutes : null;
@@ -801,7 +815,10 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
       const what = visible(clean(hideSecrets(str(a.what)), 160)) || old?.what;
       const know = hideSecrets(str(a.know, 4000)) || old?.know || what;
       if (!what) return bad("What is it for?");
-      return told(core.keepMoment(old?.id ?? null, { at: when, what, know: know!, words: turn.words }));
+      const r = core.keepMoment(old?.id ?? null, { at: when, what, know: know!, words: turn.words });
+      if (r.ok && r.name && !old) (hands.kept ??= new Set()).add(r.name);
+      const not = [...(hands.undone ?? [])].slice(-5).join("; ");
+      return told(r.ok && not ? { ...r, text: `${r.text} (Not done in this answer so far: ${not}. Where [${r.name}] says otherwise, put it right.)` } : r);
     },
     ["talk"],
   );

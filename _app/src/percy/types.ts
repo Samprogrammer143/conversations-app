@@ -170,6 +170,8 @@ export interface Action {
   chat?: string;
   /** From his own time. */
   own?: boolean;
+  /** It only asks a chat to look something up, and is sent as no more than that. */
+  looks?: true;
   /** The same thing has the same key: it isn't asked twice. */
   key?: string;
   /** When you answered, and its line in the Log. */

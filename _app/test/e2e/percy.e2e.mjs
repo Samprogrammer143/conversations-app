@@ -375,6 +375,22 @@ try {
   // Looking elsewhere: the dot, the notification, the pigeon.
   await told.locator('a[href^="chat:"]').filter({ hasText: "Checkout page" }).first().click();
   check("the link goes there", !!(await until(() => win.evaluate(() => !document.querySelector(".percy-chat") && !!document.querySelector(".detail"))))); 
+
+  // A chat kept from him, in its own menu.
+  const hides = (label) => win.getByRole("menuitem", { name: label });
+  const chatRow = win.locator(`[data-id="${ids[1]}"]`).first();
+  // (The app's own view of the chats, not the made-up one above.)
+  const seesIt = () => app.evaluate((_, id) => !!globalThis.percyTest.service().chats.info(id), ids[1]);
+  check("he sees the chat", await seesIt());
+  await chatRow.click({ button: "right" });
+  await hides("Hide from Percy").waitFor();
+  await shot(win, "hide");
+  await hides("Hide from Percy").click();
+  check("hidden in its own menu, it isn't there for him", !!(await until(async () => !(await seesIt()))));
+  await chatRow.click({ button: "right" });
+  await hides("Show to Percy").click();
+  check("and there again once you show it to him", !!(await until(seesIt)));
+
   await win.evaluate(() => window.conversations.pet.set({ on: true }));
   await until(() => petPage(app));
   await app.evaluate(async (_, id) => {

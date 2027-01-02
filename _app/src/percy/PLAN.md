@@ -276,3 +276,21 @@ Stages:
    - A call ends by itself after 5 minutes of silence, as before. A room with a television on isn't silent:
      after an hour it also ends once nobody has asked him anything for 10 minutes, and after 2 hours in any case.
    - Stopped while Codex is still starting, he stops then, and nothing begins.
+11. What he has in view without asking for it (2 January 2027).
+   - Your hours: the half hours you were at a PC (and those you wrote from your phone, when no PC was touched)
+     are in every answer and call, not only in the thoughts of his own time. Nine days, a line each. No rule
+     goes with them: what they mean for what you ask is his to see.
+   - What your chats get into: the apps and web addresses their tools really used, by name only
+     (`gotInto`). Read from the chats' own records on this PC, the latest 40 chats, never more than 3,000 letters.
+     Nothing that failed or was refused counts, and of an address only the host is kept, never a key.
+   - A question to a chat of yours that does things without asking: it used to take your word every time. The
+     check may now let it through when the whole message only has something looked up that you plainly want to
+     know (`looks`). Then it goes as his own (log and daily limit), and the chat is told that it is a
+     question and nothing more. Not at the level Watch, and not when it lets the chat do more. 15 kinds of
+     messages that hide a change, an order, a payment or a key in a question, four times each: none got through.
+   - A chat can be hidden from him, in its own menu. For him there is no such chat then, on any of your PCs;
+     none of his tools can change that.
+   - What he wrote down for later in the same answer, before he knew that something was turned down: he is told
+     where that no longer holds.
+   - Graded without saying who wrote it, against beta 34: what helps and who can find it out, 32 of 34 (15 of 34
+     before); moments to stay quiet, one needless message in 36 (five before).

@@ -388,6 +388,16 @@ export function ContextMenu() {
   const toast = useStore((s) => s.toast);
   const ref = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(0);
+  // Whether Percy is kept from this chat (null: no Percy here, or he never sees it).
+  const [hidden, setHidden] = useState<boolean | null>(null);
+  const chatId = menu?.id;
+  useEffect(() => {
+    setHidden(null);
+    if (!chatId) return;
+    let on = true;
+    void api.percy.hidden(chatId).then((h) => on && setHidden(h), () => {});
+    return () => void (on = false);
+  }, [chatId]);
   const row = rows?.find((r) => r.id === menu?.id) ?? (detail?.row.id === menu?.id ? detail?.row : undefined);
 
   useEffect(() => {
@@ -435,6 +445,7 @@ export function ContextMenu() {
       : []),
     ...(atPc && row.canHide ? [{ label: `Keep private on this ${pcWord()}`, icon: "lock", run: () => void makePrivate(row.id) }] : []),
     ...(atPc && row.private ? [{ label: "Share it…", icon: "users", run: () => askShare(row.id) }] : []),
+    ...(hidden !== null ? [{ label: hidden ? "Show to Percy" : "Hide from Percy", icon: hidden ? "eye" : "eye-off", run: () => void api.percy.hide(row.id, !hidden).then(() => toast({ text: hidden ? "Percy can see this chat again" : "Percy no longer sees this chat" })) }] : []),
     { label: row.archived ? "Unarchive" : "Archive", icon: row.archived ? "archive-restore" : "archive", key: "Ctrl+E", run: () => void s.archive(row.id, !row.archived) },
     { label: row.private ? `Delete from this ${pcWord()}` : row.starter !== undefined ? "Delete for everyone" : "Delete from all PCs", icon: "x", destructive: true, run: () => s.remove(row.id) },
   ];

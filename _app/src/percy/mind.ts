@@ -88,22 +88,26 @@ export const slotOf = (now: number) => {
 };
 const two = (n: number) => String(n).padStart(2, "0");
 const slotClock = (s: number) => `${two(Math.floor(s / 2) % 24)}:${s % 2 ? "30" : "00"}`;
-/** "Thu 24 Dec: 09:00 to 12:30, 14:00 to 18:30", one line a day, from the half hours they were at a PC. */
-export function rhythm(days: { day: string; slots: number[] }[]): string {
+const spans = (slots: number[]) => {
+  const out: [number, number][] = [];
+  for (const x of [...new Set(slots)].sort((a, b) => a - b)) {
+    const last = out.at(-1);
+    if (last && x <= last[1] + 1) last[1] = x;
+    else out.push([x, x]);
+  }
+  return out.map(([a, b]) => `${slotClock(a)} to ${slotClock(b + 1)}`).join(", ");
+};
+export const HOURS = "When they have been at their PCs lately";
+/** "Thu 24 Dec: 09:00 to 12:30, 14:00 to 18:30", one line a day, from the half hours they were at a PC; and those they wrote from elsewhere (`phone`). */
+export function rhythm(days: { day: string; slots: number[]; phone?: number[] }[]): string {
   return days
-    .filter((d) => d.slots.length)
+    .filter((d) => d.slots.length || d.phone?.length)
     .sort((a, b) => (a.day < b.day ? -1 : 1))
     .map((d) => {
-      const s = [...new Set(d.slots)].sort((a, b) => a - b);
-      const spans: [number, number][] = [];
-      for (const x of s) {
-        const last = spans.at(-1);
-        if (last && x <= last[1] + 1) last[1] = x;
-        else spans.push([x, x]);
-      }
       const [y, m, dd] = d.day.split("-").map(Number);
       const name = new Date(y, m - 1, dd).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
-      return `- ${name}: ${spans.map(([a, b]) => `${slotClock(a)} to ${slotClock(b + 1)}`).join(", ")}`;
+      const phone = (d.phone ?? []).filter((x) => !d.slots.includes(x));
+      return `- ${name}: ${[d.slots.length ? spans(d.slots) : "", phone.length ? `from their phone ${spans(phone)}` : ""].filter(Boolean).join("; ")}`;
     })
     .join("\n");
 }
@@ -162,6 +166,8 @@ export interface MindFacts {
   /** What you asked him for that is still under way, word for word. */
   asked: string;
   rhythm: string;
+  /** What their chats got into lately, a line each. */
+  hands?: string;
   /** The end of his chat with them. */
   thread: string;
   note: string;
@@ -176,6 +182,8 @@ export interface MindFacts {
   most: number;
 }
 
+export const HANDS = "What their chats got into lately, going by what their tools really did (names only; what a chat got into before, it can most likely get into again)";
+export const HANDS_MAX = 3000;
 const when = (ms: number) => new Date(ms).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const ENDED: Record<AwayEnd, string> = { said: "they said that they are back", page: "they ended it on their page Permissions", over: "the end they had given had come" };
 const stoodWords = ({ stood: s }: { stood?: Stood }, now: number) => s && `Their time away ended ${span(now - s.at)} ago: ${ENDED[s.how]}. It lasted ${span(s.at - s.from)}, and you stood in for them all that time; now you no longer do. What they had told you for it (“you” in it means them): ${JSON.stringify(plain(s.text, AWAY_MAX))}`;
@@ -209,7 +217,8 @@ export function mindAsk(f: MindFacts): string {
     f.chats ? `Their chats that are open now:\n${fromOutside("the chats' names", f.chats, 3000)}` : "None of their chats is open now.",
     f.planned ? `Planned:\n${fromOutside("your plans", f.planned, 14_000)}` : "",
     f.asked ? `What they asked you for that is still under way, in their own words:\n${f.asked}` : "",
-    f.rhythm ? `When they have been at their PCs lately:\n${f.rhythm}` : "",
+    f.hands ? `${HANDS}:\n${fromOutside("the chats' names", f.hands, HANDS_MAX + 200)}` : "",
+    f.rhythm ? `${HOURS}:\n${f.rhythm}` : "",
     f.thread ? `The end of your chat with them:\n${f.thread}` : "You have never written to them yet.",
     f.note ? `What you know about them and their work:\n${fromOutside("what you know", f.note, NOTE_MAX)}` : "",
     f.eyes ? `What you keep an eye on, and how it was the last time:\n${fromOutside("your list", f.eyes, EYES_MAX)}` : "",

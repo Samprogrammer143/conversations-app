@@ -53,6 +53,37 @@ export function toTools(list: unknown): AppTool[] {
   });
 }
 
+/** One use of a tool, as a chat's record has it. */
+interface Used {
+  name: string;
+  detail?: string | null;
+  isError?: boolean;
+  denied?: boolean;
+  interrupted?: boolean;
+  pending?: boolean;
+}
+const MOST_APPS = 8;
+const MOST_HOSTS = 4;
+/** An address in a command this often is one the chat works with, not one it came past. */
+const OFTEN = 3;
+/** (Only the address itself: never what stands before an @ or after the /, which can be a key.) */
+const HOST = /https?:\/\/(?:[^\s/@'"]*@)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})(?![\w.@-])/gi;
+/** What a chat got into, going by the uses of its tools that worked: apps, then addresses its commands called. Names only. */
+export function gotInto(calls: Used[]): string[] {
+  const apps = new Map<string, number>();
+  const hosts = new Map<string, number>();
+  const count = (m: Map<string, number>, k: string) => void m.set(k, (m.get(k) ?? 0) + 1);
+  for (const c of calls) {
+    if (c.isError || c.denied || c.interrupted || c.pending) continue;
+    const app = /^mcp__(.+?)__/.exec(c.name)?.[1];
+    // (Pigeon's own tools are in every chat.)
+    if (app) app.startsWith("conversations_") || count(apps, app.replace(/^claude_ai_/, "").replace(/^plugin_(?:.+)_([^_]+)$/, "$1").replace(/_/g, " "));
+    else if (c.detail && /^(bash|powershell|shell|exec|command)/i.test(c.name)) for (const h of new Set([...c.detail.matchAll(HOST)].map((x) => x[1].toLowerCase()))) /(^|\.)(example|test|invalid|local|localhost)(\.(com|org|net))?$/.test(h) || count(hosts, h);
+  }
+  const top = (m: Map<string, number>, least: number, most: number) => [...m].filter(([, n]) => n >= least).sort((a, b) => b[1] - a[1]).slice(0, most).map(([k]) => k.slice(0, 60));
+  return [...top(apps, 1, MOST_APPS), ...top(hosts, OFTEN, MOST_HOSTS)];
+}
+
 /** As long as a model lets a tool's whole name be, without what Claude Code puts before it. */
 const NAME_MAX = 50;
 const safe = (s: string) => s.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");

@@ -7,6 +7,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { ConversationRow, ModelChoice, TranscriptItem } from "../../shared/types";
 import type { LiveChat } from "../../percy/checks";
+import { gotInto } from "../../percy/apps";
 import { isBusy, plain } from "../../percy/checks";
 import { companyOfId } from "../../shared/models";
 import type { ChatManager } from "../chat/manager";
@@ -30,7 +31,7 @@ export function ownFiles(input: Record<string, unknown>, cwd: string): boolean {
 export interface ChatDeps {
   db: () => DatabaseSync | null;
   ctx: () => QueryContext;
-  /** Kept on this PC only (private): what he writes down goes to GitHub, so he never sees it. */
+  /** Kept on this PC only (private: what he writes down goes to GitHub), or hidden from him by you: for him there is no such chat. */
   hidden?: (id: string) => boolean;
   folders: () => Record<string, string>;
   chat: ChatManager;
@@ -58,6 +59,8 @@ export interface ChatDeps {
 
 const ROWS_MS = 3000;
 const ITEMS = 80;
+/** So far back a chat's tools are looked through. */
+const GOT_ITEMS = 600;
 const words = (x: TranscriptItem): string | null => {
   switch (x.kind) {
     case "user":
@@ -76,6 +79,8 @@ const words = (x: TranscriptItem): string | null => {
 export class Chats implements ChatPort {
   private rows: { at: number; list: ConversationRow[]; by: Map<string, ConversationRow> } | null = null;
   /** Since when each chat's turn runs, and its last sign of life. */
+  /** What each chat got into, as it was at its item `seq`. */
+  private got = new Map<string, { seq: number; names: string[] }>();
   private life = new Map<string, { startedAt: number; changedAt: number; busy: boolean; needsAt: number | null }>();
 
   constructor(private d: ChatDeps) {}
@@ -88,7 +93,7 @@ export class Chats implements ChatPort {
     const db = this.d.db();
     if (this.rows && Date.now() - this.rows.at < ROWS_MS) return this.rows;
     const ctx = this.d.ctx();
-    const list = db ? [...listConversations(db, { scope: { kind: "all" }, filter: "all" }, ctx).rows, ...listConversations(db, { scope: { kind: "archived" }, filter: "all" }, ctx).rows] : [];
+    const list = (db ? [...listConversations(db, { scope: { kind: "all" }, filter: "all" }, ctx).rows, ...listConversations(db, { scope: { kind: "archived" }, filter: "all" }, ctx).rows] : []).filter((r) => !this.d.hidden?.(r.id));
     return (this.rows = { at: Date.now(), list, by: new Map(list.map((r) => [r.id, r])) });
   }
 
@@ -258,6 +263,18 @@ export class Chats implements ChatPort {
     }
     return out.reverse().join("\n");
   }
+  /** What its tools really got into, the most used first: names only. */
+  reach(id: string): string[] {
+    const db = this.d.hidden?.(id) ? null : this.d.db();
+    if (!db) return [];
+    const last = (db.prepare("SELECT max(seq) AS seq FROM items WHERE conversation_id = ?").get(id) as { seq: number | null } | undefined)?.seq ?? -1;
+    const had = this.got.get(id);
+    if (had?.seq === last) return had.names;
+    const rows = db.prepare("SELECT json FROM items WHERE conversation_id = ? AND json LIKE '{\"kind\":\"tools\"%' ORDER BY seq DESC LIMIT ?").all(id, GOT_ITEMS) as { json: string }[];
+    const names = gotInto(rows.flatMap((r) => (JSON.parse(r.json) as Extract<TranscriptItem, { kind: "tools" }>).calls));
+    this.got.set(id, { seq: last, names });
+    return names;
+  }
   projects() {
     const db = this.d.db();
     return db ? sidebarData(db, this.d.ctx(), [], this.d.folders()).projects.filter((p) => p.folder && fs.existsSync(p.folder)).map((p) => ({ id: p.id, label: p.label })) : [];
@@ -277,7 +294,7 @@ export class Chats implements ChatPort {
     const db = this.d.db();
     let refs: string | undefined;
     try {
-      refs = db ? this.d.refs(text, id, (ref) => chatForRef(db, ref, this.d.ctx())) : undefined;
+      refs = db ? this.d.refs(text, id, (ref) => (this.d.hidden?.(ref) ? null : chatForRef(db, ref, this.d.ctx()))) : undefined;
     } catch {}
     return refs ? `${refs}\n${context}` : context;
   }
@@ -318,6 +335,7 @@ export class Chats implements ChatPort {
   }
   asking(id: string): Asking | null {
     const { chat } = this.d;
+    if (this.d.hidden?.(id)) return null;
     const p = chat.pendingPermissions().filter((x) => x.conversationId === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
     if (!p) return null;
     const input = p.questions ? null : chat.pendingInput(p.requestId);

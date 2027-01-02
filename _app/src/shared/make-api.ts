@@ -166,6 +166,8 @@ export function makeApi({ invoke, send, on, windowKind, platform }: ApiTransport
       addOrder: (text) => invoke("percy:addOrder", text),
       forgetOrder: (id) => invoke("percy:forgetOrder", id),
       endAway: (how) => invoke("percy:endAway", how),
+      hidden: (chat) => invoke("percy:hidden", chat),
+      hide: (chat, on) => invoke("percy:hide", chat, on),
       plans: () => invoke("percy:plans"),
       apps: () => invoke("percy:apps"),
       browser: () => invoke("percy:browser"),

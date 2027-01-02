@@ -105,6 +105,8 @@ export const REMOTE_CHANNELS = new Set([
   "percy:checkApps",
   "percy:againApp",
   "percy:snooze",
+  "percy:hidden",
+  "percy:hide",
   // (Not percy:callKey: the key is put in at the PC, and no phone hears it.)
   "percy:call",
   "percy:callEnd",

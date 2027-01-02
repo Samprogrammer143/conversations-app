@@ -367,6 +367,9 @@ export interface ConversationsApi {
     forgetOrder(id: string): Promise<void>;
     /** You are back: he no longer stands in for you ("page": taken away on the page Boundaries). */
     endAway(how: "said" | "page"): Promise<boolean>;
+    /** Is this chat kept from him (null: he isn't on, or never sees it anyway)? And: keep it from him, or show it to him. */
+    hidden(chat: string): Promise<boolean | null>;
+    hide(chat: string, on: boolean): Promise<void>;
     plans(): Promise<PlanView[]>;
     apps(): Promise<AppView[]>;
     /** Why he can't use the built-in browser now, whatever you let him (null: he can). */
@@ -814,6 +817,8 @@ export const CHANNELS = [
   "percy:againApp",
   "percy:open",
   "percy:snooze",
+  "percy:hidden",
+  "percy:hide",
   "percy:call",
   "percy:callEnd",
   "percy:callWords",

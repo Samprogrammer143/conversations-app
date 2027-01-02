@@ -211,6 +211,14 @@ export class PercyService {
   review(request: PermissionRequest, show: () => void) {
     this.safe("review", () => this.core.review(request, show));
   }
+  /** You keep this chat from him. (Known whether he is on or not.) */
+  hidden(id: string) {
+    return this.core.isHidden(id);
+  }
+  hide(id: string, on: boolean) {
+    this.core.hide(id, on);
+    this.chats.stale();
+  }
   status(st: ChatStatus) {
     this.safe("status", () => {
       if (!st.conversationId) return;

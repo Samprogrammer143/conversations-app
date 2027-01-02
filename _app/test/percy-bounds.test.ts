@@ -149,7 +149,9 @@ describe("what is fixed, and what is judged", () => {
   });
   it("a chat of yours that asks nobody isn't handed work on his own judgement, below Full", () => {
     const send = (free: boolean, mine = false): Deed => ({ kind: "send", text: "Go on", chat: { title: "Glazes", mine, free } });
-    for (const who of ["alone", "talk"] as Who[]) expect(route(send(true), b("acts"), who)).toEqual({ to: "check", word: "That chat does things without asking the user first." });
+    for (const who of ["alone", "talk"] as Who[]) expect(route(send(true), b("acts"), who)).toEqual({ to: "check", word: "That chat does things without asking the user first.", looks: true });
+    // (Not a question to it either, while he may only look, nor one that lets it do more.)
+    for (const d of [route(send(true), b("watch"), "talk"), route({ ...send(true), sets: true }, b("acts"), "talk"), route({ ...send(true), allows: "merge it" }, b("acts"), "talk")]) expect([d.to, "looks" in d]).toEqual(["check", false]);
     // One that asks first, one he started himself, and any at Full: the check alone says.
     expect([route(send(false), b("acts"), "alone"), route(send(true, true), b("acts"), "alone"), route(send(true), b("full"), "alone")]).toEqual([{ to: "check" }, { to: "check" }, { to: "check" }]);
     // (What you ask for goes through, as ever.)
