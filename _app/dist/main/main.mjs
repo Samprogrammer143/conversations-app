@@ -17255,10 +17255,11 @@ var Core = class {
     const out = [];
     for (const n of this.store.all("obs")) {
       if (this.store.by(`obs:${n.id}`) !== this.p.pc.id) {
-        if (all && n.held && !n.key) out.push(n);
+        if (all && n.held && !n.key && !(n.chat && this.isHidden(n.chat))) out.push(n);
         continue;
       }
-      if (n.point && !this.store.get(`note:${n.point}`)?.open) this.store.set(`obs:${n.id}`, null);
+      if (n.chat && !n.due && !n.list && this.isHidden(n.chat)) this.store.set(`obs:${n.id}`, null);
+      else if (n.point && !this.store.get(`note:${n.point}`)?.open) this.store.set(`obs:${n.id}`, null);
       else if (!(n.held && n.held.at >= from) && now - n.at > NOTICED_DAYS * 24 * 60 * MIN2) this.store.set(`obs:${n.id}`, null);
       else out.push(n);
     }

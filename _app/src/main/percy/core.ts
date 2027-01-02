@@ -546,11 +546,13 @@ export class Core {
     for (const n of this.store.all<Noticed>("obs")) {
       if (this.store.by(`obs:${n.id}`) !== this.p.pc.id) {
         // (What goes when it is over is for that PC to look after.)
-        if (all && n.held && !n.key) out.push(n);
+        if (all && n.held && !n.key && !(n.chat && this.isHidden(n.chat))) out.push(n);
         continue;
       }
+      // (From before you hid the chat. What he set for himself, and a job of a list, he still has to go over.)
+      if (n.chat && !n.due && !n.list && this.isHidden(n.chat)) this.store.set(`obs:${n.id}`, null);
       // (It is finished, or no longer in what he knows.)
-      if (n.point && !this.store.get<NotePoint>(`note:${n.point}`)?.open) this.store.set(`obs:${n.id}`, null);
+      else if (n.point && !this.store.get<NotePoint>(`note:${n.point}`)?.open) this.store.set(`obs:${n.id}`, null);
       else if (!(n.held && n.held.at >= from) && now - n.at > NOTICED_DAYS * 24 * 60 * MIN) this.store.set(`obs:${n.id}`, null);
       else out.push(n);
     }

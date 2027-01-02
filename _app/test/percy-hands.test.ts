@@ -115,6 +115,20 @@ describe("a chat you keep from him", () => {
     pc.core.hide(id, false);
     expect(pc.core.isHidden(id)).toBe(false);
   });
+  it("what he hadn't looked at yet about it is gone, too; the rest stays", async () => {
+    const { w, pc } = world();
+    const [a, b] = [w.chat(1, { title: "Glazes" }), w.chat(2, { title: "Clay" })];
+    for (const id of [a, b]) pc.core.finished(id, HOUR);
+    const waiting = () => pc.core.store.all<{ chat?: string }>("obs").map((n) => n.chat);
+    expect(waiting().sort()).toEqual([a, b].sort());
+    pc.core.hide(a, true);
+    pc.see("Something.");
+    await pc.pass(5 * MIN);
+    expect(pc.minds.length).toBeGreaterThan(0);
+    for (const m of pc.minds) expect(m.prompt).not.toContain("Glazes");
+    expect(pc.minds[0].prompt).toContain("Clay");
+    expect(waiting()).not.toContain(a);
+  });
 });
 
 describe("a question to a chat of yours that goes ahead by itself", () => {

@@ -295,7 +295,7 @@ Stages:
    - Graded without saying who wrote it, against beta 34: what helps and who can find it out, 32 of 34 (15 of 34
      before); moments to stay quiet, one needless message in 36 (five before).
 12. Where you are (2 January 2027; Figma "Phone update", row M; `place.ts`, `Place.java`, `src/phone/app/Place.tsx`).
-   Off until it is switched on in the phone app, and not released yet.
+   Off until it is switched on in the phone app. In 0.6.0 beta 36.
    - No places are named by anyone. The phone asks a public map (Photon, OpenStreetMap's data) what stands at its
      position, with the position and nothing else, and tells his PCs the names: what it seems to be in, what is
      right around, the town, since when, how sure, and on how many of the last 14 days and nights it was at that
