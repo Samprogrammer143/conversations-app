@@ -306,3 +306,15 @@ Stages:
    - The position never leaves the phone but for the map. The PC holds the latest place in memory only: not in
      what he saves, syncs or logs. (He can still write something down about it himself, as about anything.)
    - Photon is for fair use. Before this goes to many people it needs a map server of our own.
+13. What he knows, whole and not lost (2 January 2027). In 0.6.0 beta 37.
+   - A point has room for a whole thought (500 letters, was 240). One that is longer isn't cut: nothing is written
+     down and he is told, so he says it shorter. The same for what he expects.
+   - Points from before that were cut in the middle are marked as such where he sees them, and he writes them whole
+     himself, from where he learned them. Nobody else changes them.
+   - Nothing is deleted for its age, or for want of room. What he puts away, work nothing was written about for 30
+     days, and what came when there was no room go to what he has put away (`past`): `my_old_notes` finds it, and
+     `change_what_i_know` brings it back. What went there without him he is shown the next time he steps back. What
+     stays in front of him is his to decide.
+   - What you take out, on the page or by telling him, is gone from both, and doesn't come back.
+   - What he is always shown keeps its fixed size: 24 points about you and 40 about the rest, with 8 more each until
+     he next makes room.

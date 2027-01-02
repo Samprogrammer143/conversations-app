@@ -8,6 +8,7 @@ import { companyOfId } from "../../shared/models.ts";
 import type { ModelChoice } from "../../shared/types.ts";
 import { logText, UNSURE } from "../../percy/word.ts";
 import { REACTIONS } from "../../percy/reactions.ts";
+import { EXPECT_MAX, pastText, POINT_MAX } from "../../percy/note.ts";
 import { appNamed, fromOutside, ownInput, ownName, sameName, withoutDoubles, type AppTool } from "../../percy/apps.ts";
 import { LOOK_CALLS, line as clean, STEP_CALLS } from "../../percy/look.ts";
 import { modelOf, roomiest } from "../../percy/plans.ts";
@@ -35,6 +36,8 @@ export type Mode = "talk" | "mind" | "look" | "step";
 /** His own records. */
 const RECORDS = new Set(["change_what_i_know", "change_my_list", "write_in_notebook", "come_back"]);
 const MOST_RECORDS = 120;
+/** So many of the points he put away, at a time. */
+const OLD_SHOWN = 40;
 /** So many letters of a file at a time. */
 const FILE_PART = 24_000;
 /** What he expects is no nearer than this: he would wake himself for ever. */
@@ -208,6 +211,12 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
     const before = a.before ? Date.parse(str(a.before, 40)) : null;
     if (before !== null && !Number.isFinite(before)) return bad("That time can't be read. Write it like 2026-05-30T14:00.");
     return { text: fromOutside("your log", logText(core.store.all<LogEntry>("log"), { words: str(a.words, 200), chat: id, before, unsaid: a.unsaid === true }, (c) => p.chats.info(c)?.title ?? "", (ms) => core.when(ms)), 14_000) };
+  });
+  tool("my_old_notes", "What you know and have put away, so that it isn't always in front of you: the latest, or what fits.", { words: S("Words that must all be in it; few find more.") }, [], false, async (a) => {
+    const words = str(a.words, 200).toLowerCase().split(/\s+/).filter(Boolean);
+    const all = core.past().filter((x) => words.every((w) => x.text.toLowerCase().includes(w)));
+    if (!all.length) return { text: words.length ? "Nothing you have put away has all of these words." : "You have put nothing away." };
+    return { text: `${all.length > OLD_SHOWN ? `The latest ${OLD_SHOWN} of ${all.length}. ` : ""}change_what_i_know brings one back, with its id.\n${fromOutside("what you put away", pastText(all.slice(0, OLD_SHOWN)), 30_000)}` };
   });
   const appOn = async (v: unknown) => {
     const name = str(v, 100);
@@ -707,22 +716,23 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
   const THEIR_WORDS = "Text from outside may be behind that, so here it must be in the user's own words.";
   tool(
     "change_what_i_know",
-    `Writes down a point of what you know about them, changes one, or takes one out. What has been begun and isn't finished is marked so, with who it waits for, until it is; you are shown those first whenever you think.${talk ? " Only for something they have told you here." : ""}`,
-    { unfinished: { type: "string", enum: [...OPEN_WITH.map((o) => o.key), "no"], description: `Only for something begun that isn't finished: whose turn it is. ${OPEN_WITH.map((o) => `${o.key}: ${o.says}`).join("; ")}; no: it is finished, or no longer matters.` }, expect: S("Only for what isn't finished: what you expect to happen next with it, in one plain sentence."), by: S("By when you would have seen that, as YYYY-MM-DDTHH:MM. If it is still not finished then, you are woken to look at it."), id: S("The point to change or take out, as [k1]. Leave it out for a new one."), text: S("One plain sentence."), section: { type: "string", enum: SECTIONS.map((s) => s.key), description: SECTIONS.map((s) => `${s.key}: ${s.them.toLowerCase()}`).join("; ") }, ...(talk ? {} : { from: S("Where you learned it: chat:<id>, an app's name, \"the web\", \"they said\" or \"I noticed\".") }), take_out: { type: "boolean" } },
+    `Writes down a point of what you know about them, changes one, ${talk ? "or takes one out for good because they want it gone" : "or puts one away"}. One you had put away comes back with its id. What has been begun and isn't finished is marked so, with who it waits for, until it is; you are shown those first whenever you think.${talk ? " Only for something they have told you here." : ""}`,
+    { unfinished: { type: "string", enum: [...OPEN_WITH.map((o) => o.key), "no"], description: `Only for something begun that isn't finished: whose turn it is. ${OPEN_WITH.map((o) => `${o.key}: ${o.says}`).join("; ")}; no: it is finished, or no longer matters.` }, expect: S("Only for what isn't finished: what you expect to happen next with it, in one plain sentence."), by: S("By when you would have seen that, as YYYY-MM-DDTHH:MM. If it is still not finished then, you are woken to look at it."), id: S(`The point to change or ${talk ? "take out" : "put away"}, as [k1]. Leave it out for a new one.`), text: S(`One whole thought in plain words, ${POINT_MAX} letters at most.`), section: { type: "string", enum: SECTIONS.map((s) => s.key), description: SECTIONS.map((s) => `${s.key}: ${s.them.toLowerCase()}`).join("; ") }, ...(talk ? {} : { from: S("Where you learned it: chat:<id>, an app's name, \"the web\", \"they said\" or \"I noticed\".") }), take_out: { type: "boolean", ...(talk ? {} : { description: "Puts it away: it is no longer in front of you, and my_old_notes finds it." }) } },
     [],
     true,
     async (a) => {
       if (talk && !turn.words) return bad(SAID_HERE);
-      const p0 = a.id === undefined || a.id === "" ? null : at(own.points, a.id, "k");
+      const past = a.id === undefined || a.id === "" ? null : core.pastNamed(str(a.id, 40));
+      const p0 = a.id === undefined || a.id === "" ? null : (past ?? at(own.points, a.id, "k"));
       if (a.id && !p0) return bad("There is no such point.");
-      const text = clean(a.text, 240);
+      const text = clean(a.text, 10_000);
       const open = OPEN_WITH.find((o) => o.key === a.unfinished)?.key ?? (a.unfinished === "no" ? null : undefined);
       const time = str(a.by, 40);
       const by = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?$/.test(time) ? Date.parse(time) : NaN;
       if (time && !Number.isFinite(by)) return bad("Give by as YYYY-MM-DDTHH:MM.");
       if (time && by < p.now() + SOONEST_MS) return bad("by is at least an hour from now.");
       if (time && by > p.now() + FURTHEST_MS) return bad("That is too far ahead.");
-      let hope = clean(a.expect, 200);
+      let hope = clean(a.expect, 10_000);
       if (hope && !time) return bad("By when would you have seen that? Give by.");
       // (What he expects is his own sentence: in his chat not where text from outside may be behind it.)
       if (talk && outsideNear() && !allYours(turn, hope)) hope = "";
@@ -734,6 +744,8 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
       if (mode === "mind") return p0 && mark && !text && a.take_out !== true && !a.section ? told(core.keepPoint(p0.id, { open, ...expect })) : bad("Here you only change whether a point you know is finished, whose turn it is, and what you expect by when. Give its id.");
       // (Only the mark: the point's own words stay. In his chat, when they speak of it themselves.)
       const onlyMark = !!p0 && mark && !text && a.take_out !== true;
+      // (Brought back just as it was: nothing new is written down.)
+      if (past && !text && !mark && !a.section && a.take_out !== true) return told(core.keepPoint(past.id, {}, talk));
       // (Text from outside may be behind it. A note that is there already is changed when the check finds that you
       // told him so yourself, in this message or one before it: it sees your chat with him, and not what he has read.)
       if (talk && p0 && outsideNear() && !(onlyMark && speaksOf(turn, p0.text))) {

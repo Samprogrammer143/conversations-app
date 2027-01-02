@@ -9,6 +9,7 @@ import { BROWSER } from "../../percy/browser";
 import { often } from "../../percy/look";
 import { named, spoken } from "../../percy/messages";
 import { MOSTS } from "../../percy/mind";
+import { POINT_MAX } from "../../percy/note";
 import { CAPS, MOST_IMAGES, openLabel, PLAN, SECTIONS, type Eye, type LogEntry, type Message, type NotePoint, type PercyState, type PlanView, type Section } from "../../percy/types";
 import { Icon } from "../../renderer/components/Icon";
 import { modelMenu, useModelList } from "../../renderer/features/Automations";
@@ -633,7 +634,7 @@ function PointSheet({ p, section, onClose }: { p: NotePoint | null; section: Sec
       }
     >
       <div className="ph-field">
-        <textarea rows={3} maxLength={240} value={text} aria-label="What he knows" autoFocus={!p} onChange={(e) => setText(e.target.value)} />
+        <textarea rows={3} maxLength={POINT_MAX} value={text} aria-label="What he knows" autoFocus={!p} onChange={(e) => setText(e.target.value)} />
       </div>
     </Sheet>
   );

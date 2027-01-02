@@ -637,7 +637,7 @@ describe("what he knows", () => {
     expect(c.points()).toMatchObject([{ at: w.now }]);
     for (let i = 0; i < 60; i++) add(`Fact${i} word${i} thing${i}`);
     expect(c.points().length).toBe(40);
-    expect(add("Something else entirely").text).toContain("(40)");
+    expect(add("Something else entirely").text).toContain("room for 40");
     expect(add("Likes to be asked early", "you").ok).toBe(true);
   });
 });

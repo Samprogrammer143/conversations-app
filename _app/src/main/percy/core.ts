@@ -23,17 +23,17 @@ import { ACT_CLAIM_MS, JOB_CLAIM_MS, type Watch } from "../../percy/lease.ts";
 import { NOTIFY_GAP_MS, unread } from "../../percy/messages.ts";
 import { cleanReaction, placesOf, reactedText, reactionKey, reactionName, type Reaction } from "../../percy/reactions.ts";
 import { phoneText, reachWords } from "../../percy/telegram.ts";
-import { eyesText, FIRST_CALLS, LEAST_EVERY, line, LONGEST_EVERY, LOOK, LOOK_MS, lookAsk, lookIn, MOST_EYES, STEP, STEP_CALLS, STEP_MS, stepAsk, YOU_REMOVED } from "../../percy/look.ts";
+import { eyesText, FIRST_CALLS, LEAST_EVERY, line, LONGEST_EVERY, LOOK, LOOK_MS, lookAsk, lookIn, MOST_EYES, PAST_SHOWN, STEP, STEP_CALLS, STEP_MS, stepAsk, YOU_REMOVED } from "../../percy/look.ts";
 import { ANSWERS_A_DAY, BACK_MS, DID_MAX, HANDS, HANDS_MAX, HOURS, JUST_BACK_MS, LONG_BACK_MS, LONGEST_KEPT_MS, mayDo, MIND, MIND_MS, mindAsk, mindIn, NOTICED_DAYS, PAUSE_MS, rhythm, AT_ONCE_MS, FAILS_IN_A_ROW, ringText, slotOf, WHO, type AwayEnd, type Mind, type Noticed, type Stood, type Wake } from "../../percy/mind.ts";
 import { recallText, remember, type Looked } from "../../percy/recall.ts";
-import { ABOUT_YOU, EYES_MAX, inOrder, like, MOST_POINTS, NOTE_MAX, noteText, quiet, same } from "../../percy/note.ts";
+import { ABOUT_YOU, EXPECT_MAX, EYES_MAX, inOrder, like, MOST_POINTS, NOTE_MAX, noteText, OVER, pastName, pastText, POINT_MAX, quiet, same } from "../../percy/note.ts";
 import { limitOptions, modelName, picture, planFacts } from "../../percy/picture.ts";
 import { AFTER_RESET_MS, FRESH_MS, leftOf, LOOK_AGAIN_MS, moveTo, needsReading, planView, resetOf, resetSoon, modelOf, type PlanFact } from "../../percy/plans.ts";
 import { chatRules, concerns, hideSecrets, newTurn, route, TOO_LONG, TRIES, visible, type Deed, type Route } from "../../percy/policy.ts";
 import { PLACE, PLACE_MAX, placeText, readPlace, type Place } from "../../percy/place.ts";
 import type { Store } from "../../percy/store.ts";
 import { ended, UNSURE, DEEDS, DEEDS_MAX, DEEDS_MAX_ALONE, DEEDS_MS, deedsText, HARD_MOST, OPEN_WORDS, portion, WORD, WORD_BACK_MS, WORD_MS, WORD_QUIET_MS, wordAsk, wordIn, WORDS_MAX, wordsText, type Spoken, type Word } from "../../percy/word.ts";
-import { cleanPercySettings, COMPANIES, imagesLabel, MOST_IMAGES, OLD_KINDS, PLAN, type Action, type Away, type Bounds, type Company, type Eye, type Job, type LogEntry, type Message, type Moment, type NotePoint, type Open, type OpenWith, type Order, type PercyFacts, type PercySettings, type PercyState, type PlanView, type Section } from "../../percy/types.ts";
+import { cleanPercySettings, COMPANIES, imagesLabel, MOST_IMAGES, OLD_KINDS, PLAN, type Action, type Away, type Bounds, type Company, type Eye, type Job, type LogEntry, type Message, type Moment, type NotePoint, type Open, type OpenWith, type Order, type PastPoint, type PercyFacts, type PercySettings, type PercyState, type PlanView, type Section } from "../../percy/types.ts";
 import { actOn } from "./browser.ts";
 import { PICTURE_TOKENS, type Asking, type CorePorts, type Thought, type Tools } from "./ports.ts";
 import type { LiveCall } from "./calls.ts";
@@ -816,10 +816,11 @@ export class Core {
   private learn(text: string) {
     const all = this.points();
     if (all.some((p) => like(p.text, text)) || this.store.all<string>("gone").some((g) => like(g, text))) return;
-    const own = all.filter((p) => p.section === "you" && !p.yours).sort((a, b) => a.at - b.at);
-    if (own.length >= ABOUT_YOU) this.store.set(`note:${own[0].id}`, null);
-    const id = this.p.id();
-    this.store.set(`note:${id}`, { id, section: "you", text: text.slice(0, 240), at: this.p.now(), from: "He noticed" } satisfies NotePoint);
+    const p: NotePoint = { id: this.p.id(), section: "you", text, at: this.p.now(), from: "He noticed", whole: true };
+    // (Too long for a point, or no room for it: he sees it when he steps back, and decides.)
+    if (text.length > POINT_MAX || all.filter((x) => x.section === "you").length >= ABOUT_YOU + OVER) return this.putAway(p, "room");
+    this.store.set(`note:${p.id}`, p);
+    this.noTwin(text);
   }
 
   /** When you have been at your PCs these days. */
@@ -2765,33 +2766,64 @@ export class Core {
   points(): NotePoint[] {
     return inOrder(this.store.all<NotePoint>("note"));
   }
+  /** What is no longer in front of him, the latest first. */
+  past(): PastPoint[] {
+    return this.store.all<PastPoint>("past").sort((a, b) => b.put - a.put || a.id.localeCompare(b.id));
+  }
+  pastNamed(name: string): PastPoint | null {
+    const n = name.replace(/[[\]\s]/g, "").toLowerCase();
+    return this.past().find((p) => pastName(p) === n) ?? null;
+  }
+  private putAway(p: NotePoint, why: PastPoint["why"]) {
+    this.noTwin(p.text);
+    this.store.set(`past:${p.id}`, { ...p, put: this.p.now(), why } satisfies PastPoint);
+    this.store.set(`note:${p.id}`, null);
+  }
+  /** The same thing isn't kept twice. */
+  private noTwin(text: string) {
+    for (const p of this.past()) if (same(p.text, text)) this.store.set(`past:${p.id}`, null);
+  }
+  /** You want it gone: it doesn't come back, and isn't among what he put away either. */
+  private forget(id: string, text: string) {
+    this.store.set(`gone:${id}`, text);
+    for (const p of this.past()) if (p.id === id || like(p.text, text)) this.store.set(`past:${p.id}`, null);
+  }
   /** You changed (or added) a point: yours from now on. */
   editPoint(id: string | null, change: { text?: string; section?: Section } | null) {
     if (id && change === null) {
       const p = this.store.get<NotePoint>(`note:${id}`);
-      if (p) this.store.set(`gone:${id}`, p.text);
+      if (p) this.forget(id, p.text);
       this.store.set(`note:${id}`, null);
     } else {
-      const text = (change?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 240);
+      const text = (change?.text ?? "").replace(/\s+/g, " ").trim().slice(0, POINT_MAX);
       const old = id ? this.points().find((p) => p.id === id) : null;
       if (!text || (id && !old)) return;
       const key = id ?? this.p.id();
       // His own words for it don't come back beside yours.
-      if (old && !old.yours && old.text !== text) this.store.set(`gone:${this.p.id()}`, old.text);
-      this.store.set(`note:${key}`, { ...(old ?? { section: change?.section ?? "work" }), id: key, text, at: this.p.now(), yours: true });
+      if (old && !old.yours && old.text !== text) this.forget(this.p.id(), old.text);
+      this.store.set(`note:${key}`, { ...(old ?? { section: change?.section ?? "work" }), id: key, text, at: this.p.now(), yours: true, whole: true });
     }
     this.p.dirty(true);
   }
 
   /**
-   * He writes a point himself, changes one, or takes one out (`change` null). What you wrote stays as you
-   * wrote it. `word`: you said so in his chat. What comes back is for him; `ok` false: nothing was changed.
+   * He writes a point himself, changes one, or puts one away (`change` null). What you wrote stays as you
+   * wrote it. One he had put away comes back with this. `word`: you said so in his chat; what he takes out
+   * then is gone for good. What comes back is for him; `ok` false: nothing was changed.
    */
   keepPoint(id: string | null, change: (Partial<Pick<NotePoint, "text" | "section" | "chat" | "from">> & { open?: OpenWith | null; expect?: { expect?: string; by: number } }) | null, word = false): { ok: boolean; text: string } {
     const all = this.points();
-    const old = id ? all.find((p) => p.id === id) : null;
+    const was = id && !all.some((p) => p.id === id) ? this.store.get<PastPoint>(`past:${id}`) : null;
+    const { put: _put, why: _why, ...back } = was ?? ({} as Partial<PastPoint>);
+    const old = was ? (back as NotePoint) : id ? all.find((p) => p.id === id) : null;
     const no = (text: string) => ({ ok: false, text });
     if (id && !old) return no("There is no such point.");
+    // (Said before anything is changed: nothing is ever cut without him knowing.)
+    const long = (what: string, v: string, most: number) => no(`Nothing was written down: ${what} is ${v.length} letters long, and there is room for ${most}. Say it in fewer.`);
+    const words = line(change?.text, 10_000);
+    const hope = line(change?.expect?.expect, 10_000);
+    if (words.length > POINT_MAX) return long("the point", words, POINT_MAX);
+    if (hope.length > EXPECT_MAX) return long("what you expect", hope, EXPECT_MAX);
     // (Whose turn it is with something: the words themselves stay as they are, also yours.)
     const now = this.p.now();
     const opened = (was: NotePoint | null | undefined): Open | undefined => {
@@ -2800,24 +2832,27 @@ export class Core {
       if (!turn) return undefined;
       const e = change?.expect;
       if (!e) return { ...o, at: o?.at ?? now, with: turn };
-      const expect = line(e.expect, 200);
+      const expect = hope;
       const before = o?.expect && o.by && (o.by !== e.by || o.expect !== expect) ? { expect: o.expect, by: o.by } : o?.was;
       return { at: o?.at ?? now, with: turn, by: e.by, ...(expect ? { expect } : {}), ...(o?.woke ? { woke: o.woke } : {}), ...(before ? { was: before } : {}) };
     };
     const marks = change?.open !== undefined || !!change?.expect;
-    if (old && change && marks && !change.text && !change.section) {
+    if (old && !was && change && marks && !change.text && !change.section) {
       this.store.set(`note:${id}`, { ...old, at: now, open: opened(old) } satisfies NotePoint);
       this.p.dirty(false);
       return { ok: true, text: change.open === null ? "Marked as finished." : opened(old) ? "Marked as not finished." : "It isn't marked as begun and not finished, so there is nothing to expect." };
     }
     if (old?.yours) return no("They wrote that themselves, so it stays as it is. Only they can change it, on the page What he knows.");
     if (!change) {
-      if (word) this.store.set(`gone:${id}`, old!.text);
-      this.store.set(`note:${id}`, null);
+      if (was && !word) return no("That is put away already.");
+      if (word) {
+        this.forget(id!, old!.text);
+        this.store.set(`note:${id}`, null);
+      } else this.putAway(old!, "him");
       this.p.dirty(false);
-      return { ok: true, text: "Taken out." };
+      return { ok: true, text: word ? "Taken out, for good." : "Put away. my_old_notes finds it again." };
     }
-    const text = line(change.text, 240) || old?.text;
+    const text = words || old?.text;
     if (!text) return no("What should it say?");
     if (!word && this.store.all<string>("gone").some((g) => like(g, text))) return no("They took that out of what you know, so it stays out.");
     const there = all.find((p) => p.id !== id && same(p.text, text));
@@ -2830,12 +2865,22 @@ export class Core {
     const section = change.section ?? old?.section ?? "work";
     const beside = all.filter((p) => p.id !== id && (p.section === "you") === (section === "you")).length;
     const most = section === "you" ? ABOUT_YOU : MOST_POINTS;
-    if ((!old || old.section !== section) && beside >= most) return no(`That is as much as you can keep there (${most}). Take something out first.`);
+    const more = !old || !!was || old.section !== section;
     const key = id ?? this.p.id();
     const from = change.chat ? { chat: change.chat } : change.from ? { from: change.from } : { ...(old?.chat ? { chat: old.chat } : {}), ...(old?.from ? { from: old.from } : {}) };
-    this.store.set(`note:${key}`, { id: key, section, text, at: now, ...from, ...(opened(old) ? { open: opened(old) } : {}) } satisfies NotePoint);
+    const p: NotePoint = { id: key, section, text, at: now, ...from, ...(opened(old) ? { open: opened(old) } : {}), ...(words || old?.whole ? { whole: true as const } : {}) };
+    // (What you tell him is kept in any case: with a little more than there is room for, and beyond that among what he put away.)
+    if (more && beside >= most + (word ? OVER : 0)) {
+      if (!word || old) return no(`There is room for ${most} there, and you have ${beside}. Put away what you need least in front of you first.`);
+      this.putAway(p, "room");
+      this.p.dirty(false);
+      return { ok: true, text: "Written down, but there is no room for it in front of you now: my_old_notes finds it." };
+    }
+    this.store.set(`note:${key}`, p);
+    if (was) this.store.set(`past:${key}`, null);
+    this.noTwin(text);
     this.p.dirty(false);
-    return { ok: true, text: "Written down." };
+    return { ok: true, text: was ? "It is in front of you again." : "Written down." };
   }
 
   /** What he expected of something unfinished hasn't been seen by the time he gave: that goes into his notebook, once, and he thinks. */
@@ -3035,13 +3080,16 @@ export class Core {
       const chats = this.p.chats.recent(1000).filter((c) => !c.archived);
       // (The chats he started himself are his own work, not news of theirs: he follows those as they report.)
       if (last ? apps === last.apps && !chats.some((c) => c.lastAt > last.at && !this.isMine(c.id)) : !apps && !chats.length) return void (this.stepNot = now + LOOK_AGAIN_MS);
-      for (const id of quiet(this.points(), now)) this.store.set(`note:${id}`, null);
+      const still = quiet(this.points(), now);
+      for (const p of this.points()) if (still.includes(p.id)) this.putAway(p, "quiet");
       const own = { ...this.own(), looks: last?.wrote ? STEP_CALLS : FIRST_CALLS };
       const prompt = stepAsk({
         now,
         may: this.may(),
         last: last?.at ?? null,
         known: noteText(own.points, now, true),
+        room: `That is ${own.points.filter((p) => p.section === "you").length} points about themselves, with room for ${ABOUT_YOU}, and ${own.points.filter((p) => p.section !== "you").length} about the rest, with room for ${MOST_POINTS}.`,
+        past: pastText(this.past().filter((p) => p.why !== "him" && p.put > (last?.at ?? 0)).slice(0, PAST_SHOWN).map((p) => ({ ...p, text: plain(p.text, POINT_MAX) }))),
         eyes: eyesText(own.eyes, now, true),
         chats: chats.slice(0, STEP_CHATS).map((c) => `- chat:${c.id} ${JSON.stringify(plain(c.title, 80))} in ${plain(c.project, 60)}, last ${span(now - c.lastAt)} ago`).join("\n"),
         older: Math.max(0, chats.length - STEP_CHATS),

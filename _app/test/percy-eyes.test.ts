@@ -38,7 +38,7 @@ const due = (w: World, pc: Pc) => {
   pc.core.store.set("stepped", null);
 };
 const DOING = ["start_chat", "message_chat", "stop_chat", "restart_chat", "move_chat", "resume_later", "plan_night", "change_job", "tidy", "change_app", "act_on_page"];
-const READING = ["list_chats", "find_chats", "read_chat", "my_log", "list_apps", "app_tools", "read_app", "search_web", "open_page", "page_text", "read_page", "find_on_page", "look_at_page", "scroll_page", "your_tabs", "read_our_chat"];
+const READING = ["list_chats", "find_chats", "read_chat", "my_log", "my_old_notes", "list_apps", "app_tools", "read_app", "search_web", "open_page", "page_text", "read_page", "find_on_page", "look_at_page", "scroll_page", "your_tabs", "read_our_chat"];
 
 describe("stepping back", () => {
   it("what he writes through his tools is what he knows and what he keeps an eye on", async () => {

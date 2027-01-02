@@ -267,7 +267,7 @@ export function mindIn(text: string, noticed: Noticed[]): Mind | null {
     return t && !/[.!?…]$/.test(t) ? `${t}.` : t;
   };
   const again = typeof o.again === "number" && Number.isFinite(o.again) && o.again > 0 ? Math.min(24 * 60, Math.max(1, Math.round(o.again))) : null;
-  return { say: say || null, ring: o.ring === true && !!say, phone: o.phone === true && !!say, call, items, why: sentence(o.why, 320), again, learned: sentence(o.learned, 200) || null };
+  return { say: say || null, ring: o.ring === true && !!say, phone: o.phone === true && !!say, call, items, why: sentence(o.why, 320), again, learned: sentence(o.learned, 2000) || null };
 }
 
 /** Why he calls and what he wants to say, if both are there. */

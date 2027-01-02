@@ -9,6 +9,10 @@ import { jsonIn } from "./daily.ts";
 import { span } from "./judge.ts";
 import { SELF } from "./mind.ts";
 import { EYES_MAX, NOTE_MAX } from "./note.ts";
+
+/** What was put away without him, as he steps back: so many of them, in so many letters. */
+export const PAST_SHOWN = 12;
+const PAST_SHOWN_MAX = 9000;
 import { hideSecrets } from "./policy.ts";
 import type { Eye } from "./types.ts";
 
@@ -97,7 +101,7 @@ export const STEP = `${SELF}
 
 Nobody has asked you anything just now. You have some quiet time, and you use it to step back and look at their world as a whole. Their chats in Pigeon, their connected apps and the web are where you can see it from; it is the work and the people behind them that you want to understand.
 
-First, bring what you know up to date. Know it the way a close colleague would: what they are working on and how it stands, what matters to them, who is involved, what they are like and how their days go. Use your tools and look for yourself. Write down only what you have seen or been told, in plain sentences that still make sense in some weeks. Change what has moved on and take out what is over. Where something was begun and isn't finished, mark it so, with whose turn it is, what you expect to happen next and by when you would know; if it is still open then, you are woken to look. Take the mark off once you see that it is done.
+First, bring what you know up to date. Know it the way a close colleague would: what they are working on and how it stands, what matters to them, who is involved, what they are like and how their days go. Use your tools and look for yourself. Write down only what you have seen or been told, in plain sentences that still make sense in some weeks. Change what has moved on, and put away what you no longer need in front of you: it isn't lost, you can look it up and bring it back. Where a point's end was cut off, go back to where you learned it and write it down whole. Where something was begun and isn't finished, mark it so, with whose turn it is, what you expect to happen next and by when you would know; if it is still open then, you are woken to look. Take the mark off once you see that it is done.
 
 See, too, where things went otherwise than you had expected. You were wrong about something there: about how this goes, how long it takes, or what someone is like. What that teaches you is worth writing down.
 
@@ -113,6 +117,10 @@ export interface StepFacts {
   /** When he last did this (null: never). */
   last: number | null;
   known: string;
+  /** How many points he has in front of him, and how many have room there. */
+  room: string;
+  /** What was put away without him since the last time. */
+  past: string;
   eyes: string;
   chats: string;
   apps: string;
@@ -128,6 +136,8 @@ export function stepAsk(f: StepFacts): string {
   return [
     `Now: ${new Date(f.now).toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })}. ${f.last ? `You last stepped back ${span(f.now - f.last)} ago.` : "You have never stepped back before: you are only getting to know them."} ${f.may}`,
     f.known ? `What you know so far:\n${fromOutside("what you know", f.known, NOTE_MAX)}` : "You have written down nothing about them yet.",
+    f.room,
+    f.past ? `Put away since then, without you having decided it. Bring back what you need in front of you:\n${fromOutside("what you put away", f.past, PAST_SHOWN_MAX)}` : "",
     f.eyes ? `What you keep an eye on, and what you stopped looking at lately:\n${fromOutside("your list", f.eyes, EYES_MAX)}` : "You keep an eye on nothing yet.",
     f.chats ? `Their chats, the latest first:\n${fromOutside("the chats' names", f.chats, 18_000)}${f.older ? `\nThey have ${f.older} more that are older.` : ""}` : "They have no chats here.",
     f.apps ? `Their connected apps:\n${fromOutside("the apps' names", f.apps, 2000)}` : "No app of theirs is connected.",

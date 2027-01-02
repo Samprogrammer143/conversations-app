@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { openDb } from "../src/main/index/db.ts";
 import { Chats, type ChatDeps } from "../src/main/percy/chats.ts";
-import { EYES_MAX, inOrder, MOST_POINTS, ABOUT_YOU, NOTE_MAX, noteText, quiet } from "../src/percy/note.ts";
+import { ABOUT_YOU, cutOff, EXPECT_MAX, EYES_MAX, inOrder, MOST_POINTS, NOTE_MAX, noteText, OVER, POINT_MAX, quiet } from "../src/percy/note.ts";
 import { eyesText, MOST_EYES } from "../src/percy/look.ts";
 import { RECALL_MAX, RECALL_MS, RECALL_ONE, recallText, remember, type Looked } from "../src/percy/recall.ts";
 import { openLabel, type Eye, type NotePoint } from "../src/percy/types.ts";
@@ -85,11 +85,11 @@ describe("finding what was said", () => {
   });
 });
 
-const point = (i: number, more: Partial<NotePoint> = {}): NotePoint => ({ id: `n${i}`, section: "work", text: `${i} ${"x".repeat(236)}`.slice(0, 240), at: T0, chat: uid(i), ...more });
+const point = (i: number, more: Partial<NotePoint> = {}): NotePoint => ({ id: `n${i}`, section: "work", text: `${i} ${"x".repeat(POINT_MAX)}`.slice(0, POINT_MAX), at: T0, chat: uid(i), ...more });
 
 describe("what he knows", () => {
   it("all he can write down fits, whole, wherever he is shown it", () => {
-    const all = inOrder([...Array.from({ length: MOST_POINTS }, (_, i) => point(i, { open: { at: T0, with: "others", expect: "x".repeat(200), by: T0, was: { expect: "x".repeat(200), by: T0 } }, yours: true })), ...Array.from({ length: ABOUT_YOU }, (_, i) => point(100 + i, { section: "you" }))]);
+    const all = inOrder([...Array.from({ length: MOST_POINTS + OVER }, (_, i) => point(i, { open: { at: T0, with: "others", expect: "x".repeat(EXPECT_MAX), by: T0, was: { expect: "x".repeat(EXPECT_MAX), by: T0 } }, yours: true })), ...Array.from({ length: ABOUT_YOU + OVER }, (_, i) => point(100 + i, { section: "you" }))]);
     expect(noteText(all, T0 + 400 * DAY, true).length).toBeLessThan(NOTE_MAX);
     const eye = (i: number, more: Partial<Eye> = {}): Eye => ({ id: `e${i}`, at: T0, what: "w".repeat(120), why: "y".repeat(240), how: "h".repeat(400), every: 60, nextAt: T0, lastAt: T0, found: "f".repeat(400), thought: "t".repeat(240), state: "on", ...more });
     const list = [...Array.from({ length: MOST_EYES }, (_, i) => eye(i)), ...Array.from({ length: 6 }, (_, i) => eye(50 + i, { state: "stopped", stopped: { at: T0, why: "s".repeat(240) } }))];
@@ -106,6 +106,108 @@ describe("what he knows", () => {
   });
   it("it doesn't grow quiet while it isn't finished", () => {
     expect(quiet([point(1), point(2, { open: { at: T0, with: "you" } })], T0 + 60 * DAY)).toEqual(["n1"]);
+  });
+});
+
+describe("nothing he knows is lost without him", () => {
+  const steps = async (w: World, pc: Pc, ...calls: [string, Record<string, unknown>][]) => {
+    const got: { text: string; isError?: boolean }[] = [];
+    pc.step = plays(calls, "Done.", got);
+    if (!pc.steps.length) pc.core.store.set("stepped", null);
+    else await pc.pass(5 * HOUR);
+    w.chat(50 + pc.steps.length, { title: "Something new", lastAt: w.now });
+    await pc.pass(20 * MIN);
+    return got;
+  };
+  const front = (pc: Pc) => pc.core.points().map((p) => p.text);
+  const away = (pc: Pc) => pc.core.past().map((p) => p.text);
+  const fill = (pc: Pc, n: number, section: NotePoint["section"] = "people") => {
+    for (let i = 0; i < n; i++) pc.core.store.set(`note:f${i}`, { id: `f${i}`, section, text: `Name${i} makes vase${i} for shop${i}.`, at: T0, from: "He noticed", whole: true } satisfies NotePoint);
+  };
+  it("a point that is too long isn't cut: he is told, and says it shorter", async () => {
+    const { w, pc } = world();
+    const long = `${"The kiln needs new bricks before it is fired again, and ".repeat(10)}so on.`;
+    const whole = `${"The kiln needs new bricks before it is fired again, and ".repeat(7)}so on.`;
+    expect(whole.length).toBeGreaterThan(240);
+    const got = await steps(w, pc, ["change_what_i_know", { text: long, section: "work", from: "I noticed" }], ["change_what_i_know", { text: whole, section: "work", from: "I noticed" }]);
+    expect(got[0].text).toMatch(new RegExp(`Nothing was written down.*${long.length} letters.*${POINT_MAX}`));
+    expect(front(pc)).toEqual([whole]);
+    expect(pc.core.points()[0].whole).toBe(true);
+    expect(pc.core.keepPoint(pc.core.points()[0].id, { open: "others", expect: { expect: "x".repeat(EXPECT_MAX + 1), by: w.now + DAY } })).toMatchObject({ ok: false });
+    expect(pc.core.points()[0].open).toBeUndefined();
+  });
+  it("one from before, cut in the middle, is marked until he has written it whole", async () => {
+    const { w, pc } = world();
+    const cut = point(1, { text: "The glaze is mixed by hand and then ".repeat(8).slice(0, 240), id: "old", at: w.now });
+    expect([cutOff(cut), cutOff({ ...cut, yours: true }), cutOff({ ...cut, whole: true }), cutOff({ ...cut, text: `${cut.text.slice(0, 239)}.` }), cutOff({ ...cut, text: "Short" })]).toEqual([true, false, false, false, false]);
+    pc.core.store.set("note:old", cut);
+    await steps(w, pc, ["change_what_i_know", { id: "k1", text: "The glaze is mixed by hand." }]);
+    expect(pc.steps[0].prompt).toContain("its end was cut off");
+    expect(front(pc)).toEqual(["The glaze is mixed by hand."]);
+    expect(noteText(pc.core.points(), w.now, true)).not.toContain("cut off");
+    // (Only how it stands changed: still cut.)
+    pc.core.store.set("note:two", { ...cut, id: "two" });
+    pc.core.keepPoint("two", { open: "you" });
+    expect(cutOff(pc.core.points().find((p) => p.id === "two")!)).toBe(true);
+  });
+  it("what he puts away he finds again, and brings back as it was", async () => {
+    const { w, pc } = world();
+    fill(pc, 2);
+    const got = await steps(w, pc, ["change_what_i_know", { id: "k1", take_out: true }], ["my_old_notes", { words: "VASE0 shop0" }], ["my_old_notes", { words: "nothing like it" }]);
+    expect(front(pc).length).toBe(1);
+    const [p] = pc.core.past();
+    expect(p).toMatchObject({ why: "him" });
+    expect(got[1].text).toContain(p.text);
+    expect(got[2].text).toContain("Nothing");
+    const name = /\[(p\w+)\]/.exec(got[1].text)![1];
+    await steps(w, pc, ["change_what_i_know", { id: name }]);
+    expect(front(pc).length).toBe(2);
+    expect(away(pc)).toEqual([]);
+    expect(pc.core.points().find((x) => x.id === p.id)).not.toHaveProperty("why");
+  });
+  it("quiet work goes there by itself, and he is shown it the next time", async () => {
+    const { w, pc } = world();
+    pc.core.store.set("note:q", point(1, { id: "q", text: "The fair was booked.", at: w.now - 40 * DAY }));
+    await steps(w, pc);
+    expect(front(pc)).toEqual([]);
+    expect(pc.core.past()[0]).toMatchObject({ text: "The fair was booked.", why: "quiet" });
+    expect(pc.steps[0].prompt).toMatch(/Put away since then[\s\S]*The fair was booked/);
+    await steps(w, pc);
+    expect(pc.steps.at(-1)!.prompt).not.toContain("The fair was booked");
+  });
+  it("with no room he makes some himself; what you tell him is kept in any case", async () => {
+    const { w, pc } = world();
+    fill(pc, MOST_POINTS);
+    const add = ["change_what_i_know", { text: "The oven man comes on Mondays.", section: "people", from: "I noticed" }] as [string, Record<string, unknown>];
+    const got = await steps(w, pc, add, ["change_what_i_know", { id: "k1", take_out: true }], add);
+    expect(got.map((x) => !!x.isError)).toEqual([true, false, false]);
+    expect(pc.steps[0].prompt).toContain(`${MOST_POINTS} about the rest, with room for ${MOST_POINTS}`);
+    expect(front(pc)).toContain("The oven man comes on Mondays.");
+    for (let i = 0; i < OVER + 2; i++) expect(pc.core.keepPoint(null, { text: `Told${i} about clay${i} and sand${i}.`, section: "work", from: "You said" }, true).ok).toBe(true);
+    expect(pc.core.points().length).toBe(MOST_POINTS + OVER);
+    expect(pc.core.past().filter((p) => p.why === "room").length).toBe(2);
+  });
+  it("what you take out is gone from there too, and can't come back", () => {
+    const { pc } = world();
+    fill(pc, 2);
+    const [a, b] = pc.core.points();
+    pc.core.keepPoint(a.id, null);
+    expect(away(pc)).toEqual([a.text]);
+    expect(pc.core.keepPoint(a.id, null, true).ok).toBe(true);
+    expect(away(pc)).toEqual([]);
+    expect(pc.core.keepPoint(null, { text: a.text, section: "people", from: "He noticed" }).ok).toBe(false);
+    pc.core.store.set("past:same", { ...b, id: "same", put: T0, why: "quiet" });
+    pc.core.editPoint(b.id, null);
+    expect(away(pc)).toEqual([]);
+    expect(front(pc)).toEqual([]);
+  });
+  it("one brought back with too much in it stays where it is", () => {
+    const { pc } = world();
+    fill(pc, 1);
+    const id = pc.core.points()[0].id;
+    pc.core.keepPoint(id, null);
+    expect(pc.core.keepPoint(id, { text: "x".repeat(POINT_MAX + 1) }).ok).toBe(false);
+    expect(away(pc).length).toBe(1);
   });
 });
 

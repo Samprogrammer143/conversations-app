@@ -281,6 +281,14 @@ export interface NotePoint {
   yours?: boolean;
   /** Begun and not finished: since when he knows, and whose turn it is. */
   open?: Open;
+  /** Written down whole. (Not there: from a version that cut it at 240 letters.) */
+  whole?: true;
+}
+/** One that is no longer in front of him, but that he can find again and bring back. */
+export interface PastPoint extends NotePoint {
+  put: number;
+  /** He put it away, nothing was written about it for weeks, or there was no room when it came. */
+  why: "him" | "quiet" | "room";
 }
 /** `expect`: what he thinks will have happened by `by`. When that comes and it is still open, he is woken, once (`woke`: for which time). */
 export interface Open {

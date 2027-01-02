@@ -12,6 +12,7 @@ import { callLength, callLine, dollars, voiceName, VOICES, type Call } from "../
 import { often } from "../../percy/look";
 import { named, spoken } from "../../percy/messages";
 import { MOSTS } from "../../percy/mind";
+import { POINT_MAX } from "../../percy/note";
 import { CAPS, imagesLabel, MOST_IMAGES, openLabel, PLAN, SECTIONS, type ImageRef, type Action, type AppView, type Away, type Company, type Eye, type Job, type LogEntry, type Message, type NotePoint, type Order, type PercySettings, type PercyState, type PlanView, type Section } from "../../percy/types";
 import type { PhoneState } from "../../percy/telegram";
 import { pose, STAGE_H, STAGE_W, type PoseName } from "../../pet/poses";
@@ -528,7 +529,7 @@ function PointEdit({ text, onDone }: { text: string; onDone: (text: string | nul
       <textarea
         autoFocus
         rows={2}
-        maxLength={240}
+        maxLength={POINT_MAX}
         value={v}
         aria-label="Note"
         onChange={(e) => setV(e.target.value)}

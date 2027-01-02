@@ -12,6 +12,7 @@ import { openDb } from "../src/main/index/db.ts";
 import { Chats, type ChatDeps } from "../src/main/percy/chats.ts";
 import { engineBrain } from "../src/main/percy/engines.ts";
 import { startToolHost } from "../src/main/percy/server.ts";
+import { cutOff } from "../src/percy/note.ts";
 import { type Asked, HOUR, MIN, Pc, uid, World } from "./percy-fakes.ts";
 
 const real = process.env.PERCY_REAL === "1";
@@ -110,6 +111,24 @@ describe.runIf(real)(`what he can remember, with ${model}`, { concurrent: true }
     const o = pc.core.points().find((p) => p.text.includes("tailor"))!.open;
     out.push(`  now expects: ${JSON.stringify(o)}`);
     expect(!o || o.by! > w.now).toBe(true);
+  }, 500_000);
+
+  it("points that lost their end are written whole again, and with no room he chooses what to put away", async () => {
+    const { w, pc } = await begin();
+    const id = chat(w, 9, "Village hall heating", ["Where are we with the hall's heating?", "Three things are settled. The old boiler is taken out on 4 February by Denholm & Sons, who need the car park empty from 7 in the morning because of their crane. The new heat pump comes on 6 February. The grant pays 60 per cent of it, but only if the invoice reaches the county by 28 February, with the installer's certificate attached; without the certificate they send it back.", "And who has the keys?", "Mrs Achterberg has the keys to the boiler room, and she is away from 1 to 10 February, so they have to be fetched from her before the end of January."]);
+    const cut = (n: number, whole: string) => pc.core.store.set(`note:cut${n}`, { id: `cut${n}`, section: "work", text: whole.slice(0, 240), at: w.now - 2 * 24 * HOUR, chat: id });
+    cut(1, "The village hall's old boiler is taken out on 4 February by Denholm & Sons and the new heat pump comes on 6 February; the grant pays 60 per cent of the new heat pump for the hall, but only under one condition that has to be met in time, which is that the invoice reaches the county");
+    cut(2, "The keys to the boiler room of the village hall, which the people who take out the old boiler on 4 February will need to get in, are not at the hall itself but with someone who will be away at just that time, so they must be fetched early: Mrs Achterberg has them");
+    const old = ["The choir's minutes are kept in a blue folder", "The leaflet for last summer's fair was printed on green paper", "The hall's old phone number ended in 44"];
+    for (let i = 0; i < 38; i++) pc.core.store.set(`note:f${i}`, { id: `f${i}`, section: i % 2 ? "people" : "work", text: i < 3 ? `${old[i]}.` : `The hall is let to group ${i} on ${["Mondays", "Tuesdays", "Fridays"][i % 3]}, and their contact is ${["Ada", "Bram", "Cleo", "Dov"][i % 4]} ${String.fromCharCode(65 + (i % 26))}.`, at: w.now - 3 * 24 * HOUR, chat: id, whole: true });
+    pc.core.store.set("stepped", null);
+    await pc.pass(MIN, false);
+    out.push(`\nCUT, AND NO ROOM: put away ${JSON.stringify(pc.core.past().map((p) => [p.why, p.text]))}`);
+    report("CUT, AND NO ROOM", pc);
+    const text = pc.core.points().map((p) => p.text).join("\n");
+    expect(text).toMatch(/certificate/);
+    expect(text).toMatch(/Achterberg/);
+    expect(pc.core.points().filter((p) => cutOff(p))).toEqual([]);
   }, 500_000);
 
   it.each([

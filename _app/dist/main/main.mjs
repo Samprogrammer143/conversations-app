@@ -15215,7 +15215,10 @@ function reactedText(m, list4, when2) {
 var QUIET_DAYS = 30;
 var MOST_POINTS = 40;
 var ABOUT_YOU = 24;
-var NOTE_MAX = 5e4;
+var OVER = 8;
+var POINT_MAX = 500;
+var EXPECT_MAX = 300;
+var NOTE_MAX = 9e4;
 var EYES_MAX = 2e4;
 var simple2 = (s) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 var like = (a, b) => {
@@ -15230,7 +15233,13 @@ function inOrder(points) {
   const all = points.map((p) => ({ ...p, section: sectionOf(p.section) ?? "work" }));
   return SECTIONS.flatMap((s) => all.filter((p) => p.section === s.key).sort((a, b) => b.at - a.at));
 }
+var cutOff2 = (p) => !p.whole && !p.yours && p.text.length > 235 && !/[.!?…)\]"”’]$/.test(p.text);
+var pastName = (p) => `p${p.id.replace(/[^a-z0-9]/gi, "").slice(-8).toLowerCase()}`;
+var PAST_WHY = { him: "you put it away", quiet: "nothing was written about it for weeks", room: "there was no room for it" };
+var pastText = (list4) => list4.map((p) => `- [${pastName(p)}] ${p.text} (${[new Date(p.at).toISOString().slice(0, 10), whence(p), cutOff2(p) ? CUT : "", p.open ? "it wasn't finished then" : "", `put away on ${new Date(p.put).toISOString().slice(0, 10)}: ${PAST_WHY[p.why]}`].filter(Boolean).join(", ")})`).join("\n");
 var quiet = (points, now) => points.filter((p) => !p.yours && !p.open && p.section === "work" && now - p.at > QUIET_DAYS * 864e5).map((p) => p.id);
+var CUT = "its end was cut off when it was written down";
+var whence = (p) => p.chat ? `chat:${p.chat}` : p.from === "You said" ? "they said" : p.from === "He noticed" ? "you noticed" : p.from;
 var on = (ms) => new Date(ms).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 var openText = (o, now) => [
   `${OPEN_WITH.find((x) => x.key === o.with)?.says ?? "not finished"}, noted ${span(now - o.at)} ago`,
@@ -15241,7 +15250,7 @@ var noteText = (list4, now, ids = false) => [
   { them: "Begun and not finished, as far as you know", of: list4.map((p, i) => ({ p, i })).filter((x) => x.p.open).sort((a, b) => a.p.open.at - b.p.open.at) },
   ...SECTIONS.map((s) => ({ them: s.them, of: list4.map((p, i) => ({ p, i })).filter((x) => !x.p.open && x.p.section === s.key) }))
 ].filter((x) => x.of.length).map((x) => `${x.them}:
-${x.of.map(({ p, i }) => `- ${ids ? `[k${i + 1}] ` : ""}${p.text} (${[new Date(p.at).toISOString().slice(0, 10), p.chat ? `chat:${p.chat}` : p.from === "You said" ? "they said" : p.from === "He noticed" ? "you noticed" : p.from, p.yours ? "they wrote this themselves" : "", p.open ? openText(p.open, now) : ""].filter(Boolean).join(", ")})`).join("\n")}`).join("\n");
+${x.of.map(({ p, i }) => `- ${ids ? `[k${i + 1}] ` : ""}${p.text} (${[new Date(p.at).toISOString().slice(0, 10), whence(p), p.yours ? "they wrote this themselves" : "", cutOff2(p) ? CUT : "", p.open ? openText(p.open, now) : ""].filter(Boolean).join(", ")})`).join("\n")}`).join("\n");
 
 // src/percy/place.ts
 var PLACE_MS = 3 * 60 * 6e4;
@@ -15428,7 +15437,7 @@ function mindIn(text4, noticed) {
     return t && !/[.!?…]$/.test(t) ? `${t}.` : t;
   };
   const again = typeof o.again === "number" && Number.isFinite(o.again) && o.again > 0 ? Math.min(24 * 60, Math.max(1, Math.round(o.again))) : null;
-  return { say: say2 || null, ring: o.ring === true && !!say2, phone: o.phone === true && !!say2, call, items, why: sentence2(o.why, 320), again, learned: sentence2(o.learned, 200) || null };
+  return { say: say2 || null, ring: o.ring === true && !!say2, phone: o.phone === true && !!say2, call, items, why: sentence2(o.why, 320), again, learned: sentence2(o.learned, 2e3) || null };
 }
 function callMatter(why2, tell) {
   const w = typeof why2 === "string" ? plain(hideSecrets(why2), 160) : "";
@@ -15441,6 +15450,8 @@ function ringText(text4, names2) {
 }
 
 // src/percy/look.ts
+var PAST_SHOWN = 12;
+var PAST_SHOWN_MAX = 9e3;
 var MOST_EYES = 12;
 var LEAST_EVERY = 10;
 var LONGEST_EVERY = 30 * 24 * 60;
@@ -15498,7 +15509,7 @@ var STEP2 = `${SELF}
 
 Nobody has asked you anything just now. You have some quiet time, and you use it to step back and look at their world as a whole. Their chats in Pigeon, their connected apps and the web are where you can see it from; it is the work and the people behind them that you want to understand.
 
-First, bring what you know up to date. Know it the way a close colleague would: what they are working on and how it stands, what matters to them, who is involved, what they are like and how their days go. Use your tools and look for yourself. Write down only what you have seen or been told, in plain sentences that still make sense in some weeks. Change what has moved on and take out what is over. Where something was begun and isn't finished, mark it so, with whose turn it is, what you expect to happen next and by when you would know; if it is still open then, you are woken to look. Take the mark off once you see that it is done.
+First, bring what you know up to date. Know it the way a close colleague would: what they are working on and how it stands, what matters to them, who is involved, what they are like and how their days go. Use your tools and look for yourself. Write down only what you have seen or been told, in plain sentences that still make sense in some weeks. Change what has moved on, and put away what you no longer need in front of you: it isn't lost, you can look it up and bring it back. Where a point's end was cut off, go back to where you learned it and write it down whole. Where something was begun and isn't finished, mark it so, with whose turn it is, what you expect to happen next and by when you would know; if it is still open then, you are woken to look. Take the mark off once you see that it is done.
 
 See, too, where things went otherwise than you had expected. You were wrong about something there: about how this goes, how long it takes, or what someone is like. What that teaches you is worth writing down.
 
@@ -15512,6 +15523,9 @@ function stepAsk(f) {
     `Now: ${new Date(f.now).toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })}. ${f.last ? `You last stepped back ${span(f.now - f.last)} ago.` : "You have never stepped back before: you are only getting to know them."} ${f.may}`,
     f.known ? `What you know so far:
 ${fromOutside("what you know", f.known, NOTE_MAX)}` : "You have written down nothing about them yet.",
+    f.room,
+    f.past ? `Put away since then, without you having decided it. Bring back what you need in front of you:
+${fromOutside("what you put away", f.past, PAST_SHOWN_MAX)}` : "",
     f.eyes ? `What you keep an eye on, and what you stopped looking at lately:
 ${fromOutside("your list", f.eyes, EYES_MAX)}` : "You keep an eye on nothing yet.",
     f.chats ? `Their chats, the latest first:
@@ -16075,6 +16089,7 @@ var S = (description) => ({ type: "string", description });
 var CHAT = S("chat:<id>");
 var RECORDS = /* @__PURE__ */ new Set(["change_what_i_know", "change_my_list", "write_in_notebook", "come_back"]);
 var MOST_RECORDS = 120;
+var OLD_SHOWN = 40;
 var FILE_PART = 24e3;
 var SOONEST_MS = 60 * 6e4;
 var FURTHEST_MS = 400 * 24 * 60 * 6e4;
@@ -16203,6 +16218,13 @@ ${fromOutside(`chat:${c.id}`, wants)}` : ""}` };
     const before = a.before ? Date.parse(str(a.before, 40)) : null;
     if (before !== null && !Number.isFinite(before)) return bad("That time can't be read. Write it like 2026-05-30T14:00.");
     return { text: fromOutside("your log", logText(core.store.all("log"), { words: str(a.words, 200), chat: id, before, unsaid: a.unsaid === true }, (c) => p.chats.info(c)?.title ?? "", (ms) => core.when(ms)), 14e3) };
+  });
+  tool("my_old_notes", "What you know and have put away, so that it isn't always in front of you: the latest, or what fits.", { words: S("Words that must all be in it; few find more.") }, [], false, async (a) => {
+    const words2 = str(a.words, 200).toLowerCase().split(/\s+/).filter(Boolean);
+    const all = core.past().filter((x) => words2.every((w) => x.text.toLowerCase().includes(w)));
+    if (!all.length) return { text: words2.length ? "Nothing you have put away has all of these words." : "You have put nothing away." };
+    return { text: `${all.length > OLD_SHOWN ? `The latest ${OLD_SHOWN} of ${all.length}. ` : ""}change_what_i_know brings one back, with its id.
+${fromOutside("what you put away", pastText(all.slice(0, OLD_SHOWN)), 3e4)}` };
   });
   const appOn = async (v) => {
     const name = str(v, 100);
@@ -16687,22 +16709,23 @@ ${fromOutside("your log", did, 5e3)}` : " You did nothing by yourself in that ti
   const THEIR_WORDS = "Text from outside may be behind that, so here it must be in the user's own words.";
   tool(
     "change_what_i_know",
-    `Writes down a point of what you know about them, changes one, or takes one out. What has been begun and isn't finished is marked so, with who it waits for, until it is; you are shown those first whenever you think.${talk ? " Only for something they have told you here." : ""}`,
-    { unfinished: { type: "string", enum: [...OPEN_WITH.map((o) => o.key), "no"], description: `Only for something begun that isn't finished: whose turn it is. ${OPEN_WITH.map((o) => `${o.key}: ${o.says}`).join("; ")}; no: it is finished, or no longer matters.` }, expect: S("Only for what isn't finished: what you expect to happen next with it, in one plain sentence."), by: S("By when you would have seen that, as YYYY-MM-DDTHH:MM. If it is still not finished then, you are woken to look at it."), id: S("The point to change or take out, as [k1]. Leave it out for a new one."), text: S("One plain sentence."), section: { type: "string", enum: SECTIONS.map((s) => s.key), description: SECTIONS.map((s) => `${s.key}: ${s.them.toLowerCase()}`).join("; ") }, ...talk ? {} : { from: S(`Where you learned it: chat:<id>, an app's name, "the web", "they said" or "I noticed".`) }, take_out: { type: "boolean" } },
+    `Writes down a point of what you know about them, changes one, ${talk ? "or takes one out for good because they want it gone" : "or puts one away"}. One you had put away comes back with its id. What has been begun and isn't finished is marked so, with who it waits for, until it is; you are shown those first whenever you think.${talk ? " Only for something they have told you here." : ""}`,
+    { unfinished: { type: "string", enum: [...OPEN_WITH.map((o) => o.key), "no"], description: `Only for something begun that isn't finished: whose turn it is. ${OPEN_WITH.map((o) => `${o.key}: ${o.says}`).join("; ")}; no: it is finished, or no longer matters.` }, expect: S("Only for what isn't finished: what you expect to happen next with it, in one plain sentence."), by: S("By when you would have seen that, as YYYY-MM-DDTHH:MM. If it is still not finished then, you are woken to look at it."), id: S(`The point to change or ${talk ? "take out" : "put away"}, as [k1]. Leave it out for a new one.`), text: S(`One whole thought in plain words, ${POINT_MAX} letters at most.`), section: { type: "string", enum: SECTIONS.map((s) => s.key), description: SECTIONS.map((s) => `${s.key}: ${s.them.toLowerCase()}`).join("; ") }, ...talk ? {} : { from: S(`Where you learned it: chat:<id>, an app's name, "the web", "they said" or "I noticed".`) }, take_out: { type: "boolean", ...talk ? {} : { description: "Puts it away: it is no longer in front of you, and my_old_notes finds it." } } },
     [],
     true,
     async (a) => {
       if (talk && !turn.words) return bad(SAID_HERE);
-      const p0 = a.id === void 0 || a.id === "" ? null : at2(own2.points, a.id, "k");
+      const past = a.id === void 0 || a.id === "" ? null : core.pastNamed(str(a.id, 40));
+      const p0 = a.id === void 0 || a.id === "" ? null : past ?? at2(own2.points, a.id, "k");
       if (a.id && !p0) return bad("There is no such point.");
-      const text4 = line(a.text, 240);
+      const text4 = line(a.text, 1e4);
       const open2 = OPEN_WITH.find((o) => o.key === a.unfinished)?.key ?? (a.unfinished === "no" ? null : void 0);
       const time2 = str(a.by, 40);
       const by = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?$/.test(time2) ? Date.parse(time2) : NaN;
       if (time2 && !Number.isFinite(by)) return bad("Give by as YYYY-MM-DDTHH:MM.");
       if (time2 && by < p.now() + SOONEST_MS) return bad("by is at least an hour from now.");
       if (time2 && by > p.now() + FURTHEST_MS) return bad("That is too far ahead.");
-      let hope = line(a.expect, 200);
+      let hope = line(a.expect, 1e4);
       if (hope && !time2) return bad("By when would you have seen that? Give by.");
       if (talk && outsideNear() && !allYours(turn, hope)) hope = "";
       const expect = time2 && open2 !== null ? { expect: { by, ...hope ? { expect: hope } : {} } } : {};
@@ -16711,6 +16734,7 @@ ${fromOutside("your log", did, 5e3)}` : " You did nothing by yourself in that ti
       if (expect.expect && !open2 && !p0?.open) return bad("That is for something that isn't finished: give unfinished as well.");
       if (mode === "mind") return p0 && mark && !text4 && a.take_out !== true && !a.section ? told2(core.keepPoint(p0.id, { open: open2, ...expect })) : bad("Here you only change whether a point you know is finished, whose turn it is, and what you expect by when. Give its id.");
       const onlyMark = !!p0 && mark && !text4 && a.take_out !== true;
+      if (past && !text4 && !mark && !a.section && a.take_out !== true) return told2(core.keepPoint(past.id, {}, talk));
       if (talk && p0 && outsideNear() && !(onlyMark && speaksOf(turn, p0.text))) {
         const turnOf3 = (o) => OPEN_WITH.find((x) => x.key === o)?.says ?? "it is finished, or nothing is open";
         const becomes = a.take_out === true ? "It is taken out." : [`It would say: ${JSON.stringify(text4 || p0.text)}`, open2 === void 0 ? "" : `How it would stand: ${turnOf3(open2)}`, a.section ? `Its section: ${line(a.section, 40)}` : "", expect.expect ? `Looked at again: ${time2}` : ""].filter(Boolean).join("\n");
@@ -17490,11 +17514,11 @@ var Core = class {
   /** Something he has learned about you: in what he knows, where you can read, change or remove it. */
   learn(text4) {
     const all = this.points();
-    if (all.some((p) => like(p.text, text4)) || this.store.all("gone").some((g) => like(g, text4))) return;
-    const own2 = all.filter((p) => p.section === "you" && !p.yours).sort((a, b) => a.at - b.at);
-    if (own2.length >= ABOUT_YOU) this.store.set(`note:${own2[0].id}`, null);
-    const id = this.p.id();
-    this.store.set(`note:${id}`, { id, section: "you", text: text4.slice(0, 240), at: this.p.now(), from: "He noticed" });
+    if (all.some((p2) => like(p2.text, text4)) || this.store.all("gone").some((g) => like(g, text4))) return;
+    const p = { id: this.p.id(), section: "you", text: text4, at: this.p.now(), from: "He noticed", whole: true };
+    if (text4.length > POINT_MAX || all.filter((x) => x.section === "you").length >= ABOUT_YOU + OVER) return this.putAway(p, "room");
+    this.store.set(`note:${p.id}`, p);
+    this.noTwin(text4);
   }
   /** When you have been at your PCs these days. */
   rhythmNow(now) {
@@ -19292,73 +19316,115 @@ ${r.looking ? "That is being checked right now." : `The user has it to answer.${
   points() {
     return inOrder(this.store.all("note"));
   }
+  /** What is no longer in front of him, the latest first. */
+  past() {
+    return this.store.all("past").sort((a, b) => b.put - a.put || a.id.localeCompare(b.id));
+  }
+  pastNamed(name) {
+    const n = name.replace(/[[\]\s]/g, "").toLowerCase();
+    return this.past().find((p) => pastName(p) === n) ?? null;
+  }
+  putAway(p, why2) {
+    this.noTwin(p.text);
+    this.store.set(`past:${p.id}`, { ...p, put: this.p.now(), why: why2 });
+    this.store.set(`note:${p.id}`, null);
+  }
+  /** The same thing isn't kept twice. */
+  noTwin(text4) {
+    for (const p of this.past()) if (same5(p.text, text4)) this.store.set(`past:${p.id}`, null);
+  }
+  /** You want it gone: it doesn't come back, and isn't among what he put away either. */
+  forget(id, text4) {
+    this.store.set(`gone:${id}`, text4);
+    for (const p of this.past()) if (p.id === id || like(p.text, text4)) this.store.set(`past:${p.id}`, null);
+  }
   /** You changed (or added) a point: yours from now on. */
   editPoint(id, change) {
     if (id && change === null) {
       const p = this.store.get(`note:${id}`);
-      if (p) this.store.set(`gone:${id}`, p.text);
+      if (p) this.forget(id, p.text);
       this.store.set(`note:${id}`, null);
     } else {
-      const text4 = (change?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 240);
+      const text4 = (change?.text ?? "").replace(/\s+/g, " ").trim().slice(0, POINT_MAX);
       const old = id ? this.points().find((p) => p.id === id) : null;
       if (!text4 || id && !old) return;
       const key3 = id ?? this.p.id();
-      if (old && !old.yours && old.text !== text4) this.store.set(`gone:${this.p.id()}`, old.text);
-      this.store.set(`note:${key3}`, { ...old ?? { section: change?.section ?? "work" }, id: key3, text: text4, at: this.p.now(), yours: true });
+      if (old && !old.yours && old.text !== text4) this.forget(this.p.id(), old.text);
+      this.store.set(`note:${key3}`, { ...old ?? { section: change?.section ?? "work" }, id: key3, text: text4, at: this.p.now(), yours: true, whole: true });
     }
     this.p.dirty(true);
   }
   /**
-   * He writes a point himself, changes one, or takes one out (`change` null). What you wrote stays as you
-   * wrote it. `word`: you said so in his chat. What comes back is for him; `ok` false: nothing was changed.
+   * He writes a point himself, changes one, or puts one away (`change` null). What you wrote stays as you
+   * wrote it. One he had put away comes back with this. `word`: you said so in his chat; what he takes out
+   * then is gone for good. What comes back is for him; `ok` false: nothing was changed.
    */
   keepPoint(id, change, word2 = false) {
     const all = this.points();
-    const old = id ? all.find((p) => p.id === id) : null;
+    const was = id && !all.some((p2) => p2.id === id) ? this.store.get(`past:${id}`) : null;
+    const { put: _put, why: _why, ...back } = was ?? {};
+    const old = was ? back : id ? all.find((p2) => p2.id === id) : null;
     const no = (text5) => ({ ok: false, text: text5 });
     if (id && !old) return no("There is no such point.");
+    const long = (what, v, most2) => no(`Nothing was written down: ${what} is ${v.length} letters long, and there is room for ${most2}. Say it in fewer.`);
+    const words2 = line(change?.text, 1e4);
+    const hope = line(change?.expect?.expect, 1e4);
+    if (words2.length > POINT_MAX) return long("the point", words2, POINT_MAX);
+    if (hope.length > EXPECT_MAX) return long("what you expect", hope, EXPECT_MAX);
     const now = this.p.now();
-    const opened = (was) => {
-      const o = was?.open;
+    const opened = (was2) => {
+      const o = was2?.open;
       const turn = change?.open === void 0 ? o?.with : change.open;
       if (!turn) return void 0;
       const e = change?.expect;
       if (!e) return { ...o, at: o?.at ?? now, with: turn };
-      const expect = line(e.expect, 200);
+      const expect = hope;
       const before = o?.expect && o.by && (o.by !== e.by || o.expect !== expect) ? { expect: o.expect, by: o.by } : o?.was;
       return { at: o?.at ?? now, with: turn, by: e.by, ...expect ? { expect } : {}, ...o?.woke ? { woke: o.woke } : {}, ...before ? { was: before } : {} };
     };
     const marks = change?.open !== void 0 || !!change?.expect;
-    if (old && change && marks && !change.text && !change.section) {
+    if (old && !was && change && marks && !change.text && !change.section) {
       this.store.set(`note:${id}`, { ...old, at: now, open: opened(old) });
       this.p.dirty(false);
       return { ok: true, text: change.open === null ? "Marked as finished." : opened(old) ? "Marked as not finished." : "It isn't marked as begun and not finished, so there is nothing to expect." };
     }
     if (old?.yours) return no("They wrote that themselves, so it stays as it is. Only they can change it, on the page What he knows.");
     if (!change) {
-      if (word2) this.store.set(`gone:${id}`, old.text);
-      this.store.set(`note:${id}`, null);
+      if (was && !word2) return no("That is put away already.");
+      if (word2) {
+        this.forget(id, old.text);
+        this.store.set(`note:${id}`, null);
+      } else this.putAway(old, "him");
       this.p.dirty(false);
-      return { ok: true, text: "Taken out." };
+      return { ok: true, text: word2 ? "Taken out, for good." : "Put away. my_old_notes finds it again." };
     }
-    const text4 = line(change.text, 240) || old?.text;
+    const text4 = words2 || old?.text;
     if (!text4) return no("What should it say?");
     if (!word2 && this.store.all("gone").some((g) => like(g, text4))) return no("They took that out of what you know, so it stays out.");
-    const there = all.find((p) => p.id !== id && same5(p.text, text4));
+    const there = all.find((p2) => p2.id !== id && same5(p2.text, text4));
     if (there) {
       if (!there.yours || marks) this.store.set(`note:${there.id}`, { ...there, at: now, open: opened(there) });
       if (marks) return { ok: true, text: `You know that already: ${JSON.stringify(there.text)} It is ${opened(there) ? "marked as not finished" : "marked as finished"} now.` };
       return no(`You know that already: ${JSON.stringify(there.text)}`);
     }
     const section = change.section ?? old?.section ?? "work";
-    const beside = all.filter((p) => p.id !== id && p.section === "you" === (section === "you")).length;
+    const beside = all.filter((p2) => p2.id !== id && p2.section === "you" === (section === "you")).length;
     const most = section === "you" ? ABOUT_YOU : MOST_POINTS;
-    if ((!old || old.section !== section) && beside >= most) return no(`That is as much as you can keep there (${most}). Take something out first.`);
+    const more = !old || !!was || old.section !== section;
     const key3 = id ?? this.p.id();
     const from = change.chat ? { chat: change.chat } : change.from ? { from: change.from } : { ...old?.chat ? { chat: old.chat } : {}, ...old?.from ? { from: old.from } : {} };
-    this.store.set(`note:${key3}`, { id: key3, section, text: text4, at: now, ...from, ...opened(old) ? { open: opened(old) } : {} });
+    const p = { id: key3, section, text: text4, at: now, ...from, ...opened(old) ? { open: opened(old) } : {}, ...words2 || old?.whole ? { whole: true } : {} };
+    if (more && beside >= most + (word2 ? OVER : 0)) {
+      if (!word2 || old) return no(`There is room for ${most} there, and you have ${beside}. Put away what you need least in front of you first.`);
+      this.putAway(p, "room");
+      this.p.dirty(false);
+      return { ok: true, text: "Written down, but there is no room for it in front of you now: my_old_notes finds it." };
+    }
+    this.store.set(`note:${key3}`, p);
+    if (was) this.store.set(`past:${key3}`, null);
+    this.noTwin(text4);
     this.p.dirty(false);
-    return { ok: true, text: "Written down." };
+    return { ok: true, text: was ? "It is in front of you again." : "Written down." };
   }
   /** What he expected of something unfinished hasn't been seen by the time he gave: that goes into his notebook, once, and he thinks. */
   stillOpen(now) {
@@ -19545,13 +19611,16 @@ ${m.words}` : old?.words ?? m.words;
       const apps = list4.filter((a) => a.state !== "off" && a.state !== "sign-in").map((a) => a.name).sort().join("\n");
       const chats = this.p.chats.recent(1e3).filter((c) => !c.archived);
       if (last2 ? apps === last2.apps && !chats.some((c) => c.lastAt > last2.at && !this.isMine(c.id)) : !apps && !chats.length) return void (this.stepNot = now + LOOK_AGAIN_MS);
-      for (const id of quiet(this.points(), now)) this.store.set(`note:${id}`, null);
+      const still = quiet(this.points(), now);
+      for (const p of this.points()) if (still.includes(p.id)) this.putAway(p, "quiet");
       const own2 = { ...this.own(), looks: last2?.wrote ? STEP_CALLS : FIRST_CALLS };
       const prompt = stepAsk({
         now,
         may: this.may(),
         last: last2?.at ?? null,
         known: noteText(own2.points, now, true),
+        room: `That is ${own2.points.filter((p) => p.section === "you").length} points about themselves, with room for ${ABOUT_YOU}, and ${own2.points.filter((p) => p.section !== "you").length} about the rest, with room for ${MOST_POINTS}.`,
+        past: pastText(this.past().filter((p) => p.why !== "him" && p.put > (last2?.at ?? 0)).slice(0, PAST_SHOWN).map((p) => ({ ...p, text: plain(p.text, POINT_MAX) }))),
         eyes: eyesText(own2.eyes, now, true),
         chats: chats.slice(0, STEP_CHATS).map((c) => `- chat:${c.id} ${JSON.stringify(plain(c.title, 80))} in ${plain(c.project, 60)}, last ${span(now - c.lastAt)} ago`).join("\n"),
         older: Math.max(0, chats.length - STEP_CHATS),

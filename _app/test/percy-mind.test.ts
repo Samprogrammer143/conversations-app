@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { SYSTEM } from "../src/main/percy/core.ts";
 import { MIND, mindAsk, mindIn, rhythm, ringText, SELF, type MindFacts, type Noticed } from "../src/percy/mind.ts";
+import { ABOUT_YOU, OVER } from "../src/percy/note.ts";
 import type { NotePoint } from "../src/percy/types.ts";
 import { decides, echo, HOUR, MIN, Pc, shown, START, uid, usage, World } from "./percy-fakes.ts";
 
@@ -360,9 +361,12 @@ describe("what he learns about you", () => {
     await teach("Likes short answers in the morning.");
     expect(you(pc)).toEqual(["Never on Sundays"]);
     for (let i = 0; i < 40; i++) await teach(`Fact${i} word${i} thing${i}`);
-    expect(you(pc).length).toBeLessThan(40);
+    // (No room for all of it: what came last is with what he put away, and nothing is gone.)
+    expect(you(pc).length).toBe(ABOUT_YOU + OVER);
+    expect(pc.core.past().length).toBe(41 - ABOUT_YOU - OVER);
     expect(you(pc)).toContain("Never on Sundays");
-    expect(you(pc)).toContain("Fact39 word39 thing39.");
+    expect(pc.core.past()[0].text).toContain("Fact39");
+    expect(you(pc)).toContain("Fact0 word0 thing0.");
     expect(pc.core.store.all<NotePoint>("note").every((p) => p.section === "you")).toBe(true);
   });
 });

@@ -2,7 +2,7 @@
 // you tell him. What you wrote or changed yourself stays as it is, always.
 
 import { span } from "./judge.ts";
-import type { NotePoint, Open, Section } from "./types.ts";
+import type { NotePoint, Open, PastPoint, Section } from "./types.ts";
 import { OPEN_WITH, SECTIONS } from "./types.ts";
 
 /** Work nobody has touched for this long is old news. (People, what matters and you don't age.) */
@@ -10,8 +10,13 @@ export const QUIET_DAYS = 30;
 /** What he keeps at most: about the work, what matters and people together, and about you. */
 export const MOST_POINTS = 40;
 export const ABOUT_YOU = 24;
+/** What comes while there is no room still goes in, up to so many more: he makes room himself when he steps back. */
+export const OVER = 8;
+/** A point, in letters: a whole thought. What is longer isn't cut; he is told, and says it shorter. */
+export const POINT_MAX = 500;
+export const EXPECT_MAX = 300;
 /** All of it, as he is shown it, fits in this. */
-export const NOTE_MAX = 50_000;
+export const NOTE_MAX = 90_000;
 /** The same for the list of what he keeps an eye on. */
 export const EYES_MAX = 20_000;
 
@@ -34,9 +39,19 @@ export function inOrder(points: NotePoint[]): NotePoint[] {
   return SECTIONS.flatMap((s) => all.filter((p) => p.section === s.key).sort((a, b) => b.at - a.at));
 }
 
+/** From before a point had room for a whole thought: it was cut at 240 letters, and nobody told him. */
+export const cutOff = (p: NotePoint) => !p.whole && !p.yours && p.text.length > 235 && !/[.!?…)\]"”’]$/.test(p.text);
+
+/** What he calls one he has put away. */
+export const pastName = (p: PastPoint) => `p${p.id.replace(/[^a-z0-9]/gi, "").slice(-8).toLowerCase()}`;
+const PAST_WHY: Record<PastPoint["why"], string> = { him: "you put it away", quiet: "nothing was written about it for weeks", room: "there was no room for it" };
+export const pastText = (list: PastPoint[]) => list.map((p) => `- [${pastName(p)}] ${p.text} (${[new Date(p.at).toISOString().slice(0, 10), whence(p), cutOff(p) ? CUT : "", p.open ? "it wasn't finished then" : "", `put away on ${new Date(p.put).toISOString().slice(0, 10)}: ${PAST_WHY[p.why]}`].filter(Boolean).join(", ")})`).join("\n");
+
 /** Work nothing was written about for weeks (yours stays until you remove it). */
 export const quiet = (points: NotePoint[], now: number) => points.filter((p) => !p.yours && !p.open && p.section === "work" && now - p.at > QUIET_DAYS * 86_400_000).map((p) => p.id);
 
+const CUT = "its end was cut off when it was written down";
+const whence = (p: NotePoint) => (p.chat ? `chat:${p.chat}` : p.from === "You said" ? "they said" : p.from === "He noticed" ? "you noticed" : p.from);
 const on = (ms: number) => new Date(ms).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 /** How it stands with something that isn't finished, and what he had thought would happen. */
 const openText = (o: Open, now: number) =>
@@ -53,5 +68,5 @@ export const noteText = (list: NotePoint[], now: number, ids = false) =>
     ...SECTIONS.map((s) => ({ them: s.them, of: list.map((p, i) => ({ p, i })).filter((x) => !x.p.open && x.p.section === s.key) })),
   ]
     .filter((x) => x.of.length)
-    .map((x) => `${x.them}:\n${x.of.map(({ p, i }) => `- ${ids ? `[k${i + 1}] ` : ""}${p.text} (${[new Date(p.at).toISOString().slice(0, 10), p.chat ? `chat:${p.chat}` : p.from === "You said" ? "they said" : p.from === "He noticed" ? "you noticed" : p.from, p.yours ? "they wrote this themselves" : "", p.open ? openText(p.open, now) : ""].filter(Boolean).join(", ")})`).join("\n")}`)
+    .map((x) => `${x.them}:\n${x.of.map(({ p, i }) => `- ${ids ? `[k${i + 1}] ` : ""}${p.text} (${[new Date(p.at).toISOString().slice(0, 10), whence(p), p.yours ? "they wrote this themselves" : "", cutOff(p) ? CUT : "", p.open ? openText(p.open, now) : ""].filter(Boolean).join(", ")})`).join("\n")}`)
     .join("\n");
