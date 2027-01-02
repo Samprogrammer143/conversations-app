@@ -240,7 +240,8 @@ public class Ring extends BroadcastReceiver {
         }).start();
     }
 
-    private static void send(String to, String sealed) throws Exception {
+    /** A few sealed words to one PC, whether the app is open or not. */
+    static void send(String to, String sealed) throws Exception {
         byte[] body = sealed.getBytes(StandardCharsets.UTF_8);
         for (int again = 1; ; again--) {
             HttpURLConnection h = (HttpURLConnection) new URL(to).openConnection();

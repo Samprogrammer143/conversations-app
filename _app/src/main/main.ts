@@ -4806,11 +4806,15 @@ void app.whenReady().then(async () => {
     power: (action) => powerAction(action),
     privateChats: secretIds,
     notify: (phone, v) => phoneNews?.subscribe(phone, v),
-    allowed: (phones) => phoneNews?.keep(phones),
+    allowed: (phones) => {
+      phoneNews?.keep(phones);
+      percy?.keepPlaces(phones);
+    },
     pushed: (phone, token, how) => phoneNews?.pushed(phone, token, how),
     percyOpen: (on) => percy?.setOnPhone(on),
     keyOf: (phone) => phoneNews?.keyOf(phone) ?? null,
     rang: (ring, what) => percy?.rang(ring, what),
+    placed: (phone, place) => percy?.placed(phone, place),
     opened: () => phoneNews?.opened(),
     pcs: { on: () => team().active, message: (pc, body) => turns.received(pc.device, body), changed: () => turns.link(), look: () => void scheduler?.retrySoon() },
   });

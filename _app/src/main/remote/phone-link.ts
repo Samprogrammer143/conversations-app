@@ -236,6 +236,8 @@ interface Options {
   /** The key a phone seals with; and what it says of a ring of Percy's. */
   keyOf?(phone: string): string | null;
   rang?(ring: unknown, what: unknown): void;
+  /** Where that phone is, for Percy (null: it no longer says). */
+  placed?(phone: string, place: unknown): void;
   /** Percy's chat is on a phone's screen, or no longer on any. */
   percyOpen?(on: boolean): void;
   /** The link to the relay is open (again). */
@@ -632,8 +634,9 @@ export class PhoneLink {
     if (!k) return;
     try {
       const key = await globalThis.crypto.subtle.importKey("raw", unb64u(k) as BufferSource, "AES-GCM", false, ["decrypt"]);
-      const m = (await open(key, data, this.saidBefore)) as { ring?: unknown; what?: unknown } | null;
-      this.o.rang?.(m?.ring, m?.what);
+      const m = (await open(key, data, this.saidBefore)) as { ring?: unknown; what?: unknown; place?: unknown } | null;
+      if (m && "place" in m) this.o.placed?.(from, m.place);
+      else this.o.rang?.(m?.ring, m?.what);
     } catch (e) {
       log(`what a phone said didn't open (${(e as Error).message})`);
     }

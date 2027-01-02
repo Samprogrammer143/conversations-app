@@ -10,6 +10,7 @@ import { plain } from "./checks.ts";
 import { jsonIn } from "./daily.ts";
 import { span } from "./judge.ts";
 import { EYES_MAX, NOTE_MAX } from "./note.ts";
+import { PLACE, PLACE_MAX } from "./place.ts";
 import { hideSecrets } from "./policy.ts";
 import type { Away, Bounds, Moment, Order } from "./types.ts";
 
@@ -166,6 +167,8 @@ export interface MindFacts {
   /** What you asked him for that is still under way, word for word. */
   asked: string;
   rhythm: string;
+  /** Where their phone is, if they let him know (place.ts). */
+  place?: string;
   /** What their chats got into lately, a line each. */
   hands?: string;
   /** The end of his chat with them. */
@@ -208,6 +211,7 @@ export function mindAsk(f: MindFacts): string {
   const list = f.noticed.map((n, i) => `- [${shortId(i)}] ${when(n.at)}, ${span(f.now - n.at)} ago${n.chat ? `, chat:${n.chat}` : ""}${n.app ? `, ${n.app}` : ""}: ${plain(n.text, 500)}${n.held ? ` (You kept this ${span(f.now - n.held.at)} ago: ${plain(n.held.why, 240)})` : ""}`);
   return [
     `Now: ${new Date(f.now).toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}. ${f.where}${f.quiet ? ` ${f.quiet}` : ""}`,
+    f.place ? `${PLACE}:\n${fromOutside("the map", f.place, PLACE_MAX + 100)}` : "",
     f.reach,
     f.limits ? `Plans:\n${f.limits}` : "",
     `Why you are looking now: ${WAKE[f.wake.kind](f.wake, f.now)}`,

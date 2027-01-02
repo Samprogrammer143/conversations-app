@@ -372,6 +372,13 @@ export class PercyService {
   rang(id: unknown, what: unknown) {
     if (typeof id === "string" && RING_WORDS.includes(what as string)) this.safe("ring", () => this.ring.heard(id, what as RingWord));
   }
+  /** Where a phone of yours is, once you let it say so (place.ts). */
+  placed(phone: string, place: unknown) {
+    this.safe("place", () => this.core.placed(phone, place));
+  }
+  keepPlaces(phones: string[]) {
+    this.safe("place", () => this.core.keepPlaces(phones));
+  }
   /** Something about the way to your phone has changed: the windows hear of it. */
   phoneChanged() {
     this.tellSoon();

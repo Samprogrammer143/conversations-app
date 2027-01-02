@@ -30,6 +30,7 @@ import { ABOUT_YOU, EYES_MAX, inOrder, like, MOST_POINTS, NOTE_MAX, noteText, qu
 import { limitOptions, modelName, picture, planFacts } from "../../percy/picture.ts";
 import { AFTER_RESET_MS, FRESH_MS, leftOf, LOOK_AGAIN_MS, moveTo, needsReading, planView, resetOf, resetSoon, modelOf, type PlanFact } from "../../percy/plans.ts";
 import { chatRules, concerns, hideSecrets, newTurn, route, TOO_LONG, TRIES, visible, type Deed, type Route } from "../../percy/policy.ts";
+import { PLACE, PLACE_MAX, placeText, readPlace, type Place } from "../../percy/place.ts";
 import type { Store } from "../../percy/store.ts";
 import { ended, UNSURE, DEEDS, DEEDS_MAX, DEEDS_MAX_ALONE, DEEDS_MS, deedsText, HARD_MOST, OPEN_WORDS, portion, WORD, WORD_BACK_MS, WORD_MS, WORD_QUIET_MS, wordAsk, wordIn, WORDS_MAX, wordsText, type Spoken, type Word } from "../../percy/word.ts";
 import { cleanPercySettings, COMPANIES, imagesLabel, MOST_IMAGES, OLD_KINDS, PLAN, type Action, type Away, type Bounds, type Company, type Eye, type Job, type LogEntry, type Message, type Moment, type NotePoint, type Open, type OpenWith, type Order, type PercyFacts, type PercySettings, type PercyState, type PlanView, type Section } from "../../percy/types.ts";
@@ -831,6 +832,21 @@ export class Core {
     }
     return rhythm([...days].map(([day, d]) => ({ day, ...d })));
   }
+  /** Where each of your phones is, as it last said: here only, never in what is saved or synced. */
+  private places = new Map<string, Place>();
+  /** A phone says where you are, or that it no longer does. */
+  placed(phone: string, v: unknown) {
+    const p = readPlace(v, this.p.now());
+    if (p) this.places.set(phone, p);
+    else this.places.delete(phone);
+  }
+  /** Only these phones are yours now. */
+  keepPlaces(phones: string[]) {
+    for (const id of this.places.keys()) if (!phones.includes(id)) this.places.delete(id);
+  }
+  private placeNow(now: number): string {
+    return placeText([...this.places.values()].sort((a, b) => b.at - a.at)[0] ?? null, now);
+  }
   private stamp(key: string, now: number) {
     const slots = this.store.get<number[]>(key) ?? [];
     if (!slots.includes(slotOf(now))) this.store.set(key, [...slots, slotOf(now)]);
@@ -912,6 +928,7 @@ export class Core {
       planned: planned.lines,
       asked: planned.asked,
       rhythm: this.rhythmNow(now),
+      place: this.placeNow(now),
       hands: this.handsNow(),
       thread: thread.join("\n"),
       note: noteText(own.points, now, true),
@@ -2253,11 +2270,13 @@ export class Core {
     const seen = recallText(this.lookedUp, now);
     const hours = this.rhythmNow(now);
     const hands = this.handsNow();
+    const place = this.placeNow(now);
     return [
       `Now: ${new Date(now).toLocaleString("en-GB", { weekday: "long", dateStyle: undefined, day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })}, on ${this.p.pc.name}.`,
       `Plans:\n${planFacts(plans, now)}`,
       `Open chats: ${live.length ? live.map((c) => `chat:${c.id} ${JSON.stringify(c.title.slice(0, 80))} (${PLAN[c.company]}, ${c.needs ? "waits for the user" : c.state})`).join("; ") : "none"}.`,
       needs.length ? `Stuck, or waiting for them, right now:\n${fromOutside("what Pigeon sees", needs.map((t) => `- ${t}`).join("\n"), 3000)}` : "",
+      place ? `${PLACE}:\n${fromOutside("the map", place, PLACE_MAX + 100)}` : "",
       this.may(),
       this.reach(),
       hands ? `${HANDS}:\n${fromOutside("the chats' names", hands, HANDS_MAX + 200)}` : "",

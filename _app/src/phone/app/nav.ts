@@ -24,6 +24,7 @@ export type Page =
   | { k: "percy-bounds" }
   | { k: "percy-settings" }
   | { k: "percy-calls" }
+  | { k: "percy-place" }
   | { k: "percy-call"; id: string };
 export type SheetKind =
   | { k: "usage" }

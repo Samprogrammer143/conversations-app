@@ -31,7 +31,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /** What only Android can do, for the app's window (src/phone/native.ts says what each is). */
-@CapacitorPlugin(name = "Pigeon", permissions = @Permission(alias = "notify", strings = { Manifest.permission.POST_NOTIFICATIONS }))
+@CapacitorPlugin(
+    name = "Pigeon",
+    permissions = {
+        @Permission(alias = "notify", strings = { Manifest.permission.POST_NOTIFICATIONS }),
+        @Permission(alias = "place", strings = { Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION }),
+        @Permission(alias = "placeAlways", strings = { Manifest.permission.ACCESS_BACKGROUND_LOCATION })
+    }
+)
 public class PigeonPlugin extends Plugin {
     private static WeakReference<PigeonPlugin> now = new WeakReference<>(null);
     private JSObject opening = new JSObject();
@@ -199,6 +206,7 @@ public class PigeonPlugin extends Plugin {
     @PluginMethod
     public void forget(PluginCall call) {
         Notes.forget(getContext());
+        Place.off(getContext());
         try {
             FirebaseMessaging.getInstance().deleteToken().addOnCompleteListener((t) -> call.resolve());
         } catch (IllegalStateException e) {
@@ -324,6 +332,56 @@ public class PigeonPlugin extends Plugin {
     protected void handleOnDestroy() {
         CallService.stop(getContext());
         super.handleOnDestroy();
+    }
+
+    // ------------------------------------------------------------ where you are (Place.java)
+
+    private void placeIs(PluginCall call) {
+        try {
+            call.resolve(JSObject.fromJSONObject(Place.state(getContext())));
+        } catch (JSONException e) {
+            call.reject("No place");
+        }
+    }
+
+    @PluginMethod
+    public void placeState(PluginCall call) {
+        placeIs(call);
+    }
+
+    /** On, with where his PCs hear this phone; or off, and all it kept is gone. */
+    @PluginMethod
+    public void place(PluginCall call) {
+        if (Boolean.TRUE.equals(call.getBoolean("on"))) Place.on(getContext(), call.getArray("say", new com.getcapacitor.JSArray()));
+        else Place.off(getContext());
+        placeIs(call);
+    }
+
+    /** Where it is right now. */
+    @PluginMethod
+    public void placeLook(PluginCall call) {
+        Place.look(getContext().getApplicationContext(), () -> placeIs(call));
+    }
+
+    /** Android's own question; `always`: also while the app is closed (since Android 11 that is a page of its settings). */
+    @PluginMethod
+    public void placeAsk(PluginCall call) {
+        boolean always = Boolean.TRUE.equals(call.getBoolean("always"));
+        if (always ? Place.always(getContext()) : Place.may(getContext())) placeIs(call);
+        else if (always && Build.VERSION.SDK_INT < 29) placeIs(call);
+        else requestPermissionForAlias(always ? "placeAlways" : "place", call, "placeAsked");
+    }
+
+    @PermissionCallback
+    private void placeAsked(PluginCall call) {
+        Place.follow(getContext());
+        placeIs(call);
+    }
+
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        getActivity().startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getContext().getPackageName(), null)));
+        call.resolve();
     }
 
     // ------------------------------------------------------------ the widget

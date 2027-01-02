@@ -22,6 +22,7 @@ import { percyAsks, percyUnread, seen, startLive, useLive } from "./live";
 import { useNav, type Page, type Tab } from "./nav";
 import { Needs, useNeeds } from "./Needs";
 import { allow, startNotify } from "./notify";
+import { PlacePage, startPlace } from "./Place";
 import { goHome, openChat } from "./open";
 import { ConnectionPage, ConnectionsPage, ConnectionTools } from "./Connections";
 import { FilesPage, PcsPage, PeoplePage, SearchPage, ServerPage, SettingsPage, WorkspacesSheet } from "./Pages";
@@ -73,6 +74,8 @@ function PageView({ p }: { p: Page }) {
       return <PercyBounds />;
     case "percy-settings":
       return <PercySettingsPage />;
+    case "percy-place":
+      return <PlacePage />;
     case "percy-calls":
       return <CallsPage />;
     case "percy-call":
@@ -362,6 +365,7 @@ export function PhoneApp() {
     void useStore.getState().init();
     startLive();
     startNotify();
+    startPlace();
     startWidget();
     const going = wasGoing();
     if (going) goTo(going);

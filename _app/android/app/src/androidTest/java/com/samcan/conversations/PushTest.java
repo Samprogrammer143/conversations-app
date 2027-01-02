@@ -70,6 +70,7 @@ public class PushTest {
     public void percyIsAConversationWithHisFace() throws Exception {
         Notes.take(c, percy("a", "Morning!", 1000));
         Notes.take(c, percy("b", "Two orders came in overnight.", 2000));
+        Thread.sleep(400);
         StatusBarNotification s = shown("percy", true);
         assertNotNull(s);
         Notification n = s.getNotification();

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- For the end-to-end tests: a map on this PC, so that nothing is asked of a real one. -->
+<resources>
+    <string name="map" translatable="false">http://127.0.0.1:8798/reverse</string>
+    <integer name="place_every_s">3</integer>
+</resources>

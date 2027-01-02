@@ -13,6 +13,15 @@ export interface Opening {
   ring?: string;
   locked?: boolean;
 }
+export interface PlaceState {
+  on: boolean;
+  /** Android lets the app know where the phone is; also while it's closed; and to a few metres. */
+  may: boolean;
+  always: boolean;
+  precise: boolean;
+  /** What his PCs were told last (`Place` in src/percy/place.ts). */
+  place?: unknown;
+}
 export interface PigeonNative {
   /** A fingerprint, a face or the phone's own lock. `none`: this phone has no lock at all. */
   confirm(o: { title: string; sub: string }): Promise<{ ok: boolean; none?: boolean }>;
@@ -44,6 +53,14 @@ export interface PigeonNative {
   callShown(): Promise<void>;
   /** Asks for the phone's own lock; then "open" says so, too. */
   unlock(): Promise<{ ok: boolean }>;
+  /** Where you are, for Percy (Place.java). `say`: where each of his PCs hears this phone while its app is closed. Off: all it kept is gone. */
+  place(o: { on: boolean; say?: string[] }): Promise<PlaceState>;
+  placeState(): Promise<PlaceState>;
+  /** Looks now (Android may take a while to find the phone). */
+  placeLook(): Promise<PlaceState>;
+  /** Android's own question; `always`: also while the app is closed. */
+  placeAsk(o: { always: boolean }): Promise<PlaceState>;
+  openAppSettings(): Promise<void>;
   /** What opened the app, once. */
   opened(): Promise<Opening>;
   /** "hang": from the notification; "hold", "back": another app took the sound, and gave it back; "open": the phone was unlocked. */

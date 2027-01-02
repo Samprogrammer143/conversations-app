@@ -4,6 +4,10 @@
     <string name="title_activity_main">Pigeon</string>
     <string name="package_name">com.samcan.conversations</string>
     <string name="custom_url_scheme">com.samcan.conversations</string>
+    <!-- Where Place.java asks what is around a position (OpenStreetMap's data, by komoot: for fair use; a busy app needs its own). -->
+    <string name="map" translatable="false">https://photon.komoot.io/reverse</string>
+    <string name="map_client" translatable="false">Android app, place lookup</string>
+    <integer name="place_every_s">900</integer>
     <string name="widget_none">Open Pigeon to see your usage</string>
     <string name="widget_about">How much of each plan you have used</string>
     <string name="widget_name">Usage</string>

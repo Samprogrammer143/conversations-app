@@ -26,6 +26,7 @@ import { ask, percyUnread, useLive } from "./live";
 import { CallBar, CallSheet, startCall } from "./Call";
 import { toFix, useMyApps } from "./Connections";
 import { useNav } from "./nav";
+import { usePlace } from "./Place";
 import { openChat } from "./open";
 import { Reacting } from "./Reacting";
 
@@ -430,6 +431,7 @@ function About({ s }: { s: PercyState }) {
   const pop = useNav((x) => x.pop);
   useBack(useCallback(pop, [pop]));
   const apps = useMyApps();
+  const whereOn = usePlace().on;
   const [mute, setMute] = useState(false);
   const muted = !!s.snoozedUntil && s.snoozedUntil > Date.now();
   const eyes = s.eyes.filter((e) => e.state === "on").length;
@@ -473,6 +475,7 @@ function About({ s }: { s: PercyState }) {
           <Cell icon="shield" title="Permissions" value={levelOf(s.bounds.level).label} end="go" onClick={() => push({ k: "percy-bounds" })} />
           <Cell icon="plug" title="Connections" value={need ? `${need} to fix` : undefined} end="go" onClick={() => push({ k: "connections" })} />
           <Cell icon="phone" title="Calls" end="go" onClick={() => push({ k: "percy-calls" })} />
+          {native && <Cell icon="map-pin" title="Location" value={whereOn ? "On" : "Off"} end="go" onClick={() => push({ k: "percy-place" })} />}
           <Cell icon="settings" title="Settings" end="go" onClick={() => push({ k: "percy-settings" })} />
         </Group>
       </div>

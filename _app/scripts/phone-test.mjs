@@ -23,6 +23,6 @@ const run = (...a) => {
 const apk = path.join(root, "android", "app", "build", "outputs", "apk");
 run("install", "-r", path.join(apk, "debug", "app-debug.apk"));
 run("install", "-r", path.join(apk, "androidTest", "debug", "app-debug-androidTest.apk"));
-const out = run("shell", `am instrument -w -e class com.samcan.conversations.PushTest -e key ${b64u(raw)} -e sealed ${sealed} com.samcan.conversations.test/androidx.test.runner.AndroidJUnitRunner`);
+const out = run("shell", `am instrument -w -e class com.samcan.conversations.PushTest,com.samcan.conversations.PlaceTest -e key ${b64u(raw)} -e sealed ${sealed} com.samcan.conversations.test/androidx.test.runner.AndroidJUnitRunner`);
 console.log(out.trim());
 process.exit(/^OK \(\d+ tests?\)/m.test(out) ? 0 : 1);
