@@ -3,6 +3,7 @@
 // Log are shown), and again right before each step. If it isn't the same then, nothing more is done.
 
 import { pressesIt, type AskedStep, type PageDeed, type PageStep, type PageTarget } from "../../percy/browser.ts";
+import { noWord } from "../../percy/apps.ts";
 import type { BrowserPort } from "./ports.ts";
 
 export const PAGE_CHANGED = "The page is no longer as it was when this was looked at, so nothing was done.";
@@ -34,7 +35,7 @@ export async function pageDeed(web: BrowserPort, steps: AskedStep[]): Promise<Pa
 }
 
 /** Does it, step by step. It stops at the first step that doesn't work, and says how far it got. */
-export async function actOn(web: BrowserPort, p: PageDeed): Promise<{ ok: boolean; text: string }> {
+export async function actOn(web: BrowserPort, p: PageDeed): Promise<{ ok: boolean; text: string; /** The step it stopped at gave no answer. */ unsure?: boolean }> {
   const off = web.off();
   if (off) return { ok: false, text: off };
   const first = await web.targets(p.steps.map((s) => (s.do === "key" ? null : s.ref)));
@@ -60,7 +61,7 @@ export async function actOn(web: BrowserPort, p: PageDeed): Promise<{ ok: boolea
       if (typeof at === "string" || !same(at.targets[0], s.on)) return stopped("The click didn’t put the keyboard into that field, so nothing was typed.");
       r = await web.call("computer", { action: "type", text: s.text });
     }
-    if (r.isError) return stopped(r.text);
+    if (r.isError) return { ...stopped(r.text), ...(noWord(r.text) ? { unsure: true } : {}) };
     try {
       const told = JSON.parse(r.text) as { stopped?: unknown; note?: unknown };
       held = [told.stopped, told.note].filter(Boolean).join(" ").replace("do the same press again and give your answer with it (prompt_answer)", "do the same click again with your answer") || held;

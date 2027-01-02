@@ -57,6 +57,7 @@ kind is already known: Claude's `describeActivity`, Codex's item types, Antigrav
 - **Quiet.** Each loop plays for four seconds, then rests a few. With nothing to show he falls asleep after
   45 seconds, and gets up for a short walk every three to six minutes.
 - **Let go, he flutters down**, sideways too when he can't stand right below.
+- **Snoozed, he sleeps where he is**, and his menu says "Wake him". Gone altogether, he looked broken.
 - **Do Not Disturb only silences him.** Windows switches it on by itself (a schedule, a game) and it can stay
   on for days: hiding, and later keeping still, both looked like faults. It has no documented reading.
 - **Windows' own animation setting** off: one still picture for each state, no walking.

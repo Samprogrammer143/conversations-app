@@ -120,6 +120,7 @@ const session = {
   state: { link: "open", pairing: "allowed", code: "", current: has("offline") ? null : "home", error: null, pcs: [{ device: "home", name: "Home PC", online: !has("offline"), allowed: true }, { device: "uni", name: "Uni PC", online: has("two"), allowed: true }] },
   ready: () => !has("offline"),
   whenReady: async () => undefined,
+  callOn: async () => undefined,
   usePc() {},
   nudge() {},
   rehello() {},

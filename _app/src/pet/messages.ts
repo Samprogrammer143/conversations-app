@@ -15,7 +15,7 @@ export interface ToPage {
   room: { left: number; right: number };
 }
 export interface MenuItem {
-  id: "open" | "snooze" | "hide" | "settings";
+  id: "open" | "snooze" | "wake" | "hide" | "settings";
   label: string;
   icon: "message-square" | "moon" | "eye" | "settings";
 }

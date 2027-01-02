@@ -607,9 +607,10 @@ function EyeRow({ e, names }: { e: Eye; names: Record<string, string> }) {
 
 // ------------------------------------------------------------------ what he did
 
-/** Green: done. Amber: waits for you. Red: it didn't work. Grey: left alone. */
+/** Green: done. Amber: waits for you, or nobody knows whether it was done. Red: it didn't work. Grey: left alone. */
 export function dot(e: LogEntry): [string, string] {
   if (e.quiet) return ["off", e.quiet === "held" ? "Kept for later" : "Left alone"];
+  if (e.unsure) return ["review", "No answer came: it may have been done"];
   return { ok: ["ok", "Worked"], failed: ["bad", "Failed"], waiting: ["review", "Waiting for you"], no: ["off", "You said no"], started: ["off", "Started"] }[e.outcome] as [string, string];
 }
 

@@ -26,7 +26,9 @@ both only show it. If Percy (the assistant) is off, nothing here runs and the pi
 - Each PC looks after the chats open on it, because only that PC can see them. The PC that holds the
   lease also steps back and looks at his list, and takes over from a PC that went off. Nothing is done
   to a chat before it is claimed, so two PCs never fix the same one. The lease and the claims are one git
-  ref, replaced by compare-and-set. A job stays claimed for 14 days.
+  ref, replaced by compare-and-set. A job stays claimed for 14 days. When Pigeon closes, a small command
+  that outlives it lets go of the lease (`percy-lease-leave`), so another PC takes over within five
+  minutes. A PC that crashed or went to sleep can't: then it is the lease's own end, 17 to 21 minutes.
 - Before he acts he writes down that he is about to. After a crash that counts as a try.
 - A reset time nobody knows is never made up: he looks again a quarter of an hour later.
 - Each PC writes one file of its own, `_shared/percy/<person>/<pc>.json`, so two PCs never conflict. In a
@@ -266,3 +268,11 @@ Stages:
    - Against beta 30, 14 made-up situations three times each, graded without saying who wrote what: 42 of
      42 (26 of 28 once more, with the final wording), and 30 of 42 before. A first try, with what was wanted, what came of it and what was said for each
      of his chats, was no better than before and isn't in here: he reads chats well already.
+10. When something doesn't go as it should (2 January 2027).
+   - No answer isn't a no. An app that gives none in time, or whose connection ends after it was asked,
+     may have done it (`NoAnswer`, `unsure` on the log and the action): he is told so, and to look before
+     he says how it went or does it again. The outcome stays `failed`, which an older Pigeon understands.
+     The same for what was under way when Pigeon closed, and for a step on a page that ran out of time.
+   - A call ends by itself after 5 minutes of silence, as before. A room with a television on isn't silent:
+     after an hour it also ends once nobody has asked him anything for 10 minutes, and after 2 hours in any case.
+   - Stopped while Codex is still starting, he stops then, and nothing begins.

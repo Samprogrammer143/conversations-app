@@ -94,7 +94,8 @@ export interface PlanPort {
 export interface AppPort {
   list(): Promise<AppView[]>;
   tools(app: string): Promise<AppTool[]>;
-  call(app: string, tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
+  /** `unsure`: no answer came, so it may have been done all the same. */
+  call(app: string, tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean; unsure?: boolean }>;
   /** Every app with the tools it is known to have, without waiting for any: what isn't known, or is old, is asked for meanwhile. */
   known?(): { view: AppView; tools: AppTool[] }[];
   /** An app to connect, or to sign in to again, for a card under his answer (a sentence: nothing to offer, and why). */

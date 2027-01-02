@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { toTools, type AppTool } from "../../percy/apps.ts";
+import { NoAnswer, noWord, toTools, type AppTool } from "../../percy/apps.ts";
 import { hideSecrets } from "../../percy/policy.ts";
 import type { AppView } from "../../percy/types.ts";
 import type { AppOffer } from "../../shared/connections.ts";
@@ -52,6 +52,8 @@ export interface ClaudeApp {
 const KEEP_MS = 10 * 60_000;
 const MAX_ANSWER = 2_000_000;
 
+/** It answered, and the answer is no. */
+class Refused extends Error {}
 async function answerOf(r: Response, id: number): Promise<Record<string, unknown>> {
   if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? "It needs a sign-in." : `It answered with an error (${r.status}).`);
   const reader = r.body?.getReader();
@@ -87,9 +89,14 @@ async function answerOf(r: Response, id: number): Promise<Record<string, unknown
     void reader?.cancel().catch(() => {});
   }
   if (!m) throw new Error("It gave no answer.");
-  if (m.error) throw new Error(String((m.error as { message?: unknown }).message ?? "It refused.").slice(0, 300));
+  if (m.error) throw new Refused(String((m.error as { message?: unknown }).message ?? "It refused.").slice(0, 300));
   return (m.result ?? {}) as Record<string, unknown>;
 }
+
+/** It never got there: then it is certain that nothing was done. */
+const notSent = (e: unknown) => /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$|CERT|TLS|SSL/.test(String((e as { cause?: { code?: unknown } }).cause?.code ?? ""));
+/** What stands between has given up waiting for it. */
+const GAVE_UP = [408, 502, 504, 524];
 
 class Client {
   private session: string | null = null;
@@ -121,7 +128,14 @@ class Client {
   async ask(method: string, params: unknown, ms = 60_000): Promise<Record<string, unknown>> {
     await this.start();
     const id = ++this.n;
-    const r = await this.post({ jsonrpc: "2.0", id, method, params }, ms);
+    const use = method === "tools/call";
+    const r = await this.post({ jsonrpc: "2.0", id, method, params }, ms).catch((e: Error) => {
+      throw use && !notSent(e) ? new NoAnswer("It gave no answer.") : e;
+    });
+    if (use && GAVE_UP.includes(r.status)) {
+      void r.body?.cancel().catch(() => {});
+      throw new NoAnswer("It gave no answer.");
+    }
     if (r.status === 404 && this.session) {
       // The server forgot the session. Only a question may be asked again by itself: something that
       // changes things may have been done.
@@ -129,7 +143,9 @@ class Client {
       this.started = null;
       if (method !== "tools/call") return this.ask(method, params, ms);
     }
-    return answerOf(r, id);
+    return answerOf(r, id).catch((e: Error) => {
+      throw use && r.ok && !(e instanceof Refused) ? new NoAnswer(e.message) : e;
+    });
   }
 }
 
@@ -155,7 +171,7 @@ class Program {
         if (this.child !== child) return;
         this.child = null;
         this.started = null;
-        for (const w of this.waits.values()) w.no(new Error(why));
+        for (const w of this.waits.values()) w.no(new NoAnswer(why));
         this.waits.clear();
       };
       child.on("error", (e) => gone(`It didn’t start: ${e.message}`));
@@ -190,7 +206,7 @@ class Program {
   private request(method: string, params: unknown, ms: number) {
     const id = ++this.n;
     return new Promise<Record<string, unknown>>((yes, no) => {
-      const t = setTimeout(() => (this.waits.delete(id), no(new Error("It gave no answer in time."))), ms);
+      const t = setTimeout(() => (this.waits.delete(id), no(new NoAnswer("It gave no answer in time."))), ms);
       this.waits.set(id, { yes: (v) => (clearTimeout(t), yes(v)), no: (e) => (clearTimeout(t), no(e)) });
       this.write({ jsonrpc: "2.0", id, method, params });
     });
@@ -199,7 +215,10 @@ class Program {
     if (this.idle) clearTimeout(this.idle);
     this.busy++;
     try {
-      await this.start();
+      // (Nothing was asked of it yet: that it didn't start is certain.)
+      await this.start().catch((e: Error) => {
+        throw new Error(e.message);
+      });
       return await this.request(method, params, ms);
     } finally {
       if (!--this.busy) {
@@ -372,10 +391,18 @@ export function appsPort(hub: Hub, off: () => string[], file: string | null = nu
     tools: async (name) => toolsOf(name, await at(name)),
     async call(name, tool, args) {
       const f = await at(name);
-      const r = f.via === "claude" ? await hub.claude!.call(f.app.id ?? f.app.name, tool, args) : await clientOf(name, f).ask("tools/call", { name: tool, arguments: args }, CALL_MS);
+      let r: Record<string, unknown>;
+      try {
+        r = f.via === "claude" ? await hub.claude!.call(f.app.id ?? f.app.name, tool, args) : await clientOf(name, f).ask("tools/call", { name: tool, arguments: args }, CALL_MS);
+      } catch (e) {
+        const text = (e as Error).message;
+        if (e instanceof NoAnswer || noWord(text)) return { text, isError: true, unsure: true };
+        throw e;
+      }
       const parts = Array.isArray(r.content) ? (r.content as { type?: string; text?: string }[]) : [];
       const text = parts.map((p) => (p.type === "text" ? (p.text ?? "") : `[${p.type ?? "something"}]`)).join("\n") || (r.structuredContent ? JSON.stringify(r.structuredContent) : "");
-      return { text: text || "(no answer)", isError: r.isError === true };
+      const isError = r.isError === true;
+      return { text: text || "(no answer)", isError, ...(isError && noWord(text) ? { unsure: true } : {}) };
     },
     async check() {
       const found = await all(true);

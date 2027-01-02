@@ -140,6 +140,10 @@ const joins = (a: Message | undefined, b: Message | undefined) => !!a && !!b && 
 let openReaction: (id: string, n: number) => void = () => {};
 slots.react = (id, n) => openReaction(id, n);
 
+/** Away from the app for longer than this: his chat opens afresh. */
+const BACK_MS = 60_000;
+const atEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+
 /** Yours shows at once; the PC, which keeps it, is a moment away. */
 function useReacting(s: PercyState) {
   const [soon, setSoon] = useState<{ id: string; n: number; emoji: string | null } | null>(null);
@@ -180,13 +184,41 @@ function Chat({ s: kept, shown }: { s: PercyState; shown: boolean }) {
   const [calls, setCalls] = useState(false);
   const [old] = useState(() => new Set(s.messages.map((m) => m.id)));
   const [lit, setLit] = useState<string | null>(null);
-  const [firstNew] = useState(() => percyUnread(s)[0]?.id ?? null);
+  /** His chat has come up: what was new then, if anything (being here reads it). */
+  const [came, setCame] = useState<{ firstNew: string | null }>({ firstNew: null });
+  const { firstNew } = came;
   const last = s.messages.at(-1);
   const end = () => stick.current && box.current && (box.current.scrollTop = box.current.scrollHeight);
   useLayoutEffect(() => {
     if (last?.kind === "you") stick.current = true;
     end();
-  }, [last?.id, s.busy, shown]);
+  }, [last?.id, s.busy]);
+  // Each time it comes up (the tabs stay as they were while you are elsewhere), and when you are back
+  // after a while: at what is new, else at the end.
+  const arrive = useRef(() => {});
+  arrive.current = () => setCame({ firstNew: percyUnread(s)[0]?.id ?? null });
+  useLayoutEffect(() => {
+    if (!shown) return;
+    arrive.current();
+    let left = 0;
+    const look = () => {
+      if (document.visibilityState !== "visible") left = Date.now();
+      else if (left && Date.now() - left > BACK_MS) arrive.current();
+    };
+    document.addEventListener("visibilitychange", look);
+    return () => document.removeEventListener("visibilitychange", look);
+  }, [shown]);
+  useLayoutEffect(() => {
+    const el = box.current!;
+    stick.current = true;
+    end();
+    const first = came.firstNew && el.querySelector<HTMLElement>(`[data-m="${CSS.escape(came.firstNew)}"]`);
+    if (!first) return;
+    // (Below him, his name and the fade under them, which lie over the chat. What is new and short shows whole, at the end.)
+    const above = first.getBoundingClientRect().top - top.current!.getBoundingClientRect().bottom - 28;
+    if (above < 0) el.scrollTop += above;
+    stick.current = atEnd(el);
+  }, [came]);
   useLayoutEffect(() => {
     // His bubbles come one by one, and the keyboard takes its room: the end stays in sight.
     // (What is said runs on behind him and behind the message box, which has as many lines as you write.)
@@ -244,8 +276,7 @@ function Chat({ s: kept, shown }: { s: PercyState; shown: boolean }) {
         ref={box}
         onClick={links}
         onScroll={(e) => {
-          const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+          stick.current = atEnd(e.currentTarget);
         }}
       >
         <div

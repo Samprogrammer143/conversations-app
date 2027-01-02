@@ -126,12 +126,17 @@ export class Pet {
     });
   }
 
+  /** You asked him for quiet, until then. */
+  private get snoozing(): number | null {
+    const until = this.demoRun ? null : this.settings?.snoozeUntil;
+    return until && until > Date.now() ? until : null;
+  }
   get hidden(): PetHidden {
     const s = this.settings;
     if (!s?.on || this.demoRun) return null;
     if (this.gaveUp) return "crashed";
-    if (s.snoozeUntil && s.snoozeUntil > Date.now()) return "snoozed";
     if (this.windowsState?.fullscreen) return "fullscreen";
+    if (this.snoozing) return "snoozed";
     return null;
   }
 
@@ -203,14 +208,15 @@ export class Pet {
       this.windowsState = null;
     }
     const hidden = this.hidden;
-    if (hidden === "snoozed") this.snoozeTimer = setTimeout(() => this.guard("snooze", () => this.refresh()), Math.min(s!.snoozeUntil! - Date.now() + 50, 2 ** 31 - 1));
+    if (hidden === "snoozed") this.snoozeTimer = setTimeout(() => this.guard("snooze", () => (this.refresh(), this.look())), Math.min(s!.snoozeUntil! - Date.now() + 50, 2 ** 31 - 1));
     if (hidden !== this.lastHidden) {
       this.lastHidden = hidden;
       this.deps.hiddenChanged();
     }
-    if (!wanted || hidden || Date.now() < this.restUntil) return this.close();
+    if (!wanted || (hidden && hidden !== "snoozed") || Date.now() < this.restUntil) return this.close();
     // He waits for Windows to say whether something is on the whole screen (four seconds at most).
     if (!this.demoRun && !this.windowsState && Date.now() - this.helperAt < 4000) {
+      if (this.snoozeTimer) clearTimeout(this.snoozeTimer);
       this.snoozeTimer = setTimeout(() => this.guard("windows", () => this.refresh()), 4100);
       return;
     }
@@ -355,7 +361,8 @@ export class Pet {
     if (this.lookTimer) clearTimeout(this.lookTimer);
     this.lookTimer = null;
     const now = this.demoRun ? this.demoClock() : Date.now();
-    const v = this.mind.look(this.facts, this.demoRun ? SHOW_ALL : this.settings!.show, now, this.turns.opened);
+    const quiet = this.snoozing;
+    const v = quiet ? this.mind.snoozed(quiet) : this.mind.look(this.facts, this.demoRun ? SHOW_ALL : this.settings!.show, now, this.turns.opened);
     this.turns.see(v.chats);
     this.director.show(v, Date.now());
     if (v.until !== null) this.lookTimer = setTimeout(() => this.guard("look", () => this.look()), Math.min(Math.max(20, v.until - now), 2 ** 31 - 1));
@@ -544,7 +551,7 @@ export class Pet {
     });
     const items: MenuItem[] = [
       { id: "open", label: d.view?.message ? "Open message" : d.view?.chats.length ? "Open chat" : "Open Pigeon", icon: "message-square" },
-      { id: "snooze", label: "Snooze for an hour", icon: "moon" },
+      this.snoozing ? { id: "wake", label: "Wake him", icon: "moon" } : { id: "snooze", label: "Snooze for an hour", icon: "moon" },
       { id: "hide", label: "Hide Percy", icon: "eye" },
       { id: "settings", label: "Settings", icon: "settings" },
     ];
@@ -576,6 +583,7 @@ export class Pet {
     }
     if (m.id === "open") this.openShown();
     else if (m.id === "snooze") this.deps.save({ snoozeUntil: Date.now() + SNOOZE_MS });
+    else if (m.id === "wake") this.deps.save({ snoozeUntil: null });
     else if (m.id === "hide") this.deps.save({ on: false });
     else if (m.id === "settings") this.deps.openSettings();
   }

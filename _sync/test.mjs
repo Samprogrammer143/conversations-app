@@ -1877,6 +1877,15 @@ const loginFixture = (id) => ({
   const b2 = set(B, { pc: "b" }, seen.rev);
   const a2 = set(A, { pc: "a", again: true }, a1.rev);
   check("percy: it changes hands by the rev it was read at, and only once", b2?.ok === true && a2?.code === "taken" && get(A)?.value?.pc === "b", JSON.stringify([b2, a2]));
+  // The app of the one on watch closes, after another PC wrote there: it lets go all the same.
+  const leave = (P, pc, until, at) => jsonOf(run(P, ["percy-lease-leave", "--who", "me", "--pc", pc, "--until", String(until), "--at", String(at), "--json"]));
+  const t = 1_800_000_000_000;
+  const b3 = set(B, { pc: "b", until: t, want: { pc: "a", at: 1 }, claims: {}, pcs: { a: { at: 1, here: true }, b: { at: 1, here: true } } }, get(B).rev);
+  set(A, { ...get(A).value, claims: { x: { pc: "a", until: t } } }, b3.rev);
+  const other = [leave(A, "a", t, t - 5), leave(B, "b", t - 1, t - 5)];
+  const left = leave(B, "b", t, t - 5);
+  const now = get(A)?.value;
+  check("percy: a PC that closes lets go of its own watch, and only that", other.every((r) => r?.code === "taken") && left?.ok === true && now?.until === t - 5 && now.want === null && now.claims.x.pc === "a" && Object.keys(now.pcs).join() === "a", JSON.stringify([other, left, now]));
   check("percy: it leaves no commit on the branch", !gitq(["log", "--format=%s", "main"], REMOTE).stdout.includes('"pc"'));
 }
 

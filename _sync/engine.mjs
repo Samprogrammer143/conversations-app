@@ -3223,6 +3223,23 @@ export function writePercyLease(who, value, expect) {
   return { ok: false, offline: !isAuthError(p.err), err: p.err };
 }
 
+/**
+ * A PC's app closes: it lets go of the watch, so that another PC needn't wait for it to run out.
+ * `until`: what it last wrote there. Anything else there now (another PC's, or its own since it was
+ * opened again) stands. `at`: the watch ends then.
+ */
+export function leavePercyLease(who, pc, until, at) {
+  for (let i = 0; i < 4; i++) {
+    const r = readPercyLease(who);
+    if (!r.ok) return r;
+    if (!r.value || r.value.pc !== pc || r.value.until !== until || !Number.isFinite(at) || at > until) return { ok: false, code: "taken" };
+    const { [pc]: _gone, ...pcs } = r.value.pcs ?? {};
+    const w = writePercyLease(who, { ...r.value, until: at, want: null, pcs }, r.rev);
+    if (w.code !== "taken") return w;
+  }
+  return { ok: false, code: "taken" };
+}
+
 // The built-in browser's saved passwords, shared between a workspace's PCs (Conversations app,
 // browser/vault-sync.ts). Everything here is encrypted by the app before it arrives: the engine
 // only ever moves sealed files, and never sees a password or a key. One small file per saved

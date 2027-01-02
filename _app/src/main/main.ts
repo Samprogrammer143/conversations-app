@@ -50,7 +50,7 @@ import { SharedProjects, idsToShare, projectsHere } from "./shared-projects";
 import { SyncScheduler } from "./sync/scheduler";
 import { changeTeam, checkTeamChange, copyTranscript, forgetPrivate, forgetTeam, privateIds, team, teamAt } from "./team";
 import { Turns, type OtherTurn } from "./turns";
-import { detectEngineVersion, runEngine, runEngineSerial } from "./sync/engine-bridge";
+import { detectEngineVersion, runEngine, runEngineAlone, runEngineSerial } from "./sync/engine-bridge";
 import { readPrivate } from "./sync/team-read";
 import { keepTaskbarShortcut } from "./taskbar-shortcut";
 import { isStore } from "../shared/dirs";
@@ -4134,6 +4134,7 @@ function startPercy() {
         config: () => readSyncConfig(),
         machine: () => thisMachine(),
         engine: (args, serial) => (serial ? runEngineSerial : runEngine)(args, { timeoutMs: 3 * 60_000 }) as Promise<{ ok: boolean; json: any }>,
+        engineAlone: runEngineAlone,
       },
       chats: {
         db: () => (index.ready ? index.db : null),
@@ -4619,6 +4620,7 @@ app.on("before-quit", () => {
   leaveServers();
   pet?.stop();
   if (isMac && !quitting) {
+    percy?.core.watch.close();
     chat.closeAll();
     scheduler?.stop();
     index.stop();

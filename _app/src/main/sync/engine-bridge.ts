@@ -53,6 +53,15 @@ export function engineScript(): string {
 
 let engineVersion: number | null = null;
 
+/** One command that outlives the app, started while it closes. Nobody waits for it. */
+export function runEngineAlone(args: string[]): void {
+  const script = engineScript();
+  if (!fs.existsSync(script)) return;
+  const child = spawn(process.execPath, [script, ...args], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, detached: true, stdio: "ignore" });
+  child.on("error", () => {});
+  child.unref();
+}
+
 export function runEngine<T = Record<string, unknown>>(args: string[], { timeoutMs = 10 * 60_000, env = {} as Record<string, string>, input = undefined as string | undefined } = {}): Promise<EngineResult<T>> {
   const script = engineScript();
   const t0 = Date.now();

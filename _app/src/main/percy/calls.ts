@@ -54,6 +54,11 @@ type Started = { ok: true; call: string; sdp: string } | { ok: false; why: "no-k
 
 /** Neither has said a word for this long: somebody forgot to hang up. */
 const SILENT_MS = 5 * 60_000;
+/** A call this long, with nothing for him to think about for a while: it is only the radio that talks. */
+const LONG_MS = 60 * 60_000;
+const NOTHING_MS = 10 * 60_000;
+/** And none goes on for longer than this. */
+const LONGEST_MS = 2 * 60 * 60_000;
 const KEEP_MS = 10_000;
 /** The last words can still be on their way when the voice asks him. */
 const LATE_MS = 300;
@@ -85,6 +90,8 @@ interface Going extends LiveCall {
   about: Matter | null;
   thinking: number;
   heardAt: number;
+  /** When you last said something that was for him to think about. */
+  askedAt: number;
   seconds: number;
   /** The last answer the voice was given, and whether he has spoken since. */
   given: string | null;
@@ -159,7 +166,7 @@ export class Calls {
       const session = a.session?.id;
       if (!session || !/^[\w-]{1,200}$/.test(session) || !a.transport?.sdp) return { ok: false, why: "failed", err: "OpenAI answered without a connection." };
       const now = this.d.now();
-      const c: Going = { id: randomUUID(), startedAt: now, lines: [], thoughts: [], gone: false, over: false, about, ...(about ? { calledAbout: about.tell } : {}), given: about?.tell ?? null, session, key, socket: null, open: false, had: new Set(), fresh: "", thinking: 0, heardAt: now, seconds: 0, tries: 0, closing: null, timers: new Set() };
+      const c: Going = { id: randomUUID(), startedAt: now, lines: [], thoughts: [], gone: false, over: false, about, ...(about ? { calledAbout: about.tell } : {}), given: about?.tell ?? null, session, key, socket: null, open: false, had: new Set(), fresh: "", thinking: 0, heardAt: now, askedAt: now, seconds: 0, tries: 0, closing: null, timers: new Set() };
       if (mine !== this.starting) {
         // (Another call has begun meanwhile, or it was given up: this one is only closed.)
         c.over = c.gone = true;
@@ -211,10 +218,12 @@ export class Calls {
   private look(c: Going) {
     if (c.over) return;
     this.d.keep(c.id, this.kept(c));
-    if (!c.thinking && this.d.now() - c.heardAt > SILENT_MS) {
-      this.d.log("a call was closed: nobody has said anything for five minutes");
-      this.end(c.id);
-    }
+    const now = this.d.now();
+    const long = now - c.startedAt;
+    const why = long > LONGEST_MS ? "it went on for two hours" : c.thinking ? null : now - c.heardAt > SILENT_MS ? "nobody has said anything for five minutes" : long > LONG_MS && now - c.askedAt > NOTHING_MS ? "over an hour, and nothing was asked of him for ten minutes" : null;
+    if (!why) return;
+    this.d.log(`a call was closed: ${why}`);
+    this.end(c.id);
   }
 
   private url(c: Going) {
@@ -285,6 +294,7 @@ export class Calls {
       const words = c.fresh.trim() || c.lines.findLast((l) => l.who === "you")?.text.trim() || "";
       c.fresh = "";
       if (!words) return;
+      c.askedAt = this.d.now();
       const answer = await this.d.think(words, c);
       if (!answer) return;
       if (c.gone) return this.d.unsaid(answer);

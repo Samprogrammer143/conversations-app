@@ -45,7 +45,9 @@ describe("a server that is a program on this PC", () => {
   });
   it("one that crashes says so, and starts again the next time", async () => {
     const p = use(appsPort({ servers: () => ({}), own: () => ({ notes: program() }) }, () => []));
-    await expect(p.call("notes", "crash", {})).rejects.toThrow("It closed");
+    // (It was asked, and closed: it may have done it before that.)
+    expect(await p.call("notes", "crash", {})).toMatchObject({ isError: true, unsure: true, text: expect.stringContaining("It closed") });
+    expect((await p.call("notes", "nothing_like_it", {})).unsure).toBeUndefined();
     expect((await p.call("notes", "search_notes", {})).text).toContain("search_notes");
   });
   it("one that can't start shows why, without its keys; tried again once it's put right, it's on", async () => {
@@ -83,6 +85,40 @@ it("a web server with a key of its own gets it", async () => {
   const p = use(appsPort({ servers: () => ({}), own: () => ({ web: { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/`, http_headers: { "x-key": "k" } } }) }, () => []));
   expect((await p.tools("web")).map((t) => t.name)).toEqual(["get_it"]);
   expect(new Set(keys)).toEqual(new Set(["k"]));
+});
+
+describe("no answer isn't a no", () => {
+  const web = async (on: (m: { id: number; method: string }, res: http.ServerResponse) => void) => {
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (d) => (raw += d));
+      req.on("end", () => {
+        const m = JSON.parse(raw) as { id: number; method: string };
+        if (m.id === undefined) return void res.writeHead(202).end();
+        if (m.method === "tools/call") return on(m, res);
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    ends.push(() => (server.close(), server.closeAllConnections()));
+    return use(appsPort({ servers: () => ({}), own: () => ({ web: { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/` } }) }, () => []));
+  };
+  const json = (res: http.ServerResponse, m: { id: number }, more: object) => void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: m.id, ...more }));
+  it("cut off on the way, given up on in between, or timed out behind it: it may have been done", async () => {
+    for (const on of [
+      (_m: object, res: http.ServerResponse) => void res.destroy(),
+      (_m: object, res: http.ServerResponse) => void res.writeHead(504).end(),
+      (_m: object, res: http.ServerResponse) => void (res.writeHead(200, { "content-type": "text/event-stream" }), res.write("event: message\n"), setTimeout(() => res.destroy(), 20)),
+      (m: { id: number }, res: http.ServerResponse) => json(res, m, { error: { message: "MCP error -32001: Request timed out" } }),
+      (m: { id: number }, res: http.ServerResponse) => json(res, m, { result: { isError: true, content: [{ type: "text", text: "The server closed: socket hang up" }] } }),
+    ]) expect(await (await web(on)).call("web", "set_it", {})).toMatchObject({ isError: true, unsure: true });
+  });
+  it("a plain no, or one it never reached, is certain", async () => {
+    await expect((await web((m, res) => json(res, m, { error: { message: "There is no such pot" } }))).call("web", "set_it", {})).rejects.toThrow("no such pot");
+    await expect((await web((_m, res) => void res.writeHead(500).end())).call("web", "set_it", {})).rejects.toThrow("500");
+    const off = use(appsPort({ servers: () => ({}), own: () => ({ web: { url: "http://127.0.0.1:9/" } }) }, () => []));
+    await expect(off.call("web", "set_it", {})).rejects.toThrow();
+  });
 });
 
 describe("what comes through Claude Code", () => {

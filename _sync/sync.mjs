@@ -55,6 +55,7 @@ import {
   ENGINE_VERSION,
   writeDevicesFiles, devicesStatus, rejoin,
   readBrowserFiles,
+  leavePercyLease,
   readPercyLease,
   writePercyFile,
   writePercyLease,
@@ -660,6 +661,7 @@ try {
     } catch {}
     printJson(!value ? { ok: false, err: "--file isn't a JSON file" } : cmd === "percy-write" ? writePercyFile(argText(args.path), value) : writePercyLease(argText(args.who), value, argText(args.expect) ?? null));
   } else if (cmd === "percy-lease") printJson(readPercyLease(argText(args.who)));
+  else if (cmd === "percy-lease-leave") printJson(leavePercyLease(argText(args.who), argText(args.pc), Number(argText(args.until)), Number(argText(args.at))));
   // The built-in browser's saved passwords (sealed by the app): --file is a JSON file [{path, value|null}].
   else if (cmd === "browser-read") printJson(readBrowserFiles({ fresh: !args.cached }));
   else if (cmd === "browser-write") {

@@ -292,7 +292,7 @@ try {
   check("with the keyboard too", focus === "Snooze for an hour", focus);
   app.menu = m;
   await m.keyboard.press("Enter").catch(() => {});
-  check("snoozed: gone, and Settings says until when", !!(await until(() => !petPage(app))) && /Snoozed until \d/.test((await until(() => settings.getByText(/Snoozed until/).textContent())) ?? ""));
+  check("snoozed: he sleeps where he is, and Settings says until when", !!(await shows("sleep", 8000)) && !!petPage(app) && /Snoozed until \d/.test((await until(() => settings.getByText(/Snoozed until/).textContent())) ?? ""));
   await settings.screenshot({ path: path.join(out, "percy-settings-snoozed.png") });
   await settings.getByRole("button", { name: "Wake him" }).click();
   check("woken", !!(await find()));

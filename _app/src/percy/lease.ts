@@ -48,6 +48,8 @@ export interface LeaseIo {
   read(): Promise<{ ok: true; rev: string | null; value: unknown } | { ok: false }>;
   /** ok false with taken: another PC was quicker. */
   write(value: Lease, expect: string | null): Promise<{ ok: boolean; taken?: boolean; rev?: string }>;
+  /** The app closes: if the watch there is still the one this PC wrote (until `until`), it ends `at`. It goes on without the app, and nobody hears how it went. */
+  last?(pc: string, until: number, at: number): void;
 }
 
 export class Watch {
@@ -182,7 +184,15 @@ export class Watch {
     });
   }
 
-  /** The app closes: another PC may take over at once. */
+  /** The app closes now. */
+  close(): void {
+    const l = this.lease;
+    const now = this.now();
+    if (!this.io?.last || !l || l.pc !== this.me.pc || now >= l.until - GRACE_MS) return;
+    this.lease = { ...l, until: now - GRACE_MS };
+    this.io.last(this.me.pc, l.until, now - GRACE_MS);
+  }
+  /** He is switched off here: another PC may take over at once. */
   leave(): Promise<void> {
     if (!this.io || this.lease?.pc !== this.me.pc) return Promise.resolve();
     return this.one(async () => {

@@ -39,6 +39,7 @@ export function cleanPetSettings(v: unknown, base: PetSettings = PET_DEFAULTS): 
 }
 
 /** Why he can't be seen though he is on, for Settings. */
+/** ("snoozed": he is there, and asleep.) */
 export type PetHidden = "snoozed" | "fullscreen" | "crashed" | null;
 export interface PetInfo {
   settings: PetSettings;

@@ -31,7 +31,7 @@ import { limitOptions, modelName, picture, planFacts } from "../../percy/picture
 import { AFTER_RESET_MS, FRESH_MS, leftOf, LOOK_AGAIN_MS, moveTo, needsReading, planView, resetOf, resetSoon, modelOf, type PlanFact } from "../../percy/plans.ts";
 import { chatRules, concerns, hideSecrets, newTurn, route, TOO_LONG, TRIES, visible, type Deed, type Route } from "../../percy/policy.ts";
 import type { Store } from "../../percy/store.ts";
-import { DEEDS, DEEDS_MAX, DEEDS_MAX_ALONE, DEEDS_MS, deedsText, HARD_MOST, OPEN_WORDS, portion, WORD, WORD_BACK_MS, WORD_MS, WORD_QUIET_MS, wordAsk, wordIn, WORDS_MAX, wordsText, type Spoken, type Word } from "../../percy/word.ts";
+import { ended, UNSURE, DEEDS, DEEDS_MAX, DEEDS_MAX_ALONE, DEEDS_MS, deedsText, HARD_MOST, OPEN_WORDS, portion, WORD, WORD_BACK_MS, WORD_MS, WORD_QUIET_MS, wordAsk, wordIn, WORDS_MAX, wordsText, type Spoken, type Word } from "../../percy/word.ts";
 import { cleanPercySettings, COMPANIES, imagesLabel, MOST_IMAGES, OLD_KINDS, PLAN, type Action, type Away, type Bounds, type Company, type Eye, type Job, type LogEntry, type Message, type Moment, type NotePoint, type Open, type OpenWith, type Order, type PercyFacts, type PercySettings, type PercyState, type PlanView, type Section } from "../../percy/types.ts";
 import { actOn } from "./browser.ts";
 import { PICTURE_TOKENS, type Asking, type CorePorts, type Thought, type Tools } from "./ports.ts";
@@ -889,7 +889,7 @@ export class Core {
   private cardWords(id: string) {
     const a = this.store.get<Action>(`act:${id}`);
     if (!a) return "(a card)";
-    const is = { waiting: "it waits for their yes", doing: "they said yes; it is being done", done: "it is done", failed: `it didn't work${a.result ? `: ${plain(a.result, 120)}` : ""}`, no: "they said no" }[a.state];
+    const is = { waiting: "it waits for their yes", doing: "they said yes; it is being done", done: "it is done", failed: a.unsure ? UNSURE : `it didn't work${a.result ? `: ${plain(a.result, 120)}` : ""}`, no: "they said no" }[a.state];
     return `(a card: ${a.what ? `${a.what}, which is ` : ""}${a.title}; ${is})`;
   }
   /** What one of his chats asks for, in the words of the request. */
@@ -903,7 +903,7 @@ export class Core {
     const how = { started: "under way", ok: "done", failed: "it didn't work", waiting: "waits for their yes", no: "they said no" };
     const list = this.ownLog(now, since)
       .slice(most > DID_MAX.lately ? 0 : -15)
-      .map((e) => `- ${span(now - e.at)} ago: ${plain(e.what, 160)}${e.chat ? ` (chat:${e.chat})` : ""}: ${e.undone ? "done, and they took it back" : how[e.outcome]}. Why: ${plain(e.why, 200)}`);
+      .map((e) => `- ${span(now - e.at)} ago: ${plain(e.what, 160)}${e.chat ? ` (chat:${e.chat})` : ""}: ${e.undone || e.unsure ? ended(e) : how[e.outcome]}. Why: ${plain(e.why, 200)}`);
     // (Too much for him to read: the latest, and how much there was before.)
     let from = list.length;
     for (let size = 0; from > 0 && (size += list[from - 1].length + 1) <= most; ) from--;
@@ -1478,9 +1478,9 @@ export class Core {
 
   /** What was under way when the app ended: looked at, never done twice blindly. */
   private afterRestart() {
-    for (const e of this.store.all<LogEntry>("log")) if (e.outcome === "started" && e.pc === this.p.pc.name) this.end(e.id, false);
+    for (const e of this.store.all<LogEntry>("log")) if (e.outcome === "started" && e.pc === this.p.pc.name) this.end(e.id, false, { unsure: true });
     // (It may have been done, or half: nobody knows, so it isn't done again.)
-    for (const a of this.store.all<Action>("act")) if (a.state === "doing" && a.pc === this.p.pc.id) this.store.patch<Action>(`act:${a.id}`, { state: "failed", result: "Pigeon closed while doing this. Look whether it was done before you try again." });
+    for (const a of this.store.all<Action>("act")) if (a.state === "doing" && a.pc === this.p.pc.id) this.store.patch<Action>(`act:${a.id}`, { state: "failed", unsure: true, result: "Pigeon closed while doing this. Look whether it was done before you try again." });
     const atQuit = this.p.local.get().atQuit ?? [];
     for (const j of this.store.all<Job>("job")) {
       if (j.state !== "running" || j.pc !== this.p.pc.id) continue;
@@ -2367,28 +2367,30 @@ export class Core {
     return this.talk().filter((m) => m.kind === "you").length;
   }
   /** One tool on several things, one after the other. What isn't done he is told, by its number in the list. */
-  private async each(app: string, tool: string, inputs: Record<string, unknown>[], over: () => boolean): Promise<{ ok: boolean; text: string; done: number }> {
+  private async each(app: string, tool: string, inputs: Record<string, unknown>[], over: () => boolean): Promise<{ ok: boolean; text: string; done: number; /** Without an answer. */ open: number }> {
     const start = this.p.now();
     const as = () => JSON.stringify([this.youWrote(), this.bounds, this.orders()]);
     const before = as();
     const wrong: string[] = [];
+    const open: number[] = [];
     let row = 0;
     let i = 0;
     let why = "";
     for (; i < inputs.length; i++) {
       why = over() || !this.on ? "It was stopped" : as() !== before ? "They have just written to you, or changed what you may do" : row >= FAILS_IN_A_ROW ? "It kept going wrong" : i && this.p.now() - start > AT_ONCE_MS ? "That is as many as fit in one go: do the rest now, the same way" : "";
       if (why) break;
-      let t: { text: string; isError: boolean };
+      let t: { text: string; isError: boolean; unsure?: boolean };
       try {
         t = await this.p.apps.call(app, tool, inputs[i]);
       } catch (e) {
         t = { text: (e as Error).message, isError: true };
       }
       row = t.isError ? row + 1 : 0;
-      if (t.isError) wrong.push(`Number ${i + 1} didn't work: ${plain(t.text, 200)}`);
+      if (t.unsure) open.push(i + 1);
+      else if (t.isError) wrong.push(`Number ${i + 1} didn't work: ${plain(t.text, 200)}`);
     }
-    const done = i - wrong.length;
-    return { ok: done > 0, done, text: [`${done} of ${inputs.length} done.`, ...wrong.slice(0, 10), wrong.length > 10 ? `And ${wrong.length - 10} more that didn't work.` : "", i < inputs.length ? `Not begun: number ${i + 1} to ${inputs.length}. ${why}.` : ""].filter(Boolean).join("\n") };
+    const done = i - wrong.length - open.length;
+    return { ok: done > 0, done, open: open.length, text: [`${done} of ${inputs.length} done.`, ...wrong.slice(0, 10), wrong.length > 10 ? `And ${wrong.length - 10} more that didn't work.` : "", open.length ? `No answer came for number ${open.slice(0, 40).join(", ")}${open.length > 40 ? ` and ${open.length - 40} more` : ""}: ${UNSURE}. Look before you do ${open.length === 1 ? "it" : "those"} again.` : "", i < inputs.length ? `Not begun: number ${i + 1} to ${inputs.length}. ${why}.` : ""].filter(Boolean).join("\n") };
   }
   /** Your answer on a card. Only your click brings it here (or your own "yes" right below it, see `answerNow`). */
   async decide(id: string, yes: boolean): Promise<Action | null> {
@@ -2406,7 +2408,7 @@ export class Core {
     if (a.kind === "away") return this.keepAway(a);
     const r = await this.perform({ ...a, state: "doing", decidedAt }, "You said yes", "you");
     // (He asked for it in his own time: that it didn't work is his to take up.)
-    if (a.own && r.state === "failed") (this.news({ text: `They said yes to this, and it didn't work: ${a.what ?? a.title}. ${plain(r.result ?? "", 300)}`, ...(a.chat ? { chat: a.chat } : {}) }), this.soon());
+    if (a.own && r.state === "failed") (this.news({ text: `They said yes to this, and ${r.unsure ? UNSURE : "it didn't work"}: ${a.what ?? a.title}. ${plain(r.result ?? "", 300)}`, ...(a.chat ? { chat: a.chat } : {}) }), this.soon());
     return r;
   }
   /** What you told him for good: from now on it is one of your boundaries. */
@@ -2490,7 +2492,7 @@ export class Core {
     const entry = { what: a.what ?? a.title, why: a.own && !alone && a.why ? `${why}. ${a.why}` : why, ...(a.what ? { exact: this.exactly(a) } : {}), ...(id ? { chat: id } : {}), ...(a.kind === "app" ? { of: x.app } : a.kind === "browser" ? { of: BROWSER } : {}), ...who };
     const log = a.log ?? this.begin(entry);
     if (a.log) (this.store.patch<LogEntry>(`log:${a.log}`, { ...entry, outcome: "started" }), this.p.save());
-    let r: { ok: boolean; err?: string; chat?: string; text?: string } = { ok: false, err: alone ? "It couldn’t be made sure that no other PC of theirs is at it." : ELSEWHERE };
+    let r: { ok: boolean; err?: string; chat?: string; text?: string; unsure?: boolean } = { ok: false, err: alone ? "It couldn’t be made sure that no other PC of theirs is at it." : ELSEWHERE };
     let undo: LogEntry["undo"];
     let part = "";
     if (mine)
@@ -2542,19 +2544,19 @@ export class Core {
             if (Array.isArray(a.args.inputs)) {
               const all = a.args.inputs as Record<string, unknown>[];
               const t = await this.each(x.app, x.tool, all, over);
-              if (t.done < all.length) part = `${t.done} of ${all.length} done.`;
-              r = { ok: t.ok, text: t.text, ...(t.ok ? {} : { err: t.text }) };
+              if (t.done < all.length) part = `${t.done} of ${all.length} done.${t.open ? ` No answer came for ${t.open}.` : ""}`;
+              r = { ok: t.ok, text: t.text, ...(t.ok ? {} : { err: t.text, unsure: t.open > 0 }) };
               break;
             }
             const t = await this.p.apps.call(x.app, x.tool, a.args.input as Record<string, unknown>);
-            r = { ok: !t.isError, text: t.text, ...(t.isError ? { err: plain(t.text, 300) } : {}) };
+            r = { ok: !t.isError, text: t.text, ...(t.isError ? { err: plain(t.text, 300), unsure: t.unsure } : {}) };
             break;
           }
           case "browser": {
             // (The page is looked at once more first: if it is no longer what the card showed, nothing is done.)
             const page = pageOf(a.args);
             const t = page ? await actOn(this.p.browser, page) : { ok: false, text: "It isn’t clear what would be done on the page." };
-            r = { ok: t.ok, text: t.text, ...(t.ok ? {} : { err: plain(t.text, 300) }) };
+            r = { ok: t.ok, text: t.text, ...(t.ok ? {} : { err: plain(t.text, 300), unsure: t.unsure }) };
             break;
           }
         }
@@ -2562,9 +2564,10 @@ export class Core {
         r = { ok: false, err: (e as Error).message };
       }
     if (r.ok && id && ["send", "move", "restart", "stop"].includes(a.kind)) this.wentOn(id, !alone);
-    this.end(log, r.ok, { ...(r.chat ? { chat: r.chat } : {}), ...(undo ? { undo } : {}), ...(part ? { why: `${entry.why}. ${part}` } : {}) });
+    const unsure = !r.ok && r.unsure ? { unsure: true as const } : {};
+    this.end(log, r.ok, { ...unsure, ...(r.chat ? { chat: r.chat } : {}), ...(undo ? { undo } : {}), ...(part ? { why: `${entry.why}. ${part}` } : {}) });
     this.p.dirty(true);
-    return this.store.patch<Action>(`act:${a.id}`, { state: r.ok ? "done" : "failed", result: r.ok ? (r.text ? hideSecrets(r.text.slice(0, 3000)).slice(0, 2000) : undefined) : (r.err && hideSecrets(r.err.slice(0, 2000))) || ( "It didn’t work"), ...(r.chat ? { chat: r.chat } : {}) })!;
+    return this.store.patch<Action>(`act:${a.id}`, { state: r.ok ? "done" : "failed", ...unsure, result: r.ok ? (r.text ? hideSecrets(r.text.slice(0, 3000)).slice(0, 2000) : undefined) : (r.err && hideSecrets(r.err.slice(0, 2000))) || ( "It didn’t work"), ...(r.chat ? { chat: r.chat } : {}) })!;
   }
 
   readonly reviews = new CommandReviews();
@@ -3010,5 +3013,6 @@ export class Core {
     const l = this.p.local.get();
     this.p.local.set({ ...l, clean: true, running: [], atQuit: l.running });
     this.p.save();
+    this.watch.close();
   }
 }

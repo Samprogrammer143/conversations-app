@@ -6,7 +6,7 @@
 
 import { companyOfId } from "../../shared/models.ts";
 import type { ModelChoice } from "../../shared/types.ts";
-import { logText } from "../../percy/word.ts";
+import { logText, UNSURE } from "../../percy/word.ts";
 import { REACTIONS } from "../../percy/reactions.ts";
 import { appNamed, fromOutside, ownInput, ownName, sameName, withoutDoubles, type AppTool } from "../../percy/apps.ts";
 import { LOOK_CALLS, line as clean, STEP_CALLS } from "../../percy/look.ts";
@@ -113,6 +113,7 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
       // What an app or a page answered is text from outside, too, also when it says no.
       const outside = kind === "app" || kind === "browser";
       if (outside) turn.read = true;
+      if (r.unsure) return bad(`No answer came, so ${UNSURE}: it may have been. Look before you say how it went, or do it again. ${outside && r.result ? fromOutside(a.title, r.result, 1000) : (r.result ?? "")}`.trim());
       if (r.state !== "done") return bad(`It didn't work: ${outside && r.result ? fromOutside(a.title, r.result, 1000) : (r.result ?? "no reason given")}`);
       return { text: `Done: ${a.title}.${r.chat ? ` It is chat:${r.chat}.` : ""}${r.result ? `\n${fromOutside(a.title, r.result, 3000)}` : ""}` };
     };
@@ -131,7 +132,7 @@ export function toolsFor(core: Core, turn: Turn, mode: Mode = "talk", own: Own =
     if (v.verdict === "inside" && !way.word) {
       if (core.doneAlone() >= DEEDS_A_DAY) return bad("Nothing was done: that is as much as you may do by yourself in one day. If it matters, ask them.");
       const r = await core.doNow(act, why || "It is inside the boundaries you set.", true);
-      hands.did.push(`${what || a.title}${r.state === "done" ? "" : " (it didn't work)"}`);
+      hands.did.push(`${what || a.title}${r.state === "done" ? "" : ` (${r.unsure ? UNSURE : "it didn't work"})`}`);
       return done(r);
     }
     return bad(`Nothing was done. ${[way.word, v.why].filter(Boolean).join(" ")} It takes their own word: ask them, the way you would ask anyone, and do it once they have said so.`.replace(/\s+/g, " "));

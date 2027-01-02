@@ -106,6 +106,12 @@ export class World {
         this.lease = { rev: (this.lease?.rev ?? 0) + 1, value: structuredClone(value) };
         return { ok: true, rev: String(this.lease.rev) };
       },
+      last: (pc, until, at) => {
+        const l = this.lease?.value;
+        if (!this.online || l?.pc !== pc || l.until !== until) return;
+        const { [pc]: _gone, ...pcs } = l.pcs ?? {};
+        this.lease = { rev: this.lease!.rev + 1, value: { ...l, until: at, want: null, pcs } };
+      },
     };
   }
 }
@@ -169,6 +175,8 @@ export class Pc {
   appCalls: { app: string; tool: string; args: Record<string, unknown> }[] = [];
   /** What an app answers: always the same, or by app, tool and input. */
   appSays: string | ((app: string, tool: string, args: Record<string, unknown>) => string) = "";
+  /** Where no answer comes from an app. */
+  appSilent: (args: Record<string, unknown>) => boolean = () => false;
   local: Local;
   saved: PcFile;
   touched: number;
@@ -307,7 +315,7 @@ export class Pc {
         list: async () => this.apps.map((a) => a.view),
         tools: async (n) => this.apps.find((a) => a.view.name === n)?.tools ?? [],
         offer: async (words) => this.offers[words.toLowerCase()] ?? `There is no app called ${words}.`,
-        call: async (app, tool, args) => (this.appCalls.push({ app, tool, args }), { text: typeof this.appSays === "string" ? this.appSays : this.appSays(app, tool, args), isError: this.appFails }),
+        call: async (app, tool, args) => (this.appCalls.push({ app, tool, args }), this.appSilent(args)) ? { text: "It gave no answer in time.", isError: true, unsure: true } : ({ text: typeof this.appSays === "string" ? this.appSays : this.appSays(app, tool, args), isError: this.appFails }),
       },
       browser: {
         off: () => this.webOff,

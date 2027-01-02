@@ -164,6 +164,11 @@ describe("time", () => {
     expect(mind.look(facts(makes.working), SHOW_ALL, v.until! + 1).pose).toBe("typing");
     expect(mind.look(facts(), SHOW_ALL, v.until! + 2).asleep).toBe(false);
   });
+  it("snoozed he sleeps whatever there is to show, and shows it once that is over", () => {
+    const mind = new Mind();
+    expect(mind.snoozed(NOON + 1000)).toMatchObject({ state: "idle", pose: "sleep", asleep: true, chats: [], line: "Snoozed until 12:00", until: NOON + 1000 });
+    expect(mind.look(facts(), SHOW_ALL, NOON + 1000)).toMatchObject({ asleep: false, line: "Nothing running" });
+  });
   it("sleeps at night when there's nothing to do, but works at night when there is", () => {
     const at = (h: number, m = 0) => new Date(2026, 11, 24, h, m).getTime();
     for (const [h, asleep] of [[21, false], [22, true], [3, true], [6, true], [7, false]] as const) expect(look(facts(), at(h, 1)).asleep, `${h}:01`).toBe(asleep);

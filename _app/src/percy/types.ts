@@ -162,6 +162,8 @@ export interface Action {
   args: Record<string, unknown>;
   state: "waiting" | "doing" | "done" | "failed" | "no";
   result?: string;
+  /** (Failed) No answer came, or the app closed meanwhile: it may have been done all the same. */
+  unsure?: true;
   /** The PC that does it. */
   pc?: string;
   /** The chat it is about, or the one it started. */
@@ -186,6 +188,8 @@ export interface LogEntry {
   by: "alone" | "you";
   /** "waiting": for your yes. "no": you said no. */
   outcome: "started" | "ok" | "failed" | "waiting" | "no";
+  /** (Failed) No answer came, or the app closed meanwhile: it may have been done all the same. */
+  unsure?: true;
   /** Exactly what was done, beside his own words for it. */
   exact?: string;
   /** He did it in his own time, or on his own judgement. */

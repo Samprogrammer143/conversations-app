@@ -167,11 +167,15 @@ async function codex(a: Ask): Promise<Thought> {
   let settle: (t: Thought) => void = () => {};
   const done = new Promise<Thought>((r) => (settle = r));
   const interrupt = () => void (s.alive && threadId && turnId && s.request("turn/interrupt", { threadId, turnId }).catch(() => {}));
-  const stop = (message: string) => (interrupt(), settle({ text: null, tokens, error: { kind: "other", message } }));
+  let over = false;
+  const stop = (message: string) => ((over = true), interrupt(), settle({ text: null, tokens, error: { kind: "other", message } }));
   const own = Object.fromEntries([...codexOwnServers(codexHub.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"))].map((n) => [n, { enabled: false }]));
   const onStop = () => stop("Stopped.");
   const inTime = tooLong(() => stop("It took too long."), a.moved);
+  a.signal.addEventListener("abort", onStop, { once: true });
+  if (a.signal.aborted) onStop();
   try {
+    if (over) return await done;
     const r = await s.request<{ thread?: { id?: string } }>("thread/start", {
       model: a.model,
       cwd: a.cwd,
@@ -219,9 +223,11 @@ async function codex(a: Ask): Promise<Thought> {
       },
       busy: () => true,
     });
-    a.signal.addEventListener("abort", onStop, { once: true });
+    // (Stopped while it was starting: then it doesn't begin.)
+    if (over) return await done;
     const t = await s.request<{ turn?: { id?: string } }>("turn/start", { threadId, input: [{ type: "text", text: a.prompt, text_elements: [] }, ...(a.images ?? []).map((i) => ({ type: "image", url: `data:${i.mediaType};base64,${i.data}` }))], model: a.model });
     turnId = t.turn?.id ?? null;
+    if (over) interrupt();
     return await done;
   } catch (e) {
     const msg = (e as Error).message;

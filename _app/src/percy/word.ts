@@ -108,7 +108,9 @@ export const DEEDS = "What you did lately, by the app's own record (“you” in
 
 /** How each thing ended, in his records. */
 export const HOW: Record<LogEntry["outcome"], string> = { started: "under way", ok: "done", failed: "it didn't work", waiting: "not done, it waits for their yes", no: "not done, they said no" };
-const ended = (e: LogEntry) => (e.undone ? "done, and they took it back" : HOW[e.outcome]);
+/** No answer came back, or the app closed on the way. */
+export const UNSURE = "it isn't known whether it was done";
+export const ended = (e: LogEntry) => (e.undone ? "done, and they took it back" : e.unsure ? UNSURE : HOW[e.outcome]);
 /** When it last had something to do with this (the ordinary steps of a chat are one line for the day). */
 export const lastOf = (e: LogEntry) => e.last ?? e.at;
 /** Is this something he did? (What he only thought about is no deed.) */

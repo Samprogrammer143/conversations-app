@@ -302,7 +302,7 @@ function Taskbar({ info, set }: { info: PetInfo; set: (patch: Parameters<typeof 
   return (
     <Sub title="On the taskbar">
       <Group>
-        <Row label="Show Percy" detail={(s.on && hidden && why[hidden]) || "Shows what your agents are doing. Hides in full screen and Do Not Disturb."}>
+        <Row label="Show Percy" detail={(s.on && hidden && why[hidden]) || "Shows what your agents are doing. Hides in full screen, and makes no sound in Do Not Disturb."}>
           {s.on && hidden === "snoozed" && <Button onClick={() => set({ snoozeUntil: null })}>Wake him</Button>}
           <Toggle label="Show Percy" checked={s.on} onChange={(on) => set({ on, snoozeUntil: null })} />
         </Row>

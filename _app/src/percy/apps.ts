@@ -23,6 +23,13 @@ export function appNamed(list: AppView[], want: string, limit: (name: string) =>
 /** The list without a second way to an app that doesn't work while another does: it is nothing you need to see to. */
 export const withoutDoubles = (list: AppView[]) => list.filter((x) => x.state === "on" || x.state === "off" || x.from !== "account" || !list.some((y) => y !== x && y.state === "on" && sameName(y.name) === sameName(x.name)));
 
+/**
+ * It was asked, and no answer came back: whether it was done nobody knows. Not the same as a "no".
+ * (`noWord`: an app's, or a program's between, own words for that.)
+ */
+export class NoAnswer extends Error {}
+export const noWord = (text: string) => /timed?[ -]?out\b|\btimeout\b|no answer in time|didn.t answer|connection (was )?(closed|reset|lost)|socket hang up|ECONNRESET/i.test(text);
+
 export interface AppTool {
   name: string;
   description: string;

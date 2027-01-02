@@ -17,6 +17,8 @@ export interface FilesDeps {
   machine: () => string;
   /** One command of the sync engine (`serial`: it takes the repository's lock). */
   engine: <T>(args: string[], serial: boolean) => Promise<{ ok: boolean; json: T | null }>;
+  /** The same, left to itself while the app closes. */
+  engineAlone?: (args: string[]) => void;
   log: (text: string) => void;
 }
 const SOON_MS = 10_000;
@@ -209,6 +211,7 @@ export class PercyFiles {
         if (r.json?.err && !r.json.offline && r.json.code !== "taken") this.d.log(`the watch couldn't be written: ${r.json.err.slice(0, 200)}`);
         return r.ok && r.json?.rev ? { ok: true, rev: r.json.rev } : { ok: false, taken: r.json?.code === "taken" };
       },
+      last: (pc, until, at) => this.d.engineAlone?.(["percy-lease-leave", "--who", this.who, "--pc", pc, "--until", String(until), "--at", String(at), "--json"]),
     };
   }
 

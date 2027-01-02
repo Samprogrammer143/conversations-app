@@ -135,6 +135,13 @@ export class Mind {
     return v;
   }
 
+  /** You asked him for quiet: he stays where he is and sleeps, whatever there would be to show. */
+  snoozed(until: number): View {
+    this.idleSince = null;
+    this.work = null;
+    return { state: "idle", pose: "sleep", coat: "percy", tired: false, line: `Snoozed until ${clockTime(until)}`, chats: [], asleep: true, until };
+  }
+
   private pick(f: Facts, show: Show, now: number, opened: (c: { ws: string; id: string }) => boolean): View {
     const named = (line: string, c: ChatFact) => (c.title ? `${line}: ${c.title}` : line);
     const refs = (list: ChatFact[]) => list.map((c) => ({ ws: c.ws, id: c.id }));
